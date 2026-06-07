@@ -1,0 +1,29 @@
+{
+  "name": "@cadre/adapter",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent adapters that drive Claude and Codex natively and normalize them into @cadre/protocol events. See DESIGN.md §4.2.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run --exclude '**/*.live.test.ts'",
+    "test:live": "vitest run **/*.live.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cadre/protocol": "workspace:*",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.168",
+    "@openai/codex-sdk": "^0.137.0"
+  },
+  "devDependencies": {
+    "tsup": "^8.0.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}
