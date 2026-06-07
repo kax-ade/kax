@@ -31,6 +31,14 @@ describe("TransportClient", () => {
     expect(JSON.parse(fake.sent[0])).toEqual({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1" });
   });
 
+  it("rejects connect() when the socket errors before opening", async () => {
+    const fake = fakeSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const connected = client.connect();
+    fake.emit("error", {});
+    await expect(connected).rejects.toThrow("websocket connection error");
+  });
+
   it("dispatches decoded daemon events to handlers and respects unsubscribe", async () => {
     const fake = fakeSocket();
     const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
