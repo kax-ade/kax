@@ -1,0 +1,63 @@
+import { describe, it, expect } from "vitest";
+import { FakeAdapter } from "@cadre/adapter";
+import type { DaemonEventMsg } from "@cadre/protocol";
+import { AdapterRegistry } from "./registry.js";
+import { SessionManager } from "./manager.js";
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+async function spawnOne() {
+  const fake = new FakeAdapter({ scripted: [] });
+  const registry = new AdapterRegistry();
+  registry.register(fake);
+  const out: DaemonEventMsg[] = [];
+  let id = 0;
+  const mgr = new SessionManager({ registry, newId: () => `s-${++id}`, now: () => "T" });
+  mgr.onEvent((e) => out.push(e));
+  mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
+  await flush();
+  return { fake, mgr, out };
+}
+
+describe("SessionManager routing", () => {
+  it("routes session.input to the adapter session", async () => {
+    const { fake, mgr } = await spawnOne();
+    mgr.handle({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hello", clientMsgId: "c-1" });
+    await flush();
+    expect(fake.sent).toEqual(["hello"]);
+  });
+
+  it("routes permission.decision to the adapter session", async () => {
+    const { fake, mgr } = await spawnOne();
+    mgr.handle({ type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u-1", decision: "allow", scope: "once" });
+    await flush();
+    expect(fake.decisions).toEqual([{ requestId: "r-1", decision: "allow", scope: "once" }]);
+  });
+
+  it("emits an error event for input to an unknown session", async () => {
+    const { mgr, out } = await spawnOne();
+    out.length = 0; // drop the spawned status
+    mgr.handle({ type: "session.input", sessionId: "ghost", userId: "u-1", text: "hi", clientMsgId: "c-2" });
+    await flush();
+    expect(out).toEqual([
+      { type: "session.event", sessionId: "ghost", seq: 0, ts: "T", event: { kind: "error", data: { message: "unknown session ghost" } } },
+    ]);
+  });
+
+  it("keeps independent seq counters across two sessions", async () => {
+    const fakeA = new FakeAdapter({ scripted: [{ kind: "assistant_text", data: { text: "a" } }] });
+    const registry = new AdapterRegistry();
+    registry.register(fakeA);
+    const bySession: Record<string, number[]> = {};
+    let id = 0;
+    const mgr = new SessionManager({ registry, newId: () => `s-${++id}`, now: () => "T" });
+    mgr.onEvent((e) => {
+      (bySession[e.sessionId] ??= []).push(e.seq);
+    });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
+    await flush();
+    expect(bySession["s-1"]).toEqual([0, 1]);
+    expect(bySession["s-2"]).toEqual([0, 1]);
+  });
+});
