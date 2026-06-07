@@ -1,0 +1,65 @@
+import { WebSocketServer, type WebSocket } from "ws";
+import { decodeClientFrame, encodeFrame } from "./frame.js";
+import type { SessionHost } from "./host.js";
+
+export interface TransportServerOptions {
+  port?: number;
+  onError?: (err: Error) => void;
+}
+
+export class TransportServer {
+  private wss: WebSocketServer | undefined;
+  private boundPort = 0;
+
+  constructor(
+    private readonly host: SessionHost,
+    private readonly options: TransportServerOptions = {},
+  ) {}
+
+  get port(): number {
+    return this.boundPort;
+  }
+
+  start(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const wss = new WebSocketServer({ host: "127.0.0.1", port: this.options.port ?? 0 });
+      this.wss = wss;
+      wss.on("connection", (socket) => this.onConnection(socket));
+      wss.on("error", (err) => this.options.onError?.(err));
+      wss.once("error", reject);
+      wss.once("listening", () => {
+        const address = wss.address();
+        if (address && typeof address === "object") this.boundPort = address.port;
+        resolve();
+      });
+    });
+  }
+
+  private onConnection(socket: WebSocket): void {
+    const unsubscribe = this.host.onEvent((event) => {
+      try {
+        socket.send(encodeFrame(event));
+      } catch (err) {
+        this.options.onError?.(err as Error);
+      }
+    });
+    socket.on("message", (data: { toString(): string }) => {
+      const command = decodeClientFrame(data.toString());
+      if (command) this.host.handle(command);
+    });
+    socket.on("close", unsubscribe);
+    socket.on("error", (err) => this.options.onError?.(err));
+  }
+
+  stop(): Promise<void> {
+    return new Promise((resolve) => {
+      const wss = this.wss;
+      if (!wss) {
+        resolve();
+        return;
+      }
+      for (const client of wss.clients) client.close();
+      wss.close(() => resolve());
+    });
+  }
+}
