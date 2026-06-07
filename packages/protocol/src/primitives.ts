@@ -1,0 +1,12 @@
+import { z } from "zod";
+
+export const Vendor = z.enum(["claude", "codex"]);
+export type Vendor = z.infer<typeof Vendor>;
+
+export const SessionId = z.string().min(1);
+export const UserId = z.string().min(1);
+export const MachineId = z.string().min(1);
+export const RequestId = z.string().min(1);
+export const ClientMsgId = z.string().min(1);
+
+export const Timestamp = z.string().datetime({ offset: true });
