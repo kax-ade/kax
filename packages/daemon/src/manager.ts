@@ -1,0 +1,115 @@
+import { randomUUID } from "node:crypto";
+import type { AgentAdapter } from "@cadre/adapter";
+import type { ClientCommandMsg, DaemonEventMsg, Vendor } from "@cadre/protocol";
+import { AdapterRegistry } from "./registry.js";
+import { Session } from "./session.js";
+
+export type DaemonEventHandler = (event: DaemonEventMsg) => void;
+
+export interface SessionManagerDeps {
+  registry: AdapterRegistry;
+  newId?: () => string;
+  now?: () => string;
+}
+
+export class SessionManager {
+  private readonly registry: AdapterRegistry;
+  private readonly newId: () => string;
+  private readonly now: () => string;
+  private readonly sessions = new Map<string, Session>();
+  private readonly handlers = new Set<DaemonEventHandler>();
+
+  constructor(deps: SessionManagerDeps) {
+    this.registry = deps.registry;
+    this.newId = deps.newId ?? (() => randomUUID());
+    this.now = deps.now ?? (() => new Date().toISOString());
+  }
+
+  onEvent(handler: DaemonEventHandler): () => void {
+    this.handlers.add(handler);
+    return () => {
+      this.handlers.delete(handler);
+    };
+  }
+
+  handle(command: ClientCommandMsg): void {
+    switch (command.type) {
+      case "session.spawn":
+        this.spawn(command);
+        return;
+      case "session.input":
+        this.input(command);
+        return;
+      case "permission.decision":
+        this.decision(command);
+        return;
+    }
+  }
+
+  listSessions(): string[] {
+    return [...this.sessions.keys()];
+  }
+
+  private emit(event: DaemonEventMsg): void {
+    for (const handler of this.handlers) handler(event);
+  }
+
+  private emitError(sessionId: string, message: string): void {
+    this.emit({
+      type: "session.event",
+      sessionId,
+      seq: 0,
+      ts: this.now(),
+      event: { kind: "error", data: { message } },
+    });
+  }
+
+  private spawn(command: Extract<ClientCommandMsg, { type: "session.spawn" }>): void {
+    const adapterId = typeof command.args.adapterId === "string" ? command.args.adapterId : undefined;
+    const adapter = this.registry.resolve(command.vendor, adapterId);
+    if (!adapter) {
+      const resolvedId = adapterId ?? defaultIdHint(command.vendor);
+      this.emitError(this.newId(), `no adapter for vendor ${command.vendor} (id ${resolvedId})`);
+      return;
+    }
+    const sessionId = this.newId();
+    void this.startSession(sessionId, adapter, command);
+  }
+
+  private async startSession(
+    sessionId: string,
+    adapter: AgentAdapter,
+    command: Extract<ClientCommandMsg, { type: "session.spawn" }>,
+  ): Promise<void> {
+    try {
+      const agentSession = await adapter.start({ cwd: command.cwd, args: command.args });
+      const session = new Session(sessionId, agentSession, (e) => this.emit(e), this.now);
+      this.sessions.set(sessionId, session);
+      session.begin();
+    } catch (err) {
+      this.emitError(sessionId, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private input(command: Extract<ClientCommandMsg, { type: "session.input" }>): void {
+    const session = this.sessions.get(command.sessionId);
+    if (!session) {
+      this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    void session.send(command.text);
+  }
+
+  private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>): void {
+    const session = this.sessions.get(command.sessionId);
+    if (!session) {
+      this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    void session.respondPermission(command.requestId, command.decision, command.scope);
+  }
+}
+
+function defaultIdHint(vendor: Vendor): string {
+  return vendor === "claude" ? "claude" : "codex-app-server";
+}
