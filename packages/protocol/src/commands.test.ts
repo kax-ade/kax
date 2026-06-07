@@ -27,6 +27,16 @@ describe("SessionSpawn", () => {
     });
     expect(r.success).toBe(false);
   });
+
+  it("defaults args to an empty object when omitted", () => {
+    const parsed = SessionSpawn.parse({
+      type: "session.spawn",
+      machineId: "m-1",
+      vendor: "claude",
+      cwd: "/repo",
+    });
+    expect(parsed.args).toEqual({});
+  });
 });
 
 describe("SessionInput", () => {
