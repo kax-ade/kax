@@ -47,9 +47,25 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@cadre/adapter':
+        specifier: workspace:*
+        version: link:../adapter
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.19.20
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(postcss@8.5.15)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.4.0
+        version: 5.9.3
+      vitest:
+        specifier: ^1.6.0
+        version: 1.6.1(@types/node@22.19.20)
 
   packages/protocol:
     dependencies:
