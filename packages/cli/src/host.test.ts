@@ -1,0 +1,16 @@
+import { describe, it, expect } from "vitest";
+import { createAdapterRegistry } from "./host.js";
+
+describe("createAdapterRegistry", () => {
+  it("registers the three real adapters with correct ids and capabilities", () => {
+    const registry = createAdapterRegistry();
+    expect(registry.resolve("claude")?.id).toBe("claude");
+    expect(registry.resolve("claude")?.capabilities.interactiveApprovals).toBe(true);
+    // vendor default for codex is the app-server adapter
+    expect(registry.resolve("codex")?.id).toBe("codex-app-server");
+    expect(registry.resolve("codex")?.capabilities.interactiveApprovals).toBe(true);
+    // explicit id selects the sdk adapter (no interactive approvals)
+    expect(registry.resolve("codex", "codex-sdk")?.id).toBe("codex-sdk");
+    expect(registry.resolve("codex", "codex-sdk")?.capabilities.interactiveApprovals).toBe(false);
+  });
+});
