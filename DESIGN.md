@@ -1,0 +1,351 @@
+# CADRE — Architecture
+
+**CADRE = CADRE · Agents · Daemons · Remote Engineers** (recursive acronym, GNU-style: the leading C expands to the name itself; A-D-R-E = the three pillars.)
+
+A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
+
+> Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
+
+## 1. Vision & Scope
+
+Build a system where:
+
+- **Multi-agent** — many Claude Code / Codex sessions run in parallel.
+- **Multi-machine** — those sessions run across different machines (your desktop, a teammate's box, a VM), all visible from one client.
+- **Multi-human** — multiple people can view the same live session and send messages to it, with presence and attribution.
+- **Remote view + send** — list sessions on other machines, open a live transcript, and inject messages.
+
+### Locked decisions (from scoping)
+
+| Decision | Choice | Implication |
+| --- | --- | --- |
+| Hosting | Self-hosted single team now → hosted SaaS later | Server must be simple to self-host; design for multi-tenancy later |
+| Transport | Signaling/discovery relay + P2P data path | Relay never carries session payloads; WebRTC (or an encrypted overlay, see §5) carries them |
+| Sessions | Full control of app-spawned + read-only mirror of human-started | Two session classes (see §6) |
+| v1 client | Desktop (Win / macOS / Linux) | Single desktop client first; mobile/web later |
+| Trust | Zero-trust direction | E2E encryption; relay sees only ciphertext + routing metadata |
+
+### Out of scope for v1
+
+- Mobile / web clients (architecture leaves room; not built first).
+- Cloud session migration (Omnara-style).
+- Voice.
+- Multi-tenant billing / org management.
+
+## 2. Prior Art — What We Reuse vs. Build
+
+Projects evaluated during research. None covers our exact intersection (multi-machine and live multi-human and P2P), but each solves a piece worth borrowing — and the name-collision search surfaced two especially high-value references (Orca, Mycelium).
+
+| Project | Multi-machine | Multi-human (live) | Transport | Agent integration | License |
+| --- | --- | --- | --- | --- | --- |
+| stablyai/orca | ✅ fleet of agents; SSH to remote machines | ⚠️ parallel agents, not live co-presence | desktop/mobile app; SSH | runs any coding agent (Claude Code/Codex) | MIT |
+| clay (chadbyte/clay) | ❌ single-host (Tailscale for remote) | ✅ live co-presence ("drop into each other's sessions") | direct browser↔daemon, no relay | SDK/app-server adapter (YOKE) — does not wrap CLI | MIT |
+| Happy (slopus/happy) | ✅ machine-UUID routing | ❌ single-user, multi-device | E2E-encrypted relay (socket.io) | wraps CLI as proxy | MIT |
+| Multica (multica-ai/multica) | ✅ distributed daemons → central backend routing | ❌ async task board only | central WS relay | daemon spawns CLI | Apache-2.0 |
+| HumanLayer ACP (humanlayer/agentcontrolplane) | ✅ K8s pods (cluster, not laptops) | ⚠️ async approvals (Slack/email), not live | K8s events / etcd | own runtime (LLM+MCP), not Claude Code/Codex | Apache-2.0 |
+| Anthropic Remote Control (native) | ✅ | ❌ single session/connection | Anthropic API relay (outbound HTTPS) | built-in | proprietary |
+
+### Reuse vs. build verdict
+
+**Study closely (closest prior art):**
+
+- **stablyai/orca** — the nearest thing to CADRE: an MIT, desktop+mobile, run-any-coding-agent, parallel-fleet IDE with SSH-to-remote-machines. Mine it for UX, fleet management, and worktree-per-agent patterns. Closest competitor — know it cold.
+- **clay** — the live multi-human model ("drop into each other's sessions") and the adapter integration approach (speak the Claude Agent SDK + Codex app-server protocol natively instead of wrapping the CLI). MIT.
+
+**Borrow / lift (components):**
+
+- **Happy** → the E2E-encryption / zero-trust relay model (tweetnacl, QR pairing, field-level encrypted metadata, machine-UUID rpc-call routing). MIT.
+- **Multica** → the multi-machine routing pattern (per-machine daemons each advertising capabilities to a backend that dispatches work).
+- **HumanLayer** → the async human-in-the-loop approval primitive (ContactChannels over Slack/email) for when no human is actively watching a session (see §7/§10).
+- **threefoldtech/mycelium** → a candidate encrypted P2P overlay network (E2E-encrypted IPv6 overlay, Rust, no central infra) — evaluate as the transport layer instead of, or alongside, hand-rolled WebRTC (see §5).
+
+**Build (no usable prior art):**
+
+- The multi-machine + live-multi-human intersection — our core differentiator.
+- The P2P data path with the relay demoted to signaling.
+- Read-only mirroring of human-started sessions (transcript tail + PTY mirror) — others only mirror sessions they own.
+
+> Note on the name: humanlayer/agentcontrolplane already owns "Agent Control Plane"/"ACP" — a different paradigm (K8s operator orchestrating autonomous server-side agents with its own runtime). CADRE deliberately avoids that name while still borrowing HumanLayer's approval primitive.
+
+## 3. High-Level Architecture
+
+Three tiers. The relay is for discovery + signaling only; session data flows peer-to-peer.
+
+```
+                    REMOTE ENGINEERS (CLI + desktop clients)
+            ┌──────────┐  ┌──────────┐  ┌──────────┐
+            │ Client A │  │ Client B │  │ Client C │
+            └────┬─────┘  └────┬─────┘  └────┬─────┘
+                 │             │             │
+                 │   1. auth, presence, discovery, signaling (ciphertext only)
+                 └──────────────┼─────────────┘
+                         ┌───────▼────────┐
+                         │  cadre-relay    │   control plane (self-hosted now, SaaS later)
+                         │  SIGNALING /    │   • auth  • machine & session registry
+                         │  DISCOVERY      │   • presence  • SDP/ICE exchange
+                         │  (never sees    │   • TURN fallback coordination
+                         │   payloads)     │
+                         └───────┬────────┘
+                                 │   1. signaling
+            ┌────────────────────┼────────────────────┐
+            │                    │                    │
+            │   2. P2P data path (WebRTC or encrypted overlay, E2E) — session I/O
+            │   ◄────────────────┼────────────────────►
+            │                    │                    │
+        ┌──▼─────────┐   ┌──────▼─────┐      ┌────────▼───┐
+        │ cadred     │   │ cadred     │      │ cadred     │   MACHINES (DAEMONS)
+        │ (machine 1)│   │ (machine 2)│      │ (machine 3)│
+        │ ┌────────┐ │   │            │      │            │
+        │ │ Adapter│ │   │   ...      │      │   ...      │
+        │ │ (YOKE) │ │   │            │      │            │
+        │ └───┬────┘ │   │            │      │            │
+        │  Claude SDK│   │            │      │            │
+        │  Codex app-│   │            │      │            │
+        │  server    │   │            │      │            │
+        │  = AGENTS  │   │            │      │            │
+        └────────────┘   └────────────┘      └────────────┘
+```
+
+**Connection model:** daemons (cadred) and clients dial outbound to cadre-relay (no inbound ports). The relay authenticates them, lets clients discover machines/sessions, and brokers the peer handshake. Once a peer connection is established, session transcript/input flows directly between client and daemon (or daemon↔daemon), encrypted end-to-end. The relay only carries ciphertext signaling + routing metadata.
+
+## 4. Components
+
+**Client topology — one engine, thin clients.** CADRE's value is the engine (cadred + adapter + @cadre/protocol), not any single UI. Every front-end — the cadre CLI (§4.5) and the Tauri GUI (§4.4) — is a thin client that speaks the same protocol over the same transport, holding zero business logic of its own. Build the cheapest client (CLI) first to prove and pin the engine's contract, then add the GUI as a second consumer. Mirrors how Claude Code (Agent SDK engine + CLI + Remote Control) and clay/Happy (daemon + attaching clients) are structured.
+
+### 4.1 Machine Daemon (cadred) — the "D" in CADRE
+
+A long-running per-machine process. Responsibilities:
+
+- Register the machine with the relay (machine UUID + public key + capability list: which agent CLIs/SDKs are installed — borrowed from Multica's runtime-advertisement model).
+- Spawn and supervise app-managed agent sessions via the adapter (§4.2).
+- Discover and mirror human-started sessions (§6).
+- Terminate peer connections from authorized clients; stream session events out and accept input in.
+- Enforce local permission/approval prompts and route them to humans (§7).
+
+Recommended: TypeScript/Node (first-class Claude Agent SDK; matches clay/Happy). Python is a viable alternative (Omnara precedent).
+
+### 4.2 Agent Adapter Layer ("Adapter") — the "A" in CADRE
+
+Borrowed from clay's YOKE approach — speak the protocols natively rather than scraping a wrapped CLI:
+
+- **Claude Code** → drive via the Claude Agent SDK in headless streaming mode:
+  - `--output-format stream-json` for structured real-time events out.
+  - `--input-format stream-json` to push new user messages in (this is "send messages on them").
+  - session resume for reconnect.
+- **Codex** → drive via its app-server protocol / non-interactive exec mode.
+
+Normalize both into a single internal event/command schema (§8) so clients are vendor-agnostic. Load CLAUDE.md / AGENTS.md per session.
+
+Why adapter over CLI-wrapping: cleaner structured events, reliable bidirectional input, and easier permission interception. clay validates this path; Orca's "run any coding agent" model is a second data point.
+
+### 4.3 Signaling / Discovery Relay (cadre-relay)
+
+Deliberately "dumb" (Happy philosophy — ~1.3k LOC reference exists). Responsibilities:
+
+- **Auth** — humans and machines (public-key challenge/response). For SaaS, consider Ory Hydra (OIDC) as a drop-in.
+- **Registry** — which machines are online, which sessions exist, capability advertisements.
+- **Presence** — who is viewing what.
+- **Handshake brokering** — relay SDP offers/answers + ICE candidates (or overlay join info) between peers.
+- **TURN coordination** — hand peers a TURN credential for the relay-fallback path (§9).
+
+Stores only ciphertext metadata + routing info. Never session payloads.
+
+Stack: Node + Fastify + socket.io + Redis (pub/sub) + Postgres (registry) — mirrors Happy so we can lift code. Self-host via Docker now; same service multi-tenants later for SaaS.
+
+### 4.4 Desktop Client — for the "Remote Engineers"
+
+- Lists machines → sessions (with live presence badges).
+- Opens a live transcript view; sends messages; answers permission prompts.
+- Establishes peer data channels to the relevant daemon(s).
+
+Stack (decided): React + TypeScript UI in Tauri 2 for desktop v1. The UI is web tech, so it reuses ~as-is later for a web PWA and Tauri's mobile targets. The client side of the P2P data path is free and pure-TS — the OS webview exposes RTCPeerConnection directly (no native binding needed on the client; only cadred needs node-datachannel).
+
+Why not the alternatives: React Native was rejected — its desktop story needs the MS forks and Linux is unsupported, but v1 targets Win/macOS/Linux. Electron (the choice of the closest competitor, stablyai/orca) is pure-TS and covers all desktop OSes, but is heavier and has no mobile path; Tauri's tiny Rust shell buys a lighter binary and a real mobile story while keeping all UI code in TS.
+
+### 4.5 CLI Client (cadre) — first front-end + permanent control surface
+
+A thin, line-oriented client over @cadre/protocol. Built before the GUI (cheapest way to prove the engine) and kept permanently. Two enduring jobs:
+
+- **Reference / test client:** spawn a session, stream events to stdout, pipe stdin → session.input, answer permission prompts. Drives integration tests headless in CI.
+- **Daemon-control + headless surface:** `cadre up` (start cadred), `cadre login`, `cadre attach <session>`, `cadre ps`. Essential for the multi-machine story — start cadred on a remote VM and attach from a terminal (where no GUI exists).
+
+Constraints (keep it thin):
+
+- Zero business logic not already in the daemon — it only speaks the protocol.
+- No rich/full-screen TUI in v1 (panes, scrollback, mouse) — nearly as costly as the GUI and a known rabbit hole. Stay line-oriented; a fancy TUI is an optional later client.
+- The protocol (§8) is designed for the full GUI's needs from day one (presence, attribution, permission events); the CLI simply exercises a subset, so nothing has to be re-cut when the GUI lands.
+
+## 5. P2P Transport — the data path
+
+Goal: session payloads never touch the relay; direct, E2E-encrypted peer links.
+
+**Option A — WebRTC (default plan):**
+
+- **Data channels:** RTCDataChannel (SCTP/DTLS) carry the session event/command stream. DTLS gives transport encryption; we add an application-layer E2E key (§10) so even a malicious TURN/relay sees nothing.
+- **Signaling:** relay exchanges SDP + ICE candidates (§4.3).
+- **NAT traversal:** ICE with STUN for host/srflx candidates.
+- **Fallback:** when direct/STUN fails (symmetric NAT, strict firewalls), relay through TURN (sees only ciphertext). This is the pragmatic answer to why Happy/Omnara stayed relay-only — we keep that reliability as a fallback while defaulting to true P2P.
+- **Risk:** WebRTC in a Node daemon needs a native impl (e.g. node-datachannel/werift). Validate early (§11, Phase 4) — riskiest piece.
+
+**Option B — Encrypted overlay network (evaluate):**
+
+- threefoldtech/mycelium (Rust) provides an E2E-encrypted IPv6 overlay with no central infra and built-in routing — potentially replacing the WebRTC+STUN+TURN stack with a single mesh layer. Pro: simpler peer addressing, encryption built-in. Con: extra runtime dependency, less ubiquitous than WebRTC in browsers (matters when web/mobile clients arrive).
+
+**Decision:** prototype both in Phase 4; pick based on NAT-traversal reliability and the future browser-client story.
+
+## 6. Two Session Classes
+
+### 6.1 App-managed (full control)
+
+Spawned by cadred via the adapter. Full bidirectional view + send. Primary mode. Clean because the daemon owns the process and the structured stream.
+
+### 6.2 Human-started (read-only mirror)
+
+A session a human launched themselves in a terminal. We observe, not control:
+
+- **Transcript tail** — watch `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl` (Claude Code) / equivalent for Codex; stream appended events.
+- **Optional PTY mirror** — VibeTunnel-style terminal mirroring for raw output.
+
+Marked read-only in the UI; "send" is disabled. Offer a "fork/resume into an app-managed session" action as the upgrade path.
+
+This split is consistent with all prior art: nobody reliably injects into a foreign interactive TUI.
+
+## 7. Multi-Human Collaboration Model — the "R(emote) E(ngineers)" core differentiator
+
+Borrowed in spirit from clay's "drop into each other's sessions," made explicit:
+
+- **Presence** — relay tracks who is viewing each session; clients render avatars/cursors.
+- **Concurrency / turn-taking** — a session is a shared channel. Choose a model:
+  - Default: shared chat queue — any participant may send; messages are ordered by the daemon (single source of truth) and attributed to the sender.
+  - Optional: soft turn-lock — a "holding the keyboard" token to avoid two humans typing competing instructions mid-turn; auto-released on timeout.
+- **Attribution** — every injected message carries the human's identity; rendered inline and stored in the transcript.
+- **Approvals routing** — Claude Code/Codex permission prompts surface to viewers; any authorized human (or a designated owner) can approve/deny; the decision broadcasts. Audit who approved what.
+- **Async fallback (HumanLayer pattern):** when no human is actively viewing, route the approval to a ContactChannel (Slack/email) so an authorized engineer can approve out-of-band. Evaluate the HumanLayer SDK rather than building this from scratch.
+- **Roles** — at minimum: owner (machine controller), collaborator (send + approve), observer (read-only). Maps onto clay's "non-devs can read and ask." Chorus-AIDLC's fine-grained permission grid (resources × actions) is a reference if richer scoping is needed.
+
+## 8. Message / Event Schema (internal, vendor-agnostic)
+
+All payloads E2E-encrypted; the schema is what peers exchange over the data path (and what the adapter normalizes both vendors into).
+
+```jsonc
+// Daemon → Client (events)
+{ "type": "session.event", "sessionId": "…", "seq": 1423, "ts": "…",
+  "event": {
+    "kind": "assistant_text" | "tool_call" | "tool_result"
+          | "permission_request" | "status" | "error" | "transcript_line",
+    "data": { /* normalized from Claude SDK / Codex app-server */ } } }
+
+{ "type": "presence", "sessionId": "…", "viewers": [ { "userId": "…", "name": "…" } ] }
+
+// Client → Daemon (commands)
+{ "type": "session.input", "sessionId": "…", "userId": "…",
+  "text": "…", "clientMsgId": "…" }              // attributed user message
+
+{ "type": "permission.decision", "sessionId": "…", "requestId": "…",
+  "userId": "…", "decision": "allow" | "deny", "scope": "once" | "session" }
+
+{ "type": "session.spawn", "machineId": "…", "vendor": "claude" | "codex",
+  "cwd": "…", "args": { /* … */ } }
+
+{ "type": "turn.acquire" | "turn.release", "sessionId": "…", "userId": "…" }
+```
+
+- `seq` per session enables ordered replay after reconnect.
+- `clientMsgId` enables idempotent send / dedupe.
+
+## 9. Connectivity & NAT Traversal
+
+| Path | When | Sees plaintext? |
+| --- | --- | --- |
+| Direct P2P (host/srflx via STUN, or overlay) | Default, traversable NAT | No (E2E) |
+| TURN relay fallback | Symmetric NAT / strict firewall | No (E2E ciphertext only) |
+| Signaling relay (cadre-relay) | Always (handshake) | No (signaling + ciphertext metadata) |
+
+All daemons/clients connect outbound only. No inbound ports, no port-forwarding.
+
+## 10. Security & Zero-Trust
+
+This is remote code execution as a feature. Treat every "send" as authorizing command execution on someone's machine.
+
+- **E2E encryption** — per-session symmetric keys; relay/TURN see only ciphertext (Happy model: tweetnacl, field-level encrypted metadata). QR/device-pairing for key exchange.
+- **AuthN** — public-key challenge/response for both humans and machines (Ory Hydra for OIDC at SaaS scale).
+- **AuthZ** — per-machine and per-session capability grants; roles from §7.
+- **Audit log** — every message, approval, and spawn attributed and recorded (append-only).
+- **Per-session scoping** — optionally restrict an app-managed session's cwd / tool permissions at spawn.
+- **OS isolation (optional, Linux)** — map collaborators to real OS accounts + file ACLs (clay precedent via setfacl).
+
+## 11. Phased Build Plan
+
+| Phase | Goal | Borrows from |
+| --- | --- | --- |
+| 0. Foundation | Self-host cadre-relay (auth, machine registry, presence). | Happy server |
+| 1a. Engine + CLI | cadred + adapter + @cadre/protocol + local WebSocket + minimal cadre CLI (spawn, stream, send, approve). The real de-risking milestone — proves programmatic agent control end-to-end. | clay (adapter), Agent SDK |
+| 1b. Desktop GUI | Tauri 2 client as a second consumer of the identical protocol (machine/session list, live transcript, send, approve). | (build) |
+| 2. Read-only mirror | Tail human-started session transcripts + optional PTY mirror; show read-only in client. | VibeTunnel |
+| 3. Multi-human | Presence, attributed shared-queue send, turn-lock, approval routing (+ HumanLayer async fallback). | clay (co-presence), HumanLayer |
+| 4. P2P transport | Replace the WebSocket data path with WebRTC data channels (Option A) and prototype the mycelium overlay (Option B); relay demoted to signaling; add TURN fallback. Riskiest — validate early. | (build), threefoldtech/mycelium |
+| 5. Multi-machine fan-out | Many cadred daemons advertise capabilities; client lists/opens sessions across machines; daemon↔daemon links if needed. | Multica (routing), Orca (fleet UX) |
+| 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC. | Happy (E2E), Ory Hydra |
+
+## 12. Tech Stack Summary
+
+**Language posture (decided): TS-first.** Everything is TypeScript except where unavoidable. The §8 message schema ships as a shared @cadre/protocol package consumed by daemon, relay, and client. Rust appears in only two places: the Tauri client shell (minimal, mostly config) and an optional P2P sidecar (Phase 4). The relay may later "graduate" to Elixir/Phoenix only if presence-at-scale becomes a bottleneck — not now.
+
+| Layer | Choice | Rationale |
+| --- | --- | --- |
+| Daemon (cadred) | TypeScript / Node | First-class Claude Agent SDK; matches clay/Happy |
+| Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping |
+| Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon |
+| Relay (cadre-relay) | Node + Fastify + socket.io + Redis + Postgres | Lift from Happy; self-host now, SaaS later |
+| Multi-human logic | TS (presence in relay, ordering in daemon, UI in client) | Daemon = single source of truth; no CRDT needed |
+| P2P | WebRTC (node-datachannel on daemon; webview RTCPeerConnection on client) + STUN/TURN; or mycelium (Rust sidecar) | Evaluate both Phase 4; WebRTC default for browser reach |
+| Client | React + TypeScript in Tauri 2 (desktop v1 → web PWA + mobile later) | TS-first; lighter than Electron; mobile path; free WebRTC in webview |
+| Crypto | tweetnacl (E2E), public-key auth, optional Ory Hydra (OIDC, SaaS) | Happy-proven, auditable |
+| Approvals | In-app + optional HumanLayer ContactChannels | Sync + async human-in-the-loop |
+| Shared | @cadre/protocol (TS types for §8 schema) | One source of truth across daemon/relay/client |
+
+Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, Happy 95%, clay, Multica frontend) — validating TS-first. Client frameworks diverge though: Orca→Electron, Happy→React Native/Expo, clay→PWA, VibeTunnel/Omnara→native Swift. CADRE's Tauri choice is a deliberate divergence (lighter + unified mobile). Go appears only in infra-flavored backends (Multica, ACP); Rust only in transport (mycelium).
+
+## 13. Open Questions / Risks
+
+- **P2P transport choice** — WebRTC (Node lib maturity) vs. mycelium overlay (extra dep, browser story). Decide in Phase 4. Biggest technical risk.
+- **Concurrency model UX** — shared-queue vs. turn-lock; needs user testing with real pairs.
+- **Human-started injection demand** — confirm read-only is acceptable, or whether a "resume into app-managed" upgrade flow is mandatory for v1.
+- **Codex app-server protocol stability** — verify it exposes the streaming input/output we need on par with the Claude SDK.
+- **Key management UX** — pairing across many machines + many humans without becoming painful.
+- **Relay-as-SPOF** — even as signaling-only, relay downtime blocks new connections; plan HA before SaaS.
+- **Differentiation vs. Orca** — Orca is the closest existing tool; CADRE's edge is live multi-human + P2P. Validate that gap is real and valued.
+
+## Appendix A — Sources studied
+
+- **stablyai/orca** — github.com/stablyai/orca (MIT) — closest prior art (fleet IDE, desktop+mobile, run any agent, SSH remote)
+- **clay** — github.com/chadbyte/clay (MIT) — live multi-human + YOKE adapter
+- **Happy** — github.com/slopus/happy, github.com/slopus/happy-server (MIT) — E2E relay
+- **Multica** — github.com/multica-ai/multica (Apache-2.0) — multi-machine routing
+- **HumanLayer ACP** — github.com/humanlayer/agentcontrolplane (Apache-2.0) — async approvals (different paradigm)
+- **threefoldtech/mycelium** — github.com/threefoldtech/mycelium — encrypted P2P overlay (transport candidate)
+- **VibeTunnel** — github.com/amantus-ai/vibetunnel — PTY mirroring
+- **Omnara** — github.com/omnara-ai/omnara — local-first, cloud migration
+- **Anthropic Remote Control** — code.claude.com/docs/en/remote-control
+- **Ory Hydra** — github.com/ory/hydra — OIDC auth (SaaS option)
+
+## Appendix B — Naming & Trademark Notes
+
+### Naming
+
+- **CADRE = CADRE · Agents · Daemons · Remote Engineers** (recursive acronym; the leading C expands to the name itself, GNU-style).
+- Pronunciation: KAH-druh (the English word "cadre" — a coordinated core team).
+- The three letters A / D / R+E map to Agents, Daemons, Remote Engineers — the multi-agent, multi-machine, and multi-human dimensions.
+- Suggested handles: CLI cadre (e.g. `cadre up`, `cadre attach`), per-machine daemon cadred, relay service cadre-relay.
+- Avoid the name "Agent Control Plane" / "ACP": that is taken by humanlayer/agentcontrolplane (a Kubernetes operator). CADRE was chosen partly to sidestep that collision (see §2).
+- Before public launch: confirm GitHub org, npm scope cadre, and a .dev domain are obtainable (name-collision was verified against products/projects; handle availability was not).
+
+### Trademark / legal (not legal advice — consult a trademark attorney before launch)
+
+- The official expansion is self-referential: the leading C expands to CADRE itself (GNU-style). This uses no third-party trademark and is the only expansion that should appear in the name, logo, trademark filing, or marketing.
+- The "C could nod to Claude / Codex" reading is a clever mnemonic but must stay informal folklore (README trivia at most). "Claude"/"Claude Code" are trademarks of Anthropic; "Codex" is a trademark of OpenAI. Putting either inside the product's name/identity risks implying affiliation or endorsement.
+- Compatibility may be stated descriptively (nominative fair use): e.g. "CADRE works with Claude Code and Codex" — provided we (1) use the marks only as needed, (2) never use their logos or make their names more prominent than CADRE, and (3) include a disclaimer:
+
+  > Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.
+
+- Run a trademark search and attorney review before incorporating or launching.
