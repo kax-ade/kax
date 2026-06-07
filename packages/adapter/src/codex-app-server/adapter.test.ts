@@ -1,0 +1,59 @@
+import { describe, it, expect } from "vitest";
+import { AsyncEventQueue } from "../internal/queue.js";
+import { JsonRpcClient } from "./client.js";
+import { CodexAppServerAdapter } from "./adapter.js";
+import type { JsonRpcMessage } from "./protocol.js";
+import type { NormalizedEvent } from "../types.js";
+
+function fakeClient() {
+  const incoming = new AsyncEventQueue<JsonRpcMessage>();
+  const sent: JsonRpcMessage[] = [];
+  const client = new JsonRpcClient(
+    { send: (m) => sent.push(m), messages: incoming },
+    {},
+  );
+  // initialize/thread/turn requests resolve immediately by auto-responding.
+  const origRequest = client.request.bind(client);
+  (client as any).request = (method: string, params?: unknown) => {
+    const p = origRequest(method, params);
+    const last = sent[sent.length - 1];
+    if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result: {} });
+    return p;
+  };
+  return { incoming, sent, client };
+}
+
+async function take(it: AsyncIterable<NormalizedEvent>, n: number): Promise<NormalizedEvent[]> {
+  const out: NormalizedEvent[] = [];
+  for await (const x of it) { out.push(x); if (out.length >= n) break; }
+  return out;
+}
+
+describe("CodexAppServerAdapter", () => {
+  it("advertises codex identity with interactive approvals", () => {
+    const { client } = fakeClient();
+    const a = new CodexAppServerAdapter({ connect: () => client });
+    expect(a.id).toBe("codex-app-server");
+    expect(a.vendor).toBe("codex");
+    expect(a.capabilities.interactiveApprovals).toBe(true);
+  });
+
+  it("streams normalized notifications", async () => {
+    const { incoming, client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    incoming.push({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "hi" } });
+    expect(await take(session.events, 1)).toEqual([{ kind: "assistant_text", data: { text: "hi" } }]);
+  });
+
+  it("turns an approval server-request into permission_request and replies on decision", async () => {
+    const { incoming, sent, client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    incoming.push({ jsonrpc: "2.0", id: 77, method: "execCommandApproval", params: { command: "rm" } });
+    const [perm] = await take(session.events, 1);
+    expect(perm.kind).toBe("permission_request");
+    expect((perm.data as any).requestId).toBe("77");
+    await session.respondPermission("77", "allow", "once");
+    const reply = sent.find((m) => "id" in m && (m as any).id === 77 && "result" in m);
+    expect(reply).toBeDefined();
+  });
+});
