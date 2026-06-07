@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { AsyncEventQueue } from "../internal/queue.js";
 import { JsonRpcClient } from "./client.js";
 import { CodexAppServerAdapter } from "./adapter.js";
@@ -8,8 +8,9 @@ import type { NormalizedEvent } from "../types.js";
 function fakeClient() {
   const incoming = new AsyncEventQueue<JsonRpcMessage>();
   const sent: JsonRpcMessage[] = [];
+  const close = vi.fn();
   const client = new JsonRpcClient(
-    { send: (m) => sent.push(m), messages: incoming },
+    { send: (m) => sent.push(m), messages: incoming, close },
     {},
   );
   // initialize/thread/turn requests resolve immediately by auto-responding.
@@ -20,7 +21,7 @@ function fakeClient() {
     if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result: {} });
     return p;
   };
-  return { incoming, sent, client };
+  return { incoming, sent, close, client };
 }
 
 async function take(it: AsyncIterable<NormalizedEvent>, n: number): Promise<NormalizedEvent[]> {
@@ -55,5 +56,12 @@ describe("CodexAppServerAdapter", () => {
     await session.respondPermission("77", "allow", "once");
     const reply = sent.find((m) => "id" in m && (m as any).id === 77 && "result" in m);
     expect(reply).toBeDefined();
+  });
+
+  it("stop() closes the transport (would kill the child process)", async () => {
+    const { client, close } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    await session.stop();
+    expect(close).toHaveBeenCalledOnce();
   });
 });

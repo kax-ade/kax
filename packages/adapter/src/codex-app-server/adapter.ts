@@ -30,7 +30,7 @@ class CodexAppServerSession implements AgentSession {
   private readonly approvals = new Map<string, JsonRpcMessage>();
 
   constructor(private readonly client: JsonRpcClient) {
-    (this.client as any).handlers = {
+    this.client.setHandlers({
       onNotification: (m: JsonRpcMessage) => {
         for (const ev of normalizeAppServerNotification((m as any).method, (m as any).params)) {
           this.events.push(ev);
@@ -43,7 +43,7 @@ class CodexAppServerSession implements AgentSession {
         this.approvals.set(requestId, m);
         this.events.push({ kind: "permission_request", data: { requestId, tool: method, input: (m as any).params } });
       },
-    };
+    });
     this.client.start();
   }
 
@@ -63,6 +63,7 @@ class CodexAppServerSession implements AgentSession {
   }
 
   async stop(): Promise<void> {
+    this.client.close();
     this.events.close();
   }
 }
@@ -96,5 +97,6 @@ function stdioTransport(child: ReturnType<typeof spawn>): Transport {
   return {
     send: (m) => child.stdin!.write(JSON.stringify(m) + "\n"),
     messages: incoming,
+    close: () => { child.kill(); },
   };
 }

@@ -37,7 +37,7 @@ function itemCompleted(item: any): NormalizedEvent[] {
   if (item.type === "commandExecution")
     return [{
       kind: "tool_result",
-      data: { toolCallId: item.id, output: String(item.aggregatedOutput ?? ""), isError: item.exitCode ? item.exitCode !== 0 : false },
+      data: { toolCallId: item.id, output: String(item.aggregatedOutput ?? ""), isError: typeof item.exitCode === "number" ? item.exitCode !== 0 : false },
     }];
   return [];
 }

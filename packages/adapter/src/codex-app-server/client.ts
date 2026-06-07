@@ -9,6 +9,7 @@ import {
 export interface Transport {
   send(message: JsonRpcMessage): void;
   messages: AsyncIterable<JsonRpcMessage>;
+  close?(): void;
 }
 
 export interface ClientHandlers {
@@ -19,11 +20,22 @@ export interface ClientHandlers {
 export class JsonRpcClient {
   private nextId = 1;
   private readonly pending = new Map<JsonRpcId, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private handlers: ClientHandlers;
 
   constructor(
     private readonly transport: Transport,
-    private readonly handlers: ClientHandlers = {},
-  ) {}
+    handlers: ClientHandlers = {},
+  ) {
+    this.handlers = handlers;
+  }
+
+  setHandlers(handlers: ClientHandlers): void {
+    this.handlers = handlers;
+  }
+
+  close(): void {
+    this.transport.close?.();
+  }
 
   start(): void {
     void this.pump();
