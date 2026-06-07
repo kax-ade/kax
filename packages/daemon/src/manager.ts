@@ -50,6 +50,19 @@ export class SessionManager {
     return [...this.sessions.keys()];
   }
 
+  async stop(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    await session.stop();
+  }
+
+  async stopAll(): Promise<void> {
+    const all = [...this.sessions.values()];
+    this.sessions.clear();
+    await Promise.all(all.map((session) => session.stop()));
+  }
+
   private emit(event: DaemonEventMsg): void {
     for (const handler of this.handlers) handler(event);
   }

@@ -1,2 +1,4 @@
-// Public exports are added as modules land (see Task 6).
-export {};
+export { AdapterRegistry } from "./registry.js";
+export { Session } from "./session.js";
+export { SessionManager } from "./manager.js";
+export type { DaemonEventHandler, SessionManagerDeps } from "./manager.js";
