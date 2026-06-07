@@ -22,6 +22,7 @@
     "@openai/codex-sdk": "^0.137.0"
   },
   "devDependencies": {
+    "@types/node": "^22.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"
