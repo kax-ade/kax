@@ -5,6 +5,8 @@
 A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
 
 > Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
+>
+> **Build status (2026-06-08):** Phase 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI) is implemented and tested end-to-end. The local WebSocket transport (§5) stands in for the P2P data path until Phase 4. See §11.
 
 ## 1. Vision & Scope
 
@@ -286,6 +288,8 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 | 4. P2P transport | Replace the WebSocket data path with WebRTC data channels (Option A) and prototype the mycelium overlay (Option B); relay demoted to signaling; add TURN fallback. Riskiest — validate early. | (build), threefoldtech/mycelium |
 | 5. Multi-machine fan-out | Many cadred daemons advertise capabilities; client lists/opens sessions across machines; daemon↔daemon links if needed. | Multica (routing), Orca (fleet UX) |
 | 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC. | Happy (E2E), Ory Hydra |
+
+**Progress:** Phase **1a is done** — `@cadre/protocol`, `@cadre/adapter` (Claude Agent SDK + Codex codex-sdk + Codex app-server), `cadred`, `@cadre/transport` (local WebSocket), and the `cadre` CLI (`up` + `spawn`), with an end-to-end test proving the full loop. We deliberately built the engine before Phase 0 (relay), since the local-WebSocket transport lets the engine run standalone; the relay lands when the multi-machine/multi-human story (Phases 3/5) needs it.
 
 ## 12. Tech Stack Summary
 
