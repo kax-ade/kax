@@ -1,0 +1,35 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  packages/cli:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/client:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/daemon:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/protocol: {}
+
+  packages/relay:
+    dependencies:
+      '@cadre/protocol':
+        specifier: workspace:*
+        version: link:../protocol

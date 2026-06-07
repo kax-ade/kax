@@ -1,0 +1,11 @@
+{
+  "name": "cadred",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Per-machine daemon: registers the machine, spawns/supervises agent sessions via the adapter, mirrors human-started sessions, and enforces permission prompts. See DESIGN.md §4.1.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@cadre/protocol": "workspace:*"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@cadre/client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Desktop client (React + TypeScript in Tauri 2): machine/session lists, live transcript, send, approve. See DESIGN.md §4.4.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@cadre/protocol": "workspace:*"
+  }
+}

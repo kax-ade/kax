@@ -1,0 +1,22 @@
+{
+  "name": "cadre-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
+  "license": "MIT",
+  "author": "Liu Yihao",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tc-imba/cadre.git"
+  },
+  "packageManager": "pnpm@11.5.2",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "cadre-relay",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Signaling / discovery relay: auth, machine & session registry, presence, handshake brokering, TURN coordination. Stores only ciphertext + routing metadata. See DESIGN.md §4.3.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@cadre/protocol": "workspace:*"
+  }
+}
