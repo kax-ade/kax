@@ -22,8 +22,12 @@ export class Session {
   }
 
   private async pump(): Promise<void> {
-    for await (const ev of this.agent.events) {
-      this.emitEvent(ev.kind, ev.data);
+    try {
+      for await (const ev of this.agent.events) {
+        this.emitEvent(ev.kind, ev.data);
+      }
+    } catch (err) {
+      this.emitEvent("error", { message: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -51,5 +55,6 @@ export class Session {
 
   async stop(): Promise<void> {
     await this.agent.stop();
+    await this.pumping;
   }
 }

@@ -4,6 +4,13 @@ import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { Session } from "./session.js";
 
+const throwingAgent: AgentSession = {
+  events: { async *[Symbol.asyncIterator]() { throw new Error("stream boom"); } },
+  async send() {},
+  async respondPermission() {},
+  async stop() {},
+};
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 function fakeAgentSession() {
@@ -48,5 +55,16 @@ describe("Session", () => {
     expect(sent).toEqual(["hello"]);
     expect(decisions).toEqual(["r-1:allow"]);
     expect(isStopped()).toBe(true);
+  });
+
+  it("emits an error event when the adapter event stream throws", async () => {
+    const out: DaemonEventMsg[] = [];
+    const session = new Session("s-3", throwingAgent, (e) => out.push(e), () => "T0");
+    session.begin();
+    await flush();
+    expect(out).toEqual([
+      { type: "session.event", sessionId: "s-3", seq: 0, ts: "T0", event: { kind: "status", data: { phase: "spawned" } } },
+      { type: "session.event", sessionId: "s-3", seq: 1, ts: "T0", event: { kind: "error", data: { message: "stream boom" } } },
+    ]);
   });
 });
