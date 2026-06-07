@@ -4,12 +4,19 @@
 
 ## Purpose
 
-`@cadre/adapter` drives a single coding-agent session natively — Claude via
-the Claude Agent SDK's streaming API, Codex via its app-server protocol — and
-normalizes both vendors into the vendor-agnostic `@cadre/protocol` event/command
-vocabulary (DESIGN.md §8). It is the highest-risk unknown in Phase 1a
-(DESIGN.md §13: "does the agent SDK expose the streaming I/O we need"), so it is
-built and tested first, standalone, before any daemon or transport exists.
+`@cadre/adapter` drives a single coding-agent session natively and normalizes
+its output into the vendor-agnostic `@cadre/protocol` event/command vocabulary
+(DESIGN.md §8). It ships **three** adapters behind one shared interface:
+
+1. **Claude** via `@anthropic-ai/claude-agent-sdk` — full interactive approvals.
+2. **Codex (SDK)** via `@openai/codex-sdk` — clean, but static approval policy
+   only (no live per-tool approval).
+3. **Codex (app-server)** via the raw `codex app-server` JSON-RPC protocol —
+   full interactive approvals, at the cost of a larger protocol client.
+
+The adapter is the highest-risk unknown in Phase 1a (DESIGN.md §13: "does the
+agent SDK expose the streaming I/O we need"), so it is built and tested first,
+standalone, before any daemon or transport exists.
 
 This is the first of four Phase 1a sub-projects. The others — daemon session
 core, local transport, and the CLI — each get their own spec/plan/build cycle
@@ -17,20 +24,24 @@ and are **out of scope** here.
 
 ## Constraints & decisions
 
-- **Native drive via official SDKs, not CLI-scraping** (DESIGN.md §4.2): both
-  vendors are driven through their official TypeScript SDKs, which exchange
-  structured JSON rather than scraping a TUI:
-  - **Claude** → `@anthropic-ai/claude-agent-sdk` (verified locally: 0.3.168).
-  - **Codex** → `@openai/codex-sdk` (verified locally: 0.137.0).
-- **Codex interactive approvals are deferred.** Research finding: the
-  `@openai/codex-sdk` wrapper exposes only a *static* approval/sandbox policy set
-  at thread start — it has no interactive per-tool allow/deny callback. Live
-  per-action approval for Codex requires the raw `codex app-server` JSON-RPC
-  protocol (server→client `execCommandApproval` / `applyPatchApproval` /
-  `item/*/requestApproval` requests, ~70 message types). For this first slice,
-  Codex runs under a fixed approval policy and does **not** emit
-  `permission_request`; interactive Codex approvals become a later sub-project
-  that adopts the app-server protocol. Claude has full interactive approvals now.
+- **Native drive, not CLI-scraping** (DESIGN.md §4.2). The two SDK adapters
+  speak structured JSON via official TypeScript SDKs; the app-server adapter
+  speaks the documented JSON-RPC protocol. None scrape a TUI.
+  - Claude → `@anthropic-ai/claude-agent-sdk` (verified locally: 0.3.168).
+  - Codex SDK → `@openai/codex-sdk` (verified locally: 0.137.0).
+  - Codex app-server → `codex app-server` subprocess (verified locally:
+    codex-cli 0.133.0; version-exact bindings via `codex app-server generate-ts`).
+- **Two Codex adapters coexist.** Both report `vendor: "codex"` (the only Codex
+  value in the protocol), so each adapter also carries a distinct `id`
+  (`"claude"` | `"codex-sdk"` | `"codex-app-server"`). Choosing which Codex
+  adapter to use is a consumer/factory concern, not a protocol concern.
+- **Approval capability differs by adapter** and is advertised, not hidden:
+  - Claude and Codex-app-server emit `permission_request` and honor
+    `respondPermission`.
+  - Codex-SDK runs under a fixed approval/sandbox policy, emits no
+    `permission_request`; its `respondPermission` is a no-op. This gap is
+    explicit (see `capabilities` below), so consumers can detect it rather than
+    silently lose approvals.
 - **Separate package** `packages/adapter` (`@cadre/adapter`), depending on
   `@cadre/protocol`. DESIGN.md §4 places the adapter "in the daemon"; packaging
   it separately keeps it independently testable behind a clean interface.
@@ -41,8 +52,6 @@ and are **out of scope** here.
   `seq` ownership in one place (DESIGN.md §8).
 - **Single-session scope:** the adapter owns one agent session's lifecycle. It
   knows nothing about transport, networking, `seq`, or other sessions.
-- **Both vendors now**, behind one interface — with the Codex approval caveat
-  above.
 
 ## The shared interface (the core contract)
 
@@ -51,6 +60,10 @@ import type { Vendor, EventKind } from "@cadre/protocol";
 
 export type NormalizedEvent = { kind: EventKind; data: unknown };
 // NormalizedEvent === the inner `event` object of a protocol session.event
+
+export interface AdapterCapabilities {
+  interactiveApprovals: boolean; // does it emit permission_request / honor respondPermission?
+}
 
 export interface SpawnOptions {
   cwd: string;
@@ -69,7 +82,9 @@ export interface AgentSession {
 }
 
 export interface AgentAdapter {
-  readonly vendor: Vendor; // "claude" | "codex"
+  readonly id: string;                  // "claude" | "codex-sdk" | "codex-app-server"
+  readonly vendor: Vendor;              // "claude" | "codex"
+  readonly capabilities: AdapterCapabilities;
   start(opts: SpawnOptions): Promise<AgentSession>;
 }
 ```
@@ -78,57 +93,68 @@ export interface AgentAdapter {
 
 ## Components
 
-### Pure normalization core (per vendor)
+### Pure normalization core (per adapter)
 
 `normalize(raw: unknown): NormalizedEvent | null` — a pure function, **zero
 I/O**, that maps one raw vendor message to one normalized event, or `null` to
 drop it (noise/unrecognized). All mapping logic lives here so it can be
-exhaustively fixture-tested without credentials or processes.
+exhaustively fixture-tested without credentials or processes. Each of the three
+adapters has its own `normalize` (the two Codex adapters consume different raw
+shapes, so they do **not** share one).
 
 Mapping targets the `EventKind` union: `assistant_text`, `tool_call`,
 `tool_result`, `permission_request`, `status`, `error`, `transcript_line`.
 
-### Live session wrappers (per vendor)
+### Live session wrappers (per adapter)
 
-`ClaudeAdapter` / `CodexAdapter` implement `AgentAdapter`. Each `start()`
-opens the real SDK stream and returns an `AgentSession` whose `events`
-iterable is the vendor stream piped through that vendor's `normalize`. They are
-thin: connection setup, input/permission plumbing, teardown — no mapping logic
-(that's in `normalize`).
+Each `start()` opens the real stream and returns an `AgentSession` whose
+`events` iterable is the vendor stream piped through that adapter's `normalize`.
+Wrappers are thin: connection setup, input/permission plumbing, teardown — no
+mapping logic.
 
-**ClaudeAdapter (`@anthropic-ai/claude-agent-sdk`):**
+**ClaudeAdapter (`@anthropic-ai/claude-agent-sdk`)** — `capabilities.interactiveApprovals = true`
 - `start()` calls `query({ prompt, options })` with `options.cwd`,
-  `permissionMode: "default"`, and a `canUseTool` callback; holds the returned
-  `Query`.
+  `permissionMode: "default"`, and a `canUseTool` callback; holds the `Query`.
 - `events` iterates the `Query` async generator; each `SDKMessage` → `normalize`.
-- `send(text)` pushes an `SDKUserMessage` via the streaming-input channel
-  (`Query.streamInput` / an async input queue).
+- `send(text)` pushes an `SDKUserMessage` via the streaming-input channel.
 - `respondPermission(...)` resolves the pending `canUseTool` promise with
   `{ behavior: "allow" }` or `{ behavior: "deny", message }`.
 - `stop()` calls `Query.interrupt()` then `Query.close()`.
 
-**CodexAdapter (`@openai/codex-sdk`):**
-- `start()` constructs `new Codex(...)`, calls `startThread({ workingDirectory })`
-  with a fixed approval/sandbox policy, and holds the `Thread`.
-- `events` iterates `thread.runStreamed(prompt).events`; each `ThreadEvent`
-  (`item.started/completed`, `turn.completed/failed`, deltas) → `normalize`.
+**CodexSdkAdapter (`@openai/codex-sdk`)** — `capabilities.interactiveApprovals = false`
+- `start()` constructs `new Codex(...)`, `startThread({ workingDirectory })`
+  with a fixed approval/sandbox policy; holds the `Thread`.
+- `events` iterates `thread.runStreamed(prompt).events`; each `ThreadEvent` →
+  `normalize`.
 - `send(text)` runs the next turn on the same `Thread`.
-- `respondPermission(...)` is a **no-op** this slice (Codex never emits
-  `permission_request` under a static policy). Documented as a known gap until
-  the app-server-based slice lands.
+- `respondPermission(...)` is a no-op (never emits `permission_request`).
 - `stop()` tears down the thread/child process.
+
+**CodexAppServerAdapter (raw `codex app-server`)** — `capabilities.interactiveApprovals = true`
+- Backed by a `CodexAppServerClient` unit: spawns `codex app-server`, frames
+  JSON-RPC 2.0 over stdio (newline-delimited), correlates request/response ids,
+  and dispatches server **notifications** (events) and server **requests**
+  (approvals) to handlers.
+- `start()` performs the `initialize` handshake, then starts a thread and turn.
+- `events` are the server notifications/items piped through `normalize`.
+- Approval server-requests (`execCommandApproval`, `applyPatchApproval`,
+  `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`,
+  `item/permissions/requestApproval`) are surfaced as `permission_request`
+  events whose `data` carries the originating JSON-RPC request `id` as
+  `requestId`; `respondPermission(...)` sends the correlated approval response.
+- `send(text)` issues the next turn; `stop()` shuts down the child process.
 
 ### Vendor event mapping
 
-| Our `EventKind` | Claude (`SDKMessage`) | Codex (`ThreadEvent`/item) |
-| --- | --- | --- |
-| `assistant_text` | assistant message `text` block | `item.completed` `agent_message` (+ `agentMessage` deltas) |
-| `tool_call` | assistant `tool_use` block | command-execution / tool item `started` |
-| `tool_result` | user `tool_result` block | command-execution / tool item `completed` |
-| `permission_request` | `canUseTool` invocation | *(none this slice)* |
-| `status` | `system` (init), `result` success | `thread.started`, `turn.completed` |
-| `error` | `result` error subtypes | `turn.failed`, `error` item |
-| `transcript_line` | *(n/a — app-managed)* | *(n/a)* |
+| `EventKind` | Claude (`SDKMessage`) | Codex SDK (`ThreadEvent`) | Codex app-server (JSON-RPC) |
+| --- | --- | --- | --- |
+| `assistant_text` | assistant `text` block | `item.completed` `agent_message` | `item/agentMessage/delta`, `item.completed` agent message |
+| `tool_call` | assistant `tool_use` block | command/tool item `started` | `item/started` (command execution) |
+| `tool_result` | user `tool_result` block | command/tool item `completed` | `item/commandExecution/completed` (+ `outputDelta`) |
+| `permission_request` | `canUseTool` invocation | *(none)* | `execCommandApproval` / `applyPatchApproval` / `item/*/requestApproval` server-requests |
+| `status` | `system` init, `result` success | `thread.started`, `turn.completed` | `thread/started`, `turn/started`, `turn/completed` |
+| `error` | `result` error subtypes | `turn.failed`, `error` item | `error` notification, `turn/failed` |
+| `transcript_line` | *(n/a — app-managed)* | *(n/a)* | *(n/a)* |
 
 ### FakeAdapter (test double)
 
@@ -140,14 +166,14 @@ contract with no vendor dependency.
 ## Data flow
 
 ```
-raw SDK/protocol message
-   → vendor normalize(raw)            (pure)
+raw SDK / JSON-RPC message
+   → adapter normalize(raw)           (pure)
    → NormalizedEvent {kind, data}
    → AgentSession.events (async iterable)
    → [later: cadred wraps with sessionId/seq/ts → protocol session.event]
 
 consumer → AgentSession.send(text)            → SDK/protocol input
-consumer → AgentSession.respondPermission(..) → SDK/protocol permission reply
+consumer → AgentSession.respondPermission(..) → SDK/protocol approval reply
 ```
 
 ## Error handling
@@ -156,37 +182,49 @@ consumer → AgentSession.respondPermission(..) → SDK/protocol permission repl
   thrown exception — the consumer sees a normal event in the stream.
 - Malformed/unrecognized raw payloads → `normalize` returns `null` (never
   throws).
+- For the app-server client: a child-process exit or unparseable line ends the
+  `events` iterable after emitting a final `error` event; pending approval
+  requests are abandoned cleanly.
 - `stop()` always tears down the underlying process/stream and ends the
   `events` iterable, even if called mid-stream.
 
 ## Testing
 
 - **Unit (CI, deterministic, no creds):**
-  - Each vendor's `normalize` against checked-in recorded fixtures
-    (`__fixtures__/`): every `EventKind` maps correctly; noise → `null`.
-  - `FakeAdapter` conformance: verifies the `AgentSession` contract (events
-    iterate, `send`/`respondPermission`/`stop` behave) without any vendor.
+  - Each adapter's `normalize` against checked-in recorded fixtures
+    (`__fixtures__/<id>/`): every `EventKind` maps correctly; noise → `null`;
+    for app-server, approval server-requests map to `permission_request` with the
+    correct `requestId`.
+  - `CodexAppServerClient` framing tested against a fake stdio pair (scripted
+    JSON-RPC lines) — handshake, request/response correlation, notification and
+    server-request dispatch — no real `codex` process.
+  - `FakeAdapter` conformance: verifies the `AgentSession` contract and
+    `capabilities` without any vendor.
 - **Opt-in live integration (skipped by default):** gated behind an env flag
-  (e.g. `CADRE_LIVE_ADAPTER=claude|codex`). Starts a real session, sends a
-  trivial prompt, asserts a normalized `assistant_text` event arrives. Excluded
-  from the default `test` run so CI stays fast and offline.
+  `CADRE_LIVE_ADAPTER=claude|codex-sdk|codex-app-server`. Starts a real session,
+  sends a trivial prompt, asserts a normalized `assistant_text` event arrives.
+  Excluded from the default `test` run so CI stays fast and offline.
 
 ## Package layout
 
 ```
 packages/adapter/
   src/
-    types.ts            # AgentAdapter, AgentSession, SpawnOptions, NormalizedEvent
-    claude/normalize.ts # pure mapper
-    claude/adapter.ts   # ClaudeAdapter + live session
-    codex/normalize.ts  # pure mapper
-    codex/adapter.ts    # CodexAdapter + live session
-    testing/fake.ts     # FakeAdapter
-    index.ts            # public exports
-    __fixtures__/       # recorded vendor payloads (json)
+    types.ts                      # AgentAdapter, AgentSession, capabilities, NormalizedEvent
+    claude/normalize.ts
+    claude/adapter.ts
+    codex-sdk/normalize.ts
+    codex-sdk/adapter.ts
+    codex-app-server/normalize.ts
+    codex-app-server/client.ts    # JSON-RPC-over-stdio child-process client
+    codex-app-server/protocol.ts  # vendored subset of generated app-server types
+    codex-app-server/adapter.ts
+    testing/fake.ts
+    index.ts
+    __fixtures__/{claude,codex-sdk,codex-app-server}/  # recorded payloads (json)
   tsconfig.json
   tsup.config.ts
-  package.json          # depends on @cadre/protocol; vendor SDK deps
+  package.json                    # deps: @cadre/protocol, claude-agent-sdk, codex-sdk
 ```
 
 Tooling mirrors `@cadre/protocol`: tsup (ESM + `.d.ts`), Vitest, extends the
@@ -201,15 +239,21 @@ root `tsconfig.base.json`.
   `canUseTool(toolName, input, opts) => Promise<PermissionResult>` where
   `PermissionResult` is `{ behavior: "allow", updatedInput? }` |
   `{ behavior: "deny", message }`. Resume via `options.resume` / `continue`.
-- **Codex:** `@openai/codex-sdk` 0.137.0. `new Codex()` → `startThread(options?)`
-  / `resumeThread(threadId)` → `Thread`; `thread.runStreamed(prompt)` →
-  `{ events: AsyncGenerator<ThreadEvent> }`; events `item.started` /
-  `item.completed` / `turn.completed` / `turn.failed`; items include
-  `agent_message`, command execution, file change, `error`.
-- **Fixtures:** capture real sample `SDKMessage`s and `ThreadEvent`s by running
-  each SDK once against a trivial prompt, then check sanitized samples into
-  `__fixtures__/`. (For the future app-server slice, version-exact protocol
-  types are available via `codex app-server generate-ts --out <dir>`.)
+- **Codex SDK:** `@openai/codex-sdk` 0.137.0. `new Codex()` →
+  `startThread(options?)` / `resumeThread(threadId)` → `Thread`;
+  `thread.runStreamed(prompt)` → `{ events: AsyncGenerator<ThreadEvent> }`;
+  events `item.started` / `item.completed` / `turn.completed` / `turn.failed`;
+  items include `agent_message`, command execution, file change, `error`.
+- **Codex app-server:** `codex app-server` (codex-cli 0.133.0). JSON-RPC 2.0 over
+  stdio. `ServerNotification` carries the event stream (`thread/started`,
+  `turn/started`, `turn/completed`, `item/started`, `item/completed`,
+  `item/agentMessage/delta`, `item/commandExecution/outputDelta`, `error`, …).
+  `ServerRequest` carries approvals requiring a reply (`execCommandApproval`,
+  `applyPatchApproval`, `item/commandExecution/requestApproval`,
+  `item/fileChange/requestApproval`, `item/permissions/requestApproval`).
+  Version-exact bindings: `codex app-server generate-ts --out <dir>` (and
+  `generate-json-schema`); the plan vendors the needed subset into
+  `codex-app-server/protocol.ts`.
 
 ## Out of scope
 
@@ -217,7 +261,5 @@ root `tsconfig.base.json`.
   (next sub-project: daemon session core).
 - Transport / networking (later sub-project).
 - Reconnect / session resume (later slice).
-- Interactive Codex approvals via the raw `codex app-server` protocol
-  (later sub-project; this slice uses a static Codex approval policy).
 - The `cadre` CLI (later sub-project).
 - `presence` / `turn.*` protocol messages.
