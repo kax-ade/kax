@@ -35,7 +35,7 @@ class CodexSdkSession implements AgentSession {
 
   private async runTurn(prompt: string): Promise<void> {
     try {
-      const { events } = this.thread.runStreamed(prompt);
+      const { events } = await this.thread.runStreamed(prompt);
       for await (const ev of events) {
         for (const out of normalizeCodexSdk(ev)) this.events.push(out);
       }
