@@ -1,0 +1,100 @@
+import { parseArgs } from "node:util";
+import type { Vendor } from "@cadre/protocol";
+import { TransportClient } from "@cadre/transport";
+import { startDaemon } from "./daemon.js";
+import { runSession, type PermissionPolicy } from "./session-client.js";
+
+export type ParsedCommand =
+  | { cmd: "up"; port: number }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy }
+  | { cmd: "error"; message: string };
+
+const USAGE = [
+  "usage:",
+  "  cadre up [--port <n>]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt]",
+].join("\n");
+
+export function parseCliArgs(argv: string[]): ParsedCommand {
+  const [sub, ...rest] = argv;
+  try {
+    if (sub === "up") {
+      const { values } = parseArgs({ args: rest, options: { port: { type: "string" } }, allowPositionals: false });
+      return { cmd: "up", port: values.port ? Number(values.port) : 7878 };
+    }
+    if (sub === "spawn") {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          vendor: { type: "string" },
+          cwd: { type: "string" },
+          adapter: { type: "string" },
+          url: { type: "string" },
+          permissions: { type: "string" },
+        },
+        allowPositionals: false,
+      });
+      if (values.vendor !== "claude" && values.vendor !== "codex") {
+        return { cmd: "error", message: "--vendor must be claude or codex" };
+      }
+      const permissions = values.permissions ?? "prompt";
+      if (permissions !== "allow" && permissions !== "deny" && permissions !== "prompt") {
+        return { cmd: "error", message: "--permissions must be allow, deny, or prompt" };
+      }
+      return {
+        cmd: "spawn",
+        vendor: values.vendor,
+        cwd: values.cwd ?? process.cwd(),
+        adapterId: values.adapter,
+        url: values.url ?? "ws://127.0.0.1:7878",
+        permissions,
+      };
+    }
+    return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
+  } catch (err) {
+    return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export interface CliIo {
+  stdout(line: string): void;
+  stderr(line: string): void;
+  input: AsyncIterable<string>;
+  userId: string;
+  waitForShutdown(): Promise<void>;
+}
+
+export async function main(argv: string[], io: CliIo): Promise<number> {
+  const parsed = parseCliArgs(argv);
+
+  if (parsed.cmd === "error") {
+    io.stderr(parsed.message);
+    io.stderr(USAGE);
+    return 2;
+  }
+
+  if (parsed.cmd === "up") {
+    const handle = await startDaemon({ port: parsed.port });
+    io.stdout(`cadre daemon listening on ws://127.0.0.1:${handle.port}`);
+    await io.waitForShutdown();
+    await handle.stop();
+    return 0;
+  }
+
+  const client = new TransportClient(parsed.url);
+  try {
+    await runSession({
+      client,
+      spawn: { vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId },
+      permissions: parsed.permissions,
+      userId: io.userId,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      input: io.input,
+    });
+    return 0;
+  } catch (err) {
+    io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
