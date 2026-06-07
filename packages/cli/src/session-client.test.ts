@@ -118,4 +118,53 @@ describe("runSession", () => {
     input.close();
     await done;
   });
+
+  it("prompt policy sends deny when the answer is 'n'", async () => {
+    const { client, sent, emit } = fakeClient();
+    const input = new AsyncEventQueue<string>();
+    const done = runSession({
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u",
+      stdout: () => {}, stderr: () => {}, input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(perm("s-1", "r-2"));
+    await flush();
+    input.push("n");
+    await flush();
+    expect(sent.find((c) => c.type === "permission.decision")).toEqual({
+      type: "permission.decision", sessionId: "s-1", requestId: "r-2", userId: "u", decision: "deny", scope: "once",
+    });
+    input.close();
+    await done;
+  });
+
+  it("unsubscribes even when connect() rejects", async () => {
+    const out: string[] = [];
+    let handler: ((e: DaemonEventMsg) => void) | undefined;
+    const badClient = {
+      async connect() { throw new Error("refused"); },
+      send(_command: ClientCommandMsg) {},
+      onEvent(h: (e: DaemonEventMsg) => void) { handler = h; return () => { handler = undefined; }; },
+      async close() {},
+    } as unknown as TransportClient;
+
+    const input = new AsyncEventQueue<string>();
+    await expect(
+      runSession({
+        client: badClient,
+        spawn: { vendor: "claude", cwd: "." },
+        permissions: "allow",
+        userId: "u",
+        stdout: (l) => out.push(l),
+        stderr: () => {},
+        input,
+      })
+    ).rejects.toThrow("refused");
+
+    // handler must have been cleared by unsubscribe()
+    // emitting an event after rejection must not reach stdout
+    handler?.({ type: "session.event", sessionId: "s-1", seq: 0, ts: "T", event: { kind: "assistant_text", data: { text: "leaked" } } });
+    expect(out).toHaveLength(0);
+  });
 });

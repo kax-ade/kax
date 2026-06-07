@@ -70,7 +70,6 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
     else stdout(formatEvent(event));
   });
 
-  await client.connect();
   const spawnCommand: ClientCommandMsg = {
     type: "session.spawn",
     machineId: "cli",
@@ -78,9 +77,10 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
     cwd: spawn.cwd,
     args: spawn.adapterId ? { adapterId: spawn.adapterId } : {},
   };
-  client.send(spawnCommand);
 
   try {
+    await client.connect();
+    client.send(spawnCommand);
     for await (const line of input) {
       if (awaitingPromptAnswer) {
         const answer = awaitingPromptAnswer;

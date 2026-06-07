@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
-import { TransportClient } from "@cadre/transport";
+import { TransportClient, type SocketFactory } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
@@ -62,6 +62,8 @@ export interface CliIo {
   input: AsyncIterable<string>;
   userId: string;
   waitForShutdown(): Promise<void>;
+  /** Optional socket factory injected for testing. */
+  socketFactory?: SocketFactory;
 }
 
 export async function main(argv: string[], io: CliIo): Promise<number> {
@@ -81,7 +83,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
-  const client = new TransportClient(parsed.url);
+  const client = new TransportClient(parsed.url, io.socketFactory ? { socketFactory: io.socketFactory } : {});
   try {
     await runSession({
       client,
