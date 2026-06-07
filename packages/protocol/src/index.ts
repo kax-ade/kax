@@ -1,1 +1,5 @@
 export { PROTOCOL_VERSION } from "./version.js";
+export * from "./primitives.js";
+export * from "./commands.js";
+export * from "./events.js";
+export * from "./envelope.js";
