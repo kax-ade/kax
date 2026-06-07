@@ -1,0 +1,121 @@
+import { describe, it, expect } from "vitest";
+import { AsyncEventQueue } from "@cadre/adapter";
+import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { TransportClient } from "@cadre/transport";
+import { runSession } from "./session-client.js";
+
+const flush = () => new Promise((r) => setTimeout(r, 10));
+
+function fakeClient() {
+  const sent: ClientCommandMsg[] = [];
+  let handler: ((e: DaemonEventMsg) => void) | undefined;
+  const client = {
+    async connect() {},
+    send(command: ClientCommandMsg) { sent.push(command); },
+    onEvent(h: (e: DaemonEventMsg) => void) { handler = h; return () => { handler = undefined; }; },
+    async close() {},
+  } as unknown as TransportClient;
+  return { client, sent, emit: (e: DaemonEventMsg) => handler?.(e) };
+}
+
+function spawned(sessionId: string): DaemonEventMsg {
+  return { type: "session.event", sessionId, seq: 0, ts: "T", event: { kind: "status", data: { phase: "spawned" } } };
+}
+function text(sessionId: string, t: string): DaemonEventMsg {
+  return { type: "session.event", sessionId, seq: 1, ts: "T", event: { kind: "assistant_text", data: { text: t } } };
+}
+function perm(sessionId: string, requestId: string): DaemonEventMsg {
+  return { type: "session.event", sessionId, seq: 2, ts: "T", event: { kind: "permission_request", data: { requestId, tool: "Bash" } } };
+}
+
+describe("runSession", () => {
+  it("sends spawn, captures sessionId, renders text, routes input", async () => {
+    const { client, sent, emit } = fakeClient();
+    const input = new AsyncEventQueue<string>();
+    const out: string[] = [];
+    const done = runSession({
+      client, spawn: { vendor: "claude", cwd: ".", adapterId: "fake" },
+      permissions: "allow", userId: "u", stdout: (l) => out.push(l), stderr: () => {}, input,
+    });
+    await flush();
+    expect(sent[0]).toEqual({ type: "session.spawn", machineId: "cli", vendor: "claude", cwd: ".", args: { adapterId: "fake" } });
+
+    emit(spawned("s-1"));
+    emit(text("s-1", "hi"));
+    await flush();
+    expect(out).toContain("hi");
+
+    input.push("hello");
+    await flush();
+    expect(sent.find((c) => c.type === "session.input")).toEqual({
+      type: "session.input", sessionId: "s-1", userId: "u", text: "hello", clientMsgId: "u-0",
+    });
+
+    input.close();
+    await done;
+  });
+
+  it("buffers input that arrives before the spawned status", async () => {
+    const { client, sent, emit } = fakeClient();
+    const input = new AsyncEventQueue<string>();
+    const done = runSession({
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "allow", userId: "u",
+      stdout: () => {}, stderr: () => {}, input,
+    });
+    await flush();
+    input.push("early");
+    await flush();
+    expect(sent.find((c) => c.type === "session.input")).toBeUndefined(); // buffered
+    emit(spawned("s-9"));
+    await flush();
+    expect(sent.find((c) => c.type === "session.input")).toEqual({
+      type: "session.input", sessionId: "s-9", userId: "u", text: "early", clientMsgId: "u-0",
+    });
+    input.close();
+    await done;
+  });
+
+  it("auto-allows and auto-denies permission requests per policy", async () => {
+    for (const policy of ["allow", "deny"] as const) {
+      const { client, sent, emit } = fakeClient();
+      const input = new AsyncEventQueue<string>();
+      const done = runSession({
+        client, spawn: { vendor: "claude", cwd: "." }, permissions: policy, userId: "u",
+        stdout: () => {}, stderr: () => {}, input,
+      });
+      await flush();
+      emit(spawned("s-1"));
+      emit(perm("s-1", "r-1"));
+      await flush();
+      expect(sent.find((c) => c.type === "permission.decision")).toEqual({
+        type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u", decision: policy, scope: "once",
+      });
+      input.close();
+      await done;
+    }
+  });
+
+  it("prompt policy consumes the next input line as the answer", async () => {
+    const { client, sent, emit } = fakeClient();
+    const input = new AsyncEventQueue<string>();
+    const errs: string[] = [];
+    const done = runSession({
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u",
+      stdout: () => {}, stderr: (l) => errs.push(l), input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(perm("s-1", "r-1"));
+    await flush();
+    expect(errs.some((l) => l.includes("approve?"))).toBe(true);
+    input.push("y");
+    await flush();
+    expect(sent.find((c) => c.type === "permission.decision")).toEqual({
+      type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u", decision: "allow", scope: "once",
+    });
+    // the "y" line was consumed as the answer, not sent as session input
+    expect(sent.find((c) => c.type === "session.input")).toBeUndefined();
+    input.close();
+    await done;
+  });
+});
