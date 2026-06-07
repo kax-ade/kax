@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { parseCliArgs, main, type CliIo } from "./cli.js";
 import { AsyncEventQueue } from "@cadre/adapter";
-import type { ClientSocket } from "@cadre/transport";
 
 describe("parseCliArgs", () => {
   it("parses up with default and explicit port", () => {
@@ -38,34 +37,16 @@ describe("main", () => {
     const errs: string[] = [];
     const input = new AsyncEventQueue<string>();
     input.close();
-    // Fake socket that immediately fires an error event then a close event,
-    // simulating a connection-refused scenario without relying on the OS.
-    const socketFactory = (_url: string): ClientSocket => {
-      const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
-      const socket: ClientSocket = {
-        send() {},
-        close() {
-          setTimeout(() => {
-            for (const l of listeners["close"] ?? []) l({});
-          }, 0);
-        },
-        addEventListener(type, listener) {
-          (listeners[type] ??= []).push(listener as (ev: { data?: unknown }) => void);
-          if (type === "error") {
-            setTimeout(() => listener({}), 0);
-          }
-        },
-      };
-      return socket;
-    };
     const io: CliIo = {
       stdout: () => {},
       stderr: (l) => errs.push(l),
       input,
       userId: "u",
       waitForShutdown: () => Promise.resolve(),
-      socketFactory,
     };
+    // Port 9 is the discard port — connections to it are refused immediately by the OS.
+    // With Fix A in place, connect() rejects on the error event and the finally's
+    // close() resolves immediately (readyState CLOSED), so main returns 1 without hanging.
     const code = await main(["spawn", "--vendor", "claude", "--url", "ws://127.0.0.1:9"], io);
     expect(code).toBe(1);
     expect(errs.join("\n")).toMatch(/error/i);

@@ -54,6 +54,66 @@ describe("TransportClient", () => {
     expect(got).toEqual([EVENT]); // no second delivery
   });
 
+  it("close() resolves immediately after connect() rejects (Node 22 refused-connection path)", async () => {
+    // Simulates Node 22 on Windows: error fires, readyState stays 0 forever,
+    // close event never fires. close() must resolve without hanging.
+    const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
+    let closeAdded = false;
+    const brokenSocket: ClientSocket = {
+      readyState: 0, // stays CONNECTING — close event never fires
+      send() {},
+      close() {
+        // No close event — mirrors Node 22 refused-connection behavior.
+      },
+      addEventListener(type, listener) {
+        (listeners[type] ??= []).push(listener);
+        if (type === "close") closeAdded = true;
+      },
+    };
+    const client = new TransportClient("ws://x", { socketFactory: () => brokenSocket });
+    const connectPromise = client.connect();
+    // Fire error synchronously (connect() sets this.socket first, then registers listeners).
+    for (const l of listeners["error"] ?? []) l({});
+    await expect(connectPromise).rejects.toThrow("websocket connection error");
+    // close() must resolve immediately — not wait for a close event that will never fire.
+    await client.close();
+    expect(closeAdded).toBe(false); // short-circuited; never registered the close listener
+  }, 2000);
+
+  it("close() resolves immediately when socket readyState is CLOSED (3)", async () => {
+    // Covers the path where the socket is already CLOSED (readyState === 3).
+    const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
+    let closeAdded = false;
+    const alreadyClosedSocket: ClientSocket = {
+      readyState: 3,
+      send() {},
+      close() {},
+      addEventListener(type, listener) {
+        (listeners[type] ??= []).push(listener);
+        if (type === "close") closeAdded = true;
+      },
+    };
+    const client = new TransportClient("ws://x", { socketFactory: () => alreadyClosedSocket });
+    // Connect, emit open to succeed (readyState can be overridden on fake sockets).
+    const connectPromise = client.connect();
+    for (const l of listeners["open"] ?? []) l({});
+    await connectPromise;
+    await client.close();
+    expect(closeAdded).toBe(false);
+  }, 2000);
+
+  it("close() waits for the close event when socket is not yet CLOSED", async () => {
+    const fake = fakeSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const connected = client.connect();
+    fake.emit("open", {});
+    await connected;
+    const closePromise = client.close();
+    // close event fires automatically inside fakeSocket.close()
+    await closePromise;
+    expect(fake.isClosed()).toBe(true);
+  });
+
   it("ignores malformed inbound frames", async () => {
     const fake = fakeSocket();
     const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
