@@ -45,11 +45,13 @@ function eventMsg(payload: any, fallback: NormalizedEvent[]): NormalizedEvent[] 
     }
     case "error":
       return [{ kind: "error", data: { message: messageOf(payload) } }];
-    case undefined:
-      return fallback;
+    case "token_count":
+      // Recurs every turn; would spam the mirror transcript — drop it, matching
+      // the app-server normalizer's convention for token-usage notifications.
+      return [];
     default:
       // Lifecycle and other event types (task_started, task_complete,
-      // token_count, turn_aborted, user_message, ...): surface as status.
+      // turn_aborted, user_message, ...): surface as status.
       return [{ kind: "status", data: { phase: String(payload.type) } }];
   }
 }
@@ -73,6 +75,9 @@ function responseItem(payload: any, fallback: NormalizedEvent[]): NormalizedEven
     }
     case "custom_tool_call": {
       if (typeof payload.call_id !== "string") return fallback;
+      // custom_tool_call carries a raw string body (e.g. an apply_patch diff),
+      // unlike function_call whose arguments is a JSON string parsed into an
+      // object directly — so the two shapes intentionally differ.
       return [
         {
           kind: "tool_call",
@@ -85,6 +90,8 @@ function responseItem(payload: any, fallback: NormalizedEvent[]): NormalizedEven
       if (typeof payload.call_id !== "string") return fallback;
       const out = payload.output;
       if (typeof out !== "string") return fallback; // e.g. input_image arrays
+      // isError is conservatively false: rollout output records don't expose an
+      // exit code, unlike the codex-sdk/app-server normalizers which derive it.
       return [{ kind: "tool_result", data: { toolCallId: payload.call_id, output: out, isError: false } }];
     }
     default:
