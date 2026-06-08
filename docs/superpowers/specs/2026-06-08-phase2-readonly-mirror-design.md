@@ -157,15 +157,19 @@ SDK `options`, and the SDK exposes `resume`, `forkSession`, and `sessionId`.
 
 1. Client sends `session.takeover{ sessionId }` on a `human-started` session.
 2. Daemon looks up the mirror's `{ vendor, cwd, resumeId }`. For a Claude mirror the
-   `resumeId` is the transcript stem, which is also the mirror's `sessionId`.
-   **Claude only in Plan 2** — take-over on a (future) Codex mirror returns a clear
-   "not supported yet" error; Codex `thread/resume` lands with the Codex mirror (Plan 3).
+   `resumeId` is the transcript stem (also the mirror's `sessionId`); for a Codex mirror it
+   is the rollout ULID. Both Claude and Codex are supported (Plan 2 shipped Claude; Plan 3
+   added Codex).
 3. Daemon marks the resume id **claimed** (§5), stops/removes the mirror (which emits its
-   `ended` lifecycle and frees its tailer), and spawns a forked resume —
-   `adapter.start({ cwd, args: { resume: resumeId, forkSession: true, sessionId: <newId> } })`.
-   `forkSession: true` continues from the transcript under a *new* cadred-chosen id, so the
-   human's original transcript file is never written to by cadred (no file-write race), and
-   the new session's own transcript is auto-skipped by discovery (its id is app-managed).
+   `ended` lifecycle and frees its tailer), and spawns the resume:
+   - **Claude:** `adapter.start({ cwd, args: { resume: resumeId, forkSession: true, sessionId: <newId> } })`.
+     `forkSession: true` continues under a *new* cadred-chosen id, so the human's original
+     transcript file is never written to by cadred (no file-write race), and the new
+     session's transcript is auto-skipped by discovery (its id is app-managed).
+   - **Codex:** `adapter.start({ cwd, args: { resumeThreadId: resumeId } })` → the adapter
+     issues `thread/resume`. Codex has no fork, so it continues the same thread; cadred's
+     resumed session's `vendorSessionId` (the same thread id) is recorded in
+     `claimedNativeIds`, and the resume id is in `takenOver`, so discovery skips the rollout.
 4. A new `app-managed` `Session` is created → `session.lifecycle{ created }` broadcast;
    the client follows it and switches the user to the writable session.
 
@@ -177,17 +181,40 @@ conflict, but they are two logical continuations of the same history. Phase 2 ha
 idle/closed." Killing or coordinating the foreign process is out of scope (same
 "can't control a foreign TUI" limit that makes mirroring read-only in the first place).
 
-## 7. Codex transcript derisk *(do first)*
+## 7. Codex mirror + take-over (Plan 3 — derisked)
 
-The one genuine unknown — the Codex on-disk transcript location/format is not documented
-in the repo. Before building `codex-tail`, run a short spike:
+The Codex format and resume path were derisked against codex-cli 0.133 and a real
+`~/.codex`:
 
-- Locate where Codex persists human-started session transcripts; capture a real sample.
-- Document the format → drive `codex-tail/normalize.ts` and `locate.ts`.
-- **Fallback if undocumented/unstable:** ship Claude mirroring fully, and a Codex
-  normalizer that emits `transcript_line` (raw) so Codex sessions are still *visible*
-  even if not richly normalized; enrich later. This keeps "both vendors" true without
-  blocking on Codex internals.
+- **On disk:** `~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<ULID>.jsonl`. Line 1 is a
+  `session_meta` record whose `payload` carries `id` (the ULID), `cwd`, `originator`
+  (`codex-tui` for human CLI; `cadre` for cadred-spawned), and `source`. Subsequent lines
+  are `event_msg` (`agent_message`, `task_started`, …) and `response_item` (`message` with
+  a role) records. **The filename ULID == `session_meta.id` == the `thread/start` thread
+  id** (verified) — this is what makes claimed-id dedup work without reading file bodies.
+- **`codex-tail/locate.ts`** (`locateCodex`): ULID from the filename (= `resumeId`), `cwd`
+  + `id` from the `session_meta` line. `MirrorLocation.vendor` widens from the `"claude"`
+  literal to the protocol `Vendor` union.
+- **`codex-tail/normalize.ts`**: map `event_msg.agent_message`→`assistant_text`,
+  `event_msg.task_started`/lifecycle→`status`, `response_item.message`→`assistant_text`
+  (assistant) or `transcript_line` (other roles), command/tool records→`tool_call`/
+  `tool_result`, errors→`error`; anything unrecognized→`transcript_line`. Mirrors the
+  field mapping already in `codex-app-server/normalize.ts`.
+- **`codex-tail/adapter.ts`** (`CodexTailAdapter`): read-only, reuses `FileTailer` exactly
+  like `ClaudeTailAdapter`; `send`/`respondPermission` reject.
+- **Vendor-agnostic discovery:** `MirrorDiscovery` generalizes from a single Claude `roots`
+  to `sources: { vendor, roots, locate, adapter }[]`. The daemon wires a Claude source
+  (`~/.claude/projects`) and a Codex source (`~/.codex/sessions`).
+- **Claimed-id for Codex.** cadred can't pin the Codex session id (the server assigns it),
+  so instead the `AgentSession` interface gains `vendorSessionId?: string`;
+  `CodexAppServerAdapter` exposes its `thread/start` id there. `SessionManager` records the
+  `vendorSessionId` of every app-managed session in `claimedNativeIds`, and `isClaimed`
+  consults it — so discovery skips a rollout whose filename ULID is a cadred thread id.
+- **Codex take-over.** The app-server **does** support `thread/resume` (param `threadId`).
+  `CodexAppServerAdapter` calls `thread/resume` when given a resume id (else `thread/start`).
+  Unlike Claude (which forks), Codex resume **continues the same thread** (no fork concept),
+  so cadred's resumed session and the human's terminal are the same logical thread — the
+  same idle-terminal convention from §6 applies.
 
 ## 8. Client UI (`@cadre/client`)
 
