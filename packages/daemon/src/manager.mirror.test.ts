@@ -110,6 +110,28 @@ describe("SessionManager claims vendor-native ids", () => {
     expect(mgr.isClaimed("ULID-1")).toBe(true);   // the codex thread id, not our sessionId
     expect(mgr.isClaimed("app-1")).toBe(true);     // our app-managed id (existing behavior)
   });
+
+  it("evicts a bogus mirror when an app-managed session claims its native id", async () => {
+    const { adapter } = recordingAdapter("codex-app-server", "codex", "ULID-RACE"); // app-managed reports this vendorSessionId
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    let n = 0;
+    const mgr = new SessionManager({ registry, newId: () => `app-${++n}`, now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    // discovery adopted our own fresh session as a human-started mirror under the ULID (race lost)
+    mgr.adopt({ sessionId: "ULID-RACE", machineId: "local", vendor: "codex", cwd: "/x", agent: readOnlyAgent() });
+    await flush();
+    expect(mgr.listSessions()).toContain("ULID-RACE");
+    events.length = 0;
+    // now the app-managed spawn completes and claims the same native id
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/x", args: {} });
+    await flush();
+    // bogus mirror evicted
+    expect(mgr.listSessions()).not.toContain("ULID-RACE");
+    expect(events.some((e) => e.type === "session.lifecycle" && e.change === "ended" && e.sessionId === "ULID-RACE")).toBe(true);
+    expect(mgr.isClaimed("ULID-RACE")).toBe(true);
+  });
 });
 
 describe("SessionManager takeover", () => {
