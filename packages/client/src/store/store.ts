@@ -19,6 +19,29 @@ export interface SessionState {
   applyEvent(event: DaemonEventMsg): void;
 }
 
+const STORAGE_KEY = "cadre.settings";
+
+function loadSettings(): { daemonUrl: string; userId: string } {
+  const fallback = { daemonUrl: "ws://127.0.0.1:7878", userId: `gui-${Math.random().toString(36).slice(2, 8)}` };
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    return { ...fallback, ...(JSON.parse(raw) as Partial<typeof fallback>) };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveSettings(s: { daemonUrl: string; userId: string }): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+  } catch {
+    /* ignore quota / disabled storage */
+  }
+}
+
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
   if (list.some((e) => e.seq === event.seq)) return list;
   const next = [...list, event];
@@ -27,9 +50,10 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
 }
 
 export function createSessionStore(): StoreApi<SessionState> {
-  return createStore<SessionState>((set) => ({
-    daemonUrl: "ws://127.0.0.1:7878",
-    userId: `gui-${Math.random().toString(36).slice(2, 8)}`,
+  const initial = loadSettings();
+  return createStore<SessionState>((set, get) => ({
+    daemonUrl: initial.daemonUrl,
+    userId: initial.userId,
     connection: "disconnected",
     sessions: new Map(),
     transcripts: new Map(),
@@ -37,8 +61,8 @@ export function createSessionStore(): StoreApi<SessionState> {
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
-    setDaemonUrl: (url) => set({ daemonUrl: url }),
-    setUserId: (userId) => set({ userId }),
+    setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings({ daemonUrl: url, userId: get().userId }); },
+    setUserId: (userId) => { set({ userId }); saveSettings({ daemonUrl: get().daemonUrl, userId }); },
 
     applyEvent: (event) =>
       set((prev) => {
