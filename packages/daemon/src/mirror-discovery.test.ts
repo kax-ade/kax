@@ -114,6 +114,8 @@ describe("MirrorDiscovery", () => {
       (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
     );
     expect(humanCreated).toBe(false);
+  // Prove discovery short-circuited before tracking/starting a tailer (not just manager dedup).
+  expect((disc as unknown as { tracked: Map<string, unknown> }).tracked.size).toBe(0);
     await disc.stop();
   });
 

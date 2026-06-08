@@ -34,6 +34,8 @@ interface Tracked {
  * them on a chokidar watcher + interval. See Phase 2 spec §5. */
 export class MirrorDiscovery {
   private readonly tracked = new Map<string, Tracked>(); // keyed by file path
+  // Paths whose stem is claimed (app-managed or taken-over). Never evicted:
+  // a transcript path is stable for a session's lifetime and takeover claims persist.
   private readonly claimedPaths = new Set<string>();
   private readonly tailAdapter = new ClaudeTailAdapter();
   private readonly freshnessMs: number;
@@ -67,7 +69,10 @@ export class MirrorDiscovery {
           if (!info) continue;
           const existing = this.tracked.get(path);
           if (existing) {
-            if (this.opts.manager.isClaimed(existing.sessionId)) continue;
+            if (this.opts.manager.isClaimed(existing.sessionId)) {
+              this.claimedPaths.add(path);
+              continue;
+            }
             if (info.size > existing.lastSize) {
               existing.lastSize = info.size;
               existing.lastActivityMs = now;
