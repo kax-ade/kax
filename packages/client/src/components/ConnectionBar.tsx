@@ -17,6 +17,7 @@ export function ConnectionBar() {
 
   return (
     <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
+      <span className="font-display text-base font-semibold tracking-tight">CADRE</span>
       <span className={`text-[10px] ${DOT[connection] ?? "text-muted-foreground"}`}>●</span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
       <div className="ml-auto flex items-center gap-2">

@@ -1,0 +1,47 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { ThemeControls } from "./ThemeControls.js";
+import { AppProvider } from "../react/context.js";
+import { createSessionStore } from "../store/store.js";
+import { BUILTIN_THEMES } from "../theme/builtins/index.js";
+import type { Controller } from "../store/controller.js";
+
+function noopController(): Controller {
+  return {
+    connect: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    openSession: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+  };
+}
+
+describe("ThemeControls", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("lists available themes and switches selection + mode through the store", () => {
+    const store = createSessionStore();
+    store.getState().setAvailableThemes(BUILTIN_THEMES);
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ThemeControls />
+      </AppProvider>,
+    );
+
+    // one option per built-in theme, by display name
+    expect(screen.getByText("Quiet Editorial")).toBeDefined();
+    expect(screen.getByText("Technical Precision")).toBeDefined();
+    expect(screen.getByText("Warm Refined")).toBeDefined();
+
+    // picking a theme updates the store
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "warm-refined" } });
+    expect(store.getState().themeId).toBe("warm-refined");
+
+    // the mode toggle updates the store
+    fireEvent.click(screen.getByText("dark"));
+    expect(store.getState().themeMode).toBe("dark");
+  });
+});
