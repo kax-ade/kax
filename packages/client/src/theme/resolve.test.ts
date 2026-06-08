@@ -5,7 +5,6 @@ import type { Theme } from "./schema.js";
 const THEME: Theme = {
   id: "t",
   name: "T",
-  fonts: { display: "Fraunces", body: "Hanken Grotesk", mono: "JetBrains Mono" },
   radius: "0.7rem",
   density: "compact",
   light: { bg: "#fff", surface: "#eee", fg: "#111", muted: "#777", border: "#ddd", accent: "#55f", accentFg: "#fef", ok: "#0a0", warn: "#a60", err: "#c00" },
@@ -29,11 +28,8 @@ describe("resolveTheme", () => {
     expect(v["--color-warn"]).toBe("#ea4");
   });
 
-  it("emits fonts and radius", () => {
+  it("emits radius", () => {
     const v = resolveTheme(THEME, "light");
-    expect(v["--font-display"]).toBe("Fraunces");
-    expect(v["--font-body"]).toBe("Hanken Grotesk");
-    expect(v["--font-mono"]).toBe("JetBrains Mono");
     expect(v["--radius"]).toBe("0.7rem");
   });
 

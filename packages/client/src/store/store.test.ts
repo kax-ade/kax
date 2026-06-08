@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
+import { DEFAULT_FONTS } from "../theme/fonts.js";
 
 const summary: SessionSummary = {
   sessionId: "s-1",
@@ -105,5 +106,14 @@ describe("theme slice", () => {
   it("persists themeId + themeMode across store instances", () => {
     createSessionStore().getState().setThemeId("technical-precision");
     expect(createSessionStore().getState().themeId).toBe("technical-precision");
+  });
+
+  it("defaults fonts to DEFAULT_FONTS, sets and persists them", () => {
+    const store = createSessionStore();
+    expect(store.getState().fonts).toEqual(DEFAULT_FONTS);
+
+    store.getState().setFonts({ display: "Instrument Serif", body: "Figtree", mono: "JetBrains Mono" });
+    expect(store.getState().fonts.display).toBe("Instrument Serif");
+    expect(createSessionStore().getState().fonts.body).toBe("Figtree");
   });
 });

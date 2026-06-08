@@ -2,7 +2,6 @@
   "id": "warm-refined",
   "name": "Warm Refined",
   "author": "cadre",
-  "fonts": { "display": "Instrument Serif", "body": "Figtree", "mono": "JetBrains Mono" },
   "radius": "0.8rem",
   "density": "comfortable",
   "light": { "bg": "#fbf9f6", "surface": "#f3efe8", "fg": "#241f1a", "muted": "#7c7064", "border": "#e8e1d6", "accent": "#c2683f", "accentFg": "#ffffff", "ok": "#1a8f5a", "warn": "#9a6a12", "err": "#c0362c" },

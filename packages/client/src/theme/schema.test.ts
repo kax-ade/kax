@@ -4,7 +4,6 @@ import { ThemeSchema, decodeTheme, safeDecodeTheme } from "./schema.js";
 const VALID = {
   id: "test-theme",
   name: "Test Theme",
-  fonts: { display: "Fraunces", body: "Hanken Grotesk", mono: "JetBrains Mono" },
   radius: "0.5rem",
   density: "comfortable",
   light: { bg: "#fff", surface: "#eee", fg: "#111", muted: "#777", border: "#ddd", accent: "#55f", accentFg: "#fff", ok: "#0a0", warn: "#a60", err: "#c00" },

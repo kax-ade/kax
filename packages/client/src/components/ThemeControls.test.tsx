@@ -37,11 +37,15 @@ describe("ThemeControls", () => {
     expect(screen.getByText("Warm Refined")).toBeDefined();
 
     // picking a theme updates the store
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "warm-refined" } });
+    fireEvent.change(screen.getByLabelText("theme"), { target: { value: "warm-refined" } });
     expect(store.getState().themeId).toBe("warm-refined");
 
     // the mode toggle updates the store
     fireEvent.click(screen.getByText("dark"));
     expect(store.getState().themeMode).toBe("dark");
+
+    // picking a font updates the store
+    fireEvent.change(screen.getByLabelText("display font"), { target: { value: "Instrument Serif" } });
+    expect(store.getState().fonts.display).toBe("Instrument Serif");
   });
 });

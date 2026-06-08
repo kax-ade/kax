@@ -12,9 +12,6 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
   const p: ThemePalette = theme[mode];
   const d = DENSITY[theme.density];
   return {
-    "--font-display": theme.fonts.display,
-    "--font-body": theme.fonts.body,
-    "--font-mono": theme.fonts.mono,
     "--radius": theme.radius,
     "--control-h": d.controlH,
     "--row-py": d.rowPy,

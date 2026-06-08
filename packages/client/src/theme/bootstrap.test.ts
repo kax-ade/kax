@@ -29,6 +29,11 @@ describe("startThemeBootstrap", () => {
     expect(root.dataset.mode).toBe("dark");
     expect(root.style.getPropertyValue("--primary")).not.toBe(before);
 
+    const beforeFont = root.style.getPropertyValue("--font-body");
+    store.getState().setFonts({ display: "Instrument Serif", body: "Figtree", mono: "JetBrains Mono" });
+    expect(root.style.getPropertyValue("--font-body")).toBe("Figtree");
+    expect(root.style.getPropertyValue("--font-body")).not.toBe(beforeFont);
+
     stop();
   });
 });

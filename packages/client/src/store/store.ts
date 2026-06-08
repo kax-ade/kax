@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
+import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 
@@ -14,6 +15,7 @@ export interface SessionState {
   activeSessionId?: string;
   themeId: string;
   themeMode: ThemeMode;
+  fonts: FontSelection;
   availableThemes: Theme[];
 
   setConnection(state: ConnectionState, error?: string): void;
@@ -22,6 +24,7 @@ export interface SessionState {
   setUserId(userId: string): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
+  setFonts(fonts: FontSelection): void;
   setAvailableThemes(themes: Theme[]): void;
   applyEvent(event: DaemonEventMsg): void;
 }
@@ -33,6 +36,7 @@ interface PersistedSettings {
   userId: string;
   themeId: string;
   themeMode: ThemeMode;
+  fonts: FontSelection;
 }
 
 function loadSettings(): PersistedSettings {
@@ -41,6 +45,7 @@ function loadSettings(): PersistedSettings {
     userId: `gui-${Math.random().toString(36).slice(2, 8)}`,
     themeId: "quiet-editorial",
     themeMode: "system",
+    fonts: DEFAULT_FONTS,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -63,7 +68,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -80,6 +85,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     userId: initial.userId,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
+    fonts: initial.fonts,
     availableThemes: [],
     connection: "disconnected",
     sessions: new Map(),
@@ -92,6 +98,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
+    setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
 
     applyEvent: (event) =>
