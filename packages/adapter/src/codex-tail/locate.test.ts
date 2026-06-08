@@ -34,4 +34,11 @@ describe("locateCodex", () => {
       JSON.stringify({ type: "session_meta", payload: { id: ULID, cwd: "/x" } }) + "\n");
     expect(await locateCodex(p)).toBeNull();
   });
+
+  it("returns null when session_meta has no cwd", async () => {
+    const ULID2 = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID2}.jsonl`,
+      JSON.stringify({ type: "session_meta", payload: { id: ULID2 } }) + "\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
 });
