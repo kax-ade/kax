@@ -1,0 +1,51 @@
+import type { StoreApi } from "zustand/vanilla";
+import type { Vendor } from "@cadre/protocol";
+import type { Engine } from "../engine/engine.js";
+import type { SessionState } from "./store.js";
+
+export interface Controller {
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  spawn(vendor: Vendor, cwd: string): void;
+  openSession(sessionId: string): void;
+  sendInput(sessionId: string, text: string): void;
+  decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
+}
+
+export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
+  let msgCounter = 0;
+  engine.onEvent((event) => store.getState().applyEvent(event));
+
+  return {
+    async connect() {
+      const { daemonUrl, setConnection } = store.getState();
+      setConnection("connecting");
+      try {
+        await engine.connect(daemonUrl);
+        setConnection("connected");
+        engine.send({ type: "session.list" });
+      } catch (err) {
+        setConnection("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    async disconnect() {
+      await engine.disconnect();
+      store.getState().setConnection("disconnected");
+    },
+    spawn(vendor, cwd) {
+      engine.send({ type: "session.spawn", machineId: "gui", vendor, cwd, args: {} });
+    },
+    openSession(sessionId) {
+      store.getState().setActiveSession(sessionId);
+      engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
+    },
+    sendInput(sessionId, text) {
+      const { userId } = store.getState();
+      engine.send({ type: "session.input", sessionId, userId, text, clientMsgId: `${userId}-${++msgCounter}` });
+    },
+    decide(sessionId, requestId, decision) {
+      const { userId } = store.getState();
+      engine.send({ type: "permission.decision", sessionId, requestId, userId, decision, scope: "once" });
+    },
+  };
+}

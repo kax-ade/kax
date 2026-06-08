@@ -1,0 +1,83 @@
+import { describe, it, expect } from "vitest";
+import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import { createSessionStore } from "./store.js";
+import { createController } from "./controller.js";
+import type { Engine } from "../engine/engine.js";
+
+function fakeEngine(): Engine & { sent: ClientCommandMsg[]; fire: (e: DaemonEventMsg) => void } {
+  const handlers = new Set<(e: DaemonEventMsg) => void>();
+  const sent: ClientCommandMsg[] = [];
+  return {
+    sent,
+    async connect() {},
+    async disconnect() {},
+    send: (c) => sent.push(c),
+    onEvent: (h) => { handlers.add(h); return () => handlers.delete(h); },
+    status: () => "connected",
+    fire: (e) => { for (const h of handlers) h(e); },
+  };
+}
+
+describe("controller", () => {
+  it("connect sends session.list and routes events into the store", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    expect(engine.sent).toContainEqual({ type: "session.list" });
+
+    engine.fire({ type: "session.list.result", sessions: [] });
+    expect(store.getState().connection).toBe("connected");
+  });
+
+  it("spawn sends session.spawn with machineId 'gui'", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawn("claude", "/work");
+    expect(engine.sent).toContainEqual({
+      type: "session.spawn",
+      machineId: "gui",
+      vendor: "claude",
+      cwd: "/work",
+      args: {},
+    });
+  });
+
+  it("openSession sets active and sends session.attach from 0", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.openSession("s-9");
+    expect(store.getState().activeSessionId).toBe("s-9");
+    expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-9", fromSeq: 0 });
+  });
+
+  it("sendInput uses the store userId and a unique clientMsgId", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.sendInput("s-1", "hello");
+    const cmd = engine.sent.find((c) => c.type === "session.input");
+    expect(cmd).toMatchObject({ type: "session.input", sessionId: "s-1", userId: "tester", text: "hello" });
+    expect((cmd as { clientMsgId: string }).clientMsgId.length).toBeGreaterThan(0);
+  });
+
+  it("decide sends a permission.decision", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.decide("s-1", "r-1", "allow");
+    expect(engine.sent).toContainEqual({
+      type: "permission.decision",
+      sessionId: "s-1",
+      requestId: "r-1",
+      userId: "tester",
+      decision: "allow",
+      scope: "once",
+    });
+  });
+});
