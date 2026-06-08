@@ -9,19 +9,10 @@ import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
 import { codexSource } from "./testing/mirror-sources.js";
+import { waitFor } from "./testing/wait-for.js";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
-
-async function waitFor<T>(p: () => T | undefined, timeoutMs = 1000, tickMs = 10): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const v = p();
-    if (v !== undefined) return v;
-    if (Date.now() >= deadline) throw new Error("waitFor timed out");
-    await new Promise((r) => setTimeout(r, tickMs));
-  }
-}
 
 /** Fake codex app-server adapter: records start args and reports the resumed
  * thread id as the new session's vendorSessionId (thread/resume returns the
@@ -90,6 +81,7 @@ describe("codex take-over e2e", () => {
     // Codex resumes the same thread: resumeThreadId only, no fork/resume/sessionId.
     expect(starts.at(-1)).toEqual({ resumeThreadId: ULID });
     expect(mgr.isClaimed(ULID)).toBe(true);
+    expect(mgr.listSessions()).not.toContain(ULID); // the human-started mirror was removed
 
     events.length = 0;
     await disc.scanOnce();

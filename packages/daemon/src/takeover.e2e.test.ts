@@ -9,19 +9,10 @@ import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
 import { claudeSource } from "./testing/mirror-sources.js";
+import { waitFor } from "./testing/wait-for.js";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
-
-async function waitFor<T>(p: () => T | undefined, timeoutMs = 1000, tickMs = 10): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const v = p();
-    if (v !== undefined) return v;
-    if (Date.now() >= deadline) throw new Error("waitFor timed out");
-    await new Promise((r) => setTimeout(r, tickMs));
-  }
-}
 
 function recordingClaude() {
   const starts: Array<Record<string, unknown> | undefined> = [];
