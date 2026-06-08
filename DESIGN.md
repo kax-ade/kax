@@ -237,7 +237,16 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
           | "permission_request" | "status" | "error" | "transcript_line",
     "data": { /* normalized from Claude SDK / Codex app-server */ } } }
 
-{ "type": "presence", "sessionId": "…", "viewers": [ { "userId": "…", "name": "…" } ] }
+{ "type": "session.list.result", "sessions": [ /* SessionSummary[] */ ] }   // reply to session.list
+
+{ "type": "session.lifecycle", "sessionId": "…",
+  "change": "created" | "ended" | "error", "summary": { /* SessionSummary */ } }
+
+// SessionSummary
+{ "sessionId": "…", "machineId": "…", "vendor": "claude" | "codex", "cwd": "…",
+  "status": "running" | "ended" | "error", "startedAt": "…", "lastSeq": 1423 }
+
+{ "type": "presence", "sessionId": "…", "viewers": [ { "userId": "…", "name": "…" } ] }   // designed; not built
 
 // Client → Daemon (commands)
 { "type": "session.input", "sessionId": "…", "userId": "…",
@@ -249,11 +258,16 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 { "type": "session.spawn", "machineId": "…", "vendor": "claude" | "codex",
   "cwd": "…", "args": { /* … */ } }
 
-{ "type": "turn.acquire" | "turn.release", "sessionId": "…", "userId": "…" }
+{ "type": "session.list" }                                     // request the session roster
+
+{ "type": "session.attach", "sessionId": "…", "fromSeq": 0 }   // subscribe + replay from seq
+
+{ "type": "turn.acquire" | "turn.release", "sessionId": "…", "userId": "…" }   // designed; not built
 ```
 
-- `seq` per session enables ordered replay after reconnect.
+- `seq` per session enables ordered replay after reconnect; `session.attach`'s `fromSeq` requests replay from a given point.
 - `clientMsgId` enables idempotent send / dedupe.
+- **Implemented (Phase 1a/1b):** `session.event`, `session.list.result`, `session.lifecycle`, `SessionSummary`, `session.input`, `permission.decision`, `session.spawn`, `session.list`, `session.attach` — as Zod schemas in `@cadre/protocol`. `presence` and `turn.*` remain designed but unbuilt (Phase 3).
 
 ## 9. Connectivity & NAT Traversal
 
