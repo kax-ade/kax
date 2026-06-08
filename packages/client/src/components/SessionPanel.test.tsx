@@ -35,4 +35,19 @@ describe("SessionPanel", () => {
     fireEvent.click(screen.getByText(/Take over/));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
+
+  it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "ended",
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByText(/decision no longer applicable/)).toBeDefined();
+    expect(screen.queryByText("Allow")).toBeNull();
+  });
 });
