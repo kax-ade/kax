@@ -29,12 +29,12 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
 
 export const SessionSummary = z.object({
   sessionId: SessionId,
-  machineId: SessionId,
+  machineId: SessionId, // reuses the SessionId primitive shape (string min 1)
   vendor: Vendor,
   cwd: z.string(),
   status: SessionStatus,
   startedAt: Timestamp,
-  lastSeq: z.number().int(),
+  lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 

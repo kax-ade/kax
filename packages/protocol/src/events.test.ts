@@ -55,7 +55,7 @@ const summary = {
   lastSeq: 3,
 };
 
-describe("session.list.result / session.lifecycle events", () => {
+describe("SessionListResult", () => {
   it("accepts session.list.result", () => {
     const parsed = DaemonEvent.parse({ type: "session.list.result", sessions: [summary] });
     expect(parsed).toEqual({ type: "session.list.result", sessions: [summary] });
@@ -67,7 +67,9 @@ describe("session.list.result / session.lifecycle events", () => {
       sessions: [],
     });
   });
+});
 
+describe("SessionLifecycle", () => {
   it("accepts session.lifecycle", () => {
     const parsed = DaemonEvent.parse({
       type: "session.lifecycle",
