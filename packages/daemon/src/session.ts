@@ -4,6 +4,7 @@ import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 type Emit = (event: DaemonEventMsg) => void;
 
 export interface SessionOptions {
+  /** Max retained session.events for replay-on-attach (count, not bytes). Default 1000. */
   bufferLimit?: number;
   onClose?: (sessionId: string, status: "ended" | "error") => void;
 }
@@ -40,6 +41,7 @@ export class Session {
     return this.buffer.filter((e) => e.seq >= fromSeq);
   }
 
+  /** Seq of the last emitted event, or -1 before begin() emits the first. */
   get lastSeq(): number {
     return this.seq - 1;
   }
@@ -67,6 +69,7 @@ export class Session {
       event: { kind, data },
     };
     this.buffer.push(event);
+    // Plain array shift is O(n) but fine: bufferLimit <= 1000 and trim fires at most once per event.
     if (this.buffer.length > this.bufferLimit) this.buffer.shift();
     this.emit(event);
   }
