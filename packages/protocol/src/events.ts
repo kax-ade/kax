@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, Timestamp } from "./primitives.js";
+import { SessionId, Timestamp, Vendor } from "./primitives.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -24,5 +24,37 @@ export const SessionEvent = z.object({
 });
 export type SessionEventMsg = z.infer<typeof SessionEvent>;
 
-export const DaemonEvent = z.discriminatedUnion("type", [SessionEvent]);
+export const SessionStatus = z.enum(["running", "ended", "error"]);
+export type SessionStatus = z.infer<typeof SessionStatus>;
+
+export const SessionSummary = z.object({
+  sessionId: SessionId,
+  machineId: SessionId,
+  vendor: Vendor,
+  cwd: z.string(),
+  status: SessionStatus,
+  startedAt: Timestamp,
+  lastSeq: z.number().int(),
+});
+export type SessionSummary = z.infer<typeof SessionSummary>;
+
+export const SessionListResult = z.object({
+  type: z.literal("session.list.result"),
+  sessions: z.array(SessionSummary),
+});
+export type SessionListResultMsg = z.infer<typeof SessionListResult>;
+
+export const SessionLifecycle = z.object({
+  type: z.literal("session.lifecycle"),
+  sessionId: SessionId,
+  change: z.enum(["created", "ended", "error"]),
+  summary: SessionSummary,
+});
+export type SessionLifecycleMsg = z.infer<typeof SessionLifecycle>;
+
+export const DaemonEvent = z.discriminatedUnion("type", [
+  SessionEvent,
+  SessionListResult,
+  SessionLifecycle,
+]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;

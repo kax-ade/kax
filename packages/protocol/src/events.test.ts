@@ -44,3 +44,43 @@ describe("DaemonEvent", () => {
     expect(parsed.type).toBe("session.event");
   });
 });
+
+const summary = {
+  sessionId: "s-1",
+  machineId: "m-1",
+  vendor: "claude" as const,
+  cwd: "/x",
+  status: "running" as const,
+  startedAt: "2026-06-08T10:00:00Z",
+  lastSeq: 3,
+};
+
+describe("session.list.result / session.lifecycle events", () => {
+  it("accepts session.list.result", () => {
+    const parsed = DaemonEvent.parse({ type: "session.list.result", sessions: [summary] });
+    expect(parsed).toEqual({ type: "session.list.result", sessions: [summary] });
+  });
+
+  it("accepts an empty session list", () => {
+    expect(DaemonEvent.parse({ type: "session.list.result", sessions: [] })).toEqual({
+      type: "session.list.result",
+      sessions: [],
+    });
+  });
+
+  it("accepts session.lifecycle", () => {
+    const parsed = DaemonEvent.parse({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary,
+    });
+    expect(parsed.type).toBe("session.lifecycle");
+  });
+
+  it("rejects an invalid lifecycle change", () => {
+    expect(
+      DaemonEvent.safeParse({ type: "session.lifecycle", sessionId: "s-1", change: "nope", summary }).success,
+    ).toBe(false);
+  });
+});
