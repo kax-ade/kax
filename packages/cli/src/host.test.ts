@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { createAdapterRegistry, claudeProjectsRoot } from "./host.js";
+import { createAdapterRegistry, claudeProjectsRoot, codexSessionsRoot } from "./host.js";
 
 describe("createAdapterRegistry", () => {
   it("registers the three real adapters with correct ids and capabilities", () => {
@@ -22,5 +22,11 @@ describe("claudeProjectsRoot", () => {
     const root = claudeProjectsRoot();
     expect(root.startsWith(homedir())).toBe(true);
     expect(root.endsWith(join(".claude", "projects"))).toBe(true);
+  });
+});
+
+describe("codexSessionsRoot", () => {
+  it("codexSessionsRoot points at ~/.codex/sessions", () => {
+    expect(codexSessionsRoot()).toBe(join(homedir(), ".codex", "sessions"));
   });
 });
