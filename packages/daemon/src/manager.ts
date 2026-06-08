@@ -230,7 +230,9 @@ export class SessionManager {
   }
 
   /** Fork a human-started Claude mirror into a writable app-managed session via the
-   * SDK's session resume. Claude only in Plan 2. See spec §6. */
+   * SDK's session resume. Claude only in Plan 2. See spec §6.
+   * Known limitation: if the forked spawn fails after the mirror is stopped, the
+   * error surfaces on the new session id (not the original); see plan out-of-scope. */
   private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>): Promise<void> {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
@@ -252,6 +254,7 @@ export class SessionManager {
     }
     const resumeId = this.mirrorResumeIds.get(command.sessionId) ?? command.sessionId;
     const { machineId, cwd } = summary;
+    if (this.takenOver.has(resumeId)) return; // already taken over (e.g. double-click)
     this.takenOver.add(resumeId);
     await this.stop(command.sessionId);
     const newId = this.newId();

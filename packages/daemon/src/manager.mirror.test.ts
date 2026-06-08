@@ -121,6 +121,22 @@ describe("SessionManager takeover", () => {
     expect(mgr.isClaimed("human-9")).toBe(true);
   });
 
+  it("ignores a concurrent duplicate takeover (only forks once)", async () => {
+    const { adapter: claude, starts } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(claude);
+    let n = 0;
+    const mgr = new SessionManager({ registry, newId: () => `gen-${++n}`, now: () => "T" });
+    mgr.adopt({ sessionId: "human-2", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent(), resumeId: "human-2" });
+    await flush();
+    // fire two takeovers back-to-back (synchronous dispatch, before awaits resolve)
+    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c1" });
+    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c2" });
+    await flush();
+    const forks = starts.filter((a) => a && (a as Record<string, unknown>).forkSession === true);
+    expect(forks).toHaveLength(1);
+  });
+
   it("rejects takeover on an app-managed session", async () => {
     const { adapter } = recordingAdapter("claude", "claude");
     const registry = new AdapterRegistry();

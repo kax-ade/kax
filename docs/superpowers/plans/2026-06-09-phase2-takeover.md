@@ -751,3 +751,4 @@ args, mirror ended, original transcript no longer re-mirrored. See spec §6."
 - **Codex take-over / `thread/resume`** — Plan 3, with the Codex mirror.
 - **Attribution/audit of who took over** — `userId`/`clientMsgId` are carried on the command but not yet recorded; lands with the audit log (DESIGN.md §10, Phase 6).
 - **Correlating the created session to the exact takeover request** — Plan 2 uses a simple pending-takeover flag (selects the next app-managed `created`); precise correlation can come if multiple concurrent take-overs become a real case.
+- **Take-over failure correlation** — if the forked resume spawn fails after the mirror is stopped, the error currently surfaces on the new (unseen) session id and the mirror is already gone; needs a takeover-scoped error or spawn-before-stop ordering.
