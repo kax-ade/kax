@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, SessionClass, SessionSummary } from "./events.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -53,6 +53,7 @@ const summary = {
   status: "running" as const,
   startedAt: "2026-06-08T10:00:00Z",
   lastSeq: 3,
+  class: "app-managed" as const,
 };
 
 describe("SessionListResult", () => {
@@ -66,6 +67,24 @@ describe("SessionListResult", () => {
       type: "session.list.result",
       sessions: [],
     });
+  });
+});
+
+describe("SessionClass", () => {
+  it("accepts the two classes and rejects others", () => {
+    expect(SessionClass.safeParse("app-managed").success).toBe(true);
+    expect(SessionClass.safeParse("human-started").success).toBe(true);
+    expect(SessionClass.safeParse("nope").success).toBe(false);
+  });
+});
+
+describe("SessionSummary.class", () => {
+  it("defaults to app-managed when omitted", () => {
+    const parsed = SessionSummary.parse({
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
+      status: "running", startedAt: "2026-06-08T10:00:00Z", lastSeq: -1,
+    });
+    expect(parsed.class).toBe("app-managed");
   });
 });
 

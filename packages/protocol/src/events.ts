@@ -27,6 +27,9 @@ export type SessionEventMsg = z.infer<typeof SessionEvent>;
 export const SessionStatus = z.enum(["running", "ended", "error"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
+export const SessionClass = z.enum(["app-managed", "human-started"]);
+export type SessionClass = z.infer<typeof SessionClass>;
+
 export const SessionSummary = z.object({
   sessionId: SessionId,
   machineId: MachineId,
@@ -35,6 +38,7 @@ export const SessionSummary = z.object({
   status: SessionStatus,
   startedAt: Timestamp,
   lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
+  class: SessionClass.default("app-managed"),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
