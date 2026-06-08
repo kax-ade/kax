@@ -1,6 +1,7 @@
 import { WebSocketServer, type WebSocket } from "ws";
 import { decodeClientFrame, encodeFrame } from "./frame.js";
 import type { SessionHost } from "./host.js";
+import type { DaemonEventMsg } from "@cadre/protocol";
 
 export interface TransportServerOptions {
   port?: number;
@@ -43,9 +44,18 @@ export class TransportServer {
         this.options.onError?.(err as Error);
       }
     });
+    const ctx = {
+      reply: (event: DaemonEventMsg) => {
+        try {
+          socket.send(encodeFrame(event));
+        } catch (err) {
+          this.options.onError?.(err as Error);
+        }
+      },
+    };
     socket.on("message", (data: { toString(): string }) => {
       const command = decodeClientFrame(data.toString());
-      if (command) this.host.handle(command);
+      if (command) this.host.handle(command, ctx);
     });
     socket.on("close", unsubscribe);
     socket.on("error", (err) => this.options.onError?.(err));

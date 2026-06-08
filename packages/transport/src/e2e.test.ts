@@ -60,3 +60,45 @@ describe("transport end-to-end", () => {
     expect(gotB[0]).toEqual(EVENT);
   });
 });
+
+class ReplyingHost implements SessionHost {
+  readonly received: ClientCommandMsg[] = [];
+  private readonly handlers = new Set<(e: DaemonEventMsg) => void>();
+  handle(command: ClientCommandMsg, ctx: { reply(event: DaemonEventMsg): void }): void {
+    this.received.push(command);
+    if (command.type === "session.list") {
+      ctx.reply({ type: "session.list.result", sessions: [] });
+    }
+  }
+  onEvent(handler: (e: DaemonEventMsg) => void): () => void {
+    this.handlers.add(handler);
+    return () => { this.handlers.delete(handler); };
+  }
+  emit(event: DaemonEventMsg): void { for (const h of this.handlers) h(event); }
+}
+
+describe("transport targeted reply", () => {
+  it("session.list.result goes only to the requesting client", async () => {
+    const host = new ReplyingHost();
+    server = new TransportServer(host);
+    await server.start();
+
+    const a = new TransportClient(`ws://127.0.0.1:${server.port}`);
+    const b = new TransportClient(`ws://127.0.0.1:${server.port}`);
+    clients.push(a, b);
+    await a.connect();
+    await b.connect();
+
+    const gotA: DaemonEventMsg[] = [];
+    const gotB: DaemonEventMsg[] = [];
+    a.onEvent((e) => gotA.push(e));
+    b.onEvent((e) => gotB.push(e));
+
+    a.send({ type: "session.list" });
+    await waitFor(() => gotA.length === 1);
+    await new Promise((r) => setTimeout(r, 30)); // give B a chance to (not) receive
+
+    expect(gotA[0]).toEqual({ type: "session.list.result", sessions: [] });
+    expect(gotB).toHaveLength(0);
+  });
+});
