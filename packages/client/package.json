@@ -20,6 +20,8 @@
     "zustand": "^4.5.0"
   },
   "devDependencies": {
+    "cadred": "workspace:*",
+    "@cadre/adapter": "workspace:*",
     "@testing-library/react": "^16.0.0",
     "@testing-library/dom": "^10.0.0",
     "@types/react": "^18.3.0",

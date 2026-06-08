@@ -8,5 +8,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
   },
 });
