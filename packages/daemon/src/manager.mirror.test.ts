@@ -83,4 +83,14 @@ describe("SessionManager claimed ids", () => {
     expect(mgr.isClaimed("app-1")).toBe(true);
     expect(mgr.isClaimed("nope")).toBe(false);
   });
+
+  it("does not inject sessionId for a codex session", async () => {
+    const { adapter, starts } = recordingAdapter("codex-app-server", "codex");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/x", args: {} });
+    await flush();
+    expect(starts[0] ?? {}).not.toHaveProperty("sessionId");
+  });
 });
