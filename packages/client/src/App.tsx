@@ -27,21 +27,25 @@ export function App() {
         <main className="flex min-w-0 flex-1 flex-col">
           <TranscriptView events={events} />
           {active && pending?.event.kind === "permission_request" ? (
-            status === "running" ? (
+            status !== "running" ? (
+              <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+                Session ended — decision no longer applicable.
+              </div>
+            ) : readOnly ? (
+              <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+                Read-only mirror — permission decisions are made where this session was started.
+              </div>
+            ) : (
               <PermissionPrompt
                 requestId={String(pendingData.requestId ?? "")}
                 tool={String(pendingData.tool ?? "tool")}
                 onDecide={(rid, decision) => controller.decide(active, rid, decision)}
               />
-            ) : (
-              <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-                Session ended — decision no longer applicable.
-              </div>
             )
           ) : null}
           <MessageInput
             disabled={!active || status !== "running"}
-            readOnly={readOnly}
+            readOnly={readOnly && status === "running"}
             onSend={(text) => active && controller.sendInput(active, text)}
           />
         </main>

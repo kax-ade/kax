@@ -5,6 +5,7 @@ import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
 import { SessionSidebar } from "./SessionSidebar.js";
+import { App } from "../App.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -101,5 +102,33 @@ describe("SessionSidebar", () => {
     );
     expect(screen.getByLabelText(/read-only/i)).toBeDefined();
     expect(screen.getAllByLabelText(/read-only/i)).toHaveLength(1);
+  });
+});
+
+describe("App permission prompt for read-only sessions", () => {
+  it("does not render the interactive prompt for a read-only session with a pending permission_request", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [summary("s-1", "human-started")],
+    });
+    store.getState().applyEvent({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 0,
+      ts: "2026-06-08T10:00:00Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    store.getState().setActiveSession("s-1");
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <App />
+      </AppProvider>,
+    );
+
+    expect(screen.queryByText("Allow")).toBeNull();
+    expect(screen.queryByText("Deny")).toBeNull();
+    expect(screen.getByText(/permission decisions are made/i)).toBeDefined();
   });
 });

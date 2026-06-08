@@ -36,6 +36,7 @@ export function SessionSidebar() {
               <span className="text-muted-foreground">· {s.cwd}</span>
               {s.class === "human-started" ? (
                 <span
+                  role="img"
                   aria-label="read-only"
                   className="ml-1 rounded border border-border px-1 text-[10px] text-muted-foreground"
                 >
