@@ -72,14 +72,22 @@ describe("take-over e2e", () => {
       ),
     );
 
-    expect(events.some((e) => e.type === "session.lifecycle" && e.change === "ended")).toBe(true);
+    expect(
+      events.some(
+        (e) => e.type === "session.lifecycle" && e.change === "ended" && e.summary.class === "human-started",
+      ),
+    ).toBe(true);
     expect(starts.at(-1)).toMatchObject({ resume: "sess-7", forkSession: true, sessionId: "app-1" });
     expect(mgr.isClaimed("sess-7")).toBe(true);
+    expect(mgr.listSessions()).not.toContain("sess-7");
 
     events.length = 0;
     await disc.scanOnce();
-    await new Promise((r) => setTimeout(r, 30));
-    expect(events.some((e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started")).toBe(false);
+    expect(
+      events.some(
+        (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+      ),
+    ).toBe(false);
 
     await disc.stop();
   });
