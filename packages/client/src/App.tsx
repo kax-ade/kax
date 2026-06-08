@@ -1,29 +1,60 @@
+import { useMemo, useState } from "react";
 import { ConnectionBar } from "./components/ConnectionBar.js";
 import { SessionSidebar } from "./components/SessionSidebar.js";
 import { TranscriptView } from "./components/TranscriptView.js";
 import { PermissionPrompt } from "./components/PermissionPrompt.js";
 import { MessageInput } from "./components/MessageInput.js";
+import { FileTree } from "./components/FileTree.js";
+import { FileTabs, type OpenFile } from "./components/FileTabs.js";
+import { EditorPanel } from "./components/EditorPanel.js";
 import { useController, useSessionState } from "./react/context.js";
+import { createFileSystem } from "./fs/index.js";
+
+const LOCAL_MACHINE = "gui";
 
 export function App() {
   const controller = useController();
   const active = useSessionState((s) => s.activeSessionId);
+  const session = useSessionState((s) => (s.activeSessionId ? s.sessions.get(s.activeSessionId) : undefined));
   const events = useSessionState((s) => (s.activeSessionId ? s.transcripts.get(s.activeSessionId) : undefined)) ?? [];
-  const status = useSessionState((s) =>
-    s.activeSessionId ? s.sessions.get(s.activeSessionId)?.status : undefined,
-  );
-  const readOnly = useSessionState((s) =>
-    s.activeSessionId ? s.sessions.get(s.activeSessionId)?.class === "human-started" : false,
-  );
+  const status = session?.status;
+  const readOnly = session?.class === "human-started";
+  const mode = useSessionState((s) => s.themeMode) === "light" ? "light" : "dark";
 
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
+
+  const fs = useMemo(() => {
+    if (!session) return null;
+    try { return createFileSystem(session, LOCAL_MACHINE); } catch { return null; }
+  }, [session]);
+
+  const [open, setOpen] = useState<OpenFile[]>([]);
+  const [activePath, setActivePath] = useState<string | undefined>(undefined);
+
+  function openFile(path: string) {
+    setOpen((o) => (o.some((f) => f.path === path) ? o : [...o, { path, dirty: false }]));
+    setActivePath(path);
+  }
+  function closeFile(path: string) {
+    setOpen((o) => o.filter((f) => f.path !== path));
+    setActivePath((cur) => (cur === path ? undefined : cur));
+  }
+  function setDirty(path: string, dirty: boolean) {
+    setOpen((o) => o.map((f) => (f.path === path ? { ...f, dirty } : f)));
+  }
 
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
         <SessionSidebar />
+        {session && fs ? (
+          <div className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
+            <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-muted-foreground">{session.cwd}</div>
+            <FileTree fs={fs} root={session.cwd} onOpenFile={openFile} />
+          </div>
+        ) : null}
         <main className="flex min-w-0 flex-1 flex-col">
           <TranscriptView events={events} />
           {active && pending?.event.kind === "permission_request" ? (
@@ -49,6 +80,14 @@ export function App() {
             onSend={(text) => active && controller.sendInput(active, text)}
           />
         </main>
+        {fs && open.length > 0 ? (
+          <div className="flex w-1/2 min-w-0 flex-col border-l border-border">
+            <FileTabs open={open} activePath={activePath} onActivate={setActivePath} onClose={closeFile} />
+            <div className="min-h-0 flex-1">
+              {activePath ? <EditorPanel key={activePath} fs={fs} path={activePath} mode={mode} onDirtyChange={(d) => setDirty(activePath, d)} /> : null}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

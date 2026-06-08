@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+
+vi.mock("./editor/MonacoEditor.js", () => ({
+  MonacoEditor: ({ value }: { value: string }) => <textarea aria-label="editor" defaultValue={value} />,
+}));
+
 import { App } from "./App.js";
 import { AppProvider } from "./react/context.js";
 import { createSessionStore } from "./store/store.js";
