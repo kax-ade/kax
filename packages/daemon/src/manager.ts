@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, Vendor } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
+import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { Session } from "./session.js";
 
@@ -17,6 +18,7 @@ export class SessionManager {
   private readonly newId: () => string;
   private readonly now: () => string;
   private readonly sessions = new Map<string, Session>();
+  private readonly summaries = new Map<string, SessionSummary>();
   private readonly handlers = new Set<DaemonEventHandler>();
 
   constructor(deps: SessionManagerDeps) {
@@ -32,7 +34,7 @@ export class SessionManager {
     };
   }
 
-  handle(command: ClientCommandMsg): void {
+  handle(command: ClientCommandMsg, ctx: ReplyContext = { reply: () => {} }): void {
     switch (command.type) {
       case "session.spawn":
         this.spawn(command);
@@ -42,6 +44,12 @@ export class SessionManager {
         return;
       case "permission.decision":
         this.decision(command);
+        return;
+      case "session.list":
+        ctx.reply({ type: "session.list.result", sessions: [...this.summaries.values()] });
+        return;
+      case "session.attach":
+        this.attach(command, ctx);
         return;
     }
   }
@@ -96,12 +104,58 @@ export class SessionManager {
   ): Promise<void> {
     try {
       const agentSession = await adapter.start({ cwd: command.cwd, args: command.args });
-      const session = new Session(sessionId, agentSession, (e) => this.emit(e), this.now);
+      const summary: SessionSummary = {
+        sessionId,
+        machineId: command.machineId,
+        vendor: command.vendor,
+        cwd: command.cwd,
+        status: "running",
+        startedAt: this.now(),
+        lastSeq: -1,
+      };
+      this.summaries.set(sessionId, summary);
+      const session = new Session(
+        sessionId,
+        agentSession,
+        (e) => {
+          if (e.type === "session.event" && e.sessionId === sessionId) summary.lastSeq = e.seq;
+          this.emit(e);
+        },
+        this.now,
+        {
+          onClose: (id, status) => {
+            const s = this.summaries.get(id);
+            if (s) {
+              s.status = status;
+              this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
+            }
+          },
+        },
+      );
       this.sessions.set(sessionId, session);
+      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
       session.begin();
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
+  }
+
+  private attach(
+    command: Extract<ClientCommandMsg, { type: "session.attach" }>,
+    ctx: ReplyContext,
+  ): void {
+    const session = this.sessions.get(command.sessionId);
+    if (!session) {
+      ctx.reply({
+        type: "session.event",
+        sessionId: command.sessionId,
+        seq: 0,
+        ts: this.now(),
+        event: { kind: "error", data: { message: `unknown session ${command.sessionId}` } },
+      });
+      return;
+    }
+    for (const event of session.buffered(command.fromSeq)) ctx.reply(event);
   }
 
   private input(command: Extract<ClientCommandMsg, { type: "session.input" }>): void {

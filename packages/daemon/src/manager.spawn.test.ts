@@ -23,7 +23,8 @@ describe("SessionManager spawn", () => {
     mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
     await flush();
 
-    expect(out).toEqual([
+    const sessionEvents = out.filter((e) => e.type === "session.event");
+    expect(sessionEvents).toEqual([
       { type: "session.event", sessionId: "s-1", seq: 0, ts: "T", event: { kind: "status", data: { phase: "spawned" } } },
       { type: "session.event", sessionId: "s-1", seq: 1, ts: "T", event: { kind: "assistant_text", data: { text: "hi" } } },
     ]);
