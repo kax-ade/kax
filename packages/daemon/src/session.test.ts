@@ -68,3 +68,65 @@ describe("Session", () => {
     ]);
   });
 });
+
+describe("Session replay buffer", () => {
+  function fakeAgent(events: NormalizedEvent[]): { agent: AgentSession; queue: AsyncEventQueue<NormalizedEvent> } {
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    for (const e of events) queue.push(e);
+    const agent: AgentSession = {
+      events: queue,
+      async send() {},
+      async respondPermission() {},
+      async stop() { queue.close(); },
+    };
+    return { agent, queue };
+  }
+
+  const flushBuffer = () => new Promise((r) => setTimeout(r, 10));
+
+  it("buffers emitted events and replays them in seq order from fromSeq", async () => {
+    const { agent, queue } = fakeAgent([
+      { kind: "assistant_text", data: { text: "a" } },
+      { kind: "assistant_text", data: { text: "b" } },
+    ]);
+    const session = new Session("s-1", agent, () => {}, () => "T", { bufferLimit: 100 });
+    session.begin();
+    await flushBuffer();
+    queue.close();
+    await flushBuffer();
+
+    const all = session.buffered(0);
+    expect(all.map((e) => e.seq)).toEqual([0, 1, 2]); // status(0) + two texts
+    expect(session.buffered(2).map((e) => e.seq)).toEqual([2]);
+  });
+
+  it("drops oldest events beyond bufferLimit", async () => {
+    const events: NormalizedEvent[] = Array.from({ length: 5 }, (_v, i) => ({
+      kind: "assistant_text" as const,
+      data: { text: String(i) },
+    }));
+    const { agent, queue } = fakeAgent(events);
+    const session = new Session("s-1", agent, () => {}, () => "T", { bufferLimit: 3 });
+    session.begin();
+    await flushBuffer();
+    queue.close();
+    await flushBuffer();
+
+    const buffered = session.buffered(0);
+    expect(buffered).toHaveLength(3);
+    // 6 events total (status + 5 texts), seqs 0..5; only last 3 kept: 3,4,5
+    expect(buffered.map((e) => e.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("invokes onClose with 'ended' when the agent stream completes", async () => {
+    const { agent, queue } = fakeAgent([]);
+    const closes: Array<{ id: string; status: string }> = [];
+    const session = new Session("s-1", agent, () => {}, () => "T", {
+      onClose: (id, status) => closes.push({ id, status }),
+    });
+    session.begin();
+    queue.close();
+    await flushBuffer();
+    expect(closes).toEqual([{ id: "s-1", status: "ended" }]);
+  });
+});

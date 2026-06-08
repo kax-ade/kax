@@ -1,44 +1,74 @@
 import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 
 type Emit = (event: DaemonEventMsg) => void;
 
-/** Wraps one AgentSession: owns sessionId + monotonic seq, builds protocol session.events. */
+export interface SessionOptions {
+  bufferLimit?: number;
+  onClose?: (sessionId: string, status: "ended" | "error") => void;
+}
+
+const DEFAULT_BUFFER_LIMIT = 1000;
+
+/** Wraps one AgentSession: owns sessionId + monotonic seq, builds protocol session.events,
+ * retains a bounded ring of emitted events for replay-on-attach. */
 export class Session {
   private seq = 0;
   private pumping: Promise<void> | undefined;
+  private readonly buffer: SessionEventMsg[] = [];
+  private readonly bufferLimit: number;
+  private readonly onClose?: (sessionId: string, status: "ended" | "error") => void;
 
   constructor(
     readonly sessionId: string,
     private readonly agent: AgentSession,
     private readonly emit: Emit,
     private readonly now: () => string,
-  ) {}
+    options: SessionOptions = {},
+  ) {
+    this.bufferLimit = options.bufferLimit ?? DEFAULT_BUFFER_LIMIT;
+    this.onClose = options.onClose;
+  }
 
-  /** Emit the initial spawned status (seq 0), then start pumping adapter events. */
   begin(): void {
     this.emitEvent("status", { phase: "spawned" });
     this.pumping = this.pump();
   }
 
+  /** Buffered events with seq >= fromSeq, in seq order. */
+  buffered(fromSeq = 0): SessionEventMsg[] {
+    return this.buffer.filter((e) => e.seq >= fromSeq);
+  }
+
+  get lastSeq(): number {
+    return this.seq - 1;
+  }
+
   private async pump(): Promise<void> {
+    let status: "ended" | "error" = "ended";
     try {
       for await (const ev of this.agent.events) {
         this.emitEvent(ev.kind, ev.data);
       }
     } catch (err) {
+      status = "error";
       this.emitEvent("error", { message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      this.onClose?.(this.sessionId, status);
     }
   }
 
   private emitEvent(kind: NormalizedEvent["kind"], data: unknown): void {
-    this.emit({
+    const event: SessionEventMsg = {
       type: "session.event",
       sessionId: this.sessionId,
       seq: this.seq++,
       ts: this.now(),
       event: { kind, data },
-    });
+    };
+    this.buffer.push(event);
+    if (this.buffer.length > this.bufferLimit) this.buffer.shift();
+    this.emit(event);
   }
 
   send(text: string): Promise<void> {
