@@ -4,12 +4,16 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { EditorPanel } from "../components/EditorPanel.js";
 import { useSessionState } from "../react/context.js";
 import { createLocalFileSystem } from "../fs/local.js";
+import { effectiveMode } from "../theme/bootstrap.js";
 import type { DockHost, DockPanelRef } from "./host.js";
 
 function FilePanelBody({ sessionId, path, onDirty }: { sessionId: string; path: string; onDirty: (d: boolean) => void }) {
   const session = useSessionState((s) => s.sessions.get(sessionId));
-  const mode = useSessionState((s) => s.themeMode) === "light" ? "light" : "dark";
-  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session]);
+  const themeMode = useSessionState((s) => s.themeMode);
+  const prefersDark = typeof matchMedia !== "undefined" ? matchMedia("(prefers-color-scheme: dark)").matches : false;
+  const mode = effectiveMode(themeMode, prefersDark);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session?.cwd]);
   if (!session || !fs) return <div className="p-3 text-sm text-muted-foreground">Session unavailable.</div>;
   return <EditorPanel fs={fs} path={path} mode={mode} onDirtyChange={onDirty} />;
 }
@@ -38,15 +42,16 @@ export function dockviewHost(api: DockviewApi): DockHost {
     };
   };
   return {
-    addPanel: ({ id, component, params, position }) => {
+    addPanel: ({ id, component, params, title, position }) => {
       api.addPanel({
         id,
         component,
+        ...(title ? { title } : {}),
         params,
         ...(position?.direction
           ? {
               position: {
-                ...(position.referencePanel ? { referencePanel: position.referencePanel } : {}),
+                referencePanel: position.referencePanel,
                 direction: position.direction,
               },
             }

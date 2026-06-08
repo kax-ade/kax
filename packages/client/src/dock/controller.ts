@@ -19,14 +19,15 @@ export function createDockController(host: DockHost): DockController {
         if (existing.params.sessionId !== sessionId) existing.update({ sessionId });
         existing.setActive();
       } else {
-        host.addPanel({ id: SESSION_PANEL_ID, component: "session", params: { sessionId } }).setActive();
+        host.addPanel({ id: SESSION_PANEL_ID, component: "session", params: { sessionId }, title: "Session" }).setActive();
       }
     },
     openFile(sessionId, path) {
       const id = filePanelId(path);
       const existing = host.getPanel(id);
       if (existing) { existing.setActive(); return; }
-      host.addPanel({ id, component: "file", params: { sessionId, path }, position: { direction: "right" } }).setActive();
+      const title = path.split("/").pop() ?? path;
+      host.addPanel({ id, component: "file", params: { sessionId, path }, title, position: { direction: "right" } }).setActive();
     },
     closeTab(id) { host.removePanel(id); },
   };
