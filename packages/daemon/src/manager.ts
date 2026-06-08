@@ -22,6 +22,9 @@ export class SessionManager {
   private readonly handlers = new Set<DaemonEventHandler>();
   private readonly takenOver = new Set<string>();
   private readonly mirrorResumeIds = new Map<string, string>();
+  // Vendor-native session ids (e.g. Codex thread ids) of app-managed sessions, so
+  // discovery skips cadred's own rollouts (filename ULID == thread id). Like takenOver,
+  // intentionally never cleared: the rollout file outlives the session. See isClaimed / spec §5.
   private readonly claimedNativeIds = new Set<string>();
 
   constructor(deps: SessionManagerDeps) {
@@ -238,7 +241,10 @@ export class SessionManager {
    * forks the transcript (resume + forkSession + a fresh sessionId); Codex resumes
    * the same thread (resumeThreadId). See spec §6/§7.
    * Known limitation: if the spawn fails after the mirror is stopped, the error
-   * surfaces on the new session id (not the original); see plan out-of-scope. */
+   * surfaces on the new session id (not the original); see plan out-of-scope.
+   * Known limitation (Codex): resume continues the same thread (no fork isolation), so a
+   * human turn on the original terminal between stop() and the new session starting can
+   * interleave. Mitigated by the idle-terminal convention; see plan out-of-scope. */
   private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>): Promise<void> {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
@@ -260,6 +266,9 @@ export class SessionManager {
     const args: Record<string, unknown> =
       summary.vendor === "claude"
         ? { resume: resumeId, forkSession: true, sessionId: newId }
+        // Codex has no fork: thread/resume continues the SAME thread. The resumed session's
+        // vendorSessionId == resumeId, so claimedNativeIds will also hold it (redundant with
+        // takenOver, harmless).
         : { resumeThreadId: resumeId };
     this.takenOver.add(resumeId);
     await this.stop(command.sessionId);
