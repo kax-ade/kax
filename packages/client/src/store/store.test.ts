@@ -135,3 +135,36 @@ describe("theme slice", () => {
     expect(createSessionStore().getState().dockLayout).toEqual(layout);
   });
 });
+
+describe("workspaces slice", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("creates, renames, assigns, unassigns, deletes, and persists", () => {
+    const store = createSessionStore();
+    expect(store.getState().workspaces).toEqual([]);
+
+    const id = store.getState().createWorkspace("Backend");
+    expect(store.getState().workspaces).toHaveLength(1);
+    expect(store.getState().workspaces[0]).toMatchObject({ id, name: "Backend", sessionIds: [] });
+
+    store.getState().renameWorkspace(id, "API");
+    expect(store.getState().workspaces[0].name).toBe("API");
+
+    store.getState().assignSession("s-1", id);
+    expect(store.getState().workspaces[0].sessionIds).toEqual(["s-1"]);
+
+    const id2 = store.getState().createWorkspace("Scratch");
+    store.getState().assignSession("s-1", id2);
+    expect(store.getState().workspaces.find((w) => w.id === id)?.sessionIds).toEqual([]);
+    expect(store.getState().workspaces.find((w) => w.id === id2)?.sessionIds).toEqual(["s-1"]);
+
+    store.getState().assignSession("s-1", null);
+    expect(store.getState().workspaces.every((w) => !w.sessionIds.includes("s-1"))).toBe(true);
+
+    expect(createSessionStore().getState().workspaces.map((w) => w.name)).toEqual(["API", "Scratch"]);
+
+    store.getState().deleteWorkspace(id);
+    expect(store.getState().workspaces.map((w) => w.name)).toEqual(["Scratch"]);
+  });
+});
