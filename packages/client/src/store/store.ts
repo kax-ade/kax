@@ -17,6 +17,7 @@ export interface SessionState {
   themeMode: ThemeMode;
   fonts: FontSelection;
   availableThemes: Theme[];
+  dockLayout?: unknown;
 
   setConnection(state: ConnectionState, error?: string): void;
   setActiveSession(sessionId: string | undefined): void;
@@ -26,6 +27,7 @@ export interface SessionState {
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
   setAvailableThemes(themes: Theme[]): void;
+  setDockLayout(layout: unknown): void;
   applyEvent(event: DaemonEventMsg): void;
 }
 
@@ -37,6 +39,7 @@ interface PersistedSettings {
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
+  dockLayout?: unknown;
 }
 
 function loadSettings(): PersistedSettings {
@@ -68,7 +71,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -86,6 +89,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
+    dockLayout: initial.dockLayout,
     availableThemes: [],
     connection: "disconnected",
     sessions: new Map(),
@@ -100,6 +104,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
+    setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     applyEvent: (event) =>
       set((prev) => {
