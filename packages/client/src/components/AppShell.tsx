@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
-import { SessionSidebar } from "./SessionSidebar.js";
+import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 import { FileTree } from "./FileTree.js";
 import { DockArea } from "./DockArea.js";
-import { useSessionState } from "../react/context.js";
+import { useController, useSessionState } from "../react/context.js";
 import { createLocalFileSystem } from "../fs/local.js";
 import type { DockController } from "../dock/controller.js";
 
 export function AppShell() {
+  const controller = useController();
   const [dock, setDock] = useState<DockController | null>(null);
   const activeId = useSessionState((s) => s.activeSessionId);
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
@@ -25,7 +26,7 @@ export function AppShell() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
-        <SessionSidebar />
+        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)} />
         {session && fs ? (
           <div className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
             <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-muted-foreground">{session.cwd}</div>
