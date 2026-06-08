@@ -22,3 +22,7 @@ build/
 
 # Superpowers brainstorm mockups
 .superpowers/
+
+# Rust / Tauri build output
+target/
+packages/client/src-tauri/gen/
