@@ -1,0 +1,37 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { locateCodex } from "./locate.js";
+
+const dirs: string[] = [];
+afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
+async function tmp(name: string, content: string): Promise<string> {
+  const d = await mkdtemp(join(tmpdir(), "cadre-cxloc-")); dirs.push(d);
+  const p = join(d, name); await writeFile(p, content); return p;
+}
+const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
+
+describe("locateCodex", () => {
+  it("extracts the ULID from the filename and cwd from session_meta", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`,
+      JSON.stringify({ timestamp: "t", type: "session_meta", payload: { id: ULID, cwd: "/home/me/proj", originator: "codex-tui" } }) + "\n");
+    expect(await locateCodex(p)).toEqual({ vendor: "codex", sessionId: ULID, resumeId: ULID, cwd: "/home/me/proj" });
+  });
+
+  it("returns null when the first line is not session_meta / has no cwd", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, JSON.stringify({ type: "event_msg", payload: {} }) + "\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
+
+  it("returns null for a non-rollout filename", async () => {
+    const p = await tmp("history.jsonl", JSON.stringify({ type: "session_meta", payload: { id: ULID, cwd: "/x" } }) + "\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
+
+  it("returns null when the filename ULID is absent", async () => {
+    const p = await tmp("rollout-2026-06-07T22-56-07-nope.jsonl",
+      JSON.stringify({ type: "session_meta", payload: { id: ULID, cwd: "/x" } }) + "\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
+});
