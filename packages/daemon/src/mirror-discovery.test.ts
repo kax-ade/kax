@@ -3,11 +3,13 @@ import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { AsyncEventQueue } from "@cadre/adapter";
+import { AsyncEventQueue, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
 import type { NormalizedEvent } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
+
+const claudeSource = (roots: string[]) => ({ vendor: "claude" as const, roots, locate: locateClaude, adapter: new ClaudeTailAdapter() });
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 const dirs: string[] = [];
@@ -38,7 +40,7 @@ describe("MirrorDiscovery", () => {
     const root = await tmpRoot();
     await writeTranscript(root, "abc-1", "/home/me/proj");
     const { mgr, events } = makeManager();
-    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", nowMs: () => 1000, pollMs: 5 });
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", nowMs: () => 1000, pollMs: 5, sources: [claudeSource([root])] });
     await disc.scanOnce();
     await flush();
 
@@ -50,6 +52,21 @@ describe("MirrorDiscovery", () => {
     await disc.stop();
   });
 
+  it("mirrors a human-started codex rollout via a codex source", async () => {
+    const root = await tmpRoot();
+    const day = join(root, "2026", "06", "08"); await mkdir(day, { recursive: true });
+    const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
+    await writeFile(join(day, `rollout-2026-06-08T10-00-00-${ULID}.jsonl`),
+      JSON.stringify({ type: "session_meta", payload: { id: ULID, cwd: "/home/me/proj", originator: "codex-tui" } }) + "\n");
+    const { mgr, events } = makeManager();
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5,
+      sources: [{ vendor: "codex" as const, roots: [root], locate: locateCodex, adapter: new CodexTailAdapter() }] });
+    await disc.scanOnce(); await flush();
+    const created = events.find((e): e is Extract<DaemonEventMsg,{type:"session.lifecycle"}> => e.type === "session.lifecycle" && e.change === "created");
+    expect(created?.summary).toMatchObject({ sessionId: ULID, class: "human-started", vendor: "codex", cwd: "/home/me/proj" });
+    await disc.stop();
+  });
+
   it("ignores transcripts older than the freshness window", async () => {
     const root = await tmpRoot();
     const path = await writeTranscript(root, "old-1", "/x");
@@ -57,8 +74,9 @@ describe("MirrorDiscovery", () => {
     await utimes(path, old, old);
     const { mgr, events } = makeManager();
     const disc = new MirrorDiscovery({
-      manager: mgr, roots: [root], machineId: "local",
+      manager: mgr, machineId: "local",
       freshnessMs: 1000 * 60 * 60 * 24, nowMs: () => Date.now(), pollMs: 5,
+      sources: [claudeSource([root])],
     });
     await disc.scanOnce();
     await flush();
@@ -72,8 +90,9 @@ describe("MirrorDiscovery", () => {
     const { mgr, events } = makeManager();
     let clock = 1000;
     const disc = new MirrorDiscovery({
-      manager: mgr, roots: [root], machineId: "local",
+      manager: mgr, machineId: "local",
       idleMs: 500, nowMs: () => clock, pollMs: 5,
+      sources: [claudeSource([root])],
     });
     await disc.scanOnce();
     await flush();
@@ -106,7 +125,7 @@ describe("MirrorDiscovery", () => {
     await flush();
     expect(mgr.isClaimed("owned-1")).toBe(true);
 
-    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", pollMs: 5 });
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [claudeSource([root])] });
     events.length = 0;
     await disc.scanOnce();
     await flush();
@@ -125,8 +144,9 @@ describe("MirrorDiscovery", () => {
     const { mgr, events } = makeManager();
     let clock = 1000;
     const disc = new MirrorDiscovery({
-      manager: mgr, roots: [root], machineId: "local",
+      manager: mgr, machineId: "local",
       idleMs: 500, nowMs: () => clock, pollMs: 5,
+      sources: [claudeSource([root])],
     });
     await disc.scanOnce();   // adopt (created)
     await flush();

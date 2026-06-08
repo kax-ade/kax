@@ -1,14 +1,24 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { ClaudeTailAdapter, locateClaude } from "@cadre/adapter";
+import type { AgentAdapter, MirrorLocation } from "@cadre/adapter";
+import type { Vendor } from "@cadre/protocol";
 import type { SessionManager } from "./manager.js";
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 
+/** A per-vendor scan target: which roots to walk, how to locate a transcript's
+ * session metadata, and which tail adapter mirrors it. */
+export interface MirrorSource {
+  vendor: Vendor;
+  roots: string[];
+  locate: (path: string) => Promise<MirrorLocation | null>;
+  adapter: AgentAdapter;
+}
+
 export interface MirrorDiscoveryOptions {
   manager: SessionManager;
-  /** Directories to scan recursively for *.jsonl transcripts. */
-  roots: string[];
+  /** Per-vendor scan sources (Claude, Codex, …). */
+  sources: MirrorSource[];
   machineId: string;
   /** Only adopt transcripts modified within this window. Default 24h. */
   freshnessMs?: number;
@@ -28,7 +38,7 @@ interface Tracked {
   status: "running" | "ended";
 }
 
-/** Discovers human-started Claude transcripts under the configured roots and
+/** Discovers human-started transcripts under each vendor source's roots and
  * adopts each into the SessionManager as a read-only mirror. scanOnce() and
  * checkIdle() are deterministic and unit-tested directly; start()/stop() drive
  * them on a chokidar watcher + interval. See Phase 2 spec §5. */
@@ -37,7 +47,6 @@ export class MirrorDiscovery {
   // Paths whose stem is claimed (app-managed or taken-over). Never evicted:
   // a transcript path is stable for a session's lifetime and takeover claims persist.
   private readonly claimedPaths = new Set<string>();
-  private readonly tailAdapter = new ClaudeTailAdapter();
   private readonly freshnessMs: number;
   private readonly idleMs: number;
   private readonly pollMs: number;
@@ -62,29 +71,31 @@ export class MirrorDiscovery {
     this.scanning = true;
     try {
       const now = this.nowMs();
-      for (const root of this.opts.roots) {
-        for (const path of await this.findJsonl(root)) {
-          if (this.claimedPaths.has(path)) continue;
-          const info = await safeStat(path);
-          if (!info) continue;
-          const existing = this.tracked.get(path);
-          if (existing) {
-            if (this.opts.manager.isClaimed(existing.sessionId)) {
-              this.claimedPaths.add(path);
+      for (const source of this.opts.sources) {
+        for (const root of source.roots) {
+          for (const path of await this.findJsonl(root)) {
+            if (this.claimedPaths.has(path)) continue;
+            const info = await safeStat(path);
+            if (!info) continue;
+            const existing = this.tracked.get(path);
+            if (existing) {
+              if (this.opts.manager.isClaimed(existing.sessionId)) {
+                this.claimedPaths.add(path);
+                continue;
+              }
+              if (info.size > existing.lastSize) {
+                existing.lastSize = info.size;
+                existing.lastActivityMs = now;
+                if (existing.status === "ended") {
+                  existing.status = "running";
+                  this.opts.manager.markStatus(existing.sessionId, "running");
+                }
+              }
               continue;
             }
-            if (info.size > existing.lastSize) {
-              existing.lastSize = info.size;
-              existing.lastActivityMs = now;
-              if (existing.status === "ended") {
-                existing.status = "running";
-                this.opts.manager.markStatus(existing.sessionId, "running");
-              }
-            }
-            continue;
+            if (now - info.mtimeMs > this.freshnessMs) continue; // stale
+            await this.adopt(source, path, info.size, now);
           }
-          if (now - info.mtimeMs > this.freshnessMs) continue; // stale
-          await this.adopt(path, info.size, now);
         }
       }
     } finally {
@@ -113,7 +124,7 @@ export class MirrorDiscovery {
       void this.scanOnce();
       this.checkIdle();
     }, this.pollMs);
-    this.watcher = watch(this.opts.roots, { ignoreInitial: true, depth: 4 })
+    this.watcher = watch(this.opts.sources.flatMap((s) => s.roots), { ignoreInitial: true, depth: 4 })
       .on("add", () => void this.scanOnce())
       .on("change", () => void this.scanOnce());
     void this.scanOnce(); // initial discovery, non-blocking
@@ -124,8 +135,8 @@ export class MirrorDiscovery {
     await this.watcher?.close();
   }
 
-  private async adopt(path: string, size: number, now: number): Promise<void> {
-    const loc = await locateClaude(path);
+  private async adopt(source: MirrorSource, path: string, size: number, now: number): Promise<void> {
+    const loc = await source.locate(path);
     if (!loc) return;
     if (this.tracked.has(path)) return;
     if (this.opts.manager.isClaimed(loc.sessionId)) {
@@ -133,7 +144,7 @@ export class MirrorDiscovery {
       return;
     }
     this.tracked.set(path, { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, status: "running" });
-    const agent = await this.tailAdapter.start({ cwd: loc.cwd, args: { transcriptPath: path, pollMs: this.pollMs } });
+    const agent = await source.adapter.start({ cwd: loc.cwd, args: { transcriptPath: path, pollMs: this.pollMs } });
     this.opts.manager.adopt({
       sessionId: loc.sessionId,
       machineId: this.opts.machineId,

@@ -3,11 +3,13 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAdapter, AgentSession, NormalizedEvent } from "@cadre/adapter";
-import { AsyncEventQueue } from "@cadre/adapter";
+import { AsyncEventQueue, ClaudeTailAdapter, locateClaude } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
+
+const claudeSource = (roots: string[]) => ({ vendor: "claude" as const, roots, locate: locateClaude, adapter: new ClaudeTailAdapter() });
 
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
@@ -53,7 +55,7 @@ describe("take-over e2e", () => {
     let n = 0;
     const mgr = new SessionManager({ registry, newId: () => `app-${++n}`, now: () => "T" });
     mgr.onEvent((e) => events.push(e));
-    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", pollMs: 10 });
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 10, sources: [claudeSource([root])] });
 
     await disc.scanOnce();
     await waitFor(() =>

@@ -3,9 +3,12 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
+import { ClaudeTailAdapter, locateClaude } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
+
+const claudeSource = (roots: string[]) => ({ vendor: "claude" as const, roots, locate: locateClaude, adapter: new ClaudeTailAdapter() });
 
 async function waitFor<T>(predicate: () => T | undefined, timeoutMs = 1000, tickMs = 10): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -36,7 +39,7 @@ describe("human-started mirror e2e", () => {
     const events: DaemonEventMsg[] = [];
     const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
     mgr.onEvent((e) => events.push(e));
-    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", pollMs: 10 });
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 10, sources: [claudeSource([root])] });
     await disc.scanOnce();
     const created = await waitFor(() =>
       events.find(
