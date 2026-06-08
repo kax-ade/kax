@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Read and write CADRE theme files in the app config directory.",
+  "windows": ["main"],
+  "permissions": [
+    "fs:allow-mkdir",
+    "fs:allow-read-dir",
+    "fs:allow-read-text-file",
+    "fs:allow-write-text-file",
+    {
+      "identifier": "fs:scope",
+      "allow": [{ "path": "$APPCONFIG/themes" }, { "path": "$APPCONFIG/themes/*" }]
+    }
+  ]
+}
