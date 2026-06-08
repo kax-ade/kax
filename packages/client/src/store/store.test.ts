@@ -1,0 +1,57 @@
+import { describe, it, expect } from "vitest";
+import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import { createSessionStore } from "./store.js";
+
+const summary: SessionSummary = {
+  sessionId: "s-1",
+  machineId: "m-1",
+  vendor: "claude",
+  cwd: "/x",
+  status: "running",
+  startedAt: "2026-06-08T10:00:00Z",
+  lastSeq: -1,
+};
+
+function ev(seq: number, text: string): DaemonEventMsg {
+  return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text } } };
+}
+
+describe("session store", () => {
+  it("adds and removes sessions from lifecycle events", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+    expect(store.getState().sessions.get("s-1")?.status).toBe("running");
+
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "ended",
+      summary: { ...summary, status: "ended" },
+    });
+    expect(store.getState().sessions.get("s-1")?.status).toBe("ended");
+  });
+
+  it("populates sessions from session.list.result", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
+    expect(store.getState().sessions.size).toBe(1);
+  });
+
+  it("appends transcript events ordered and deduped by seq", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent(ev(0, "a"));
+    store.getState().applyEvent(ev(1, "b"));
+    store.getState().applyEvent(ev(1, "b-dup")); // duplicate seq ignored
+    const transcript = store.getState().transcripts.get("s-1") ?? [];
+    expect(transcript.map((e) => e.seq)).toEqual([0, 1]);
+  });
+
+  it("orders out-of-order replay by seq", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent(ev(2, "c"));
+    store.getState().applyEvent(ev(0, "a"));
+    store.getState().applyEvent(ev(1, "b"));
+    const transcript = store.getState().transcripts.get("s-1") ?? [];
+    expect(transcript.map((e) => e.seq)).toEqual([0, 1, 2]);
+  });
+});
