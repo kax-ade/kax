@@ -7,7 +7,16 @@ import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
 
-const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms));
+async function waitFor<T>(predicate: () => T | undefined, timeoutMs = 1000, tickMs = 10): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = predicate();
+    if (v !== undefined) return v;
+    if (Date.now() >= deadline) throw new Error("waitFor timed out");
+    await new Promise((r) => setTimeout(r, tickMs));
+  }
+}
+
 const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
 
@@ -29,13 +38,21 @@ describe("human-started mirror e2e", () => {
     mgr.onEvent((e) => events.push(e));
     const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", pollMs: 10 });
     await disc.scanOnce();
-    await flush(80);
-
-    const created = events.find(
-      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
-        e.type === "session.lifecycle" && e.change === "created",
+    const created = await waitFor(() =>
+      events.find(
+        (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
+          e.type === "session.lifecycle" && e.change === "created",
+      ),
     );
-    expect(created?.summary).toMatchObject({ sessionId: "sess-9", class: "human-started", cwd: "/home/me/proj" });
+    expect(created.summary).toMatchObject({ sessionId: "sess-9", class: "human-started", cwd: "/home/me/proj" });
+
+    // wait until the mirrored assistant_text has been buffered
+    await waitFor(() =>
+      events.find(
+        (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
+          e.type === "session.event" && e.event.kind === "assistant_text",
+      ),
+    );
 
     // attach replays the mirrored assistant_text
     const replays: DaemonEventMsg[] = [];
