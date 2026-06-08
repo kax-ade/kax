@@ -48,11 +48,20 @@ export const SessionAttach = z.object({
 });
 export type SessionAttachMsg = z.infer<typeof SessionAttach>;
 
+export const SessionTakeover = z.object({
+  type: z.literal("session.takeover"),
+  sessionId: SessionId,
+  userId: UserId,
+  clientMsgId: ClientMsgId,
+});
+export type SessionTakeoverMsg = z.infer<typeof SessionTakeover>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
   PermissionDecision,
   SessionList,
   SessionAttach,
+  SessionTakeover,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;

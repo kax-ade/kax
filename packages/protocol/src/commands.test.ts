@@ -5,6 +5,7 @@ import {
   PermissionDecision,
   SessionList,
   SessionAttach,
+  SessionTakeover,
   ClientCommand,
 } from "./commands.js";
 
@@ -113,5 +114,18 @@ describe("SessionAttach", () => {
 
   it("rejects missing sessionId", () => {
     expect(SessionAttach.safeParse({ type: "session.attach" }).success).toBe(false);
+  });
+});
+
+describe("SessionTakeover", () => {
+  it("parses a session.takeover command", () => {
+    const msg = { type: "session.takeover", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1" };
+    const parsed = ClientCommand.parse(msg);
+    expect(parsed).toEqual(msg);
+  });
+
+  it("rejects a takeover missing userId", () => {
+    const r = ClientCommand.safeParse({ type: "session.takeover", sessionId: "s-1", clientMsgId: "c-1" });
+    expect(r.success).toBe(false);
   });
 });
