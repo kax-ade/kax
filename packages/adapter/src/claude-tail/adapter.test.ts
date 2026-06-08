@@ -1,12 +1,15 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeTailAdapter, ReadOnlySessionError } from "./adapter.js";
 import type { NormalizedEvent } from "../types.js";
 
+const dirs: string[] = [];
+afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
 async function tmpFile(content: string): Promise<string> {
   const d = await mkdtemp(join(tmpdir(), "cadre-ctail-"));
+  dirs.push(d);
   const path = join(d, "sess.jsonl");
   await writeFile(path, content);
   return path;

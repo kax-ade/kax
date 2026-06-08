@@ -19,18 +19,15 @@ export class ClaudeTailAdapter implements AgentAdapter {
   readonly capabilities = { interactiveApprovals: false };
 
   async start(opts: SpawnOptions): Promise<AgentSession> {
-    const transcriptPath = String(opts.args?.transcriptPath ?? "");
-    if (!transcriptPath) throw new Error("claude-tail requires args.transcriptPath");
+    const transcriptPath = opts.args?.transcriptPath;
+    if (typeof transcriptPath !== "string" || transcriptPath.length === 0) {
+      throw new Error("claude-tail requires a string args.transcriptPath");
+    }
     const pollMs = typeof opts.args?.pollMs === "number" ? opts.args.pollMs : undefined;
     const tailer = new FileTailer(transcriptPath, pollMs !== undefined ? { pollMs } : {});
     const events = new AsyncEventQueue<NormalizedEvent>();
 
-    void (async () => {
-      for await (const line of tailer.lines) {
-        for (const ev of normalizeLine(line)) events.push(ev);
-      }
-      events.close();
-    })();
+    void this.pump(tailer, events);
     tailer.start();
 
     return {
@@ -39,6 +36,16 @@ export class ClaudeTailAdapter implements AgentAdapter {
       async respondPermission() { throw new ReadOnlySessionError(); },
       async stop() { tailer.stop(); events.close(); },
     };
+  }
+
+  private async pump(tailer: FileTailer, events: AsyncEventQueue<NormalizedEvent>): Promise<void> {
+    try {
+      for await (const line of tailer.lines) {
+        for (const ev of normalizeLine(line)) events.push(ev);
+      }
+    } finally {
+      events.close();
+    }
   }
 }
 
