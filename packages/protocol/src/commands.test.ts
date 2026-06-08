@@ -81,3 +81,24 @@ describe("ClientCommand", () => {
     expect(ClientCommand.safeParse({ type: "nope" }).success).toBe(false);
   });
 });
+
+describe("session.list / session.attach commands", () => {
+  it("accepts session.list", () => {
+    const parsed = ClientCommand.parse({ type: "session.list" });
+    expect(parsed).toEqual({ type: "session.list" });
+  });
+
+  it("accepts session.attach with default fromSeq 0", () => {
+    const parsed = ClientCommand.parse({ type: "session.attach", sessionId: "s-1" });
+    expect(parsed).toEqual({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
+  });
+
+  it("accepts session.attach with explicit fromSeq", () => {
+    const parsed = ClientCommand.parse({ type: "session.attach", sessionId: "s-1", fromSeq: 5 });
+    expect(parsed).toEqual({ type: "session.attach", sessionId: "s-1", fromSeq: 5 });
+  });
+
+  it("rejects session.attach with empty sessionId", () => {
+    expect(ClientCommand.safeParse({ type: "session.attach", sessionId: "" }).success).toBe(false);
+  });
+});

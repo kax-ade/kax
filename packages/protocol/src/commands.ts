@@ -36,9 +36,23 @@ export const PermissionDecision = z.object({
 });
 export type PermissionDecisionMsg = z.infer<typeof PermissionDecision>;
 
+export const SessionList = z.object({
+  type: z.literal("session.list"),
+});
+export type SessionListMsg = z.infer<typeof SessionList>;
+
+export const SessionAttach = z.object({
+  type: z.literal("session.attach"),
+  sessionId: SessionId,
+  fromSeq: z.number().int().nonnegative().default(0),
+});
+export type SessionAttachMsg = z.infer<typeof SessionAttach>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
   PermissionDecision,
+  SessionList,
+  SessionAttach,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
