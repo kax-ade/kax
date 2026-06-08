@@ -18,3 +18,8 @@ export { normalizeCodexSdk } from "./codex-sdk/normalize.js";
 export { CodexAppServerAdapter } from "./codex-app-server/adapter.js";
 export { normalizeAppServerNotification } from "./codex-app-server/normalize.js";
 export { JsonRpcClient } from "./codex-app-server/client.js";
+
+export { FileTailer } from "./mirror/tail.js";
+export { ClaudeTailAdapter, ReadOnlySessionError } from "./claude-tail/adapter.js";
+export { locateClaude } from "./claude-tail/locate.js";
+export type { MirrorLocation } from "./claude-tail/locate.js";

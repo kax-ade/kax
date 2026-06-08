@@ -1,0 +1,54 @@
+import { AsyncEventQueue } from "../internal/queue.js";
+import { normalizeClaude } from "../claude/normalize.js";
+import { FileTailer } from "../mirror/tail.js";
+import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
+
+export class ReadOnlySessionError extends Error {
+  constructor() {
+    super("session is read-only (human-started mirror); use takeover to gain write access");
+    this.name = "ReadOnlySessionError";
+  }
+}
+
+/** Read-only adapter: mirrors a Claude transcript file. opts.args.transcriptPath
+ * is required; opts.args.pollMs overrides the tail interval (tests use a small
+ * value). send/respondPermission reject. */
+export class ClaudeTailAdapter implements AgentAdapter {
+  readonly id = "claude-tail";
+  readonly vendor = "claude" as const;
+  readonly capabilities = { interactiveApprovals: false };
+
+  async start(opts: SpawnOptions): Promise<AgentSession> {
+    const transcriptPath = String(opts.args?.transcriptPath ?? "");
+    if (!transcriptPath) throw new Error("claude-tail requires args.transcriptPath");
+    const pollMs = typeof opts.args?.pollMs === "number" ? opts.args.pollMs : undefined;
+    const tailer = new FileTailer(transcriptPath, pollMs !== undefined ? { pollMs } : {});
+    const events = new AsyncEventQueue<NormalizedEvent>();
+
+    void (async () => {
+      for await (const line of tailer.lines) {
+        for (const ev of normalizeLine(line)) events.push(ev);
+      }
+      events.close();
+    })();
+    tailer.start();
+
+    return {
+      events,
+      async send() { throw new ReadOnlySessionError(); },
+      async respondPermission() { throw new ReadOnlySessionError(); },
+      async stop() { tailer.stop(); events.close(); },
+    };
+  }
+}
+
+function normalizeLine(line: string): NormalizedEvent[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return [{ kind: "transcript_line", data: { raw: line } }];
+  }
+  const events = normalizeClaude(parsed);
+  return events.length > 0 ? events : [{ kind: "transcript_line", data: { raw: line, parsed } }];
+}
