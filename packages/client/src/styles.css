@@ -1,15 +1,50 @@
-body { margin: 0; font-family: system-ui, sans-serif; }
-.app { display: flex; flex-direction: column; height: 100vh; }
-.connection-bar { display: flex; gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid #ddd; }
-.body { display: flex; flex: 1; min-height: 0; }
-.sidebar { width: 220px; border-right: 1px solid #ddd; padding: 8px; overflow-y: auto; }
-.sidebar ul { list-style: none; padding: 0; margin: 8px 0; }
-.sidebar li { padding: 6px; cursor: pointer; border-radius: 4px; }
-.sidebar li.active { background: #e8ecff; }
-main { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px; }
-.transcript { flex: 1; overflow-y: auto; font-family: ui-monospace, monospace; white-space: pre-wrap; }
-.line-error { color: #c00; }
-.permission-prompt { display: flex; gap: 8px; align-items: center; padding: 8px; background: #fff7e0; }
-.permission-ended { color: #999; }
-.status-connected { color: #1a8; } .status-error { color: #c00; } .status-disconnected { color: #999; }
-form input { width: 100%; padding: 8px; box-sizing: border-box; }
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Default theme variables for first paint and non-Tauri/browser dev.
+   The theme layer (resolve.ts + apply.ts) overrides these at runtime. */
+@layer base {
+  :root {
+    --font-display: ui-sans-serif, system-ui, sans-serif;
+    --font-body: ui-sans-serif, system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, monospace;
+    --radius: 0.5rem;
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-lg: calc(var(--radius) + 4px);
+    --control-h: 2.25rem;
+    --row-py: 0.45rem;
+
+    --background: #ffffff; --foreground: #17171c;
+    --card: #f7f7f8; --card-foreground: #17171c;
+    --popover: #f7f7f8; --popover-foreground: #17171c;
+    --primary: #4f6bff; --primary-foreground: #ffffff;
+    --secondary: #f7f7f8; --secondary-foreground: #17171c;
+    --muted: #f7f7f8; --muted-foreground: #70707c;
+    --accent: #f0f0f3; --accent-foreground: #17171c;
+    --destructive: #c0362c; --destructive-foreground: #ffffff;
+    --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
+    --color-ok: #1a8f5a; --color-warn: #9a6a12;
+  }
+
+  .dark {
+    --background: #0e0e12; --foreground: #ededf3;
+    --card: #16161c; --card-foreground: #ededf3;
+    --popover: #16161c; --popover-foreground: #ededf3;
+    --primary: #6d7cff; --primary-foreground: #ffffff;
+    --secondary: #16161c; --secondary-foreground: #ededf3;
+    --muted: #16161c; --muted-foreground: #8a8a97;
+    --accent: #1e1e26; --accent-foreground: #ededf3;
+    --destructive: #ef6a5e; --destructive-foreground: #ffffff;
+    --border: #26262f; --input: #26262f; --ring: #6d7cff;
+    --color-ok: #3ecb8a; --color-warn: #e0a84a;
+  }
+
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-body);
+  }
+}
