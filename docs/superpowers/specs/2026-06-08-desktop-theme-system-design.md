@@ -34,14 +34,20 @@ one described here.
   `@cadre/protocol`. Built-in themes are bundled JSON; user themes are loaded
   from disk at startup.
 - **Curated token surface** — a theme controls exactly the tokens that differ
-  between good directions: a font triplet, a complete light **and** dark color
-  palette, a base border-radius, and a density setting. No spacing/size ramps,
-  shadow scales, motion tokens, or per-component overrides in v1 (YAGNI — they
-  rarely differ between good themes and multiply the ways a hand-written theme
-  can look broken).
+  between good directions: a complete light **and** dark color palette, a base
+  border-radius, and a density setting. No spacing/size ramps, shadow scales,
+  motion tokens, or per-component overrides in v1 (YAGNI — they rarely differ
+  between good themes and multiply the ways a hand-written theme can look
+  broken).
+- **Fonts are a separate axis, NOT part of a theme** — font selection
+  (`display` / `body` / `mono`) is chosen independently of the color theme and
+  of light/dark mode, each role picked from the bundled font registry, and
+  persisted on its own. Any font pairing composes with any theme + mode. See
+  "Font selection" below. (This decoupling supersedes the earlier draft where a
+  theme bundled a font triplet.)
 - **Both themes complete light + dark** — every theme defines both palettes;
-  light and dark have equal priority. Theme choice and light/dark **mode** are
-  independent axes.
+  light and dark have equal priority. Theme choice, font selection, and
+  light/dark **mode** are three independent axes.
 - **CSS custom properties as the application mechanism** — a theme resolves to a
   flat map of CSS variables set on the document root, plus a `data-mode`
   attribute. Tailwind utilities and shadcn components read these vars. Switching
@@ -54,30 +60,29 @@ one described here.
   space. Tailwind maps to the vars directly (`var(--primary)`), not via
   `hsl(var(...))`. The resolver emits **shadcn-canonical variable names** (see
   "Mapping to shadcn variable names") so stock components work unmodified.
-- **Offline-first fonts** — built-in theme fonts are self-hosted via
-  `@fontsource` packages, not a CDN. User themes reference font families by
-  name; an unavailable family falls back through a system stack.
+- **Offline-first fonts** — every selectable font family is self-hosted via
+  `@fontsource` packages, not a CDN. A selection naming an unavailable family
+  falls back through a system stack.
 - **Minimal new Tauri surface** — the only shell additions are a scoped read of
   one app-data `themes/` folder and a write for "export current theme". The Rust
   shell otherwise stays minimal, consistent with the Phase 1b GUI spec.
-- **Mono is effectively fixed by default** — `JetBrains Mono` is the default
-  monospace across built-ins (the transcript/tool output requires monospace); a
-  theme *may* override `fonts.mono`, but built-ins keep it constant.
+- **Mono default** — `JetBrains Mono` is the default and currently the only
+  built-in monospace option (transcript/tool output requires monospace); the
+  `mono` role remains a selectable slot so more monospace families can be added
+  later.
 
 ## Theme schema (the serialized format)
 
 A Zod `ThemeSchema` with inferred `Theme` type and a `decodeTheme()` helper:
+
+A theme carries **no font fields** — fonts are selected separately (see "Font
+selection").
 
 ```jsonc
 {
   "id": "quiet-editorial",          // unique slug; [a-z0-9-]
   "name": "Quiet Editorial",        // display name
   "author": "cadre",                // optional
-  "fonts": {
-    "display": "Fraunces",
-    "body": "Hanken Grotesk",
-    "mono": "JetBrains Mono"
-  },
   "radius": "0.7rem",               // base radius; sm/md/lg derived from it
   "density": "comfortable",         // "compact" | "comfortable" | "spacious"
   "light": {
@@ -117,11 +122,38 @@ are required and must define every key.
   (`--space-unit`, `--control-h`, list-row padding) — `compact`,
   `comfortable`, `spacious`.
 
+## Font selection (independent axis)
+
+Fonts live outside the theme. A **`FontSelection`** is `{ display, body, mono }`
+where each value is a CSS family name chosen from a bundled **font registry**
+(`AVAILABLE_FONTS`), with a `DEFAULT_FONTS` fallback. The selection is persisted
+on its own (like `mode`) and composes with any theme.
+
+```ts
+interface FontSelection { display: string; body: string; mono: string }
+
+const AVAILABLE_FONTS = {
+  display: ["Fraunces", "Instrument Serif", "Schibsted Grotesk", "Hanken Grotesk", "Figtree"],
+  body:    ["Hanken Grotesk", "Figtree", "Schibsted Grotesk", "Fraunces"],
+  mono:    ["JetBrains Mono"],
+};
+
+const DEFAULT_FONTS: FontSelection = {
+  display: "Fraunces", body: "Hanken Grotesk", mono: "JetBrains Mono",
+};
+```
+
+Every family listed in `AVAILABLE_FONTS` is self-hosted via `@fontsource`. The
+registry is the single source of truth for both the pickers and which font CSS
+is bundled. (User-supplied font *files* remain out of scope — see Deferred.)
+
 ## Resolution & application
 
+Two pure resolvers, applied together — the theme axis and the font axis are
+independent, so they map to disjoint variable sets:
+
 ```
-resolve(theme, mode) -> {
-  "--font-display": "...", "--font-body": "...", "--font-mono": "...",
+resolveTheme(theme, mode) -> {
   "--radius": "...", "--radius-sm": "...", "--radius-lg": "...",
   "--density-...": "...",
   // shadcn-canonical color names (so stock components work unmodified):
@@ -132,11 +164,16 @@ resolve(theme, mode) -> {
   // extra status vars shadcn lacks:
   "--color-ok": "...", "--color-warn": "..."
 }
+
+resolveFonts(selection) -> {
+  "--font-display": "...", "--font-body": "...", "--font-mono": "..."
+}
 ```
 
-- `resolve.ts` is **pure** (no DOM, no Tauri) and headless-testable — the way
-  `engine/` and `store/` prove the client.
-- `apply.ts` is thin DOM glue: writes the resolved vars to
+- `resolve.ts` / `fonts.ts` resolvers are **pure** (no DOM, no Tauri) and
+  headless-testable — the way `engine/` and `store/` prove the client.
+- `apply.ts` is thin DOM glue: writes the merged var map
+  (`{ ...resolveTheme(theme, mode), ...resolveFonts(fonts) }`) to
   `document.documentElement.style` and sets `data-mode="light|dark"`.
 
 ### Mapping to shadcn variable names
@@ -170,10 +207,11 @@ channel-triplet convention. Tailwind is configured to read the vars directly
 
 ```
 packages/client/src/theme/
-  schema.ts        # Zod ThemeSchema + Theme type + decodeTheme()
+  schema.ts        # Zod ThemeSchema (colors/radius/density) + Theme type + decodeTheme()
+  fonts.ts         # FontSelection type, AVAILABLE_FONTS registry, DEFAULT_FONTS, resolveFonts()  [pure]
   builtins/        # quiet-editorial.json, technical-precision.json, warm-refined.json
-  resolve.ts       # (theme, mode) -> flat CSS-var map   [pure, headless]
-  apply.ts         # write vars + data-mode to document root   [thin DOM glue]
+  resolve.ts       # resolveTheme(theme, mode) -> color/radius/density CSS-var map   [pure, headless]
+  apply.ts         # write merged theme+font vars + data-mode to document root   [thin DOM glue]
   load.ts          # scan user themes dir via Tauri fs, validate, skip+warn
   index.ts
 ```
@@ -191,38 +229,60 @@ packages/client/src/theme/
 ## State, settings & UI
 
 - A `theme` slice in the existing Zustand store:
-  `{ themeId, mode: "light" | "dark" | "system", available: Theme[] }`.
+  `{ themeId, mode: "light" | "dark" | "system", fonts: FontSelection, available: Theme[] }`.
   Components read from the store; `apply.ts` is the only DOM writer.
 - `mode: "system"` follows `prefers-color-scheme`; an explicit light/dark toggle
-  overrides it. Theme choice and mode are independent.
-- Selection (`themeId`, `mode`) persists in the existing Tauri-backed settings,
-  alongside daemon URL and `userId`.
+  overrides it. **Theme choice, font selection, and mode are three independent
+  axes** — changing any of the three re-applies.
+- Selection (`themeId`, `mode`, `fonts`) persists in the existing Tauri-backed
+  settings, alongside daemon URL and `userId`.
 - Settings UI: a theme picker (built-ins + user themes), a light/dark/system
-  toggle, and an "Export current theme" button.
+  toggle, **three font pickers** (display / body / mono, each populated from
+  `AVAILABLE_FONTS`), and an "Export current theme" button.
 
 ## Built-in themes (v1)
 
-| id | Name | Display / Body | Accent | Character |
-| --- | --- | --- | --- | --- |
-| `quiet-editorial` | Quiet Editorial | Fraunces / Hanken Grotesk | indigo | cool grays, airy, rounded |
-| `technical-precision` | Technical Precision | Schibsted Grotesk (both) | cobalt | tight density, small radii |
-| `warm-refined` | Warm Refined | Instrument Serif / Figtree | terracotta | warm stone neutrals, soft radii |
+Themes now carry only color/radius/density (no fonts):
 
-All three use `JetBrains Mono` for monospace. Fonts self-hosted via
-`@fontsource`.
+| id | Name | Accent | Character |
+| --- | --- | --- | --- |
+| `quiet-editorial` | Quiet Editorial | indigo | cool grays, airy, rounded |
+| `technical-precision` | Technical Precision | cobalt | tight density, small radii |
+| `warm-refined` | Warm Refined | terracotta | warm stone neutrals, soft radii |
+
+## Built-in fonts (v1)
+
+Self-hosted via `@fontsource`; selectable per role. Defaults: display
+`Fraunces`, body `Hanken Grotesk`, mono `JetBrains Mono`.
+
+| Family | Offered for |
+| --- | --- |
+| Fraunces | display, body |
+| Instrument Serif | display |
+| Schibsted Grotesk | display, body |
+| Hanken Grotesk | display, body |
+| Figtree | display, body |
+| JetBrains Mono | mono |
 
 ## Testing
 
 Mirrors the existing engine/store discipline:
 
-- **Schema** — round-trip + `decodeTheme` coverage; all three built-ins
-  validate; malformed/partial themes rejected.
+- **Schema** — round-trip + `decodeTheme` coverage (now color/radius/density,
+  **no fonts**); all three built-ins validate; malformed/partial themes rejected;
+  a theme with a stray `fonts` field is still accepted/ignored or rejected per
+  the schema's strictness (documented either way).
 - **`resolve.ts`** (pure, headless) — given theme + mode, produces the exact
-  expected CSS-var map; radius and density derivations correct for each setting.
+  expected color/radius/density CSS-var map and **emits no `--font-*` vars**.
+- **`fonts.ts`** (pure, headless) — `resolveFonts(selection)` emits the three
+  `--font-*` vars; `DEFAULT_FONTS` are all present in `AVAILABLE_FONTS`.
 - **`load.ts`** — a folder with one valid + one invalid file yields only the
   valid theme plus a warning; built-in-wins-collision holds.
-- **Component** — a theme bootstrap applies vars to the document root and reacts
-  to store changes; light ↔ dark ↔ system switching updates `data-mode`.
+- **Store** — defaults include `fonts: DEFAULT_FONTS`; the font setter updates
+  and persists; `themeId`/`mode`/`fonts` all round-trip across instances.
+- **Component** — bootstrap applies the merged theme+font vars to the document
+  root and reacts to store changes; theme / font / mode changes each re-apply;
+  light ↔ dark ↔ system updates `data-mode`. Font pickers emit the right setter.
 - **Manual verification** — `pnpm tauri dev`, switch across all three built-ins
   and both modes, drop a user theme JSON into the folder and confirm it appears
   and applies. Reported with observations; no UI success claimed without running.
