@@ -178,10 +178,14 @@ replay-then-live and reconnect replay converge to the same correct transcript.
 
 - **Daemon unreachable / connect fails** — `connect()` rejects; `ConnectionBar`
   shows "can't reach daemon at `<url>`" with Retry. No infinite spinner.
-- **Connection drops mid-session** — status → "reconnecting"; on reconnect,
-  re-send `session.list` and re-`attach` the active session from `fromSeq: 0`;
-  transcript rebuilds via `seq`-dedupe. Auto-retry with simple backoff; manual
-  Retry always available.
+- **Connection drops mid-session** — manual recovery is available now: the
+  `ConnectionBar` Connect button reconnects and re-sends `session.list`, and
+  reopening a session re-`attach`es it from `fromSeq: 0`, so the transcript
+  rebuilds via `seq`-dedupe. *Automatic* drop-detection + backoff retry +
+  auto-re-attach (with the `reconnecting` status) is a **known follow-up, not
+  implemented in the initial Phase 1b build** — see "Deferred / known
+  follow-ups" below. The `EngineStatus`/`ConnectionState` `"reconnecting"`
+  literal is reserved for it.
 - **`error`-kind events** — rendered inline (red), never discarded.
 - **Malformed frames** — already dropped by the transport Zod codec; the GUI
   logs and ignores, never crashes the view.
@@ -228,6 +232,22 @@ packages/client/
   package.json      # deps: @cadre/protocol, @cadre/transport (+ react, zustand, tauri)
 ```
 
+## Deferred / known follow-ups
+
+These were described in this spec but are **not** in the initial Phase 1b build;
+they are tracked here as the next increments on the desktop client:
+
+- **Automatic reconnect** — drop-detection on the engine socket, exponential
+  backoff retry, the `"reconnecting"` status, and automatic re-`session.list` +
+  re-`attach` of the active session. Manual reconnect (Connect button +
+  reopening a session) works today; the `"reconnecting"` literal is reserved.
+  Most natural to land alongside the Phase 4 transport work.
+- **Sidebar grouping by machine** — sessions currently render as a flat list;
+  grouping by `machineId` becomes meaningful once multi-machine (Phase 5) lands.
+- **Dismissible spawn-failure banner** — spawn errors currently surface inline in
+  the transcript and as the sidebar entry's error status, without a dedicated
+  dismissible banner.
+
 ## Out of scope
 
 - Multi-human presence, attribution, turn-lock, role enforcement (Phase 3).
@@ -238,4 +258,3 @@ packages/client/
 - Bundled/sidecar daemon, daemon lifecycle control from the GUI.
 - Rich theming/design polish beyond a clean functional layout A.
 - Per-session high-water-mark resume; per-attachment live-event filtering.
-```
