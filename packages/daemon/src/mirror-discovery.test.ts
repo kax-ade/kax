@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
@@ -82,6 +82,34 @@ describe("MirrorDiscovery", () => {
         e.type === "session.lifecycle" && e.change === "ended",
     );
     expect(ended).toBeTruthy();
+    await disc.stop();
+  });
+
+  it("flips an ended mirror back to running when its file grows again", async () => {
+    const root = await tmpRoot();
+    const path = await writeTranscript(root, "regrow-1", "/x");
+    const { mgr, events } = makeManager();
+    let clock = 1000;
+    const disc = new MirrorDiscovery({
+      manager: mgr, roots: [root], machineId: "local",
+      idleMs: 500, nowMs: () => clock, pollMs: 5,
+    });
+    await disc.scanOnce();   // adopt (created)
+    await flush();
+    clock = 2000;
+    disc.checkIdle();        // -> ended
+    await flush();
+    // file grows
+    await appendFile(path, JSON.stringify({ type: "user", cwd: "/x", sessionId: "regrow-1" }) + "\n");
+    clock = 2500;
+    await disc.scanOnce();   // detects growth -> running (re-emits created)
+    await flush();
+
+    const lifecycles = events.filter(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle",
+    );
+    // created (adopt), ended (idle), created (regrowth)
+    expect(lifecycles.map((e) => e.change)).toEqual(["created", "ended", "created"]);
     await disc.stop();
   });
 });

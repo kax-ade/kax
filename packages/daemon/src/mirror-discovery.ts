@@ -41,6 +41,7 @@ export class MirrorDiscovery {
   private readonly nowMs: () => number;
   private interval: ReturnType<typeof setInterval> | undefined;
   private watcher: { close(): Promise<void> } | undefined;
+  private scanning = false;
 
   constructor(private readonly opts: MirrorDiscoveryOptions) {
     this.freshnessMs = opts.freshnessMs ?? DAY_MS;
@@ -51,30 +52,43 @@ export class MirrorDiscovery {
 
   /** One deterministic scan pass: adopt new fresh transcripts, refresh activity. */
   async scanOnce(): Promise<void> {
-    const now = this.nowMs();
-    for (const root of this.opts.roots) {
-      for (const path of await this.findJsonl(root)) {
-        const info = await safeStat(path);
-        if (!info) continue;
-        const existing = this.tracked.get(path);
-        if (existing) {
-          if (info.size > existing.lastSize) {
-            existing.lastSize = info.size;
-            existing.lastActivityMs = now;
-            if (existing.status === "ended") {
-              existing.status = "running";
-              this.opts.manager.markStatus(existing.sessionId, "running");
+    // Reentrancy guard: scanOnce() is invoked un-awaited from start()'s interval
+    // and chokidar handlers. Without this, two overlapping runs could both adopt
+    // the same new file and orphan a duplicate FileTailer poll timer.
+    if (this.scanning) return;
+    this.scanning = true;
+    try {
+      const now = this.nowMs();
+      for (const root of this.opts.roots) {
+        for (const path of await this.findJsonl(root)) {
+          const info = await safeStat(path);
+          if (!info) continue;
+          const existing = this.tracked.get(path);
+          if (existing) {
+            if (info.size > existing.lastSize) {
+              existing.lastSize = info.size;
+              existing.lastActivityMs = now;
+              if (existing.status === "ended") {
+                existing.status = "running";
+                this.opts.manager.markStatus(existing.sessionId, "running");
+              }
             }
+            continue;
           }
-          continue;
+          if (now - info.mtimeMs > this.freshnessMs) continue; // stale
+          await this.adopt(path, info.size, now);
         }
-        if (now - info.mtimeMs > this.freshnessMs) continue; // stale
-        await this.adopt(path, info.size, now);
       }
+    } finally {
+      this.scanning = false;
     }
   }
 
   /** Flip mirrors with no growth within idleMs to ended. */
+  // Phase-2 tradeoff: flipping a mirror to ended deliberately does NOT stop its
+  // FileTailer, so if the file grows again scanOnce() flips it back to running
+  // seamlessly. Idle tailers keep polling until stop(), bounded by the freshness
+  // window (only ~24h-fresh transcripts are adopted); accepted for Phase 2.
   checkIdle(): void {
     const now = this.nowMs();
     for (const t of this.tracked.values()) {
