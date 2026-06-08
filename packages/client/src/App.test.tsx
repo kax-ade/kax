@@ -72,4 +72,32 @@ describe("App mount", () => {
     expect(screen.getByText(/decision no longer applicable/)).toBeDefined();
     expect(screen.queryByText("Allow")).toBeNull();
   });
+
+  it("shows the cwd file-tree region for a local (mirrored) session", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "m-1",
+      change: "created",
+      summary: {
+        sessionId: "m-1",
+        machineId: "local", // mirrored/human-started sessions carry the daemon's id, not "gui"
+        vendor: "claude",
+        cwd: "/proj",
+        status: "running",
+        startedAt: "2026-06-09T10:00:00Z",
+        lastSeq: 0,
+        class: "human-started",
+      },
+    });
+    store.getState().setActiveSession("m-1");
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <App />
+      </AppProvider>,
+    );
+    // The file-tree region renders its cwd header whenever a session is active,
+    // regardless of which client created the session.
+    expect(screen.getByText("/proj")).toBeDefined();
+  });
 });

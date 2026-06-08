@@ -8,9 +8,7 @@ import { FileTree } from "./components/FileTree.js";
 import { FileTabs, type OpenFile } from "./components/FileTabs.js";
 import { EditorPanel } from "./components/EditorPanel.js";
 import { useController, useSessionState } from "./react/context.js";
-import { createFileSystem } from "./fs/index.js";
-
-const LOCAL_MACHINE = "gui";
+import { createLocalFileSystem } from "./fs/local.js";
 
 export function App() {
   const controller = useController();
@@ -24,10 +22,12 @@ export function App() {
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
 
-  const fs = useMemo(() => {
-    if (!session) return null;
-    try { return createFileSystem(session, LOCAL_MACHINE); } catch { return null; }
-  }, [session]);
+  // v1: the GUI connects to a single local daemon over ws://127.0.0.1, so every
+  // session it can see runs on this machine — always use the local filesystem.
+  // (machineId encodes the session's *origin* — "gui"/"cli"/"local" — not its host,
+  // so it can't gate local-vs-remote here. Remote sessions / FS-over-protocol arrive
+  // with multi-machine in Phase 5, via the createFileSystem factory in fs/index.ts.)
+  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session]);
 
   const [open, setOpen] = useState<OpenFile[]>([]);
   const [activePath, setActivePath] = useState<string | undefined>(undefined);
