@@ -33,4 +33,12 @@ describe("WorkspaceSidebar", () => {
     fireEvent.click(screen.getByText(/~\/proj/));
     expect(onOpenSession).toHaveBeenCalledWith("s-1");
   });
+
+  it("spawns a session via the spawn buttons", () => {
+    const store = createSessionStore();
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+    fireEvent.click(screen.getByText("+ claude"));
+    expect(controller.spawn).toHaveBeenCalledWith("claude", ".");
+  });
 });

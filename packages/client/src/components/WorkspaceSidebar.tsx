@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { useSessionState } from "../react/context.js";
+import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { SessionSummary } from "@cadre/protocol";
 
@@ -7,6 +7,7 @@ const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-
 const UNGROUPED = "__ungrouped__";
 
 export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
+  const controller = useController();
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const workspaces = useSessionState(useShallow((s) => s.workspaces));
   const active = useSessionState((s) => s.activeSessionId);
@@ -25,6 +26,10 @@ export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId:
 
   return (
     <div className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
+      <div className="flex gap-2 px-1 pb-2">
+        <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("claude", ".")}>+ claude</button>
+        <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("codex", ".")}>+ codex</button>
+      </div>
       <div className="flex items-center justify-between px-1 pb-2">
         <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Workspaces</span>
         <button aria-label="new workspace" className="rounded border border-border px-1 text-xs hover:bg-accent" onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}>+</button>
