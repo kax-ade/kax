@@ -5,6 +5,8 @@ import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 
+export interface Workspace { id: string; name: string; sessionIds: string[] }
+
 export interface SessionState {
   daemonUrl: string;
   userId: string;
@@ -18,6 +20,8 @@ export interface SessionState {
   fonts: FontSelection;
   availableThemes: Theme[];
   dockLayout?: unknown;
+  workspaces: Workspace[];
+  activeWorkspaceId?: string;
 
   setConnection(state: ConnectionState, error?: string): void;
   setActiveSession(sessionId: string | undefined): void;
@@ -29,6 +33,12 @@ export interface SessionState {
   setAvailableThemes(themes: Theme[]): void;
   setDockLayout(layout: unknown): void;
   applyEvent(event: DaemonEventMsg): void;
+
+  createWorkspace(name: string): string;
+  renameWorkspace(id: string, name: string): void;
+  deleteWorkspace(id: string): void;
+  assignSession(sessionId: string, workspaceId: string | null): void;
+  setActiveWorkspace(id: string | undefined): void;
 }
 
 const STORAGE_KEY = "cadre.settings";
@@ -40,6 +50,7 @@ interface PersistedSettings {
   themeMode: ThemeMode;
   fonts: FontSelection;
   dockLayout?: unknown;
+  workspaces: Workspace[];
 }
 
 function loadSettings(): PersistedSettings {
@@ -49,6 +60,7 @@ function loadSettings(): PersistedSettings {
     themeId: "quiet-editorial",
     themeMode: "system",
     fonts: DEFAULT_FONTS,
+    workspaces: [],
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -71,7 +83,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -90,6 +102,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     themeMode: initial.themeMode,
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
+    workspaces: initial.workspaces,
+    activeWorkspaceId: undefined,
     availableThemes: [],
     connection: "disconnected",
     sessions: new Map(),
@@ -105,6 +119,31 @@ export function createSessionStore(): StoreApi<SessionState> {
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
+
+    createWorkspace: (name) => {
+      const id = `ws-${Math.random().toString(36).slice(2, 9)}`;
+      set((s) => ({ workspaces: [...s.workspaces, { id, name, sessionIds: [] }] }));
+      saveSettings(currentSettings(get));
+      return id;
+    },
+    renameWorkspace: (id, name) => {
+      set((s) => ({ workspaces: s.workspaces.map((w) => (w.id === id ? { ...w, name } : w)) }));
+      saveSettings(currentSettings(get));
+    },
+    deleteWorkspace: (id) => {
+      set((s) => ({ workspaces: s.workspaces.filter((w) => w.id !== id) }));
+      saveSettings(currentSettings(get));
+    },
+    assignSession: (sessionId, workspaceId) => {
+      set((s) => ({
+        workspaces: s.workspaces.map((w) => {
+          const without = w.sessionIds.filter((x) => x !== sessionId);
+          return w.id === workspaceId ? { ...w, sessionIds: [...without, sessionId] } : { ...w, sessionIds: without };
+        }),
+      }));
+      saveSettings(currentSettings(get));
+    },
+    setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
 
     applyEvent: (event) =>
       set((prev) => {
