@@ -44,6 +44,7 @@ describe("App mount", () => {
         status: "ended",
         startedAt: "2026-06-08T10:00:00Z",
         lastSeq: 0,
+        class: "app-managed",
       },
     });
     store.getState().setActiveSession("s-1");

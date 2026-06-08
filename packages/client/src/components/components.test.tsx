@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
+import { SessionSidebar } from "./SessionSidebar.js";
+import { AppProvider } from "../react/context.js";
+import { createSessionStore } from "../store/store.js";
+import type { Controller } from "../store/controller.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
@@ -44,5 +48,58 @@ describe("MessageInput", () => {
     fireEvent.submit(box.closest("form")!);
     expect(onSend).toHaveBeenCalledWith("hi");
     expect(box.value).toBe("");
+  });
+
+  it("disables input and shows a read-only note when read-only", () => {
+    render(<MessageInput onSend={vi.fn()} disabled={false} readOnly />);
+    expect(screen.getByRole<HTMLInputElement>("textbox").disabled).toBe(true);
+    expect(screen.getByText(/read-only/i)).toBeDefined();
+  });
+
+  it("leaves input enabled for an app-managed (not read-only) session", () => {
+    render(<MessageInput onSend={vi.fn()} disabled={false} />);
+    expect(screen.getByRole<HTMLInputElement>("textbox").disabled).toBe(false);
+    expect(screen.queryByText(/read-only/i)).toBeNull();
+  });
+});
+
+function summary(sessionId: string, cls: SessionSummary["class"]): SessionSummary {
+  return {
+    sessionId,
+    machineId: "m",
+    vendor: "claude",
+    cwd: "/x",
+    status: "running",
+    startedAt: "2026-06-08T10:00:00Z",
+    lastSeq: 0,
+    class: cls,
+  };
+}
+
+function noopController(): Controller {
+  return {
+    connect: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    openSession: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+  };
+}
+
+describe("SessionSidebar", () => {
+  it("shows a read-only badge for human-started sessions and not for app-managed", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [summary("s-human", "human-started"), summary("s-app", "app-managed")],
+    });
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <SessionSidebar />
+      </AppProvider>,
+    );
+    expect(screen.getByLabelText(/read-only/i)).toBeDefined();
+    expect(screen.getAllByLabelText(/read-only/i)).toHaveLength(1);
   });
 });

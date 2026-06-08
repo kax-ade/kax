@@ -12,6 +12,9 @@ export function App() {
   const status = useSessionState((s) =>
     s.activeSessionId ? s.sessions.get(s.activeSessionId)?.status : undefined,
   );
+  const readOnly = useSessionState((s) =>
+    s.activeSessionId ? s.sessions.get(s.activeSessionId)?.class === "human-started" : false,
+  );
 
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
@@ -38,6 +41,7 @@ export function App() {
           ) : null}
           <MessageInput
             disabled={!active || status !== "running"}
+            readOnly={readOnly}
             onSend={(text) => active && controller.sendInput(active, text)}
           />
         </main>
