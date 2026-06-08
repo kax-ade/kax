@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { AdapterRegistry, SessionManager } from "cadred";
-import { FakeAdapter } from "@cadre/adapter";
+import { FakeAdapter, type AgentAdapter } from "@cadre/adapter";
 import { TransportServer } from "@cadre/transport";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
@@ -15,7 +15,13 @@ async function waitFor(cond: () => boolean, ms = 1500): Promise<void> {
 }
 
 let server: TransportServer | undefined;
-afterEach(async () => { await server?.stop(); server = undefined; });
+let engine: ReturnType<typeof createEngine> | undefined;
+afterEach(async () => {
+  await engine?.disconnect();
+  engine = undefined;
+  await server?.stop();
+  server = undefined;
+});
 
 describe("GUI end-to-end through a real daemon", () => {
   it("spawns, replays on attach, sends input, and approves", async () => {
@@ -27,7 +33,12 @@ describe("GUI end-to-end through a real daemon", () => {
     });
     // FakeAdapter has id "fake"; wrap it so the registry resolves it via the
     // default "claude" vendor id used by controller.spawn("claude", …).
-    const asClaudeAdapter = Object.assign(Object.create(fake), { id: "claude" });
+    const asClaudeAdapter: AgentAdapter = {
+      id: "claude",
+      vendor: fake.vendor,
+      capabilities: fake.capabilities,
+      start: (opts) => fake.start(opts),
+    };
     const registry = new AdapterRegistry();
     registry.register(asClaudeAdapter);
     const manager = new SessionManager({ registry });
@@ -36,7 +47,7 @@ describe("GUI end-to-end through a real daemon", () => {
 
     const store = createSessionStore();
     store.getState().setDaemonUrl(`ws://127.0.0.1:${server.port}`);
-    const engine = createEngine();
+    engine = createEngine();
     const controller = createController(store, engine);
 
     await controller.connect();
@@ -63,7 +74,5 @@ describe("GUI end-to-end through a real daemon", () => {
     controller.sendInput(sessionId, "hello");
     await waitFor(() => fake.sent.includes("hello"));
     expect(fake.sent).toContain("hello");
-
-    await engine.disconnect();
   });
 });
