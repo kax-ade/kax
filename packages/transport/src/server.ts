@@ -37,22 +37,15 @@ export class TransportServer {
   }
 
   private onConnection(socket: WebSocket): void {
-    const unsubscribe = this.host.onEvent((event) => {
+    const sendToSocket = (event: DaemonEventMsg) => {
       try {
         socket.send(encodeFrame(event));
       } catch (err) {
         this.options.onError?.(err as Error);
       }
-    });
-    const ctx = {
-      reply: (event: DaemonEventMsg) => {
-        try {
-          socket.send(encodeFrame(event));
-        } catch (err) {
-          this.options.onError?.(err as Error);
-        }
-      },
     };
+    const unsubscribe = this.host.onEvent(sendToSocket);
+    const ctx = { reply: sendToSocket };
     socket.on("message", (data: { toString(): string }) => {
       const command = decodeClientFrame(data.toString());
       if (command) this.host.handle(command, ctx);

@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import { type SessionHost, TransportServer, TransportClient } from "./index.js";
+import { type SessionHost, type ReplyContext, TransportServer, TransportClient } from "./index.js";
 
 async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
   const start = Date.now();
@@ -64,7 +64,7 @@ describe("transport end-to-end", () => {
 class ReplyingHost implements SessionHost {
   readonly received: ClientCommandMsg[] = [];
   private readonly handlers = new Set<(e: DaemonEventMsg) => void>();
-  handle(command: ClientCommandMsg, ctx: { reply(event: DaemonEventMsg): void }): void {
+  handle(command: ClientCommandMsg, ctx: ReplyContext): void {
     this.received.push(command);
     if (command.type === "session.list") {
       ctx.reply({ type: "session.list.result", sessions: [] });
