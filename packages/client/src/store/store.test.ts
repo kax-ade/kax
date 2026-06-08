@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
 
@@ -53,5 +53,31 @@ describe("session store", () => {
     store.getState().applyEvent(ev(1, "b"));
     const transcript = store.getState().transcripts.get("s-1") ?? [];
     expect(transcript.map((e) => e.seq)).toEqual([0, 1, 2]);
+  });
+});
+
+describe("settings persistence", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("persists daemonUrl and restores it in a new store", () => {
+    createSessionStore().getState().setDaemonUrl("ws://example:9999");
+    expect(createSessionStore().getState().daemonUrl).toBe("ws://example:9999");
+  });
+
+  it("persists userId and restores it in a new store", () => {
+    createSessionStore().getState().setUserId("alice");
+    expect(createSessionStore().getState().userId).toBe("alice");
+  });
+
+  it("falls back to defaults when storage is empty", () => {
+    const state = createSessionStore().getState();
+    expect(state.daemonUrl).toBe("ws://127.0.0.1:7878");
+    expect(state.userId).toMatch(/^gui-/);
+  });
+
+  it("falls back to defaults on corrupt stored JSON", () => {
+    localStorage.setItem("cadre.settings", "{not valid json");
+    expect(createSessionStore().getState().daemonUrl).toBe("ws://127.0.0.1:7878");
   });
 });
