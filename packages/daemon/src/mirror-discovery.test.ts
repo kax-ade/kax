@@ -3,13 +3,12 @@ import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { AsyncEventQueue, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
+import { AsyncEventQueue } from "@cadre/adapter";
 import type { NormalizedEvent } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
-
-const claudeSource = (roots: string[]) => ({ vendor: "claude" as const, roots, locate: locateClaude, adapter: new ClaudeTailAdapter() });
+import { claudeSource, codexSource } from "./testing/mirror-sources.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 const dirs: string[] = [];
@@ -60,7 +59,7 @@ describe("MirrorDiscovery", () => {
       JSON.stringify({ type: "session_meta", payload: { id: ULID, cwd: "/home/me/proj", originator: "codex-tui" } }) + "\n");
     const { mgr, events } = makeManager();
     const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5,
-      sources: [{ vendor: "codex" as const, roots: [root], locate: locateCodex, adapter: new CodexTailAdapter() }] });
+      sources: [codexSource([root])] });
     await disc.scanOnce(); await flush();
     const created = events.find((e): e is Extract<DaemonEventMsg,{type:"session.lifecycle"}> => e.type === "session.lifecycle" && e.change === "created");
     expect(created?.summary).toMatchObject({ sessionId: ULID, class: "human-started", vendor: "codex", cwd: "/home/me/proj" });
