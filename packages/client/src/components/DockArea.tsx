@@ -2,6 +2,7 @@ import { DockviewReact, type DockviewReadyEvent } from "dockview";
 import { dockComponents, dockviewHost } from "../dock/panels.js";
 import { createDockController, type DockController } from "../dock/controller.js";
 import { useStoreApi } from "../react/context.js";
+import { DockTab } from "../dock/DockTab.js";
 
 export function DockArea({ onReady }: { onReady: (controller: DockController) => void }) {
   const store = useStoreApi();
@@ -20,5 +21,5 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
     onReady(createDockController(dockviewHost(api)));
   }
 
-  return <DockviewReact className="dockview-theme-cadre h-full" components={dockComponents} onReady={handleReady} />;
+  return <DockviewReact className="dockview-theme-cadre h-full" components={dockComponents} defaultTabComponent={DockTab} onReady={handleReady} />;
 }
