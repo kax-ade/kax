@@ -34,6 +34,7 @@ interface Tracked {
  * them on a chokidar watcher + interval. See Phase 2 spec §5. */
 export class MirrorDiscovery {
   private readonly tracked = new Map<string, Tracked>(); // keyed by file path
+  private readonly claimedPaths = new Set<string>();
   private readonly tailAdapter = new ClaudeTailAdapter();
   private readonly freshnessMs: number;
   private readonly idleMs: number;
@@ -61,10 +62,12 @@ export class MirrorDiscovery {
       const now = this.nowMs();
       for (const root of this.opts.roots) {
         for (const path of await this.findJsonl(root)) {
+          if (this.claimedPaths.has(path)) continue;
           const info = await safeStat(path);
           if (!info) continue;
           const existing = this.tracked.get(path);
           if (existing) {
+            if (this.opts.manager.isClaimed(existing.sessionId)) continue;
             if (info.size > existing.lastSize) {
               existing.lastSize = info.size;
               existing.lastActivityMs = now;
@@ -120,6 +123,10 @@ export class MirrorDiscovery {
     const loc = await locateClaude(path);
     if (!loc) return;
     if (this.tracked.has(path)) return;
+    if (this.opts.manager.isClaimed(loc.sessionId)) {
+      this.claimedPaths.add(path);
+      return;
+    }
     this.tracked.set(path, { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, status: "running" });
     const agent = await this.tailAdapter.start({ cwd: loc.cwd, args: { transcriptPath: path, pollMs: this.pollMs } });
     this.opts.manager.adopt({
@@ -129,6 +136,7 @@ export class MirrorDiscovery {
       cwd: loc.cwd,
       agent,
       sessionClass: "human-started",
+      resumeId: loc.resumeId,
     });
   }
 

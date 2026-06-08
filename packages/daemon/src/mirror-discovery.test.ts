@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
+import { AsyncEventQueue } from "@cadre/adapter";
+import type { NormalizedEvent } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
@@ -82,6 +84,36 @@ describe("MirrorDiscovery", () => {
         e.type === "session.lifecycle" && e.change === "ended",
     );
     expect(ended).toBeTruthy();
+    await disc.stop();
+  });
+
+  it("does not mirror a transcript whose stem is a claimed app-managed id", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "owned-1", "/x");
+    // Register an app-managed claude session whose id == the transcript stem.
+    const registry = new AdapterRegistry();
+    registry.register({
+      id: "claude", vendor: "claude", capabilities: { interactiveApprovals: true },
+      async start() {
+        const q = new AsyncEventQueue<NormalizedEvent>(); q.close();
+        return { events: q, async send() {}, async respondPermission() {}, async stop() {} };
+      },
+    });
+    const events: DaemonEventMsg[] = [];
+    const mgr = new SessionManager({ registry, newId: () => "owned-1", now: () => "T" });
+    mgr.onEvent((e) => events.push(e));
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    expect(mgr.isClaimed("owned-1")).toBe(true);
+
+    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", pollMs: 5 });
+    events.length = 0;
+    await disc.scanOnce();
+    await flush();
+    const humanCreated = events.some(
+      (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+    );
+    expect(humanCreated).toBe(false);
     await disc.stop();
   });
 
