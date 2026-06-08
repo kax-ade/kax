@@ -1,3 +1,5 @@
+@import "dockview/dist/styles/dockview.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -47,4 +49,22 @@
     color: var(--foreground);
     font-family: var(--font-body);
   }
+}
+
+/* dockview: map its theme variables to our tokens */
+.dockview-theme-cadre {
+  --dv-group-view-background-color: var(--background);
+  --dv-paneview-active-outline-color: var(--ring);
+  --dv-tabs-and-actions-container-background-color: var(--card);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--card);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--background);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--card);
+  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--muted-foreground);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted-foreground);
+  --dv-tab-divider-color: var(--border);
+  --dv-separator-border: var(--border);
+  --dv-icon-hover-background-color: var(--accent);
 }
