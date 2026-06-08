@@ -1,14 +1,32 @@
 import { TransportServer, type SessionHost } from "@cadre/transport";
-import { createSessionHost } from "./host.js";
+import { createSessionHostHandle } from "./host.js";
+import type { MirrorDiscovery } from "cadred";
 
 export interface DaemonHandle {
   port: number;
   stop(): Promise<void>;
 }
 
-export async function startDaemon(options: { port?: number; host?: SessionHost } = {}): Promise<DaemonHandle> {
-  const host = options.host ?? createSessionHost();
+export async function startDaemon(
+  options: { port?: number; host?: SessionHost; mirror?: boolean } = {},
+): Promise<DaemonHandle> {
+  let discovery: MirrorDiscovery | undefined;
+  let host: SessionHost;
+  if (options.host) {
+    host = options.host;
+  } else {
+    const handle = createSessionHostHandle({ mirror: options.mirror });
+    host = handle.manager;
+    discovery = handle.discovery;
+  }
   const server = new TransportServer(host, { port: options.port ?? 7878 });
   await server.start();
-  return { port: server.port, stop: () => server.stop() };
+  await discovery?.start();
+  return {
+    port: server.port,
+    stop: async () => {
+      await discovery?.stop();
+      await server.stop();
+    },
+  };
 }

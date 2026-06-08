@@ -1,5 +1,7 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { createAdapterRegistry } from "./host.js";
+import { createAdapterRegistry, claudeProjectsRoot } from "./host.js";
 
 describe("createAdapterRegistry", () => {
   it("registers the three real adapters with correct ids and capabilities", () => {
@@ -12,5 +14,11 @@ describe("createAdapterRegistry", () => {
     // explicit id selects the sdk adapter (no interactive approvals)
     expect(registry.resolve("codex", "codex-sdk")?.id).toBe("codex-sdk");
     expect(registry.resolve("codex", "codex-sdk")?.capabilities.interactiveApprovals).toBe(false);
+  });
+});
+
+describe("claudeProjectsRoot", () => {
+  it("points at ~/.claude/projects", () => {
+    expect(claudeProjectsRoot()).toBe(join(homedir(), ".claude", "projects"));
   });
 });

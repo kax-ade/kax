@@ -74,7 +74,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (parsed.cmd === "up") {
-    const handle = await startDaemon({ port: parsed.port });
+    const handle = await startDaemon({ port: parsed.port, mirror: true });
     io.stdout(`cadre daemon listening on ws://127.0.0.1:${handle.port}`);
     await io.waitForShutdown();
     await handle.stop();

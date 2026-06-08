@@ -1,4 +1,6 @@
-import { AdapterRegistry, SessionManager } from "cadred";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { AdapterRegistry, SessionManager, MirrorDiscovery } from "cadred";
 import { ClaudeAdapter, CodexSdkAdapter, CodexAppServerAdapter } from "@cadre/adapter";
 
 /** Registry with the three real adapters. Constructing them has no side effects (no session is started). */
@@ -10,6 +12,33 @@ export function createAdapterRegistry(): AdapterRegistry {
   return registry;
 }
 
-export function createSessionHost(): SessionManager {
-  return new SessionManager({ registry: createAdapterRegistry() });
+export function claudeProjectsRoot(): string {
+  return join(homedir(), ".claude", "projects");
+}
+
+export interface SessionHostOptions {
+  /** Enable read-only mirroring of human-started sessions. Off by default so
+   * tests do not scan the real home directory. */
+  mirror?: boolean;
+  machineId?: string;
+}
+
+export interface SessionHostHandle {
+  manager: SessionManager;
+  discovery?: MirrorDiscovery;
+}
+
+export function createSessionHost(options: SessionHostOptions = {}): SessionManager {
+  return createSessionHostHandle(options).manager;
+}
+
+export function createSessionHostHandle(options: SessionHostOptions = {}): SessionHostHandle {
+  const manager = new SessionManager({ registry: createAdapterRegistry() });
+  if (!options.mirror) return { manager };
+  const discovery = new MirrorDiscovery({
+    manager,
+    roots: [claudeProjectsRoot()],
+    machineId: options.machineId ?? "local",
+  });
+  return { manager, discovery };
 }
