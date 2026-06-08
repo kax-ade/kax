@@ -14,11 +14,13 @@ function fakeClient() {
     {},
   );
   // initialize/thread/turn requests resolve immediately by auto-responding.
+  // thread/start must return a thread so the session captures a threadId.
   const origRequest = client.request.bind(client);
   (client as any).request = (method: string, params?: unknown) => {
     const p = origRequest(method, params);
     const last = sent[sent.length - 1];
-    if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result: {} });
+    const result = method === "thread/start" ? { thread: { id: "t-1" } } : {};
+    if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result });
     return p;
   };
   return { incoming, sent, close, client };
@@ -42,8 +44,21 @@ describe("CodexAppServerAdapter", () => {
   it("streams normalized notifications", async () => {
     const { incoming, client } = fakeClient();
     const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
-    incoming.push({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "hi" } });
+    incoming.push({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: { item: { id: "msg-1", type: "agentMessage", text: "hi" } },
+    });
     expect(await take(session.events, 1)).toEqual([{ kind: "assistant_text", data: { text: "hi" } }]);
+  });
+
+  it("sends a turn/start with the captured threadId on input", async () => {
+    const { sent, client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    await session.send("hello");
+    const turn = sent.find((m) => (m as any).method === "turn/start") as any;
+    expect(turn).toBeDefined();
+    expect(turn.params).toEqual({ threadId: "t-1", input: [{ type: "text", text: "hello", text_elements: [] }] });
   });
 
   it("turns an approval server-request into permission_request and replies on decision", async () => {

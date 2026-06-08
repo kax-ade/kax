@@ -28,6 +28,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 class CodexAppServerSession implements AgentSession {
   readonly events = new AsyncEventQueue<NormalizedEvent>();
   private readonly approvals = new Map<string, JsonRpcMessage>();
+  private threadId: string | undefined;
 
   constructor(private readonly client: JsonRpcClient) {
     this.client.setHandlers({
@@ -48,11 +49,26 @@ class CodexAppServerSession implements AgentSession {
   }
 
   async init(opts: SpawnOptions): Promise<void> {
-    await this.client.request("initialize", { clientInfo: { name: "cadre-adapter" }, cwd: opts.cwd });
+    // codex app-server handshake (verified against codex-cli 0.133): initialize →
+    // initialized notification → thread/start (returns the thread to run turns on).
+    await this.client.request("initialize", {
+      clientInfo: { name: "cadre", title: null, version: "0.0.0" },
+      capabilities: null,
+    });
+    this.client.notify("initialized");
+    const result = (await this.client.request("thread/start", {
+      cwd: opts.cwd,
+      approvalPolicy: "on-request",
+    })) as { thread?: { id?: string } } | undefined;
+    this.threadId = result?.thread?.id;
   }
 
   async send(text: string): Promise<void> {
-    this.client.notify("turn/start", { input: text });
+    if (!this.threadId) return;
+    await this.client.request("turn/start", {
+      threadId: this.threadId,
+      input: [{ type: "text", text, text_elements: [] }],
+    });
   }
 
   async respondPermission(requestId: string, decision: "allow" | "deny", _scope: "once" | "session"): Promise<void> {

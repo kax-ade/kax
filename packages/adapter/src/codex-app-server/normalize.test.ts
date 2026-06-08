@@ -2,9 +2,16 @@ import { describe, it, expect } from "vitest";
 import { normalizeAppServerNotification } from "./normalize.js";
 
 describe("normalizeAppServerNotification", () => {
-  it("maps agentMessage delta to assistant_text", () => {
-    expect(normalizeAppServerNotification("item/agentMessage/delta", { delta: "hel" }))
-      .toEqual([{ kind: "assistant_text", data: { text: "hel" } }]);
+  it("drops streaming agentMessage deltas (full text emitted on completion)", () => {
+    expect(normalizeAppServerNotification("item/agentMessage/delta", { delta: "hel" })).toEqual([]);
+  });
+
+  it("maps a completed agentMessage item to assistant_text", () => {
+    expect(
+      normalizeAppServerNotification("item/completed", {
+        item: { id: "msg-1", type: "agentMessage", text: "pong" },
+      }),
+    ).toEqual([{ kind: "assistant_text", data: { text: "pong" } }]);
   });
 
   it("maps turn lifecycle to status", () => {

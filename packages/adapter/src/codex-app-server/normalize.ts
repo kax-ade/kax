@@ -5,7 +5,9 @@ export function normalizeAppServerNotification(method: string, params: unknown):
   const p = (params ?? {}) as Record<string, any>;
   switch (method) {
     case "item/agentMessage/delta":
-      return [{ kind: "assistant_text", data: { text: String(p.delta ?? "") } }];
+      // Streaming token deltas are dropped; the full message is emitted once on
+      // item/completed (the GUI renders each event as a separate transcript line).
+      return [];
     case "turn/started":
     case "thread/started":
       return [{ kind: "status", data: { phase: method } }];
