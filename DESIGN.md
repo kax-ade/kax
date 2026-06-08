@@ -6,7 +6,7 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 
 > Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
 >
-> **Build status (2026-06-08):** Phase 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI) is implemented and tested end-to-end. The local WebSocket transport (§5) stands in for the P2P data path until Phase 4. See §11.
+> **Build status (2026-06-08):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI) and 1b (the `@cadre/client` Tauri 2 + React desktop GUI) are implemented and tested end-to-end. The local WebSocket transport (§5) stands in for the P2P data path until Phase 4. See §11.
 
 ## 1. Vision & Scope
 
@@ -290,6 +290,8 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 | 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC. | Happy (E2E), Ory Hydra |
 
 **Progress:** Phase **1a is done** — `@cadre/protocol`, `@cadre/adapter` (Claude Agent SDK + Codex codex-sdk + Codex app-server), `cadred`, `@cadre/transport` (local WebSocket), and the `cadre` CLI (`up` + `spawn`), with an end-to-end test proving the full loop. We deliberately built the engine before Phase 0 (relay), since the local-WebSocket transport lets the engine run standalone; the relay lands when the multi-machine/multi-human story (Phases 3/5) needs it.
+
+Phase **1b is done** — the `@cadre/client` Tauri 2 + React GUI is a second consumer of the same protocol/transport (session list, live transcript, attributed send, inline permission approval), backed by minimal engine additions: `session.list`/`session.attach` commands, `session.list.result`/`session.lifecycle` events + `SessionSummary`, a per-request reply channel on the transport (`ReplyContext`) with a browser-safe `@cadre/transport/client` entry, and a bounded per-session replay buffer in `cadred`. A GUI-layer end-to-end test drives the full spawn → lifecycle → attach/replay → input → approve loop against a real in-process daemon. The Tauri Rust shell is present but compiled separately (needs the Rust toolchain). Automatic reconnect is a tracked follow-up (see the Phase 1b design spec); manual reconnect works today.
 
 ## 12. Tech Stack Summary
 
