@@ -17,7 +17,10 @@ export interface MirrorSource {
 
 export interface MirrorDiscoveryOptions {
   manager: SessionManager;
-  /** Per-vendor scan sources (Claude, Codex, …). */
+  /** Per-vendor scan sources (Claude, Codex, …).
+   * Source roots must be DISJOINT: tracked/claimedPaths are keyed by file path,
+   * so a path must belong to exactly one source. Overlapping roots would let the
+   * first matching source claim a path under the wrong locate/adapter. */
   sources: MirrorSource[];
   machineId: string;
   /** Only adopt transcripts modified within this window. Default 24h. */

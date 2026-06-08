@@ -3,12 +3,10 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { ClaudeTailAdapter, locateClaude } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
-
-const claudeSource = (roots: string[]) => ({ vendor: "claude" as const, roots, locate: locateClaude, adapter: new ClaudeTailAdapter() });
+import { claudeSource } from "./testing/mirror-sources.js";
 
 async function waitFor<T>(predicate: () => T | undefined, timeoutMs = 1000, tickMs = 10): Promise<T> {
   const deadline = Date.now() + timeoutMs;
