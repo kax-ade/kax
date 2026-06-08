@@ -5,7 +5,9 @@
     "jsx": "react-jsx",
     "types": ["vitest/globals", "node"],
     "noEmit": true,
-    "moduleResolution": "Bundler"
+    "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"] }
   },
   "include": ["src"]
 }
