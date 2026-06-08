@@ -1,5 +1,6 @@
-// Self-host the built-in themes' fonts (offline-first; no CDN).
-// Family names here MUST match the `fonts.*` values in builtins/*.json.
+// Self-host the selectable fonts (offline-first; no CDN).
+// This MUST cover every family in AVAILABLE_FONTS (src/theme/fonts.ts);
+// fonts.test.ts guards against drift between the two.
 import "@fontsource/fraunces/400.css";
 import "@fontsource/fraunces/600.css";
 import "@fontsource/hanken-grotesk/400.css";
