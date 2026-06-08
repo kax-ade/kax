@@ -123,7 +123,17 @@ export class SessionManager {
       const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
       // Claim the vendor-native id so discovery skips cadred's own rollouts
       // (e.g. a Codex thread id == its rollout filename ULID). See spec §5.
-      if (agentSession.vendorSessionId) this.claimedNativeIds.add(agentSession.vendorSessionId);
+      if (agentSession.vendorSessionId) {
+        this.claimedNativeIds.add(agentSession.vendorSessionId);
+        // Race fix: for vendors whose native id is only known after start (Codex), discovery
+        // may have already adopted our own fresh session as a "human-started" mirror before we
+        // could claim the id. Evict that bogus mirror now (frees its tailer, emits ended).
+        // The new app-managed sessionId is newId() (app-N), never the vendorSessionId/ULID, so
+        // this only ever matches a pre-existing mirror — never the session we're about to register.
+        if (this.sessions.has(agentSession.vendorSessionId)) {
+          void this.stop(agentSession.vendorSessionId);
+        }
+      }
       const summary: SessionSummary = {
         sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
         status: "running", startedAt: this.now(), lastSeq: -1, class: "app-managed",
