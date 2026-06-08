@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@cadre/protocol";
 import { formatEvent } from "./format.js";
 
-function ev(kind: string, data: unknown): DaemonEventMsg {
+function ev(kind: string, data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s", seq: 0, ts: "T", event: { kind: kind as never, data } };
 }
 

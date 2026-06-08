@@ -1,6 +1,6 @@
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@cadre/protocol";
 
-export function formatEvent(event: DaemonEventMsg): string {
+export function formatEvent(event: SessionEventMsg): string {
   const { kind, data } = event.event;
   const d = (data ?? {}) as Record<string, unknown>;
   switch (kind) {
