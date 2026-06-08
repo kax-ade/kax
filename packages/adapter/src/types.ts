@@ -20,6 +20,9 @@ export interface AgentSession {
     scope: "once" | "session",
   ): Promise<void>;
   stop(): Promise<void>;
+  /** The vendor's own session/thread id, if the adapter can surface one (e.g. the
+   * Codex thread id). The daemon claims these for discovery dedup. */
+  readonly vendorSessionId?: string;
 }
 
 export interface AgentAdapter {
