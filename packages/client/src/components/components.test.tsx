@@ -94,6 +94,7 @@ function noopController(): Controller {
     openSession: vi.fn(),
     sendInput: vi.fn(),
     decide: vi.fn(),
+    takeover: vi.fn(),
   };
 }
 
@@ -139,5 +140,45 @@ describe("App permission prompt for read-only sessions", () => {
     expect(screen.queryByText("Allow")).toBeNull();
     expect(screen.queryByText("Deny")).toBeNull();
     expect(screen.getByText(/permission decisions are made/i)).toBeDefined();
+  });
+});
+
+describe("App take-over button for human-started running sessions", () => {
+  it("renders a take-over button and calls controller.takeover with the active session id", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [summary("s-1", "human-started")],
+    });
+    store.getState().setActiveSession("s-1");
+    const controller = noopController();
+
+    render(
+      <AppProvider value={{ store, controller }}>
+        <App />
+      </AppProvider>,
+    );
+
+    const button = screen.getByRole("button", { name: /take over/i });
+    expect(button).toBeDefined();
+    fireEvent.click(button);
+    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+  });
+
+  it("does not render a take-over button for an app-managed active session", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [summary("s-app", "app-managed")],
+    });
+    store.getState().setActiveSession("s-app");
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <App />
+      </AppProvider>,
+    );
+
+    expect(screen.queryByRole("button", { name: /take over/i })).toBeNull();
   });
 });

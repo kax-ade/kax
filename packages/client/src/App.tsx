@@ -74,11 +74,26 @@ export function App() {
               />
             )
           ) : null}
-          <MessageInput
-            disabled={!active || status !== "running"}
-            readOnly={readOnly && status === "running"}
-            onSend={(text) => active && controller.sendInput(active, text)}
-          />
+          {active && readOnly && status === "running" ? (
+            <div className="m-2 rounded-md border border-border px-3 py-2">
+              <button
+                type="button"
+                className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+                onClick={() => controller.takeover(active)}
+              >
+                Take over (resume as writable session)
+              </button>
+              <p className="px-1 pt-1 text-xs text-muted-foreground">
+                Take over only if the terminal session is idle or closed.
+              </p>
+            </div>
+          ) : (
+            <MessageInput
+              disabled={!active || status !== "running"}
+              readOnly={readOnly && status === "running"}
+              onSend={(text) => active && controller.sendInput(active, text)}
+            />
+          )}
         </main>
         {fs && open.length > 0 ? (
           <div className="flex w-1/2 min-w-0 flex-col border-l border-border">

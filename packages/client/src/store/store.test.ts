@@ -57,6 +57,33 @@ describe("session store", () => {
     const transcript = store.getState().transcripts.get("s-1") ?? [];
     expect(transcript.map((e) => e.seq)).toEqual([0, 1, 2]);
   });
+
+  it("auto-selects a newly-created app-managed session when a takeover is pending", () => {
+    const store = createSessionStore();
+    store.getState().setPendingTakeover(true);
+
+    const forked: SessionSummary = { ...summary, sessionId: "s-forked" };
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-forked",
+      change: "created",
+      summary: forked,
+    });
+
+    expect(store.getState().activeSessionId).toBe("s-forked");
+    expect(store.getState().pendingTakeover).toBe(false);
+  });
+
+  it("does not auto-select a created session when no takeover is pending", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary,
+    });
+    expect(store.getState().activeSessionId).toBeUndefined();
+  });
 });
 
 describe("settings persistence", () => {

@@ -10,6 +10,7 @@ export interface Controller {
   openSession(sessionId: string): void;
   sendInput(sessionId: string, text: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
+  takeover(sessionId: string): void;
 }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
@@ -57,6 +58,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     decide(sessionId, requestId, decision) {
       const { userId } = store.getState();
       engine.send({ type: "permission.decision", sessionId, requestId, userId, decision, scope: "once" });
+    },
+    takeover(sessionId) {
+      const { userId, setPendingTakeover } = store.getState();
+      setPendingTakeover(true);
+      engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
     },
   };
 }
