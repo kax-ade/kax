@@ -107,6 +107,36 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-7", fromSeq: 0 });
   });
 
+  it("takeover sends session.takeover and attaches the forked created session", () => {
+    const store = createSessionStore();
+    store.getState().setUserId("tester");
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.takeover("s-1");
+    const cmd = engine.sent.find((c) => c.type === "session.takeover");
+    expect(cmd).toMatchObject({ type: "session.takeover", sessionId: "s-1", userId: "tester" });
+
+    engine.fire({
+      type: "session.lifecycle",
+      sessionId: "s-forked",
+      change: "created",
+      summary: {
+        sessionId: "s-forked",
+        machineId: "m",
+        vendor: "claude",
+        cwd: "/x",
+        status: "running",
+        startedAt: "2026-06-08T10:00:00Z",
+        lastSeq: -1,
+        class: "app-managed",
+      },
+    });
+
+    expect(store.getState().activeSessionId).toBe("s-forked");
+    expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-forked", fromSeq: 0 });
+  });
+
   it("session.lifecycle created WITHOUT preceding spawn does NOT auto-select", () => {
     const store = createSessionStore();
     const engine = fakeEngine();

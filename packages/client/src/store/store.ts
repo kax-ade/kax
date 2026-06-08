@@ -13,7 +13,6 @@ export interface SessionState {
   sessions: Map<string, SessionSummary>;
   transcripts: Map<string, SessionEventMsg[]>;
   activeSessionId?: string;
-  pendingTakeover: boolean;
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -21,7 +20,6 @@ export interface SessionState {
 
   setConnection(state: ConnectionState, error?: string): void;
   setActiveSession(sessionId: string | undefined): void;
-  setPendingTakeover(pending: boolean): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setThemeId(id: string): void;
@@ -93,11 +91,9 @@ export function createSessionStore(): StoreApi<SessionState> {
     sessions: new Map(),
     transcripts: new Map(),
     activeSessionId: undefined,
-    pendingTakeover: false,
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
-    setPendingTakeover: (pending) => set({ pendingTakeover: pending }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
@@ -116,9 +112,6 @@ export function createSessionStore(): StoreApi<SessionState> {
           case "session.lifecycle": {
             const sessions = new Map(prev.sessions);
             sessions.set(event.sessionId, event.summary);
-            if (prev.pendingTakeover && event.change === "created" && event.summary.class === "app-managed") {
-              return { sessions, activeSessionId: event.sessionId, pendingTakeover: false };
-            }
             return { sessions };
           }
           case "session.event": {

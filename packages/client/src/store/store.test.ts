@@ -58,23 +58,7 @@ describe("session store", () => {
     expect(transcript.map((e) => e.seq)).toEqual([0, 1, 2]);
   });
 
-  it("auto-selects a newly-created app-managed session when a takeover is pending", () => {
-    const store = createSessionStore();
-    store.getState().setPendingTakeover(true);
-
-    const forked: SessionSummary = { ...summary, sessionId: "s-forked" };
-    store.getState().applyEvent({
-      type: "session.lifecycle",
-      sessionId: "s-forked",
-      change: "created",
-      summary: forked,
-    });
-
-    expect(store.getState().activeSessionId).toBe("s-forked");
-    expect(store.getState().pendingTakeover).toBe(false);
-  });
-
-  it("does not auto-select a created session when no takeover is pending", () => {
+  it("does not auto-select a created session (selection is the controller's job)", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",

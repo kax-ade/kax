@@ -60,8 +60,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       engine.send({ type: "permission.decision", sessionId, requestId, userId, decision, scope: "once" });
     },
     takeover(sessionId) {
-      const { userId, setPendingTakeover } = store.getState();
-      setPendingTakeover(true);
+      const { userId } = store.getState();
+      selectOnNextCreate = true;
       engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
     },
   };
