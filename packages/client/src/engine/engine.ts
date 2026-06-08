@@ -36,9 +36,12 @@ export function createEngine(options: EngineOptions = {}): Engine {
       }
     },
     async disconnect() {
-      await client?.close();
-      client = undefined;
-      state = "disconnected";
+      try {
+        await client?.close();
+      } finally {
+        client = undefined;
+        state = "disconnected";
+      }
     },
     send(command) {
       client?.send(command);

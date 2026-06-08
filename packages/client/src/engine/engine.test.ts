@@ -41,4 +41,29 @@ describe("createEngine", () => {
     fake.fire("message", { data: JSON.stringify({ type: "session.list.result", sessions: [] }) });
     expect(got).toEqual([{ type: "session.list.result", sessions: [] }]);
   });
+
+  it("starts in the disconnected state", () => {
+    const fake = makeFakeSocket();
+    const engine = createEngine({ socketFactory: () => fake.socket });
+    expect(engine.status()).toBe("disconnected");
+  });
+
+  it("rolls back to disconnected and rethrows when connect errors", async () => {
+    const fake = makeFakeSocket();
+    const engine = createEngine({ socketFactory: () => fake.socket });
+    const connecting = engine.connect("ws://x");
+    fake.fire("error", {});
+    await expect(connecting).rejects.toThrow();
+    expect(engine.status()).toBe("disconnected");
+  });
+
+  it("disconnect closes the client and resets to disconnected", async () => {
+    const fake = makeFakeSocket();
+    const engine = createEngine({ socketFactory: () => fake.socket });
+    const connecting = engine.connect("ws://x");
+    fake.fire("open", {});
+    await connecting;
+    await engine.disconnect();
+    expect(engine.status()).toBe("disconnected");
+  });
 });
