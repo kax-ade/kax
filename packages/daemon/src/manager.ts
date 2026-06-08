@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { AgentAdapter } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
+import type { AgentAdapter, AgentSession } from "@cadre/adapter";
+import type { ClientCommandMsg, DaemonEventMsg, SessionClass, SessionSummary, Vendor } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { Session } from "./session.js";
@@ -114,33 +114,72 @@ export class SessionManager {
         status: "running",
         startedAt: this.now(),
         lastSeq: -1,
+        class: "app-managed",
       };
-      this.summaries.set(sessionId, summary);
-      const session = new Session(
-        sessionId,
-        agentSession,
-        (e) => {
-          if (e.type === "session.event" && e.sessionId === sessionId) summary.lastSeq = e.seq;
-          this.emit(e);
-        },
-        this.now,
-        {
-          onClose: (id, status) => {
-            // s is set before sessions in startSession, so it is present here; guard is defensive
-            const s = this.summaries.get(id);
-            if (s) {
-              s.status = status;
-              this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
-            }
-          },
-        },
-      );
-      this.sessions.set(sessionId, session);
-      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
-      session.begin();
+      this.register(sessionId, summary, agentSession);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Register an externally-created AgentSession (e.g. a read-only mirror) under
+   * a caller-supplied sessionId. Reuses the full Session pipeline. */
+  adopt(params: {
+    sessionId: string;
+    machineId: string;
+    vendor: Vendor;
+    cwd: string;
+    agent: AgentSession;
+    sessionClass?: SessionClass;
+  }): void {
+    if (this.sessions.has(params.sessionId)) return;
+    const summary: SessionSummary = {
+      sessionId: params.sessionId,
+      machineId: params.machineId,
+      vendor: params.vendor,
+      cwd: params.cwd,
+      status: "running",
+      startedAt: this.now(),
+      lastSeq: -1,
+      class: params.sessionClass ?? "human-started",
+    };
+    this.register(params.sessionId, summary, params.agent);
+  }
+
+  /** Update a session's status and broadcast a lifecycle change. Used by
+   * discovery to flip mirrors between running and ended on idle. */
+  markStatus(sessionId: string, status: "running" | "ended" | "error"): void {
+    const s = this.summaries.get(sessionId);
+    if (!s || s.status === status) return;
+    s.status = status;
+    const change = status === "running" ? "created" : status;
+    this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
+  }
+
+  private register(sessionId: string, summary: SessionSummary, agentSession: AgentSession): void {
+    this.summaries.set(sessionId, summary);
+    const session = new Session(
+      sessionId,
+      agentSession,
+      (e) => {
+        if (e.type === "session.event" && e.sessionId === sessionId) summary.lastSeq = e.seq;
+        this.emit(e);
+      },
+      this.now,
+      {
+        onClose: (id, status) => {
+          // s is set before sessions in register(), so it is present here; guard is defensive
+          const s = this.summaries.get(id);
+          if (s) {
+            s.status = status;
+            this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
+          }
+        },
+      },
+    );
+    this.sessions.set(sessionId, session);
+    this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+    session.begin();
   }
 
   private attach(
@@ -168,6 +207,10 @@ export class SessionManager {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
+    if (this.summaries.get(command.sessionId)?.class === "human-started") {
+      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
     void session.send(command.text);
   }
 
@@ -175,6 +218,10 @@ export class SessionManager {
     const session = this.sessions.get(command.sessionId);
     if (!session) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    if (this.summaries.get(command.sessionId)?.class === "human-started") {
+      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
       return;
     }
     void session.respondPermission(command.requestId, command.decision, command.scope);
