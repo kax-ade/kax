@@ -15,6 +15,12 @@
   "dependencies": {
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
+    "@fontsource/figtree": "^5.2.10",
+    "@fontsource/fraunces": "^5.2.9",
+    "@fontsource/hanken-grotesk": "^5.2.8",
+    "@fontsource/instrument-serif": "^5.2.8",
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "@fontsource/schibsted-grotesk": "^5.2.8",
     "@tauri-apps/api": "^2.11.0",
     "@tauri-apps/plugin-fs": "^2.5.1",
     "clsx": "^2.1.1",
