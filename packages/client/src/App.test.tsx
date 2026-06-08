@@ -28,4 +28,41 @@ describe("App mount", () => {
     // Reaching here means no infinite-render/throw; assert a known control is present.
     expect(screen.getByText("Connect")).toBeDefined();
   });
+
+  it("shows disabled note (not Allow button) for permission_request on an ended session", () => {
+    const store = createSessionStore();
+
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "ended",
+      summary: {
+        sessionId: "s-1",
+        machineId: "m",
+        vendor: "claude",
+        cwd: "/x",
+        status: "ended",
+        startedAt: "2026-06-08T10:00:00Z",
+        lastSeq: 0,
+      },
+    });
+    store.getState().setActiveSession("s-1");
+    store.getState().applyEvent({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 0,
+      ts: "2026-06-08T10:00:00Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+
+    const controller = noopController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <App />
+      </AppProvider>,
+    );
+
+    expect(screen.getByText(/decision no longer applicable/)).toBeDefined();
+    expect(screen.queryByText("Allow")).toBeNull();
+  });
 });

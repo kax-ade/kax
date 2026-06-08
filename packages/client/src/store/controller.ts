@@ -14,7 +14,20 @@ export interface Controller {
 
 export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
   let msgCounter = 0;
-  engine.onEvent((event) => store.getState().applyEvent(event));
+  let selectOnNextCreate = false;
+
+  function openSession(sessionId: string) {
+    store.getState().setActiveSession(sessionId);
+    engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
+  }
+
+  engine.onEvent((event) => {
+    store.getState().applyEvent(event);
+    if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
+      selectOnNextCreate = false;
+      openSession(event.sessionId);
+    }
+  });
 
   return {
     async connect() {
@@ -33,12 +46,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       store.getState().setConnection("disconnected");
     },
     spawn(vendor, cwd) {
+      selectOnNextCreate = true;
       engine.send({ type: "session.spawn", machineId: "gui", vendor, cwd, args: {} });
     },
-    openSession(sessionId) {
-      store.getState().setActiveSession(sessionId);
-      engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
-    },
+    openSession,
     sendInput(sessionId, text) {
       const { userId } = store.getState();
       engine.send({ type: "session.input", sessionId, userId, text, clientMsgId: `${userId}-${++msgCounter}` });

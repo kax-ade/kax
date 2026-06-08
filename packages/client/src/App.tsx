@@ -24,11 +24,15 @@ export function App() {
         <main>
           <TranscriptView events={events} />
           {active && pending?.event.kind === "permission_request" ? (
-            <PermissionPrompt
-              requestId={String(pendingData.requestId ?? "")}
-              tool={String(pendingData.tool ?? "tool")}
-              onDecide={(rid, decision) => controller.decide(active, rid, decision)}
-            />
+            status === "running" ? (
+              <PermissionPrompt
+                requestId={String(pendingData.requestId ?? "")}
+                tool={String(pendingData.tool ?? "tool")}
+                onDecide={(rid, decision) => controller.decide(active, rid, decision)}
+              />
+            ) : (
+              <div className="permission-prompt permission-ended">Session ended — decision no longer applicable.</div>
+            )
           ) : null}
           <MessageInput
             disabled={!active || status !== "running"}

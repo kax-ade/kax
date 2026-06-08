@@ -80,4 +80,52 @@ describe("controller", () => {
       scope: "once",
     });
   });
+
+  it("spawn followed by session.lifecycle created auto-selects the new session", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    controller.spawn("claude", ".");
+    engine.fire({
+      type: "session.lifecycle",
+      sessionId: "s-7",
+      change: "created",
+      summary: {
+        sessionId: "s-7",
+        machineId: "m",
+        vendor: "claude",
+        cwd: "/x",
+        status: "running",
+        startedAt: "2026-06-08T10:00:00Z",
+        lastSeq: -1,
+      },
+    });
+
+    expect(store.getState().activeSessionId).toBe("s-7");
+    expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-7", fromSeq: 0 });
+  });
+
+  it("session.lifecycle created WITHOUT preceding spawn does NOT auto-select", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    createController(store, engine);
+
+    engine.fire({
+      type: "session.lifecycle",
+      sessionId: "s-7",
+      change: "created",
+      summary: {
+        sessionId: "s-7",
+        machineId: "m",
+        vendor: "claude",
+        cwd: "/x",
+        status: "running",
+        startedAt: "2026-06-08T10:00:00Z",
+        lastSeq: -1,
+      },
+    });
+
+    expect(store.getState().activeSessionId).toBeUndefined();
+  });
 });
