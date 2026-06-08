@@ -57,6 +57,41 @@ describe("SessionManager lifecycle", () => {
     expect(stops.sort()).toEqual(["sess-1", "sess-2"]);
     expect(mgr.listSessions()).toEqual([]);
   });
+
+  it("stop() also prunes the session summary", async () => {
+    const { adapter } = stopTrackingAdapter();
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    let id = 0;
+    const mgr = new SessionManager({ registry, newId: () => `s-${++id}`, now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "stoppy" } }, { reply: () => {} });
+    await flush();
+    await mgr.stop("s-1");
+
+    const replies: import("@cadre/protocol").DaemonEventMsg[] = [];
+    mgr.handle({ type: "session.list" }, { reply: (e) => replies.push(e) });
+    const result = replies[0] as { type: string; sessions: unknown[] };
+    expect(result.type).toBe("session.list.result");
+    expect(result.sessions).toEqual([]);
+  });
+
+  it("stopAll() also prunes all session summaries", async () => {
+    const { adapter } = stopTrackingAdapter();
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    let id = 0;
+    const mgr = new SessionManager({ registry, newId: () => `s-${++id}`, now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "stoppy" } }, { reply: () => {} });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "stoppy" } }, { reply: () => {} });
+    await flush();
+    await mgr.stopAll();
+
+    const replies: import("@cadre/protocol").DaemonEventMsg[] = [];
+    mgr.handle({ type: "session.list" }, { reply: (e) => replies.push(e) });
+    const result = replies[0] as { type: string; sessions: unknown[] };
+    expect(result.type).toBe("session.list.result");
+    expect(result.sessions).toEqual([]);
+  });
 });
 
 function scriptedAdapter(scripted: NormalizedEvent[], id = "scripted") {

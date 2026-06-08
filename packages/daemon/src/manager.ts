@@ -63,12 +63,14 @@ export class SessionManager {
     if (!session) return;
     this.sessions.delete(sessionId);
     await session.stop();
+    this.summaries.delete(sessionId);
   }
 
   async stopAll(): Promise<void> {
     const all = [...this.sessions.values()];
     this.sessions.clear();
     await Promise.all(all.map((session) => session.stop()));
+    this.summaries.clear();
   }
 
   private emit(event: DaemonEventMsg): void {
@@ -124,6 +126,7 @@ export class SessionManager {
         this.now,
         {
           onClose: (id, status) => {
+            // s is set before sessions in startSession, so it is present here; guard is defensive
             const s = this.summaries.get(id);
             if (s) {
               s.status = status;
@@ -146,6 +149,7 @@ export class SessionManager {
   ): void {
     const session = this.sessions.get(command.sessionId);
     if (!session) {
+      // reply to the requester only (not this.emit broadcast) — emitError would broadcast
       ctx.reply({
         type: "session.event",
         sessionId: command.sessionId,
