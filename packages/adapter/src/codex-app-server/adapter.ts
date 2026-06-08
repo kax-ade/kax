@@ -56,11 +56,26 @@ class CodexAppServerSession implements AgentSession {
       capabilities: null,
     });
     this.client.notify("initialized");
-    const result = (await this.client.request("thread/start", {
-      cwd: opts.cwd,
-      approvalPolicy: "on-request",
-    })) as { thread?: { id?: string } } | undefined;
-    this.threadId = result?.thread?.id;
+    const resumeThreadId =
+      typeof opts.args?.resumeThreadId === "string" ? opts.args.resumeThreadId : undefined;
+    if (resumeThreadId) {
+      const result = (await this.client.request("thread/resume", {
+        threadId: resumeThreadId,
+        cwd: opts.cwd,
+        approvalPolicy: "on-request",
+      })) as { thread?: { id?: string } } | undefined;
+      this.threadId = result?.thread?.id ?? resumeThreadId;
+    } else {
+      const result = (await this.client.request("thread/start", {
+        cwd: opts.cwd,
+        approvalPolicy: "on-request",
+      })) as { thread?: { id?: string } } | undefined;
+      this.threadId = result?.thread?.id;
+    }
+  }
+
+  get vendorSessionId(): string | undefined {
+    return this.threadId;
   }
 
   async send(text: string): Promise<void> {
