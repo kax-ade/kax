@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
+import type { AgentAdapter, AgentSession, NormalizedEvent } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
@@ -45,5 +45,42 @@ describe("SessionManager mirror adoption + read-only guard", () => {
         e.type === "session.event" && e.event.kind === "error",
     );
     expect(err?.event.data).toMatchObject({ message: expect.stringContaining("read-only") });
+  });
+});
+
+function recordingAdapter(id: string, vendor: "claude" | "codex" = "claude") {
+  const starts: Array<Record<string, unknown> | undefined> = [];
+  const adapter: AgentAdapter = {
+    id, vendor, capabilities: { interactiveApprovals: true },
+    async start(opts) {
+      starts.push(opts.args);
+      const queue = new AsyncEventQueue<NormalizedEvent>();
+      queue.close();
+      return { events: queue, async send() {}, async respondPermission() {}, async stop() {} };
+    },
+  };
+  return { adapter, starts };
+}
+
+describe("SessionManager claimed ids", () => {
+  it("injects its own sessionId into args when spawning a claude session", async () => {
+    const { adapter, starts } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    expect(starts[0]).toMatchObject({ sessionId: "gen-1" });
+  });
+
+  it("isClaimed is true for an app-managed session id and false otherwise", async () => {
+    const { adapter } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "app-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    expect(mgr.isClaimed("app-1")).toBe(true);
+    expect(mgr.isClaimed("nope")).toBe(false);
   });
 });

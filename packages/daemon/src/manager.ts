@@ -20,6 +20,8 @@ export class SessionManager {
   private readonly sessions = new Map<string, Session>();
   private readonly summaries = new Map<string, SessionSummary>();
   private readonly handlers = new Set<DaemonEventHandler>();
+  private readonly takenOver = new Set<string>();
+  private readonly mirrorResumeIds = new Map<string, string>();
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
@@ -64,6 +66,7 @@ export class SessionManager {
     this.sessions.delete(sessionId);
     await session.stop();
     this.summaries.delete(sessionId);
+    this.mirrorResumeIds.delete(sessionId);
   }
 
   async stopAll(): Promise<void> {
@@ -96,25 +99,24 @@ export class SessionManager {
       return;
     }
     const sessionId = this.newId();
-    void this.startSession(sessionId, adapter, command);
+    // Pass our own id to the Claude SDK so the persisted transcript stem is a known id
+    // (lets discovery skip cadred's own sessions via isClaimed). See spec §5.
+    const args = command.vendor === "claude" ? { ...command.args, sessionId } : command.args;
+    void this.startManaged(sessionId, adapter, {
+      machineId: command.machineId, vendor: command.vendor, cwd: command.cwd, args,
+    });
   }
 
-  private async startSession(
+  private async startManaged(
     sessionId: string,
     adapter: AgentAdapter,
-    command: Extract<ClientCommandMsg, { type: "session.spawn" }>,
+    p: { machineId: string; vendor: Vendor; cwd: string; args?: Record<string, unknown> },
   ): Promise<void> {
     try {
-      const agentSession = await adapter.start({ cwd: command.cwd, args: command.args });
+      const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
       const summary: SessionSummary = {
-        sessionId,
-        machineId: command.machineId,
-        vendor: command.vendor,
-        cwd: command.cwd,
-        status: "running",
-        startedAt: this.now(),
-        lastSeq: -1,
-        class: "app-managed",
+        sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
+        status: "running", startedAt: this.now(), lastSeq: -1, class: "app-managed",
       };
       this.register(sessionId, summary, agentSession);
     } catch (err) {
@@ -154,6 +156,14 @@ export class SessionManager {
     s.status = status;
     const change = status === "running" ? "created" : status;
     this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
+  }
+
+  /** True if a transcript with this id should NOT be mirrored: it belongs to an
+   * app-managed session, or its resume id was taken over. See spec §5. */
+  isClaimed(id: string): boolean {
+    const s = this.summaries.get(id);
+    if (s && s.class === "app-managed") return true;
+    return this.takenOver.has(id);
   }
 
   private register(sessionId: string, summary: SessionSummary, agentSession: AgentSession): void {
