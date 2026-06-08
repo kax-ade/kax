@@ -48,6 +48,7 @@ export class FileTailer {
   }
 
   start(): void {
+    if (this.timer !== undefined || this.stopped) return;
     const interval = this.opts.pollMs ?? 250;
     void this.poll();
     this.timer = setInterval(() => void this.poll(), interval);

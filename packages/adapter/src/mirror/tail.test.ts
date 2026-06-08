@@ -54,4 +54,16 @@ describe("FileTailer", () => {
     const tailer = new FileTailer(path);
     await expect(tailer.poll()).resolves.toBeUndefined();
   });
+
+  it("stop() closes the line stream so iteration terminates", async () => {
+    const path = await tmpFile("d.jsonl");
+    await writeFile(path, '{"n":1}\n');
+    const tailer = new FileTailer(path);
+    await tailer.poll();
+    const collected: string[] = [];
+    const done = (async () => { for await (const line of tailer.lines) collected.push(line); })();
+    tailer.stop();
+    await done; // resolves only if the queue was closed
+    expect(collected).toEqual(['{"n":1}']);
+  });
 });
