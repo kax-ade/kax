@@ -13,7 +13,8 @@ export function AppShell() {
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
 
   // v1: every session the GUI sees runs on the local daemon's machine.
-  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session?.cwd]);
 
   // Open/refresh the dock's single session tab whenever the active session changes.
   useEffect(() => {

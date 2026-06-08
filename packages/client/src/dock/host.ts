@@ -9,6 +9,7 @@ export interface AddPanelOpts {
   id: string;
   component: "session" | "file";
   params: Record<string, unknown>;
+  title?: string;
   position?: { referencePanel?: string; direction?: "left" | "right" | "above" | "below" | "within" };
 }
 
