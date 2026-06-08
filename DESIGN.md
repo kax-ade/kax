@@ -307,6 +307,12 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 
 Phase **1b is done** — the `@cadre/client` Tauri 2 + React GUI is a second consumer of the same protocol/transport (session list, live transcript, attributed send, inline permission approval), backed by minimal engine additions: `session.list`/`session.attach` commands, `session.list.result`/`session.lifecycle` events + `SessionSummary`, a per-request reply channel on the transport (`ReplyContext`) with a browser-safe `@cadre/transport/client` entry, and a bounded per-session replay buffer in `cadred`. A GUI-layer end-to-end test drives the full spawn → lifecycle → attach/replay → input → approve loop against a real in-process daemon. The Tauri Rust shell is present but compiled separately (needs the Rust toolchain). Automatic reconnect is a tracked follow-up (see the Phase 1b design spec); manual reconnect works today.
 
+**Tracked follow-ups / known gaps:**
+
+- **Codex app-server adapter** — the real handshake (`initialize` → `initialized` → `thread/start` → `turn/start`) is implemented and live-validated end-to-end against `codex-cli` 0.133 for the plain reply path (the opt-in `CADRE_LIVE_ADAPTER=codex-app-server` test passes). The **interactive approval round-trip is not yet live-verified** with a real tool invocation: the adapter surfaces `execCommandApproval`/`applyPatchApproval`/`item/*/requestApproval` server-requests as `permission_request` events and replies `{ decision: "approved" | "denied" }`, but that reply shape and flow have only been exercised against fakes, not a live tool-using turn. Validate before relying on Codex approvals.
+- **Tauri dev port** — `1420` collides with a Windows excluded port range on some machines, so the dev port is `3000`.
+- **Automatic reconnect** — tracked (above); manual reconnect works today.
+
 ## 12. Tech Stack Summary
 
 **Language posture (decided): TS-first.** Everything is TypeScript except where unavoidable. The §8 message schema ships as a shared @cadre/protocol package consumed by daemon, relay, and client. Rust appears in only two places: the Tauri client shell (minimal, mostly config) and an optional P2P sidecar (Phase 4). The relay may later "graduate" to Elixir/Phoenix only if presence-at-scale becomes a bottleneck — not now.
