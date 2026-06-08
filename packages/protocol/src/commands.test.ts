@@ -3,6 +3,8 @@ import {
   SessionSpawn,
   SessionInput,
   PermissionDecision,
+  SessionList,
+  SessionAttach,
   ClientCommand,
 } from "./commands.js";
 
@@ -82,23 +84,34 @@ describe("ClientCommand", () => {
   });
 });
 
-describe("session.list / session.attach commands", () => {
-  it("accepts session.list", () => {
-    const parsed = ClientCommand.parse({ type: "session.list" });
+describe("SessionList", () => {
+  it("parses via individual schema", () => {
+    const parsed = SessionList.parse({ type: "session.list" });
     expect(parsed).toEqual({ type: "session.list" });
   });
 
-  it("accepts session.attach with default fromSeq 0", () => {
-    const parsed = ClientCommand.parse({ type: "session.attach", sessionId: "s-1" });
+  it("parses via ClientCommand union", () => {
+    const parsed = ClientCommand.parse({ type: "session.list" });
+    expect(parsed).toEqual({ type: "session.list" });
+  });
+});
+
+describe("SessionAttach", () => {
+  it("defaults fromSeq to 0", () => {
+    const parsed = SessionAttach.parse({ type: "session.attach", sessionId: "s-1" });
     expect(parsed).toEqual({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
   });
 
-  it("accepts session.attach with explicit fromSeq", () => {
-    const parsed = ClientCommand.parse({ type: "session.attach", sessionId: "s-1", fromSeq: 5 });
+  it("accepts explicit fromSeq", () => {
+    const parsed = SessionAttach.parse({ type: "session.attach", sessionId: "s-1", fromSeq: 5 });
     expect(parsed).toEqual({ type: "session.attach", sessionId: "s-1", fromSeq: 5 });
   });
 
-  it("rejects session.attach with empty sessionId", () => {
-    expect(ClientCommand.safeParse({ type: "session.attach", sessionId: "" }).success).toBe(false);
+  it("rejects empty sessionId", () => {
+    expect(SessionAttach.safeParse({ type: "session.attach", sessionId: "" }).success).toBe(false);
+  });
+
+  it("rejects missing sessionId", () => {
+    expect(SessionAttach.safeParse({ type: "session.attach" }).success).toBe(false);
   });
 });
