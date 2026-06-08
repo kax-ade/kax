@@ -139,27 +139,41 @@ A new `MirrorDiscovery` component, separate from `SessionManager` but feeding it
   class — buffer/seq/replay/lifecycle/broadcast unchanged.
 - **running vs ended:** `running` while the file grows; after an idle timeout (no
   appends) flip to `ended` via `session.lifecycle`; re-growth flips back to `running`.
-- **Take-over dedup:** when a mirror is taken over, the daemon records the resume-id
-  mapping so discovery does not re-mirror the now-app-managed resume target.
+- **Claimed-id dedup (Plan 2).** App-managed Claude sessions cadred spawns *also* write
+  transcripts into `~/.claude/projects`, so discovery must not mirror cadred's own
+  sessions back as "human-started". cadred passes its own `sessionId` to the Claude SDK
+  on spawn (default `persistSession: true` writes `<sessionId>.jsonl`), so the transcript
+  filename stem equals a session id cadred already knows. Discovery skips any transcript
+  whose stem is **claimed** — i.e. `SessionManager.isClaimed(stem)` is true because either
+  (a) an app-managed session with that id exists, or (b) the id was taken over (below).
+  This same mechanism is the take-over dedup: the resume target's id is marked claimed so
+  discovery never re-mirrors it.
 
 ## 6. Take-over flow (read-only → read/write)
 
-A handoff that spawns a new session, reusing the real adapters.
+A handoff that **forks** the mirrored conversation into a new app-managed session. No
+adapter change is needed for Claude — the `ClaudeAdapter` already forwards `args` into the
+SDK `options`, and the SDK exposes `resume`, `forkSession`, and `sessionId`.
 
 1. Client sends `session.takeover{ sessionId }` on a `human-started` session.
-2. Daemon resolves the mirror's `{ vendor, cwd, resumeId }` via `locate.ts`.
-3. Daemon runs the existing spawn path with a resume arg —
-   `ClaudeAdapter.start({ cwd, args: { resume: resumeId } })` and the Codex equivalent.
-   **Prerequisite:** add session-resume support to the two real adapters (Claude Agent
-   SDK session resume; Codex `thread/resume` or equivalent in the app-server handshake).
+2. Daemon looks up the mirror's `{ vendor, cwd, resumeId }`. For a Claude mirror the
+   `resumeId` is the transcript stem, which is also the mirror's `sessionId`.
+   **Claude only in Plan 2** — take-over on a (future) Codex mirror returns a clear
+   "not supported yet" error; Codex `thread/resume` lands with the Codex mirror (Plan 3).
+3. Daemon marks the resume id **claimed** (§5), stops/removes the mirror (which emits its
+   `ended` lifecycle and frees its tailer), and spawns a forked resume —
+   `adapter.start({ cwd, args: { resume: resumeId, forkSession: true, sessionId: <newId> } })`.
+   `forkSession: true` continues from the transcript under a *new* cadred-chosen id, so the
+   human's original transcript file is never written to by cadred (no file-write race), and
+   the new session's own transcript is auto-skipped by discovery (its id is app-managed).
 4. A new `app-managed` `Session` is created → `session.lifecycle{ created }` broadcast;
-   the client switches the user to it (writable, full event stream).
-5. The original mirror is marked `ended` (handed-off); discovery dedup suppresses
-   re-mirroring the resume target.
+   the client follows it and switches the user to the writable session.
 
 **The race (documented limitation):** the human's original terminal process is still
-alive and could keep typing — two writers to one logical conversation. Phase 2 handles
-this **by convention**: the client warns "take over only if the terminal session is
+alive and could keep appending to the *original* transcript. Because we fork, cadred's
+session and the human's session diverge into separate files — there is no file-level
+conflict, but they are two logical continuations of the same history. Phase 2 handles this
+**by convention**: the client warns "take over only if the terminal session is
 idle/closed." Killing or coordinating the foreign process is out of scope (same
 "can't control a foreign TUI" limit that makes mirroring read-only in the first place).
 
