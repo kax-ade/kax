@@ -193,4 +193,31 @@ describe("normalizeCodexRollout", () => {
       { kind: "transcript_line", data: { raw: JSON.stringify(parsed), parsed } },
     ]);
   });
+
+  it("returns [] for a token_count event_msg (noise suppression)", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "token_count", input_tokens: 412, output_tokens: 18, turn_id: "t1" },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([]);
+  });
+
+  it("maps a function_call with non-JSON arguments to tool_call (raw preserved, no throw)", () => {
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "shell_command",
+        arguments: "not valid json {{{",
+        call_id: "call_bad",
+      },
+    });
+    const result = normalizeCodexRollout(line);
+    expect(result).toHaveLength(1);
+    expect(result[0].kind).toBe("tool_call");
+    const input = (result[0] as any).data.input;
+    // parseArgs catches the JSON error and wraps the raw string under `raw`
+    expect(typeof input.raw).toBe("string");
+    expect(input.raw).toBe("not valid json {{{");
+  });
 });
