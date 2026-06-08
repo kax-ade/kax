@@ -23,3 +23,7 @@ export { FileTailer } from "./mirror/tail.js";
 export { ClaudeTailAdapter, ReadOnlySessionError } from "./claude-tail/adapter.js";
 export { locateClaude } from "./claude-tail/locate.js";
 export type { MirrorLocation } from "./claude-tail/locate.js";
+
+export { CodexTailAdapter } from "./codex-tail/adapter.js";
+export { locateCodex } from "./codex-tail/locate.js";
+export { normalizeCodexRollout } from "./codex-tail/normalize.js";

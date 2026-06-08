@@ -1,0 +1,41 @@
+import { AsyncEventQueue } from "../internal/queue.js";
+import { normalizeCodexRollout } from "./normalize.js";
+import { FileTailer } from "../mirror/tail.js";
+import { ReadOnlySessionError } from "../claude-tail/adapter.js";
+import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
+
+/** Read-only adapter: mirrors a Codex rollout file. opts.args.transcriptPath is
+ * required; opts.args.pollMs overrides the tail interval. send/respondPermission reject. */
+export class CodexTailAdapter implements AgentAdapter {
+  readonly id = "codex-tail";
+  readonly vendor = "codex" as const;
+  readonly capabilities = { interactiveApprovals: false };
+
+  async start(opts: SpawnOptions): Promise<AgentSession> {
+    const transcriptPath = opts.args?.transcriptPath;
+    if (typeof transcriptPath !== "string" || transcriptPath.length === 0) {
+      throw new Error("codex-tail requires a string args.transcriptPath");
+    }
+    const pollMs = typeof opts.args?.pollMs === "number" ? opts.args.pollMs : undefined;
+    const tailer = new FileTailer(transcriptPath, pollMs !== undefined ? { pollMs } : {});
+    const events = new AsyncEventQueue<NormalizedEvent>();
+    void this.pump(tailer, events);
+    tailer.start();
+    return {
+      events,
+      async send() { throw new ReadOnlySessionError(); },
+      async respondPermission() { throw new ReadOnlySessionError(); },
+      async stop() { tailer.stop(); events.close(); },
+    };
+  }
+
+  private async pump(tailer: FileTailer, events: AsyncEventQueue<NormalizedEvent>): Promise<void> {
+    try {
+      for await (const line of tailer.lines) {
+        for (const ev of normalizeCodexRollout(line)) events.push(ev);
+      }
+    } finally {
+      events.close();
+    }
+  }
+}
