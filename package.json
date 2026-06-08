@@ -17,6 +17,10 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "lint": "pnpm -r lint"
+    "lint": "pnpm -r lint",
+    "dev:daemon": "tsx watch --tsconfig packages/cli/tsconfig.dev.json packages/cli/src/bin.ts up"
+  },
+  "devDependencies": {
+    "tsx": "^4.22.4"
   }
 }
