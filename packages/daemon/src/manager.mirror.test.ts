@@ -48,7 +48,11 @@ describe("SessionManager mirror adoption + read-only guard", () => {
   });
 });
 
-function recordingAdapter(id: string, vendor: "claude" | "codex" = "claude") {
+function recordingAdapter(
+  id: string,
+  vendor: "claude" | "codex" = "claude",
+  vendorSessionId?: string,
+) {
   const starts: Array<Record<string, unknown> | undefined> = [];
   const adapter: AgentAdapter = {
     id, vendor, capabilities: { interactiveApprovals: true },
@@ -56,7 +60,7 @@ function recordingAdapter(id: string, vendor: "claude" | "codex" = "claude") {
       starts.push(opts.args);
       const queue = new AsyncEventQueue<NormalizedEvent>();
       queue.close();
-      return { events: queue, async send() {}, async respondPermission() {}, async stop() {} };
+      return { events: queue, async send() {}, async respondPermission() {}, async stop() {}, vendorSessionId };
     },
   };
   return { adapter, starts };
@@ -92,6 +96,19 @@ describe("SessionManager claimed ids", () => {
     mgr.handle({ type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/x", args: {} });
     await flush();
     expect(starts[0] ?? {}).not.toHaveProperty("sessionId");
+  });
+});
+
+describe("SessionManager claims vendor-native ids", () => {
+  it("claims an app-managed session's vendorSessionId so discovery can skip it", async () => {
+    const { adapter } = recordingAdapter("codex-app-server", "codex", "ULID-1");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "app-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/x", args: {} });
+    await flush();
+    expect(mgr.isClaimed("ULID-1")).toBe(true);   // the codex thread id, not our sessionId
+    expect(mgr.isClaimed("app-1")).toBe(true);     // our app-managed id (existing behavior)
   });
 });
 
@@ -154,5 +171,29 @@ describe("SessionManager takeover", () => {
         e.type === "session.event" && e.event.kind === "error",
     );
     expect(err?.event.data).toMatchObject({ message: expect.stringContaining("not a read-only mirror") });
+  });
+});
+
+describe("SessionManager codex takeover", () => {
+  it("resumes a human-started codex mirror via resumeThreadId (no fork)", async () => {
+    const { adapter, starts } = recordingAdapter("codex-app-server", "codex", "ULID-9");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    let n = 0;
+    const mgr = new SessionManager({ registry, newId: () => `gen-${++n}`, now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    mgr.adopt({ sessionId: "ULID-9", machineId: "local", vendor: "codex", cwd: "/x", agent: readOnlyAgent(), resumeId: "ULID-9" });
+    await flush();
+    events.length = 0;
+    mgr.handle({ type: "session.takeover", sessionId: "ULID-9", userId: "u", clientMsgId: "c" });
+    await flush();
+    const changes = events
+      .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
+      .map((e) => `${e.change}:${e.summary.class}`);
+    expect(changes).toContain("ended:human-started");
+    expect(changes).toContain("created:app-managed");
+    expect(starts.at(-1)).toEqual({ resumeThreadId: "ULID-9" });   // NO forkSession/resume/sessionId
+    expect(mgr.isClaimed("ULID-9")).toBe(true);
   });
 });

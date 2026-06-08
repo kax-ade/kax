@@ -22,6 +22,7 @@ export class SessionManager {
   private readonly handlers = new Set<DaemonEventHandler>();
   private readonly takenOver = new Set<string>();
   private readonly mirrorResumeIds = new Map<string, string>();
+  private readonly claimedNativeIds = new Set<string>();
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
@@ -117,6 +118,9 @@ export class SessionManager {
   ): Promise<void> {
     try {
       const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
+      // Claim the vendor-native id so discovery skips cadred's own rollouts
+      // (e.g. a Codex thread id == its rollout filename ULID). See spec §5.
+      if (agentSession.vendorSessionId) this.claimedNativeIds.add(agentSession.vendorSessionId);
       const summary: SessionSummary = {
         sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
         status: "running", startedAt: this.now(), lastSeq: -1, class: "app-managed",
@@ -168,6 +172,7 @@ export class SessionManager {
   isClaimed(id: string): boolean {
     const s = this.summaries.get(id);
     if (s && s.class === "app-managed") return true;
+    if (this.claimedNativeIds.has(id)) return true;
     return this.takenOver.has(id);
   }
 
@@ -229,10 +234,11 @@ export class SessionManager {
     void session.send(command.text);
   }
 
-  /** Fork a human-started Claude mirror into a writable app-managed session via the
-   * SDK's session resume. Claude only in Plan 2. See spec §6.
-   * Known limitation: if the forked spawn fails after the mirror is stopped, the
-   * error surfaces on the new session id (not the original); see plan out-of-scope. */
+  /** Promote a human-started mirror into a writable app-managed session. Claude
+   * forks the transcript (resume + forkSession + a fresh sessionId); Codex resumes
+   * the same thread (resumeThreadId). See spec §6/§7.
+   * Known limitation: if the spawn fails after the mirror is stopped, the error
+   * surfaces on the new session id (not the original); see plan out-of-scope. */
   private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>): Promise<void> {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
@@ -243,24 +249,22 @@ export class SessionManager {
       this.emitError(command.sessionId, "session is not a read-only mirror");
       return;
     }
-    if (summary.vendor !== "claude") {
-      this.emitError(command.sessionId, `take-over not supported for ${summary.vendor} yet`);
-      return;
-    }
-    const adapter = this.registry.resolve("claude");
-    if (!adapter) {
-      this.emitError(command.sessionId, "no claude adapter available");
-      return;
-    }
     const resumeId = this.mirrorResumeIds.get(command.sessionId) ?? command.sessionId;
-    const { machineId, cwd } = summary;
     if (this.takenOver.has(resumeId)) return; // already taken over (e.g. double-click)
+    const adapter = this.registry.resolve(summary.vendor);
+    if (!adapter) {
+      this.emitError(command.sessionId, `no ${summary.vendor} adapter available`);
+      return;
+    }
+    const newId = this.newId();
+    const args: Record<string, unknown> =
+      summary.vendor === "claude"
+        ? { resume: resumeId, forkSession: true, sessionId: newId }
+        : { resumeThreadId: resumeId };
     this.takenOver.add(resumeId);
     await this.stop(command.sessionId);
-    const newId = this.newId();
     await this.startManaged(newId, adapter, {
-      machineId, vendor: "claude", cwd,
-      args: { resume: resumeId, forkSession: true, sessionId: newId },
+      machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args,
     });
   }
 
