@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "@cadre/adapter": "workspace:*",
-    "@cadre/protocol": "workspace:*"
+    "@cadre/protocol": "workspace:*",
+    "chokidar": "^3.6.0"
   },
   "devDependencies": {
     "@cadre/transport": "workspace:*",

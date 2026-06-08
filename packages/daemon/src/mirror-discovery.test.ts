@@ -1,0 +1,87 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DaemonEventMsg } from "@cadre/protocol";
+import { AdapterRegistry } from "./registry.js";
+import { SessionManager } from "./manager.js";
+import { MirrorDiscovery } from "./mirror-discovery.js";
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
+const dirs: string[] = [];
+afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
+
+async function tmpRoot(): Promise<string> {
+  const d = await mkdtemp(join(tmpdir(), "cadre-disc-"));
+  dirs.push(d);
+  return d;
+}
+async function writeTranscript(root: string, sessionId: string, cwd: string): Promise<string> {
+  const projDir = join(root, "encoded-cwd");
+  await mkdir(projDir, { recursive: true });
+  const path = join(projDir, `${sessionId}.jsonl`);
+  await writeFile(path, JSON.stringify({ type: "user", cwd, sessionId }) + "\n");
+  return path;
+}
+
+function makeManager() {
+  const events: DaemonEventMsg[] = [];
+  const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+  mgr.onEvent((e) => events.push(e));
+  return { mgr, events };
+}
+
+describe("MirrorDiscovery", () => {
+  it("adopts a fresh transcript as a human-started session", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "abc-1", "/home/me/proj");
+    const { mgr, events } = makeManager();
+    const disc = new MirrorDiscovery({ manager: mgr, roots: [root], machineId: "local", nowMs: () => 1000, pollMs: 5 });
+    await disc.scanOnce();
+    await flush();
+
+    const created = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
+        e.type === "session.lifecycle" && e.change === "created",
+    );
+    expect(created?.summary).toMatchObject({ class: "human-started", vendor: "claude", cwd: "/home/me/proj" });
+    await disc.stop();
+  });
+
+  it("ignores transcripts older than the freshness window", async () => {
+    const root = await tmpRoot();
+    const path = await writeTranscript(root, "old-1", "/x");
+    const old = new Date(Date.now() - 1000 * 60 * 60 * 48);
+    await utimes(path, old, old);
+    const { mgr, events } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr, roots: [root], machineId: "local",
+      freshnessMs: 1000 * 60 * 60 * 24, nowMs: () => Date.now(), pollMs: 5,
+    });
+    await disc.scanOnce();
+    await flush();
+    expect(events.some((e) => e.type === "session.lifecycle")).toBe(false);
+    await disc.stop();
+  });
+
+  it("flips a mirror to ended after the idle window with no growth", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "idle-1", "/x");
+    const { mgr, events } = makeManager();
+    let clock = 1000;
+    const disc = new MirrorDiscovery({
+      manager: mgr, roots: [root], machineId: "local",
+      idleMs: 500, nowMs: () => clock, pollMs: 5,
+    });
+    await disc.scanOnce();
+    await flush();
+    clock = 2000; // advance past idleMs since last activity
+    disc.checkIdle();
+    const ended = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
+        e.type === "session.lifecycle" && e.change === "ended",
+    );
+    expect(ended).toBeTruthy();
+    await disc.stop();
+  });
+});
