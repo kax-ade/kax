@@ -51,8 +51,9 @@ one described here.
 - **Full color values, not HSL triplets** — unlike stock shadcn (which stores
   bare `H S% L%` channels), token colors are full values (`#rrggbb` or
   `oklch(...)`) so hand-authored themes are readable and free to use any color
-  space. Tailwind maps to the vars directly (`var(--color-accent)`), not via
-  `hsl(var(...))`.
+  space. Tailwind maps to the vars directly (`var(--primary)`), not via
+  `hsl(var(...))`. The resolver emits **shadcn-canonical variable names** (see
+  "Mapping to shadcn variable names") so stock components work unmodified.
 - **Offline-first fonts** — built-in theme fonts are self-hosted via
   `@fontsource` packages, not a CDN. User themes reference font families by
   name; an unavailable family falls back through a system stack.
@@ -121,9 +122,15 @@ are required and must define every key.
 ```
 resolve(theme, mode) -> {
   "--font-display": "...", "--font-body": "...", "--font-mono": "...",
-  "--radius-sm|md|lg": "...",
+  "--radius": "...", "--radius-sm": "...", "--radius-lg": "...",
   "--density-...": "...",
-  "--color-bg|surface|fg|muted|border|accent|accent-fg|ok|warn|err": "..."
+  // shadcn-canonical color names (so stock components work unmodified):
+  "--background": "...", "--foreground": "...", "--card": "...",
+  "--popover": "...", "--primary": "...", "--primary-foreground": "...",
+  "--muted": "...", "--muted-foreground": "...", "--border": "...",
+  "--input": "...", "--ring": "...", "--destructive": "...",
+  // extra status vars shadcn lacks:
+  "--color-ok": "...", "--color-warn": "..."
 }
 ```
 
@@ -131,6 +138,33 @@ resolve(theme, mode) -> {
   `engine/` and `store/` prove the client.
 - `apply.ts` is thin DOM glue: writes the resolved vars to
   `document.documentElement.style` and sets `data-mode="light|dark"`.
+
+### Mapping to shadcn variable names
+
+The theme schema uses friendly semantic keys; `resolve.ts` emits the
+**shadcn-canonical CSS variable names** so every stock shadcn/Radix component
+works unmodified, plus the two status vars shadcn does not define. This is the
+concrete reuse of shadcn's theming *mechanism* (see "Foundation"): shadcn
+supplies the variable-driven components and Tailwind mapping; this layer drives
+the variables at runtime from JSON.
+
+| Schema key | shadcn CSS var(s) |
+| --- | --- |
+| `bg` | `--background` |
+| `surface` | `--card`, `--popover` |
+| `fg` | `--foreground`, `--card-foreground`, `--popover-foreground` |
+| `muted` | `--muted-foreground` (and `--muted` from `surface`) |
+| `border` | `--border`, `--input` |
+| `accent` | `--primary`, `--ring` |
+| `accentFg` | `--primary-foreground` |
+| `err` | `--destructive` |
+| `ok` / `warn` | `--color-ok` / `--color-warn` (custom; not in shadcn) |
+
+shadcn's own `--accent`/`--secondary` slots are derived from `surface`/`muted`
+so hover and secondary states stay coherent. Colors are emitted as full
+`oklch()`/hex values — matching current shadcn (Tailwind v4), not the legacy HSL
+channel-triplet convention. Tailwind is configured to read the vars directly
+(`var(--primary)`), not via `hsl(var(...))`.
 
 ## File layout
 
