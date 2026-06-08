@@ -1,8 +1,9 @@
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
+import type { Vendor } from "@cadre/protocol";
 
 export interface MirrorLocation {
-  vendor: "claude";
+  vendor: Vendor;
   sessionId: string;
   resumeId: string;
   cwd: string;
