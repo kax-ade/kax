@@ -1,5 +1,6 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext } from "react";
 import type { ReactNode } from "react";
+import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
 import type { SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -30,5 +31,5 @@ export function useController(): Controller {
 export function useSessionState<T>(selector: (s: SessionState) => T): T {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error("AppProvider missing");
-  return useSyncExternalStore(ctx.store.subscribe, () => selector(ctx.store.getState()));
+  return useStore(ctx.store, selector);
 }

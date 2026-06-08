@@ -14,6 +14,8 @@ function lineFor(event: SessionEventMsg): string {
       return `· ${String(d.phase ?? "status")}`;
     case "error":
       return `✖ ${String(d.message ?? "error")}`;
+    case "transcript_line":
+      return String(d.text ?? "");
     default:
       return kind;
   }

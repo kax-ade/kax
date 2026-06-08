@@ -8,7 +8,7 @@ import { useController, useSessionState } from "./react/context.js";
 export function App() {
   const controller = useController();
   const active = useSessionState((s) => s.activeSessionId);
-  const events = useSessionState((s) => (s.activeSessionId ? s.transcripts.get(s.activeSessionId) ?? [] : []));
+  const events = useSessionState((s) => (s.activeSessionId ? s.transcripts.get(s.activeSessionId) : undefined)) ?? [];
   const status = useSessionState((s) =>
     s.activeSessionId ? s.sessions.get(s.activeSessionId)?.status : undefined,
   );

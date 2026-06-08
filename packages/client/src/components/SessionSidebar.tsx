@@ -1,8 +1,9 @@
+import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 
 export function SessionSidebar() {
   const controller = useController();
-  const sessions = useSessionState((s) => [...s.sessions.values()]);
+  const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const active = useSessionState((s) => s.activeSessionId);
 
   return (
