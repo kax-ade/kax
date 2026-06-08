@@ -21,7 +21,12 @@ export async function startDaemon(
   }
   const server = new TransportServer(host, { port: options.port ?? 7878 });
   await server.start();
-  await discovery?.start();
+  try {
+    await discovery?.start();
+  } catch (err) {
+    await server.stop();
+    throw err;
+  }
   return {
     port: server.port,
     stop: async () => {

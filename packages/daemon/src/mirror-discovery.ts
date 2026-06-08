@@ -100,15 +100,15 @@ export class MirrorDiscovery {
   }
 
   async start(): Promise<void> {
-    await this.scanOnce();
+    const { watch } = await import("chokidar");
     this.interval = setInterval(() => {
       void this.scanOnce();
       this.checkIdle();
     }, this.pollMs);
-    const { watch } = await import("chokidar");
     this.watcher = watch(this.opts.roots, { ignoreInitial: true, depth: 4 })
       .on("add", () => void this.scanOnce())
       .on("change", () => void this.scanOnce());
+    void this.scanOnce(); // initial discovery, non-blocking
   }
 
   async stop(): Promise<void> {

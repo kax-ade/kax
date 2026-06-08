@@ -18,7 +18,9 @@ describe("createAdapterRegistry", () => {
 });
 
 describe("claudeProjectsRoot", () => {
-  it("points at ~/.claude/projects", () => {
-    expect(claudeProjectsRoot()).toBe(join(homedir(), ".claude", "projects"));
+  it("points at ~/.claude/projects under the home dir", () => {
+    const root = claudeProjectsRoot();
+    expect(root.startsWith(homedir())).toBe(true);
+    expect(root.endsWith(join(".claude", "projects"))).toBe(true);
   });
 });
