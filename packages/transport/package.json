@@ -8,7 +8,10 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./client": { "types": "./dist/client-entry.d.ts", "import": "./dist/client-entry.js" }
+  },
   "files": ["dist"],
   "scripts": {
     "build": "tsup",
