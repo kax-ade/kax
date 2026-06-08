@@ -27,6 +27,11 @@ describe("TranscriptView", () => {
     expect(screen.getByText("hello world")).toBeDefined();
     expect(screen.getByText(/Bash/)).toBeDefined();
   });
+
+  it("renders the raw line for transcript_line fallback events", () => {
+    render(<TranscriptView events={[evt(0, "transcript_line", { raw: "some raw line" })]} />);
+    expect(screen.getByText("some raw line")).toBeDefined();
+  });
 });
 
 describe("PermissionPrompt", () => {
