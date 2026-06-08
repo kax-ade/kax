@@ -4,6 +4,7 @@
   "description": "Read/write CADRE theme files and the file trees of local session working directories.",
   "windows": ["main"],
   "permissions": [
+    "core:default",
     "fs:allow-mkdir",
     "fs:allow-read-dir",
     "fs:allow-read-text-file",
