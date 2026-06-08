@@ -33,3 +33,9 @@ export function useSessionState<T>(selector: (s: SessionState) => T): T {
   if (!ctx) throw new Error("AppProvider missing");
   return useStore(ctx.store, selector);
 }
+
+export function useStoreApi(): StoreApi<SessionState> {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error("AppProvider missing");
+  return ctx.store;
+}
