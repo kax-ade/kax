@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
+import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 
 const summary: SessionSummary = {
   sessionId: "s-1",
@@ -79,5 +80,30 @@ describe("settings persistence", () => {
   it("falls back to defaults on corrupt stored JSON", () => {
     localStorage.setItem("cadre.settings", "{not valid json");
     expect(createSessionStore().getState().daemonUrl).toBe("ws://127.0.0.1:7878");
+  });
+});
+
+describe("theme slice", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("defaults to quiet-editorial / system and exposes setters", () => {
+    const store = createSessionStore();
+    expect(store.getState().themeId).toBe("quiet-editorial");
+    expect(store.getState().themeMode).toBe("system");
+    expect(store.getState().availableThemes).toEqual([]);
+
+    store.getState().setAvailableThemes(BUILTIN_THEMES);
+    store.getState().setThemeId("warm-refined");
+    store.getState().setThemeMode("dark");
+
+    expect(store.getState().availableThemes).toHaveLength(3);
+    expect(store.getState().themeId).toBe("warm-refined");
+    expect(store.getState().themeMode).toBe("dark");
+  });
+
+  it("persists themeId + themeMode across store instances", () => {
+    createSessionStore().getState().setThemeId("technical-precision");
+    expect(createSessionStore().getState().themeId).toBe("technical-precision");
   });
 });

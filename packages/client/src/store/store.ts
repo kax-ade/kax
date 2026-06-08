@@ -1,5 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { Theme, ThemeMode } from "../theme/schema.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 
@@ -11,35 +12,58 @@ export interface SessionState {
   sessions: Map<string, SessionSummary>;
   transcripts: Map<string, SessionEventMsg[]>;
   activeSessionId?: string;
+  themeId: string;
+  themeMode: ThemeMode;
+  availableThemes: Theme[];
 
   setConnection(state: ConnectionState, error?: string): void;
   setActiveSession(sessionId: string | undefined): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
+  setThemeId(id: string): void;
+  setThemeMode(mode: ThemeMode): void;
+  setAvailableThemes(themes: Theme[]): void;
   applyEvent(event: DaemonEventMsg): void;
 }
 
 const STORAGE_KEY = "cadre.settings";
 
-function loadSettings(): { daemonUrl: string; userId: string } {
-  const fallback = { daemonUrl: "ws://127.0.0.1:7878", userId: `gui-${Math.random().toString(36).slice(2, 8)}` };
+interface PersistedSettings {
+  daemonUrl: string;
+  userId: string;
+  themeId: string;
+  themeMode: ThemeMode;
+}
+
+function loadSettings(): PersistedSettings {
+  const fallback: PersistedSettings = {
+    daemonUrl: "ws://127.0.0.1:7878",
+    userId: `gui-${Math.random().toString(36).slice(2, 8)}`,
+    themeId: "quiet-editorial",
+    themeMode: "system",
+  };
   if (typeof localStorage === "undefined") return fallback;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as Partial<typeof fallback>) };
+    return { ...fallback, ...(JSON.parse(raw) as Partial<PersistedSettings>) };
   } catch {
     return fallback;
   }
 }
 
-function saveSettings(s: { daemonUrl: string; userId: string }): void {
+function saveSettings(s: PersistedSettings): void {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
   } catch {
     /* ignore quota / disabled storage */
   }
+}
+
+function currentSettings(get: () => SessionState): PersistedSettings {
+  const s = get();
+  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -54,6 +78,9 @@ export function createSessionStore(): StoreApi<SessionState> {
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
+    themeId: initial.themeId,
+    themeMode: initial.themeMode,
+    availableThemes: [],
     connection: "disconnected",
     sessions: new Map(),
     transcripts: new Map(),
@@ -61,8 +88,11 @@ export function createSessionStore(): StoreApi<SessionState> {
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
-    setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings({ daemonUrl: url, userId: get().userId }); },
-    setUserId: (userId) => { set({ userId }); saveSettings({ daemonUrl: get().daemonUrl, userId }); },
+    setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
+    setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
+    setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
+    setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
+    setAvailableThemes: (themes) => set({ availableThemes: themes }),
 
     applyEvent: (event) =>
       set((prev) => {
