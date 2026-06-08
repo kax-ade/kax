@@ -52,7 +52,7 @@ describe("SessionManager routing", () => {
     let id = 0;
     const mgr = new SessionManager({ registry, newId: () => `s-${++id}`, now: () => "T" });
     mgr.onEvent((e) => {
-      (bySession[e.sessionId] ??= []).push(e.seq);
+      if (e.type === "session.event") (bySession[e.sessionId] ??= []).push(e.seq);
     });
     mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
     mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "fake" } });
