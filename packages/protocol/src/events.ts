@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, Timestamp, Vendor } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor } from "./primitives.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -29,7 +29,7 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
 
 export const SessionSummary = z.object({
   sessionId: SessionId,
-  machineId: SessionId, // reuses the SessionId primitive shape (string min 1)
+  machineId: MachineId,
   vendor: Vendor,
   cwd: z.string(),
   status: SessionStatus,
