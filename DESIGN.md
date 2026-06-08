@@ -6,7 +6,7 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 
 > Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
 >
-> **Build status (2026-06-08):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI) and 1b (the `@cadre/client` Tauri 2 + React desktop GUI) are implemented and tested end-to-end. The local WebSocket transport (§5) stands in for the P2P data path until Phase 4. See §11.
+> **Build status (2026-06-09):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), 1b (the `@cadre/client` Tauri 2 + React desktop GUI), and **2** (read-only mirror of human-started Claude **and** Codex sessions, plus take-over into a writable session) are implemented and tested end-to-end. The local WebSocket transport (§5) stands in for the P2P data path until Phase 4. See §11.
 
 ## 1. Vision & Scope
 
@@ -297,7 +297,7 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 | 0. Foundation | Self-host cadre-relay (auth, machine registry, presence). | Happy server |
 | 1a. Engine + CLI | cadred + adapter + @cadre/protocol + local WebSocket + minimal cadre CLI (spawn, stream, send, approve). The real de-risking milestone — proves programmatic agent control end-to-end. | clay (adapter), Agent SDK |
 | 1b. Desktop GUI | Tauri 2 client as a second consumer of the identical protocol (machine/session list, live transcript, send, approve). | (build) |
-| 2. Read-only mirror | Tail human-started session transcripts + optional PTY mirror; show read-only in client. | VibeTunnel |
+| 2. Read-only mirror ✅ | Tail human-started session transcripts (Claude + Codex) + show read-only in client; take-over resumes a mirror into a writable app-managed session. (PTY mirror deferred.) | VibeTunnel |
 | 3. Multi-human | Presence, attributed shared-queue send, turn-lock, approval routing (+ HumanLayer async fallback). | clay (co-presence), HumanLayer |
 | 4. P2P transport | Replace the WebSocket data path with WebRTC data channels (Option A) and prototype the mycelium overlay (Option B); relay demoted to signaling; add TURN fallback. Riskiest — validate early. | (build), threefoldtech/mycelium |
 | 5. Multi-machine fan-out | Many cadred daemons advertise capabilities; client lists/opens sessions across machines; daemon↔daemon links if needed. | Multica (routing), Orca (fleet UX) |
@@ -306,6 +306,8 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 **Progress:** Phase **1a is done** — `@cadre/protocol`, `@cadre/adapter` (Claude Agent SDK + Codex codex-sdk + Codex app-server), `cadred`, `@cadre/transport` (local WebSocket), and the `cadre` CLI (`up` + `spawn`), with an end-to-end test proving the full loop. We deliberately built the engine before Phase 0 (relay), since the local-WebSocket transport lets the engine run standalone; the relay lands when the multi-machine/multi-human story (Phases 3/5) needs it.
 
 Phase **1b is done** — the `@cadre/client` Tauri 2 + React GUI is a second consumer of the same protocol/transport (session list, live transcript, attributed send, inline permission approval), backed by minimal engine additions: `session.list`/`session.attach` commands, `session.list.result`/`session.lifecycle` events + `SessionSummary`, a per-request reply channel on the transport (`ReplyContext`) with a browser-safe `@cadre/transport/client` entry, and a bounded per-session replay buffer in `cadred`. A GUI-layer end-to-end test drives the full spawn → lifecycle → attach/replay → input → approve loop against a real in-process daemon. The Tauri Rust shell is present but compiled separately (needs the Rust toolchain). Automatic reconnect is a tracked follow-up (see the Phase 1b design spec); manual reconnect works today.
+
+Phase **2 is done** — read-only mirroring of human-started sessions plus take-over, for **both** Claude and Codex. `MirrorDiscovery` (in `cadred`) scans per-vendor `sources` (Claude `~/.claude/projects`, Codex `~/.codex/sessions`), and read-only tail adapters (`ClaudeTailAdapter`/`CodexTailAdapter`, reusing a shared `FileTailer`) stream normalized transcript events through the existing `Session` pipeline as `class: "human-started"` sessions; writes are rejected. `SessionSummary` gained a `class` field; the client disables the composer and shows a read-only badge. **Take-over** (`session.takeover`) resumes a mirror into a writable app-managed session — Claude forks via the SDK (`resume`+`forkSession`+pinned `sessionId`), Codex resumes the same thread via the app-server's `thread/resume`. A **claimed-id** mechanism (`SessionManager.isClaimed`, fed by each app-managed session's pinned id / surfaced `vendorSessionId`) stops discovery from re-mirroring cadred's own sessions. See the three Phase 2 specs/plans under `docs/superpowers/`. Deferred: PTY mirror; take-over failure correlation; the Codex same-thread take-over race (mitigated by the idle-terminal convention). The local WebSocket transport carries this; presence/turn-locks (§7/§8) remain Phase 3.
 
 **Tracked follow-ups / known gaps:**
 
