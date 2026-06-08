@@ -5,10 +5,12 @@ import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 vi.mock("../editor/MonacoEditor.js", () => ({
   MonacoEditor: ({ value }: { value: string }) => <textarea aria-label="editor" defaultValue={value} />,
 }));
+vi.mock("./DockArea.js", () => ({ DockArea: () => <div data-testid="dock" /> }));
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
 import { SessionSidebar } from "./SessionSidebar.js";
+import { SessionPanel } from "./SessionPanel.js";
 import { App } from "../App.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
@@ -115,12 +117,14 @@ describe("SessionSidebar", () => {
   });
 });
 
-describe("App permission prompt for read-only sessions", () => {
+describe("SessionPanel permission prompt for read-only sessions", () => {
   it("does not render the interactive prompt for a read-only session with a pending permission_request", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
-      type: "session.list.result",
-      sessions: [summary("s-1", "human-started")],
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary: summary("s-1", "human-started"),
     });
     store.getState().applyEvent({
       type: "session.event",
@@ -129,11 +133,10 @@ describe("App permission prompt for read-only sessions", () => {
       ts: "2026-06-08T10:00:00Z",
       event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
     });
-    store.getState().setActiveSession("s-1");
 
     render(
       <AppProvider value={{ store, controller: noopController() }}>
-        <App />
+        <SessionPanel sessionId="s-1" />
       </AppProvider>,
     );
 
@@ -143,19 +146,20 @@ describe("App permission prompt for read-only sessions", () => {
   });
 });
 
-describe("App take-over button for human-started running sessions", () => {
+describe("SessionPanel take-over button for human-started running sessions", () => {
   it("renders a take-over button and calls controller.takeover with the active session id", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
-      type: "session.list.result",
-      sessions: [summary("s-1", "human-started")],
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary: summary("s-1", "human-started"),
     });
-    store.getState().setActiveSession("s-1");
     const controller = noopController();
 
     render(
       <AppProvider value={{ store, controller }}>
-        <App />
+        <SessionPanel sessionId="s-1" />
       </AppProvider>,
     );
 
@@ -168,14 +172,15 @@ describe("App take-over button for human-started running sessions", () => {
   it("does not render a take-over button for an app-managed active session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
-      type: "session.list.result",
-      sessions: [summary("s-app", "app-managed")],
+      type: "session.lifecycle",
+      sessionId: "s-app",
+      change: "created",
+      summary: summary("s-app", "app-managed"),
     });
-    store.getState().setActiveSession("s-app");
 
     render(
       <AppProvider value={{ store, controller: noopController() }}>
-        <App />
+        <SessionPanel sessionId="s-app" />
       </AppProvider>,
     );
 
