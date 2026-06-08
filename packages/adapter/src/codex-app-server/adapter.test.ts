@@ -19,7 +19,12 @@ function fakeClient() {
   (client as any).request = (method: string, params?: unknown) => {
     const p = origRequest(method, params);
     const last = sent[sent.length - 1];
-    const result = method === "thread/start" ? { thread: { id: "t-1" } } : {};
+    const result =
+      method === "thread/start"
+        ? { thread: { id: "t-1" } }
+        : method === "thread/resume"
+          ? { thread: { id: "t-resumed" } }
+          : {};
     if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result });
     return p;
   };
@@ -59,6 +64,26 @@ describe("CodexAppServerAdapter", () => {
     const turn = sent.find((m) => (m as any).method === "turn/start") as any;
     expect(turn).toBeDefined();
     expect(turn.params).toEqual({ threadId: "t-1", input: [{ type: "text", text: "hello", text_elements: [] }] });
+  });
+
+  it("exposes the started thread id as vendorSessionId", async () => {
+    const { client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    expect(session.vendorSessionId).toBe("t-1");
+  });
+
+  it("resumes an existing thread via thread/resume when args.resumeThreadId is set", async () => {
+    const { sent, client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({
+      cwd: "/x",
+      args: { resumeThreadId: "t-existing" },
+    });
+    const resume = sent.find((m) => (m as any).method === "thread/resume") as any;
+    expect(resume).toBeDefined();
+    expect(resume.params.threadId).toBe("t-existing");
+    // must not also start a fresh thread
+    expect(sent.find((m) => (m as any).method === "thread/start")).toBeUndefined();
+    expect(session.vendorSessionId).toBe("t-resumed");
   });
 
   it("turns an approval server-request into permission_request and replies on decision", async () => {
