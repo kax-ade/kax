@@ -4,6 +4,7 @@ export function MessageInput({ onSend, disabled }: { onSend: (text: string) => v
   const [text, setText] = useState("");
   return (
     <form
+      className="p-2"
       onSubmit={(e) => {
         e.preventDefault();
         const trimmed = text.trim();
@@ -13,6 +14,7 @@ export function MessageInput({ onSend, disabled }: { onSend: (text: string) => v
       }}
     >
       <input
+        className="h-control w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
         placeholder="Type a message…"
         value={text}
         disabled={disabled}

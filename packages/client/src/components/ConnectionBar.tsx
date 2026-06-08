@@ -1,5 +1,13 @@
 import { useController, useSessionState } from "../react/context.js";
 
+const DOT: Record<string, string> = {
+  connected: "text-ok",
+  connecting: "text-warn",
+  reconnecting: "text-warn",
+  error: "text-destructive",
+  disconnected: "text-muted-foreground",
+};
+
 export function ConnectionBar() {
   const controller = useController();
   const connection = useSessionState((s) => s.connection);
@@ -7,15 +15,27 @@ export function ConnectionBar() {
   const url = useSessionState((s) => s.daemonUrl);
 
   return (
-    <div className="connection-bar">
-      <span className={`status status-${connection}`}>●</span>
-      <span>{url}</span>
-      {connection === "connected" ? (
-        <button onClick={() => void controller.disconnect()}>Disconnect</button>
-      ) : (
-        <button onClick={() => void controller.connect()}>Connect</button>
-      )}
-      {error ? <span className="error">{error}</span> : null}
+    <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
+      <span className={`text-[10px] ${DOT[connection] ?? "text-muted-foreground"}`}>●</span>
+      <span className="font-mono text-xs text-muted-foreground">{url}</span>
+      <div className="ml-auto flex items-center gap-2">
+        {connection === "connected" ? (
+          <button
+            className="rounded-md border border-border px-3 py-1 text-sm hover:bg-accent"
+            onClick={() => void controller.disconnect()}
+          >
+            Disconnect
+          </button>
+        ) : (
+          <button
+            className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground hover:opacity-90"
+            onClick={() => void controller.connect()}
+          >
+            Connect
+          </button>
+        )}
+        {error ? <span className="text-xs text-destructive">{error}</span> : null}
+      </div>
     </div>
   );
 }

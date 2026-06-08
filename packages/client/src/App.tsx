@@ -17,11 +17,11 @@ export function App() {
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
 
   return (
-    <div className="app">
+    <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
-      <div className="body">
+      <div className="flex min-h-0 flex-1">
         <SessionSidebar />
-        <main>
+        <main className="flex min-w-0 flex-1 flex-col">
           <TranscriptView events={events} />
           {active && pending?.event.kind === "permission_request" ? (
             status === "running" ? (
@@ -31,7 +31,9 @@ export function App() {
                 onDecide={(rid, decision) => controller.decide(active, rid, decision)}
               />
             ) : (
-              <div className="permission-prompt permission-ended">Session ended — decision no longer applicable.</div>
+              <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+                Session ended — decision no longer applicable.
+              </div>
             )
           ) : null}
           <MessageInput

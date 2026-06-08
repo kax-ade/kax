@@ -21,11 +21,18 @@ function lineFor(event: SessionEventMsg): string {
   }
 }
 
+const KIND: Record<string, string> = {
+  error: "text-destructive",
+  status: "text-muted-foreground",
+  tool_call: "text-muted-foreground",
+  tool_result: "text-ok",
+};
+
 export function TranscriptView({ events }: { events: SessionEventMsg[] }) {
   return (
-    <div className="transcript">
+    <div className="flex-1 overflow-y-auto whitespace-pre-wrap p-3 font-mono text-sm leading-relaxed">
       {events.map((e) => (
-        <div key={e.seq} className={`line line-${e.event.kind}`}>
+        <div key={e.seq} className={KIND[e.event.kind] ?? "text-foreground"}>
           {lineFor(e)}
         </div>
       ))}
