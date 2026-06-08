@@ -94,3 +94,49 @@ describe("SessionManager claimed ids", () => {
     expect(starts[0] ?? {}).not.toHaveProperty("sessionId");
   });
 });
+
+describe("SessionManager takeover", () => {
+  it("forks a human-started mirror into a writable app-managed session", async () => {
+    const { adapter: claude, starts } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(claude);
+    let n = 0;
+    const mgr = new SessionManager({ registry, newId: () => `gen-${++n}`, now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+
+    mgr.adopt({ sessionId: "human-9", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent(), resumeId: "human-9" });
+    await flush();
+    events.length = 0;
+
+    mgr.handle({ type: "session.takeover", sessionId: "human-9", userId: "u", clientMsgId: "c" });
+    await flush();
+
+    const changes = events
+      .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
+      .map((e) => `${e.change}:${e.summary.class}`);
+    expect(changes).toContain("ended:human-started");
+    expect(changes).toContain("created:app-managed");
+    expect(starts.at(-1)).toMatchObject({ resume: "human-9", forkSession: true, sessionId: "gen-1" });
+    expect(mgr.isClaimed("human-9")).toBe(true);
+  });
+
+  it("rejects takeover on an app-managed session", async () => {
+    const { adapter } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "a-1", now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    events.length = 0;
+    mgr.handle({ type: "session.takeover", sessionId: "a-1", userId: "u", clientMsgId: "c" });
+    await flush();
+    const err = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
+        e.type === "session.event" && e.event.kind === "error",
+    );
+    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("not a read-only mirror") });
+  });
+});

@@ -53,6 +53,9 @@ export class SessionManager {
       case "session.attach":
         this.attach(command, ctx);
         return;
+      case "session.takeover":
+        void this.takeover(command);
+        return;
     }
   }
 
@@ -133,8 +136,10 @@ export class SessionManager {
     cwd: string;
     agent: AgentSession;
     sessionClass?: SessionClass;
+    resumeId?: string;
   }): void {
     if (this.sessions.has(params.sessionId)) return;
+    if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
     const summary: SessionSummary = {
       sessionId: params.sessionId,
       machineId: params.machineId,
@@ -222,6 +227,38 @@ export class SessionManager {
       return;
     }
     void session.send(command.text);
+  }
+
+  /** Fork a human-started Claude mirror into a writable app-managed session via the
+   * SDK's session resume. Claude only in Plan 2. See spec §6. */
+  private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>): Promise<void> {
+    const summary = this.summaries.get(command.sessionId);
+    if (!summary) {
+      this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    if (summary.class !== "human-started") {
+      this.emitError(command.sessionId, "session is not a read-only mirror");
+      return;
+    }
+    if (summary.vendor !== "claude") {
+      this.emitError(command.sessionId, `take-over not supported for ${summary.vendor} yet`);
+      return;
+    }
+    const adapter = this.registry.resolve("claude");
+    if (!adapter) {
+      this.emitError(command.sessionId, "no claude adapter available");
+      return;
+    }
+    const resumeId = this.mirrorResumeIds.get(command.sessionId) ?? command.sessionId;
+    const { machineId, cwd } = summary;
+    this.takenOver.add(resumeId);
+    await this.stop(command.sessionId);
+    const newId = this.newId();
+    await this.startManaged(newId, adapter, {
+      machineId, vendor: "claude", cwd,
+      args: { resume: resumeId, forkSession: true, sessionId: newId },
+    });
   }
 
   private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>): void {
