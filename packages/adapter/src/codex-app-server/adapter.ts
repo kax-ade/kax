@@ -50,7 +50,8 @@ class CodexAppServerSession implements AgentSession {
 
   async init(opts: SpawnOptions): Promise<void> {
     // codex app-server handshake (verified against codex-cli 0.133): initialize →
-    // initialized notification → thread/start (returns the thread to run turns on).
+    // initialized notification → thread/start (fresh) OR thread/resume when
+    // opts.args.resumeThreadId is set (returns the thread to run turns on).
     await this.client.request("initialize", {
       clientInfo: { name: "cadre", title: null, version: "0.0.0" },
       capabilities: null,

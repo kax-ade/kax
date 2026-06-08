@@ -86,6 +86,31 @@ describe("CodexAppServerAdapter", () => {
     expect(session.vendorSessionId).toBe("t-resumed");
   });
 
+  it("falls back to the requested resumeThreadId when thread/resume omits thread.id", async () => {
+    const { incoming, sent, client } = fakeClient();
+    // Bypass the fakeClient auto-response by re-pointing to the real underlying
+    // JsonRpcClient.prototype.request for this client instance, then supply our
+    // own response (with no thread.id) only for thread/resume.
+    const realRequest = JsonRpcClient.prototype.request.bind(client);
+    (client as any).request = (method: string, params?: unknown) => {
+      const p = realRequest(method, params);
+      const last = sent[sent.length - 1];
+      const result =
+        method === "thread/resume"
+          ? {} // omit thread.id to exercise the ?? fallback
+          : method === "thread/start"
+            ? { thread: { id: "t-1" } }
+            : {};
+      if (last && "id" in last) incoming.push({ jsonrpc: "2.0", id: last.id, result });
+      return p;
+    };
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({
+      cwd: "/x",
+      args: { resumeThreadId: "t-existing" },
+    });
+    expect(session.vendorSessionId).toBe("t-existing");
+  });
+
   it("turns an approval server-request into permission_request and replies on decision", async () => {
     const { incoming, sent, client } = fakeClient();
     const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
