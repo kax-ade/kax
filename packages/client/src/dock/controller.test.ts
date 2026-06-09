@@ -67,3 +67,36 @@ describe("DockController", () => {
     expect(panels.get("file:/proj/src/index.ts")?.title).toBe("index.ts");
   });
 });
+
+describe("DockController file placement", () => {
+  it("splits a new files dock for the first file, never reusing the session group", () => {
+    const { host, groupOf } = fakeHost();
+    const c = createDockController(host);
+    c.openSession("s-1");
+    c.recordActivation("session");
+    c.openFile("s-1", "/p/a.ts");
+    expect(groupOf.get("file:/p/a.ts")).not.toBe(groupOf.get("session"));
+  });
+
+  it("reuses the MRU non-session dock for later files", () => {
+    const { host, groupOf } = fakeHost();
+    const c = createDockController(host);
+    c.openSession("s-1");
+    c.recordActivation("session");
+    c.openFile("s-1", "/p/a.ts");
+    c.recordActivation("file:/p/a.ts");
+    c.openFile("s-1", "/p/b.ts");
+    expect(groupOf.get("file:/p/b.ts")).toBe(groupOf.get("file:/p/a.ts"));
+  });
+
+  it("skips the session group even when it is most-recently-used", () => {
+    const { host, groupOf } = fakeHost();
+    const c = createDockController(host);
+    c.openSession("s-1");
+    c.openFile("s-1", "/p/a.ts");
+    c.recordActivation("file:/p/a.ts");
+    c.recordActivation("session"); // session is now MRU
+    c.openFile("s-1", "/p/c.ts");
+    expect(groupOf.get("file:/p/c.ts")).toBe(groupOf.get("file:/p/a.ts"));
+  });
+});
