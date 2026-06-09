@@ -36,7 +36,7 @@ const KIND: Record<string, string> = {
 
 export function TranscriptView({ events }: { events: SessionEventMsg[] }) {
   return (
-    <div className="flex-1 overflow-y-auto whitespace-pre-wrap p-3 font-mono text-sm leading-relaxed">
+    <div className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words p-3 font-mono text-sm leading-relaxed">
       {events.map((e) => (
         <div key={e.seq} className={KIND[e.event.kind] ?? "text-foreground"}>
           {lineFor(e)}
