@@ -18,6 +18,8 @@ function lineFor(event: SessionEventMsg): string {
       return String(d.text ?? d.raw ?? "");
     case "user_message":
       return `${String(d.name ?? d.userId ?? "?")}: ${String(d.text ?? "")}`;
+    case "approval_resolved":
+      return `${String(d.name ?? d.userId ?? "?")} ${d.decision === "allow" ? "approved" : "denied"}: ${String(d.requestId ?? "")}`;
     default:
       return kind;
   }
@@ -29,6 +31,7 @@ const KIND: Record<string, string> = {
   tool_call: "text-muted-foreground",
   tool_result: "text-ok",
   user_message: "text-primary",
+  approval_resolved: "text-ok",
 };
 
 export function TranscriptView({ events }: { events: SessionEventMsg[] }) {
