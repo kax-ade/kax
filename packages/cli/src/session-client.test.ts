@@ -276,3 +276,52 @@ describe("runSession lock", () => {
     expect(sent.some((c) => c.type === "turn.acquire" || c.type === "turn.release")).toBe(false);
   });
 });
+
+describe("runSession approval audit", () => {
+  it("prints who decided on an approval_resolved event", async () => {
+    const out: string[] = [];
+    let emit: ((e: DaemonEventMsg) => void) | undefined;
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      onEvent: (h: (e: DaemonEventMsg) => void) => {
+        emit = h;
+        return () => {};
+      },
+      send: () => {},
+    } as unknown as TransportClient;
+
+    let endInput!: () => void;
+    const inputDone = new Promise<void>((r) => {
+      endInput = r;
+    });
+    async function* gatedInput(): AsyncIterable<string> {
+      await inputDone;
+    }
+
+    const run = runSession({
+      client,
+      spawn: { vendor: "claude", cwd: "." },
+      permissions: "deny",
+      userId: "u-1",
+      name: "Alice",
+      lock: false,
+      stdout: (l) => out.push(l),
+      stderr: (l) => out.push(l),
+      input: gatedInput(),
+    });
+
+    await new Promise((r) => setTimeout(r, 0));
+    emit?.({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 1,
+      ts: "T",
+      event: { kind: "approval_resolved", data: { requestId: "r-1", userId: "u-2", name: "Bob", decision: "allow", scope: "once" } },
+    });
+    endInput();
+    await run;
+
+    expect(out.some((l) => l.includes("Bob") && /approved/i.test(l))).toBe(true);
+  });
+});
