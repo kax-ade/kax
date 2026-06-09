@@ -7,6 +7,10 @@ export type ConnectionState = "disconnected" | "connecting" | "connected" | "rec
 
 export interface Workspace { id: string; name: string; sessionIds: string[] }
 
+export interface KeyBindings { navBack: string; navForward: string }
+
+export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
+
 export interface SessionState {
   daemonUrl: string;
   userId: string;
@@ -25,6 +29,7 @@ export interface SessionState {
   dockLayout?: unknown;
   workspaces: Workspace[];
   activeWorkspaceId?: string;
+  keybindings: KeyBindings;
 
   setConnection(state: ConnectionState, error?: string): void;
   setActiveSession(sessionId: string | undefined): void;
@@ -43,6 +48,7 @@ export interface SessionState {
   deleteWorkspace(id: string): void;
   assignSession(sessionId: string, workspaceId: string | null): void;
   setActiveWorkspace(id: string | undefined): void;
+  setKeybindings(bindings: KeyBindings): void;
 }
 
 const STORAGE_KEY = "cadre.settings";
@@ -56,6 +62,7 @@ interface PersistedSettings {
   fonts: FontSelection;
   dockLayout?: unknown;
   workspaces: Workspace[];
+  keybindings: KeyBindings;
 }
 
 function loadSettings(): PersistedSettings {
@@ -68,6 +75,7 @@ function loadSettings(): PersistedSettings {
     themeMode: "system",
     fonts: DEFAULT_FONTS,
     workspaces: [],
+    keybindings: DEFAULT_KEYBINDINGS,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -90,7 +98,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces, keybindings: s.keybindings };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -113,6 +121,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     workspaces: initial.workspaces,
+    keybindings: initial.keybindings,
     activeWorkspaceId: undefined,
     availableThemes: [],
     connection: "disconnected",
@@ -157,6 +166,7 @@ export function createSessionStore(): StoreApi<SessionState> {
       saveSettings(currentSettings(get));
     },
     setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
+    setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
 
     applyEvent: (event) =>
       set((prev) => {

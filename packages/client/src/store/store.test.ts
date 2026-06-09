@@ -232,3 +232,15 @@ describe("workspaces slice", () => {
     expect(store.getState().workspaces.map((w) => w.name)).toEqual(["Scratch"]);
   });
 });
+
+describe("keybindings slice", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("defaults nav shortcuts and persists setKeybindings", () => {
+    const store = createSessionStore();
+    expect(store.getState().keybindings).toEqual({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" });
+    store.getState().setKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]" });
+    expect(createSessionStore().getState().keybindings).toEqual({ navBack: "Ctrl+[", navForward: "Ctrl+]" });
+  });
+});
