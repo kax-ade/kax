@@ -10,13 +10,14 @@ export interface RunSessionOptions {
   permissions: PermissionPolicy;
   userId: string;
   name: string;
+  lock: boolean;
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   input: AsyncIterable<string>;
 }
 
 export async function runSession(options: RunSessionOptions): Promise<void> {
-  const { client, spawn, permissions, userId, name, stdout, stderr, input } = options;
+  const { client, spawn, permissions, userId, name, lock, stdout, stderr, input } = options;
 
   let sessionId: string | undefined;
   let counter = 0;
@@ -49,12 +50,17 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
   };
 
   const unsubscribe = client.onEvent((event: DaemonEventMsg) => {
+    if (event.type === "turn") {
+      stderr(event.holder ? `🔑 held by ${event.holder.name}` : "🔑 keyboard free");
+      return;
+    }
     if (event.type !== "session.event") return;
     const { kind, data } = event.event;
     const d = (data ?? {}) as Record<string, unknown>;
 
     if (kind === "status" && d.phase === "spawned") {
       sessionId = event.sessionId;
+      if (lock) client.send({ type: "turn.acquire", sessionId });
       for (const line of buffered) sendInput(line);
       buffered.length = 0;
       return;
@@ -97,6 +103,7 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       sendInput(line);
     }
   } finally {
+    if (lock && sessionId) client.send({ type: "turn.release", sessionId });
     unsubscribe();
     await client.close();
   }

@@ -6,13 +6,13 @@ import { runSession, type PermissionPolicy } from "./session-client.js";
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
-  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean }
   | { cmd: "error"; message: string };
 
 const USAGE = [
   "usage:",
   "  cadre up [--port <n>]",
-  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
 export function parseCliArgs(argv: string[]): ParsedCommand {
@@ -32,6 +32,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
           url: { type: "string" },
           permissions: { type: "string" },
           name: { type: "string" },
+          lock: { type: "boolean" },
         },
         allowPositionals: false,
       });
@@ -50,6 +51,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         url: values.url ?? "ws://127.0.0.1:7878",
         permissions,
         name: values.name,
+        lock: values.lock ?? false,
       };
     }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
@@ -92,6 +94,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       permissions: parsed.permissions,
       userId: io.userId,
       name: parsed.name ?? io.name,
+      lock: parsed.lock,
       stdout: io.stdout,
       stderr: io.stderr,
       input: io.input,
