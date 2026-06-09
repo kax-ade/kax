@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import { type SessionHost, type ReplyContext, TransportServer, TransportClient } from "./index.js";
+import { type SessionHost, type ReplyContext, type CallerIdentity, TransportServer, TransportClient } from "./index.js";
 
 async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
   const start = Date.now();
@@ -105,7 +105,7 @@ describe("transport targeted reply", () => {
 
 describe("transport identity + disconnect", () => {
   it("exposes client.hello identity on ctx and notifies onDisconnect on close", async () => {
-    const seen: { identity?: { userId: string; name: string }; connectionId?: string } = {};
+    const seen: { identity?: CallerIdentity; connectionId?: string } = {};
     const disconnects: string[] = [];
     const host: SessionHost = {
       handle(command: ClientCommandMsg, ctx: ReplyContext) {
