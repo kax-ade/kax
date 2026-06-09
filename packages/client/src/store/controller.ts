@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
-import type { Vendor } from "@cadre/protocol";
+import type { Role, Vendor } from "@cadre/protocol";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
 
@@ -13,6 +13,7 @@ export interface Controller {
   sendInput(sessionId: string, text: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   takeover(sessionId: string): void;
+  grantRole(sessionId: string, userId: string, role: Role): void;
   acquireTurn(sessionId: string): void;
   releaseTurn(sessionId: string): void;
 }
@@ -76,6 +77,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       // (shared with spawn). Not correlated to this exact takeover — see plan out-of-scope.
       selectOnNextCreate = true;
       engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
+    },
+    grantRole(sessionId, userId, role) {
+      engine.send({ type: "role.grant", sessionId, userId, role });
     },
     acquireTurn(sessionId) {
       engine.send({ type: "turn.acquire", sessionId });
