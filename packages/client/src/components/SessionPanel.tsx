@@ -11,6 +11,10 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
   const userId = useSessionState((s) => s.userId);
+  const myUserId = userId;
+  const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
+  const amOwner = myRole === "owner";
+  const isObserver = myRole === "observer";
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
@@ -36,17 +40,36 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
       {viewers.length > 0 ? (
-        <div className="flex items-center gap-1 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           <span>Viewing:</span>
-          {viewers.map((v) => (
-            <span
-              key={v.userId}
-              title={v.name}
-              className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
-            >
-              {v.name.slice(0, 2).toUpperCase()}
-            </span>
-          ))}
+          {viewers.map((v) => {
+            const role = v.role ?? "collaborator";
+            return (
+              <span key={v.userId} className="inline-flex items-center gap-1">
+                <span
+                  title={`${v.name} — ${role}`}
+                  className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
+                >
+                  {v.name.slice(0, 2).toUpperCase()}
+                </span>
+                <span>{role === "owner" ? "★" : role === "observer" ? "👁" : ""}</span>
+                {amOwner && v.userId !== myUserId ? (
+                  <select
+                    aria-label={`role for ${v.name}`}
+                    className="rounded border border-border bg-background px-1 text-[10px]"
+                    value={role}
+                    onChange={(e) =>
+                      controller.grantRole(sessionId, v.userId, e.target.value as "owner" | "collaborator" | "observer")
+                    }
+                  >
+                    <option value="owner">owner</option>
+                    <option value="collaborator">collaborator</option>
+                    <option value="observer">observer</option>
+                  </select>
+                ) : null}
+              </span>
+            );
+          })}
         </div>
       ) : null}
       {!readOnly && status === "running" ? (
@@ -92,6 +115,10 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
           <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
             Read-only mirror — permission decisions are made where this session was started.
           </div>
+        ) : isObserver ? (
+          <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+            Observer role — approvals are made by collaborators or the owner.
+          </div>
         ) : (
           <PermissionPrompt
             requestId={requestId}
@@ -115,7 +142,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
         </div>
       ) : (
         <MessageInput
-          disabled={status !== "running"}
+          disabled={status !== "running" || isObserver}
           readOnly={readOnly && status === "running"}
           onSend={(text) => controller.sendInput(sessionId, text)}
         />
