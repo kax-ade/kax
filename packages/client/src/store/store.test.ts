@@ -136,6 +136,29 @@ describe("theme slice", () => {
   });
 });
 
+describe("phase 3a store state", () => {
+  it("defaults a display name and persists setName", () => {
+    const store = createSessionStore();
+    expect(store.getState().name).toBeTypeOf("string");
+    expect(store.getState().name.length).toBeGreaterThan(0);
+    store.getState().setName("Alice");
+    expect(store.getState().name).toBe("Alice");
+  });
+
+  it("applies presence events into the presence map", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [{ userId: "u-1", name: "Alice" }, { userId: "u-2", name: "Bob" }],
+    });
+    expect(store.getState().presence.get("s-1")).toEqual([
+      { userId: "u-1", name: "Alice" },
+      { userId: "u-2", name: "Bob" },
+    ]);
+  });
+});
+
 describe("workspaces slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());

@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
@@ -10,10 +10,12 @@ export interface Workspace { id: string; name: string; sessionIds: string[] }
 export interface SessionState {
   daemonUrl: string;
   userId: string;
+  name: string;
   connection: ConnectionState;
   connectionError?: string;
   sessions: Map<string, SessionSummary>;
   transcripts: Map<string, SessionEventMsg[]>;
+  presence: Map<string, Viewer[]>;
   activeSessionId?: string;
   themeId: string;
   themeMode: ThemeMode;
@@ -27,6 +29,7 @@ export interface SessionState {
   setActiveSession(sessionId: string | undefined): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
+  setName(name: string): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
@@ -46,6 +49,7 @@ const STORAGE_KEY = "cadre.settings";
 interface PersistedSettings {
   daemonUrl: string;
   userId: string;
+  name: string;
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -54,9 +58,11 @@ interface PersistedSettings {
 }
 
 function loadSettings(): PersistedSettings {
+  const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   const fallback: PersistedSettings = {
     daemonUrl: "ws://127.0.0.1:7878",
-    userId: `gui-${Math.random().toString(36).slice(2, 8)}`,
+    userId,
+    name: userId,
     themeId: "quiet-editorial",
     themeMode: "system",
     fonts: DEFAULT_FONTS,
@@ -83,7 +89,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -98,6 +104,7 @@ export function createSessionStore(): StoreApi<SessionState> {
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
+    name: initial.name,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
@@ -108,12 +115,14 @@ export function createSessionStore(): StoreApi<SessionState> {
     connection: "disconnected",
     sessions: new Map(),
     transcripts: new Map(),
+    presence: new Map(),
     activeSessionId: undefined,
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
+    setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
@@ -163,6 +172,11 @@ export function createSessionStore(): StoreApi<SessionState> {
             const current = transcripts.get(event.sessionId) ?? [];
             transcripts.set(event.sessionId, insertBySeq(current, event));
             return { transcripts };
+          }
+          case "presence": {
+            const presence = new Map(prev.presence);
+            presence.set(event.sessionId, event.viewers);
+            return { presence };
           }
           default:
             return {};
