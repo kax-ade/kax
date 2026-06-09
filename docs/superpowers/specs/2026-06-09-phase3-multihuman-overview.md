@@ -105,7 +105,7 @@ building from scratch. Lowest priority; depends on 3c + roles.
 3b and 3c order is interchangeable; 3c is sequenced first for user value.
 
 > **Deferred follow-ups:** small, intentionally-deferred items from each subsystem's review are
-> tracked in [phase3-deferred-followups](../phase3-deferred-followups.md), to be fixed together
+> tracked in [deferred-followups](../deferred-followups.md), to be fixed together
 > once all Phase 3 subsystems have landed.
 
 ## Dependencies on other phases
@@ -128,6 +128,6 @@ building from scratch. Lowest priority; depends on 3c + roles.
 
 All of 3a–3e are merged. Small, non-blocking gaps surfaced while reviewing the merged code are
 tracked as a single living checklist in
-[phase3-deferred-followups](../phase3-deferred-followups.md) (the end-of-Phase-3 cleanup pass). The
+[deferred-followups](../deferred-followups.md) (the end-of-Phase-3 cleanup pass). The
 two highest-value items are correctness-but-non-blocking: the turn holder is not replayed on attach
 (3b), and the GUI surfaces only the first `permission_request` of a session (3c).

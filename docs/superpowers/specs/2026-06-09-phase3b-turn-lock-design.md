@@ -181,5 +181,5 @@ Per-session turn state, held in a `Map<sessionId, TurnState>` where
 
 Turn-lock gaps found reviewing the merged code (turn-not-replayed-on-attach, turn-lock on mirrors,
 `expiresAt` clock source, CLI turn-line noise) are tracked in the consolidated checklist:
-[phase3-deferred-followups](../phase3-deferred-followups.md). Turn timers leaking on `stop`/`stopAll`
+[deferred-followups](../deferred-followups.md). Turn timers leaking on `stop`/`stopAll`
 were fixed during review (commit `d70da90`).

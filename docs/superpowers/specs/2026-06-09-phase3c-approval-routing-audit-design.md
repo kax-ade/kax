@@ -183,4 +183,4 @@ and rides the session replay buffer.
 Approval-routing gaps found reviewing the merged code (the GUI surfacing only the first
 `permission_request` of a session, `decision` not validating that the `requestId` is pending, the
 CLI echoing its own `approval_resolved`, and the no-rollback-on-`respondPermission`-reject case) are
-tracked in the consolidated checklist: [phase3-deferred-followups](../phase3-deferred-followups.md).
+tracked in the consolidated checklist: [deferred-followups](../deferred-followups.md).

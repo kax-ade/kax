@@ -1,24 +1,71 @@
-# Phase 3 — Deferred follow-ups
+# CADRE — Deferred follow-ups
 
-> Status: Ready to action · Opened 2026-06-09 · A living checklist of small, intentionally-deferred
-> items surfaced while implementing the Phase 3 subsystems. Per the decision to **fix these
-> together once all Phase 3 subsystems (3a–3e) have landed**, none of them block their
-> originating subsystem. Each was raised in that subsystem's final review and judged
-> non-blocking. Parent: [phase3-multihuman-overview](./specs/2026-06-09-phase3-multihuman-overview.md).
+> Status: Living checklist · Opened 2026-06-09 (as the Phase 3 list; broadened to the whole project
+> 2026-06-09) · Small, intentionally-deferred items surfaced while implementing the CADRE subsystems
+> across Phases 1–3. None block their originating subsystem; each was raised in that subsystem's
+> review and judged non-blocking. Parents: the per-subsystem specs/plans under `docs/superpowers/`
+> and DESIGN.md §11 (Open Questions / tracked gaps).
 >
-> **Update 2026-06-09 — all of 3a–3e are now merged.** A holistic re-review confirmed none of the
-> items below have been fixed yet (only the in-flight turn-timer leak and escalation-stopAll
-> symmetry, never tracked here, were resolved in `d70da90`/`e297962`), and added the 3e items. The
-> two highest-value items remain correctness-but-non-blocking: **turn state not replayed on attach**
-> (3b) and **the GUI surfacing only the first `permission_request`** (3c). This is the cleanup pass.
+> **Scope.** This tracks *deferred-but-actionable* items — things we chose not to do yet but could,
+> independent of a future phase. Work intentionally **owned by a later phase** (relay Phase 0, P2P
+> Phase 4, multi-machine Phase 5, hardening/audit Phase 6) lives under "Out of this list".
+>
+> **Status 2026-06-09 — Phases 1, 2 and 3 (3a–3e) are all merged.** A holistic re-review confirmed
+> none of the items below are fixed yet (only the in-flight turn-timer leak and escalation-stopAll
+> symmetry, never tracked here, were resolved in `d70da90`/`e297962`). The highest-value items are
+> correctness-but-non-blocking: **turn state not replayed on attach** (3b) and **the GUI surfacing
+> only the first `permission_request`** (3c).
 
 ## How to use this list
 
-When closing out Phase 3 (after 3e), work through the unchecked items below. Each names the
-originating subsystem, the file(s) involved, and why it was deferred. Check the box and reference
-the fixing commit when done.
+Work through the unchecked items at a convenient cleanup point. Each names the originating
+subsystem, the file(s) involved, and why it was deferred. Check the box and reference the fixing
+commit when done.
 
 ## Follow-ups
+
+### From Phase 1a — engine (protocol / adapter / cadred / transport / CLI)
+
+- [ ] **Codex app-server interactive approval round-trip not live-verified.** The
+  `execCommandApproval`/`applyPatchApproval`/`item/*/requestApproval` → `{ decision }` flow is
+  implemented and surfaces as `permission_request`, but has only been exercised against fakes, not a
+  live tool-using Codex turn (DESIGN.md §11). Now that 3c attributes/audits decisions and 3e can
+  inject them out-of-band, this path matters more.
+  - **Why deferred:** the plain reply path is live-validated
+    (`CADRE_LIVE_ADAPTER=codex-app-server`); the approval round-trip needs a real tool invocation to
+    confirm the reply shape/flow.
+  - **Fix sketch:** drive a live Codex turn that triggers a tool approval and assert the approve/deny
+    round-trip; codify as an opt-in live test.
+
+### From Phase 1b — desktop GUI
+
+- [ ] **Dismissible spawn-failure banner.** Spawn errors surface inline in the transcript and as the
+  sidebar entry's error status, but there is no dedicated dismissible banner (desktop-gui spec,
+  "Deferred / known follow-ups").
+  - **Why deferred:** cosmetic; the error is already visible.
+  - **Fix sketch:** add a dismissible banner bound to the latest spawn-failure event.
+
+### From Phase 2 — read-only mirror + take-over
+
+- [ ] **Take-over failure is not correlated to the originating request.** If the forked-resume spawn
+  fails *after* the mirror has been stopped, the error surfaces on the new (unseen) session id and
+  the mirror is already gone (`takeover` in `packages/daemon/src/manager.ts`; phase2-takeover plan
+  "Out of scope").
+  - **Why deferred:** the resume spawn rarely fails for the supported adapters; non-blocking.
+  - **Fix sketch:** reorder to spawn-before-stop, or emit a takeover-scoped error on the original
+    session id so the failure is visible where the user initiated it.
+- [ ] **Concurrent take-overs are not precisely correlated.** Take-over selects the next app-managed
+  `created` session via a simple pending flag, not a per-request correlation (phase2-takeover plan;
+  mirrored by the client `takeover` comment).
+  - **Why deferred:** multiple simultaneous take-overs are not yet a real case.
+  - **Fix sketch:** thread `clientMsgId` through the created lifecycle so the client can match the
+    exact session.
+- [ ] **Codex take-over shares the thread (no fork isolation).** Codex `thread/resume` continues the
+  *same* thread, so cadred and a still-open human Codex TUI would share it; mitigated only by the
+  idle-terminal convention, not enforced (phase2-codex-mirror plan; readonly-mirror spec §6).
+  - **Why deferred:** documented convention; Codex has no file-level fork like Claude.
+  - **Fix sketch:** detect/refuse take-over when the source thread looks active, or surface a
+    stronger warning — revisit if Codex gains fork semantics.
 
 ### From 3a — identity + presence + attribution
 
@@ -181,11 +228,33 @@ the fixing commit when done.
 
 ## Out of this list (tracked elsewhere)
 
-- Strict turn-lock enforcement, per-machine roles, persistent grants, real authZ/authN — explicit
-  out-of-scope items in their respective specs and/or owned by later phases (relay Phase 0,
-  hardening Phase 6), not deferred bugs.
+Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
+
+**Phase 3:**
+
+- Strict turn-lock enforcement, per-machine roles, persistent role grants, real authZ/authN —
+  explicit out-of-scope items in their specs and/or owned by later phases (relay Phase 0, hardening
+  Phase 6).
 - **Real `ContactChannel` adapter for 3e** — the async-fallback *mechanism* (escalate on no-viewers,
   inject via `resolveDecision`) is built and tested against `InMemoryContactChannel`, but the actual
   HumanLayer/Slack adapter and its inbound delivery (cadred HTTP webhook or polling) + credentials
   are an explicit follow-up behind the `ContactChannel` interface, per the 3e spec. With no channel
   configured (the default), the daemon never escalates.
+
+**Phase 1–2:**
+
+- **Automatic reconnect** (desktop) — drop-detection, backoff retry, the reserved `"reconnecting"`
+  status, and auto re-`session.list`/re-`attach`. Manual reconnect works today; lands with the
+  Phase 4 transport work (desktop-gui spec).
+- **PTY mirror** (VibeTunnel-style raw terminal output) — transcript tail only; deferred with the
+  PTY scope (readonly-mirror spec).
+- **Take-over attribution/audit** — `userId`/`clientMsgId` ride the `session.takeover` command but
+  are not recorded; lands with the audit log (DESIGN.md §10, Phase 6).
+- **Sidebar grouping by `machineId`**, multi-machine discovery — Phase 5.
+- **Persisting the session registry across daemon restarts** — out of scope (readonly-mirror spec);
+  sessions are in-memory by design today.
+- **Coordinating/killing the original terminal process during take-over** — user convention + UI
+  warning, not enforced (readonly-mirror spec).
+
+> Note: the Tauri dev-port `1420 → 3000` change (DESIGN.md §11) is an environment workaround already
+> applied, not a follow-up.
