@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId } from "./primitives.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -10,6 +10,7 @@ export const EventKind = z.enum([
   "error",
   "transcript_line",
   "user_message",
+  "approval_resolved",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
@@ -69,6 +70,15 @@ export const UserMessageData = z.object({
   text: z.string(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
+
+export const ApprovalResolvedData = z.object({
+  requestId: RequestId,
+  userId: UserId,
+  name: DisplayName,
+  decision: z.enum(["allow", "deny"]),
+  scope: z.enum(["once", "session"]),
+});
+export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 
 export const Presence = z.object({
   type: z.literal("presence"),
