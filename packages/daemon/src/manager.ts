@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, PresenceViewer, Role, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { Session } from "./session.js";
@@ -39,6 +39,10 @@ export class SessionManager {
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
   // detach/disconnect. Identity is client-asserted (client.hello), unauthenticated — see spec.
   private readonly connections = new Map<string, { identity: Viewer; sessions: Set<string> }>();
+  // sessionId -> userId -> role. Only explicit grants are stored; absence = collaborator
+  // (the default). The spawner/taker-over is recorded as owner. Per-session, in-memory,
+  // dropped in stop(). Advisory guardrail only — userId is self-asserted. See spec.
+  private readonly roles = new Map<string, Map<string, Role>>();
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
@@ -63,7 +67,7 @@ export class SessionManager {
   handle(command: ClientCommandMsg, ctx: ReplyContext = { connectionId: "direct", reply: () => {} }): void {
     switch (command.type) {
       case "session.spawn":
-        this.spawn(command);
+        this.spawn(command, ctx);
         return;
       case "session.input":
         this.input(command, ctx);
@@ -81,7 +85,10 @@ export class SessionManager {
         this.detach(command, ctx);
         return;
       case "session.takeover":
-        void this.takeover(command);
+        void this.takeover(command, ctx);
+        return;
+      case "role.grant":
+        this.roleGrant(command, ctx);
         return;
       case "client.hello":
         // Identity is captured by the transport onto ctx; no-op if it reaches here.
@@ -107,6 +114,7 @@ export class SessionManager {
     this.summaries.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
     this.resolved.delete(sessionId);
+    this.roles.delete(sessionId);
     this.turns.get(sessionId)?.cancel();
     this.turns.delete(sessionId);
   }
@@ -119,6 +127,7 @@ export class SessionManager {
     for (const turn of this.turns.values()) turn.cancel();
     this.turns.clear();
     this.resolved.clear();
+    this.roles.clear();
     this.connections.clear();
   }
 
@@ -136,7 +145,7 @@ export class SessionManager {
     });
   }
 
-  private spawn(command: Extract<ClientCommandMsg, { type: "session.spawn" }>): void {
+  private spawn(command: Extract<ClientCommandMsg, { type: "session.spawn" }>, ctx: ReplyContext): void {
     const adapterId = typeof command.args.adapterId === "string" ? command.args.adapterId : undefined;
     const adapter = this.registry.resolve(command.vendor, adapterId);
     if (!adapter) {
@@ -145,6 +154,7 @@ export class SessionManager {
       return;
     }
     const sessionId = this.newId();
+    this.setRole(sessionId, identityOf(ctx).userId, "owner");
     // Pass our own id to the Claude SDK so the persisted transcript stem is a known id
     // (lets discovery skip cadred's own sessions via isClaimed). See spec §5.
     const args = command.vendor === "claude" ? { ...command.args, sessionId } : command.args;
@@ -303,14 +313,48 @@ export class SessionManager {
 
   private emitPresence(sessionId: string): void {
     const seen = new Set<string>();
-    const viewers: Viewer[] = [];
+    const viewers: PresenceViewer[] = [];
     for (const conn of this.connections.values()) {
       if (!conn.sessions.has(sessionId)) continue;
       if (seen.has(conn.identity.userId)) continue;
       seen.add(conn.identity.userId);
-      viewers.push(conn.identity);
+      viewers.push({ ...conn.identity, role: this.effectiveRole(sessionId, conn.identity.userId) });
     }
     this.emit({ type: "presence", sessionId, viewers });
+  }
+
+  private effectiveRole(sessionId: string, userId: string): Role {
+    return this.roles.get(sessionId)?.get(userId) ?? "collaborator";
+  }
+
+  private setRole(sessionId: string, userId: string, role: Role): void {
+    const m = this.roles.get(sessionId) ?? new Map<string, Role>();
+    m.set(userId, role);
+    this.roles.set(sessionId, m);
+  }
+
+  /** Reply an error to the originating connection only (does NOT broadcast). */
+  private replyError(ctx: ReplyContext, sessionId: string, message: string): void {
+    ctx.reply({
+      type: "session.event",
+      sessionId,
+      seq: 0,
+      ts: this.now(),
+      event: { kind: "error", data: { message } },
+    });
+  }
+
+  private roleGrant(command: Extract<ClientCommandMsg, { type: "role.grant" }>, ctx: ReplyContext): void {
+    if (!this.sessions.has(command.sessionId)) {
+      this.replyError(ctx, command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) !== "owner") {
+      this.replyError(ctx, command.sessionId, "only the owner may grant roles");
+      return;
+    }
+    this.setRole(command.sessionId, command.userId, command.role);
+    this.emitPresence(command.sessionId);
   }
 
   private input(command: Extract<ClientCommandMsg, { type: "session.input" }>, ctx: ReplyContext): void {
@@ -321,6 +365,10 @@ export class SessionManager {
     }
     if (this.summaries.get(command.sessionId)?.class === "human-started") {
       this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
+    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
     const who = ctx.identity ?? { userId: command.userId, name: command.userId };
@@ -388,7 +436,7 @@ export class SessionManager {
    * Known limitation (Codex): resume continues the same thread (no fork isolation), so a
    * human turn on the original terminal between stop() and the new session starting can
    * interleave. Mitigated by the idle-terminal convention; see plan out-of-scope. */
-  private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>): Promise<void> {
+  private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>, ctx: ReplyContext): Promise<void> {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
@@ -396,6 +444,10 @@ export class SessionManager {
     }
     if (summary.class !== "human-started") {
       this.emitError(command.sessionId, "session is not a read-only mirror");
+      return;
+    }
+    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
     const resumeId = this.mirrorResumeIds.get(command.sessionId) ?? command.sessionId;
@@ -406,6 +458,7 @@ export class SessionManager {
       return;
     }
     const newId = this.newId();
+    this.setRole(newId, identityOf(ctx).userId, "owner");
     const args: Record<string, unknown> =
       summary.vendor === "claude"
         ? { resume: resumeId, forkSession: true, sessionId: newId }
@@ -428,6 +481,10 @@ export class SessionManager {
     }
     if (this.summaries.get(command.sessionId)?.class === "human-started") {
       this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
+    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
     const perSession = this.resolved.get(command.sessionId) ?? new Map();
