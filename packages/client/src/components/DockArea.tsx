@@ -23,7 +23,8 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
     // the native tab close button (which calls api.close(), bypassing the controller)
     // and layout restore — so duplicate names disambiguate and re-collapse correctly.
     api.onDidAddPanel(() => controller.relabel());
-    api.onDidRemovePanel(() => controller.relabel());
+    api.onDidRemovePanel((panel) => controller.recordRemoval(panel.id));
+    api.onDidActivePanelChange((panel) => controller.recordActivation(panel?.id));
     onReady(controller);
   }
 
