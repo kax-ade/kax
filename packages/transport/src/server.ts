@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { decodeClientFrame, encodeFrame } from "./frame.js";
-import type { SessionHost } from "./host.js";
+import type { SessionHost, ReplyContext } from "./host.js";
 import type { DaemonEventMsg } from "@cadre/protocol";
 
 export interface TransportServerOptions {
@@ -37,6 +38,7 @@ export class TransportServer {
   }
 
   private onConnection(socket: WebSocket): void {
+    const connectionId = randomUUID();
     const sendToSocket = (event: DaemonEventMsg) => {
       try {
         socket.send(encodeFrame(event));
@@ -45,12 +47,21 @@ export class TransportServer {
       }
     };
     const unsubscribe = this.host.onEvent(sendToSocket);
-    const ctx = { reply: sendToSocket };
+    const ctx: ReplyContext = { connectionId, reply: sendToSocket };
     socket.on("message", (data: { toString(): string }) => {
       const command = decodeClientFrame(data.toString());
-      if (command) this.host.handle(command, ctx);
+      if (!command) return;
+      if (command.type === "client.hello") {
+        // Transport owns socket->identity; the daemon reads it off ctx.
+        ctx.identity = { userId: command.userId, name: command.name };
+        return;
+      }
+      this.host.handle(command, ctx);
     });
-    socket.on("close", unsubscribe);
+    socket.on("close", () => {
+      unsubscribe();
+      this.host.onDisconnect?.(connectionId);
+    });
     socket.on("error", (err) => this.options.onError?.(err));
   }
 
