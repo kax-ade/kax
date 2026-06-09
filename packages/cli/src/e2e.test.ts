@@ -37,6 +37,7 @@ describe("cadre end-to-end", () => {
       spawn: { vendor: "claude", cwd: ".", adapterId: "fake" },
       permissions: "allow",
       userId: "tester",
+      name: "cli",
       stdout: (l) => out.push(l),
       stderr: () => {},
       input,

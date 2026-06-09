@@ -26,7 +26,7 @@ describe("main", () => {
     const errs: string[] = [];
     const io: CliIo = {
       stdout: () => {}, stderr: (l) => errs.push(l), input: new AsyncEventQueue<string>(),
-      userId: "u", waitForShutdown: () => Promise.resolve(),
+      userId: "u", name: "cli", waitForShutdown: () => Promise.resolve(),
     };
     const code = await main(["nope"], io);
     expect(code).toBe(2);
@@ -42,6 +42,7 @@ describe("main", () => {
       stderr: (l) => errs.push(l),
       input,
       userId: "u",
+      name: "cli",
       waitForShutdown: () => Promise.resolve(),
     };
     // Port 9 is the discard port — connections to it are refused immediately by the OS.
