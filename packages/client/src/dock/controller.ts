@@ -8,15 +8,28 @@ export interface DockController {
   openSession(sessionId: string): void;
   openFile(sessionId: string, path: string): void;
   closeTab(id: string): void;
-  /** Recompute file-tab titles (basename when unique, disambiguated on clash).
-   * Exposed so the host can re-run it on native add/remove (e.g. the tab close button). */
+  /** Recompute file-tab titles (basename when unique, disambiguated on clash). */
   relabel(): void;
+  /** Record that a panel became active (drives MRU group order + nav history). */
+  recordActivation(panelId: string | undefined): void;
+  /** Record that a panel was removed (prunes it from nav history). */
+  recordRemoval(panelId: string): void;
+  back(): void;
+  forward(): void;
+  canGoBack(): boolean;
+  canGoForward(): boolean;
   host: DockHost;
 }
 
 export function createDockController(host: DockHost): DockController {
   const pathOf = (p: { id: string; params: Record<string, unknown> }) =>
     String((p.params as { path?: string }).path ?? p.id.slice(5));
+
+  let mruGroups: string[] = [];
+  let entries: string[] = [];
+  let cursor = -1;
+  let navigating = false;
+
   function relabel() {
     const filePanels = host.panels().filter((p) => p.id.startsWith("file:"));
     const labels = fileTabLabels(filePanels.map(pathOf));
@@ -25,6 +38,38 @@ export function createDockController(host: DockHost): DockController {
       if (label) p.setTitle(label);
     }
   }
+
+  function recordActivation(panelId: string | undefined) {
+    if (!panelId) return;
+    const gid = host.groupIdOf(panelId);
+    if (gid) mruGroups = [gid, ...mruGroups.filter((g) => g !== gid)];
+    if (navigating) return;
+    if (entries[cursor] === panelId) return;
+    entries = [...entries.slice(0, cursor + 1), panelId];
+    cursor = entries.length - 1;
+  }
+
+  function recordRemoval(panelId: string) {
+    let newCursor = cursor;
+    const next: string[] = [];
+    entries.forEach((e, i) => {
+      if (e === panelId) { if (i <= cursor) newCursor--; }
+      else next.push(e);
+    });
+    entries = next;
+    cursor = Math.max(-1, Math.min(newCursor, entries.length - 1));
+    relabel();
+  }
+
+  function activateCurrent() {
+    const id = entries[cursor];
+    const panel = host.getPanel(id);
+    if (!panel) return;
+    navigating = true;
+    panel.setActive();
+    navigating = false;
+  }
+
   return {
     host,
     openSession(sessionId) {
@@ -41,10 +86,30 @@ export function createDockController(host: DockHost): DockController {
       const existing = host.getPanel(id);
       if (existing) { existing.setActive(); return; }
       const title = path.split("/").pop() ?? path;
-      host.addPanel({ id, component: "file", params: { sessionId, path }, title, position: { direction: "right" } }).setActive();
+      const sessionGroup = host.groupIdOf(SESSION_PANEL_ID);
+      const live = new Set(host.groupIds());
+      const target = mruGroups.find((g) => g !== sessionGroup && live.has(g));
+      const position = target
+        ? ({ referenceGroup: target, direction: "within" } as const)
+        : ({ direction: "right" } as const);
+      host.addPanel({ id, component: "file", params: { sessionId, path }, title, position }).setActive();
       relabel();
     },
-    closeTab(id) { host.removePanel(id); relabel(); },
+    closeTab(id) { host.removePanel(id); recordRemoval(id); },
     relabel,
+    recordActivation,
+    recordRemoval,
+    back() {
+      if (cursor <= 0) return;
+      cursor--;
+      activateCurrent();
+    },
+    forward() {
+      if (cursor >= entries.length - 1) return;
+      cursor++;
+      activateCurrent();
+    },
+    canGoBack: () => cursor > 0,
+    canGoForward: () => cursor >= 0 && cursor < entries.length - 1,
   };
 }
