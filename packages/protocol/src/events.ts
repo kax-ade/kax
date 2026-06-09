@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName } from "./primitives.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -9,6 +9,7 @@ export const EventKind = z.enum([
   "status",
   "error",
   "transcript_line",
+  "user_message",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
@@ -56,9 +57,30 @@ export const SessionLifecycle = z.object({
 });
 export type SessionLifecycleMsg = z.infer<typeof SessionLifecycle>;
 
+export const Viewer = z.object({
+  userId: UserId,
+  name: DisplayName,
+});
+export type Viewer = z.infer<typeof Viewer>;
+
+export const UserMessageData = z.object({
+  userId: UserId,
+  name: DisplayName,
+  text: z.string(),
+});
+export type UserMessageData = z.infer<typeof UserMessageData>;
+
+export const Presence = z.object({
+  type: z.literal("presence"),
+  sessionId: SessionId,
+  viewers: z.array(Viewer),
+});
+export type PresenceMsg = z.infer<typeof Presence>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   SessionEvent,
   SessionListResult,
   SessionLifecycle,
+  Presence,
 ]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;

@@ -6,6 +6,7 @@ import {
   MachineId,
   RequestId,
   ClientMsgId,
+  DisplayName,
 } from "./primitives.js";
 
 export const SessionSpawn = z.object({
@@ -56,6 +57,19 @@ export const SessionTakeover = z.object({
 });
 export type SessionTakeoverMsg = z.infer<typeof SessionTakeover>;
 
+export const ClientHello = z.object({
+  type: z.literal("client.hello"),
+  userId: UserId,
+  name: DisplayName,
+});
+export type ClientHelloMsg = z.infer<typeof ClientHello>;
+
+export const SessionDetach = z.object({
+  type: z.literal("session.detach"),
+  sessionId: SessionId,
+});
+export type SessionDetachMsg = z.infer<typeof SessionDetach>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
@@ -63,5 +77,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionList,
   SessionAttach,
   SessionTakeover,
+  ClientHello,
+  SessionDetach,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
