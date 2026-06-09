@@ -96,6 +96,8 @@ function noopController(): Controller {
     openSession: vi.fn(),
     sendInput: vi.fn(),
     decide: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
     takeover: vi.fn(),
   };
 }

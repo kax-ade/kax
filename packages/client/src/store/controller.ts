@@ -8,6 +8,8 @@ export interface Controller {
   disconnect(): Promise<void>;
   spawn(vendor: Vendor, cwd: string): void;
   openSession(sessionId: string): void;
+  attach(sessionId: string): void;
+  detach(sessionId: string): void;
   sendInput(sessionId: string, text: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   takeover(sessionId: string): void;
@@ -32,11 +34,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
 
   return {
     async connect() {
-      const { daemonUrl, setConnection } = store.getState();
+      const { daemonUrl, userId, name, setConnection } = store.getState();
       setConnection("connecting");
       try {
         await engine.connect(daemonUrl);
         setConnection("connected");
+        engine.send({ type: "client.hello", userId, name });
         engine.send({ type: "session.list" });
       } catch (err) {
         setConnection("error", err instanceof Error ? err.message : String(err));
@@ -51,6 +54,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       engine.send({ type: "session.spawn", machineId: "gui", vendor, cwd, args: {} });
     },
     openSession,
+    attach(sessionId) {
+      engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
+    },
+    detach(sessionId) {
+      engine.send({ type: "session.detach", sessionId });
+    },
     sendInput(sessionId, text) {
       const { userId } = store.getState();
       engine.send({ type: "session.input", sessionId, userId, text, clientMsgId: `${userId}-${++msgCounter}` });
