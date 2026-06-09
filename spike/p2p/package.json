@@ -1,0 +1,16 @@
+{
+  "name": "cadre-p2p-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "signaling": "tsx signaling.ts",
+    "node-peer": "tsx node-peer.ts"
+  },
+  "dependencies": {
+    "node-datachannel": "^0.27.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.22.4"
+  }
+}
