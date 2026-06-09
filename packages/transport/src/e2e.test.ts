@@ -102,3 +102,45 @@ describe("transport targeted reply", () => {
     expect(gotB).toHaveLength(0);
   });
 });
+
+describe("transport identity + disconnect", () => {
+  it("exposes client.hello identity on ctx and notifies onDisconnect on close", async () => {
+    const seen: { identity?: { userId: string; name: string }; connectionId?: string } = {};
+    const disconnects: string[] = [];
+    const host: SessionHost = {
+      handle(command: ClientCommandMsg, ctx: ReplyContext) {
+        if (command.type === "session.list") {
+          seen.identity = ctx.identity;
+          seen.connectionId = ctx.connectionId;
+          ctx.reply({ type: "session.list.result", sessions: [] });
+        }
+      },
+      onEvent() {
+        return () => {};
+      },
+      onDisconnect(id: string) {
+        disconnects.push(id);
+      },
+    };
+    server = new TransportServer(host);
+    await server.start();
+
+    const a = new TransportClient(`ws://127.0.0.1:${server.port}`);
+    clients.push(a);
+    await a.connect();
+
+    const got: DaemonEventMsg[] = [];
+    a.onEvent((e) => got.push(e));
+
+    a.send({ type: "client.hello", userId: "u-1", name: "Alice" });
+    a.send({ type: "session.list" });
+    await waitFor(() => got.length === 1);
+
+    expect(seen.identity).toEqual({ userId: "u-1", name: "Alice" });
+    expect(seen.connectionId).toBeTypeOf("string");
+
+    await a.close();
+    await waitFor(() => disconnects.length === 1);
+    expect(disconnects[0]).toBe(seen.connectionId);
+  });
+});
