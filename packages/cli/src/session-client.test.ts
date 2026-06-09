@@ -35,10 +35,10 @@ describe("runSession", () => {
     const out: string[] = [];
     const done = runSession({
       client, spawn: { vendor: "claude", cwd: ".", adapterId: "fake" },
-      permissions: "allow", userId: "u", stdout: (l) => out.push(l), stderr: () => {}, input,
+      permissions: "allow", userId: "u", name: "cli", stdout: (l) => out.push(l), stderr: () => {}, input,
     });
     await flush();
-    expect(sent[0]).toEqual({ type: "session.spawn", machineId: "cli", vendor: "claude", cwd: ".", args: { adapterId: "fake" } });
+    expect(sent[1]).toEqual({ type: "session.spawn", machineId: "cli", vendor: "claude", cwd: ".", args: { adapterId: "fake" } });
 
     emit(spawned("s-1"));
     emit(text("s-1", "hi"));
@@ -59,7 +59,7 @@ describe("runSession", () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "allow", userId: "u",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "allow", userId: "u", name: "cli",
       stdout: () => {}, stderr: () => {}, input,
     });
     await flush();
@@ -80,7 +80,7 @@ describe("runSession", () => {
       const { client, sent, emit } = fakeClient();
       const input = new AsyncEventQueue<string>();
       const done = runSession({
-        client, spawn: { vendor: "claude", cwd: "." }, permissions: policy, userId: "u",
+        client, spawn: { vendor: "claude", cwd: "." }, permissions: policy, userId: "u", name: "cli",
         stdout: () => {}, stderr: () => {}, input,
       });
       await flush();
@@ -100,7 +100,7 @@ describe("runSession", () => {
     const input = new AsyncEventQueue<string>();
     const errs: string[] = [];
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli",
       stdout: () => {}, stderr: (l) => errs.push(l), input,
     });
     await flush();
@@ -123,7 +123,7 @@ describe("runSession", () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli",
       stdout: () => {}, stderr: () => {}, input,
     });
     await flush();
@@ -156,6 +156,7 @@ describe("runSession", () => {
         spawn: { vendor: "claude", cwd: "." },
         permissions: "allow",
         userId: "u",
+        name: "cli",
         stdout: (l) => out.push(l),
         stderr: () => {},
         input,
@@ -166,5 +167,33 @@ describe("runSession", () => {
     // emitting an event after rejection must not reach stdout
     handler?.({ type: "session.event", sessionId: "s-1", seq: 0, ts: "T", event: { kind: "assistant_text", data: { text: "leaked" } } });
     expect(out).toHaveLength(0);
+  });
+});
+
+describe("runSession identity", () => {
+  it("sends client.hello with the provided name before spawning", async () => {
+    const sent: ClientCommandMsg[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      onEvent: () => () => {},
+      send: (c: ClientCommandMsg) => sent.push(c),
+    } as unknown as TransportClient;
+
+    async function* noInput(): AsyncIterable<string> {}
+
+    await runSession({
+      client,
+      spawn: { vendor: "claude", cwd: "." },
+      permissions: "deny",
+      userId: "u-1",
+      name: "Alice",
+      stdout: () => {},
+      stderr: () => {},
+      input: noInput(),
+    });
+
+    expect(sent[0]).toEqual({ type: "client.hello", userId: "u-1", name: "Alice" });
+    expect(sent[1]?.type).toBe("session.spawn");
   });
 });

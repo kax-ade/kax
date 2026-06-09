@@ -9,13 +9,14 @@ export interface RunSessionOptions {
   spawn: { vendor: Vendor; cwd: string; adapterId?: string };
   permissions: PermissionPolicy;
   userId: string;
+  name: string;
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   input: AsyncIterable<string>;
 }
 
 export async function runSession(options: RunSessionOptions): Promise<void> {
-  const { client, spawn, permissions, userId, stdout, stderr, input } = options;
+  const { client, spawn, permissions, userId, name, stdout, stderr, input } = options;
 
   let sessionId: string | undefined;
   let counter = 0;
@@ -80,6 +81,7 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
 
   try {
     await client.connect();
+    client.send({ type: "client.hello", userId, name });
     client.send(spawnCommand);
     for await (const line of input) {
       if (awaitingPromptAnswer) {

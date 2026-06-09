@@ -19,6 +19,7 @@ const io: CliIo = {
   stderr: (line) => process.stderr.write(`${line}\n`),
   input: stdinLines(),
   userId: os.userInfo().username || "cli",
+  name: os.userInfo().username || "cli",
   waitForShutdown,
 };
 

@@ -6,13 +6,13 @@ import { runSession, type PermissionPolicy } from "./session-client.js";
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
-  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string }
   | { cmd: "error"; message: string };
 
 const USAGE = [
   "usage:",
   "  cadre up [--port <n>]",
-  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>]",
 ].join("\n");
 
 export function parseCliArgs(argv: string[]): ParsedCommand {
@@ -31,6 +31,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
           adapter: { type: "string" },
           url: { type: "string" },
           permissions: { type: "string" },
+          name: { type: "string" },
         },
         allowPositionals: false,
       });
@@ -48,6 +49,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         adapterId: values.adapter,
         url: values.url ?? "ws://127.0.0.1:7878",
         permissions,
+        name: values.name,
       };
     }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
@@ -61,6 +63,7 @@ export interface CliIo {
   stderr(line: string): void;
   input: AsyncIterable<string>;
   userId: string;
+  name: string;
   waitForShutdown(): Promise<void>;
 }
 
@@ -88,6 +91,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       spawn: { vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId },
       permissions: parsed.permissions,
       userId: io.userId,
+      name: parsed.name ?? io.name,
       stdout: io.stdout,
       stderr: io.stderr,
       input: io.input,
