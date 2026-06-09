@@ -44,19 +44,23 @@ export function dockviewHost(api: DockviewApi): DockHost {
   };
   return {
     addPanel: ({ id, component, params, title, position }) => {
+      type Pos = Parameters<DockviewApi["addPanel"]>[0]["position"];
+      let pos: Pos | undefined;
+      if (position) {
+        if (position.referenceGroup) {
+          pos = { referenceGroup: position.referenceGroup, ...(position.direction ? { direction: position.direction } : {}) };
+        } else if (position.referencePanel) {
+          pos = { referencePanel: position.referencePanel, ...(position.direction ? { direction: position.direction } : {}) };
+        } else if (position.direction && position.direction !== "within") {
+          pos = { direction: position.direction };
+        }
+      }
       api.addPanel({
         id,
         component,
         ...(title ? { title } : {}),
         params,
-        ...(position?.direction
-          ? {
-              position: {
-                referencePanel: position.referencePanel,
-                direction: position.direction,
-              },
-            }
-          : {}),
+        ...(pos ? { position: pos } : {}),
       });
       return wrap(id)!;
     },
@@ -66,6 +70,8 @@ export function dockviewHost(api: DockviewApi): DockHost {
     },
     getPanel: (id) => wrap(id),
     panels: () => api.panels.map((pp) => wrap(pp.id)).filter((x): x is DockPanelRef => !!x),
+    groupIdOf: (panelId) => api.getPanel(panelId)?.group?.id,
+    groupIds: () => api.groups.map((g) => g.id),
     toJSON: () => api.toJSON(),
     fromJSON: (layout) => api.fromJSON(layout as Parameters<DockviewApi["fromJSON"]>[0]),
   };
