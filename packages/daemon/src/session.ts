@@ -1,5 +1,5 @@
 import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
-import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
+import type { ApprovalResolvedData, DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 
 type Emit = (event: DaemonEventMsg) => void;
 
@@ -90,6 +90,12 @@ export class Session {
     scope: "once" | "session",
   ): Promise<void> {
     return this.agent.respondPermission(requestId, decision, scope);
+  }
+
+  /** Emit an attributed approval_resolved event into the session's seq stream + replay
+   * buffer so the transcript and late-joiners record who decided. Does NOT call the agent. */
+  emitApprovalResolved(data: ApprovalResolvedData): void {
+    this.emitEvent("approval_resolved", data);
   }
 
   async stop(): Promise<void> {

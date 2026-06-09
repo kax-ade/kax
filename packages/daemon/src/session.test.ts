@@ -131,6 +131,33 @@ describe("Session replay buffer", () => {
   });
 });
 
+describe("Session.emitApprovalResolved", () => {
+  it("emits an attributed approval_resolved event with its own seq and buffers it", async () => {
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    const agent: AgentSession = {
+      events: queue,
+      async send() {},
+      async respondPermission() {},
+      async stop() { queue.close(); },
+    };
+    const out: DaemonEventMsg[] = [];
+    const session = new Session("s-1", agent, (e) => out.push(e), () => "T");
+    session.begin(); // status seq 0
+    session.emitApprovalResolved({ requestId: "r-1", userId: "u-1", name: "Alice", decision: "allow", scope: "once" });
+    queue.close();
+
+    const ev = out.find((e) => e.type === "session.event" && e.event.kind === "approval_resolved");
+    expect(ev).toEqual({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 1,
+      ts: "T",
+      event: { kind: "approval_resolved", data: { requestId: "r-1", userId: "u-1", name: "Alice", decision: "allow", scope: "once" } },
+    });
+    expect(session.buffered(1).some((e) => e.event.kind === "approval_resolved")).toBe(true);
+  });
+});
+
 describe("Session.emitUserMessage", () => {
   it("emits an attributed user_message event with its own seq and buffers it", async () => {
     const queue = new AsyncEventQueue<NormalizedEvent>();
