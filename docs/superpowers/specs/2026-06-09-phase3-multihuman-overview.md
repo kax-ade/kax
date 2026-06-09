@@ -104,6 +104,10 @@ building from scratch. Lowest priority; depends on 3c + roles.
 
 3b and 3c order is interchangeable; 3c is sequenced first for user value.
 
+> **Deferred follow-ups:** small, intentionally-deferred items from each subsystem's review are
+> tracked in [phase3-deferred-followups](../phase3-deferred-followups.md), to be fixed together
+> once all Phase 3 subsystems have landed.
+
 ## Dependencies on other phases
 
 - **Relay (Phase 0):** presence "at scale" and trustworthy identity/roles ultimately want the
