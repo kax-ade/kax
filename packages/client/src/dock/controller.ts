@@ -41,9 +41,14 @@ export function createDockController(host: DockHost): DockController {
 
   function recordActivation(panelId: string | undefined) {
     if (!panelId) return;
+    // MRU updates even during navigation: back/forward changes which dock is
+    // focused, so the next opened file should land in the dock you landed on.
     const gid = host.groupIdOf(panelId);
     if (gid) mruGroups = [gid, ...mruGroups.filter((g) => g !== gid)];
     if (navigating) return;
+    // Dedup guard is the real protection against echoed activations: back/forward
+    // re-activate entries[cursor], so the echo equals the current entry regardless
+    // of whether dockview delivers the event sync or async. `navigating` is a hint.
     if (entries[cursor] === panelId) return;
     entries = [...entries.slice(0, cursor + 1), panelId];
     cursor = entries.length - 1;
