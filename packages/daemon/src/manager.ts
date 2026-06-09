@@ -33,6 +33,9 @@ export class SessionManager {
   // discovery skips cadred's own rollouts (filename ULID == thread id). Like takenOver,
   // intentionally never cleared: the rollout file outlives the session. See isClaimed / spec §5.
   private readonly claimedNativeIds = new Set<string>();
+  // sessionId → requestId → who decided + outcome. First decision wins; later decisions for
+  // the same requestId are dropped. This map IS the in-memory audit. Cleared in stop(). See spec §3.
+  private readonly resolved = new Map<string, Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>>();
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
   // detach/disconnect. Identity is client-asserted (client.hello), unauthenticated — see spec.
   private readonly connections = new Map<string, { identity: Viewer; sessions: Set<string> }>();
@@ -66,7 +69,7 @@ export class SessionManager {
         this.input(command, ctx);
         return;
       case "permission.decision":
-        this.decision(command);
+        this.decision(command, ctx);
         return;
       case "session.list":
         ctx.reply({ type: "session.list.result", sessions: [...this.summaries.values()] });
@@ -103,6 +106,7 @@ export class SessionManager {
     await session.stop();
     this.summaries.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
+    this.resolved.delete(sessionId);
   }
 
   async stopAll(): Promise<void> {
@@ -410,7 +414,7 @@ export class SessionManager {
     });
   }
 
-  private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>): void {
+  private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>, ctx: ReplyContext): void {
     const session = this.sessions.get(command.sessionId);
     if (!session) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
@@ -420,7 +424,19 @@ export class SessionManager {
       this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
       return;
     }
+    const perSession = this.resolved.get(command.sessionId) ?? new Map();
+    if (perSession.has(command.requestId)) return; // idempotent: first decision wins, drop the rest
+    const by = ctx.identity ?? { userId: command.userId, name: command.userId };
+    perSession.set(command.requestId, { by, decision: command.decision, ts: this.now() });
+    this.resolved.set(command.sessionId, perSession);
     void session.respondPermission(command.requestId, command.decision, command.scope);
+    session.emitApprovalResolved({
+      requestId: command.requestId,
+      userId: by.userId,
+      name: by.name,
+      decision: command.decision,
+      scope: command.scope,
+    });
   }
 }
 
