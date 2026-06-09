@@ -11,7 +11,11 @@ export interface AddPanelOpts {
   component: "session" | "file";
   params: Record<string, unknown>;
   title?: string;
-  position?: { referencePanel?: string; direction?: "left" | "right" | "above" | "below" | "within" };
+  position?: {
+    referencePanel?: string;
+    referenceGroup?: string;
+    direction?: "left" | "right" | "above" | "below" | "within";
+  };
 }
 
 export interface DockHost {
@@ -19,6 +23,10 @@ export interface DockHost {
   removePanel(id: string): void;
   getPanel(id: string): DockPanelRef | undefined;
   panels(): DockPanelRef[];
+  /** Group id that currently holds the given panel, if it exists. */
+  groupIdOf(panelId: string): string | undefined;
+  /** Ids of all groups currently in the layout. */
+  groupIds(): string[];
   toJSON(): unknown;
   fromJSON(layout: unknown): void;
 }

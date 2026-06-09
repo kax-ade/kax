@@ -4,9 +4,13 @@ import type { DockHost, DockPanelRef } from "./host.js";
 
 function fakeHost() {
   const panels = new Map<string, DockPanelRef & { params: Record<string, unknown>; title: string }>();
+  const groupOf = new Map<string, string>();
+  let groupSeq = 0;
   const calls: string[] = [];
   const host: DockHost = {
-    addPanel: ({ id, params, title }) => {
+    addPanel: ({ id, params, title, position }) => {
+      const gid = position?.referenceGroup ?? `g${groupSeq++}`;
+      groupOf.set(id, gid);
       const ref = {
         id, params: { ...params },
         title: title ?? "",
@@ -14,15 +18,17 @@ function fakeHost() {
         update: (p: Record<string, unknown>) => { ref.params = { ...ref.params, ...p }; calls.push(`update:${id}`); },
         setTitle: (t: string) => { ref.title = t; },
       };
-      panels.set(id, ref); calls.push(`add:${id}`); return ref;
+      panels.set(id, ref); calls.push(`add:${id}@${gid}`); return ref;
     },
-    removePanel: (id) => { panels.delete(id); calls.push(`remove:${id}`); },
+    removePanel: (id) => { panels.delete(id); groupOf.delete(id); calls.push(`remove:${id}`); },
     getPanel: (id) => panels.get(id),
     panels: () => [...panels.values()],
+    groupIdOf: (id) => groupOf.get(id),
+    groupIds: () => [...new Set(groupOf.values())],
     toJSON: () => ({ panels: [...panels.keys()] }),
     fromJSON: vi.fn(),
   };
-  return { host, panels, calls };
+  return { host, panels, calls, groupOf };
 }
 
 describe("DockController", () => {
@@ -43,7 +49,7 @@ describe("DockController", () => {
     c.openFile("s-1", "/p/a.ts");
     c.openFile("s-1", "/p/a.ts");
     expect([...panels.keys()]).toEqual(["file:/p/a.ts"]);
-    expect(calls.filter((x) => x === "add:file:/p/a.ts")).toHaveLength(1);
+    expect(calls.filter((x) => x.startsWith("add:file:/p/a.ts@"))).toHaveLength(1);
     c.closeTab("file:/p/a.ts");
     expect(panels.has("file:/p/a.ts")).toBe(false);
   });
