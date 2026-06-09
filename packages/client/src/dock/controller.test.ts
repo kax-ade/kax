@@ -121,6 +121,7 @@ describe("DockController navigation history", () => {
     expect(calls).toContain("active:session");
     expect(c.canGoBack()).toBe(false);
     c.forward();
+    expect(calls.at(-1)).toBe("active:file:/a"); // forward re-activated /a, not a no-op
     expect(c.canGoForward()).toBe(true);
   });
 
