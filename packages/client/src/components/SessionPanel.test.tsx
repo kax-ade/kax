@@ -36,6 +36,30 @@ describe("SessionPanel", () => {
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
+  it("surfaces a later unresolved permission_request after an earlier one was resolved", () => {
+    const store = createSessionStore(); seed(store, "app-managed");
+    // First prompt, then resolved.
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:00:02Z",
+      event: { kind: "approval_resolved", data: { requestId: "r-1", decision: "allow", userId: "u-1", name: "Alice" } },
+    });
+    // Second prompt, still pending.
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 3, ts: "2026-06-09T10:00:03Z",
+      event: { kind: "permission_request", data: { requestId: "r-2", tool: "Write" } },
+    });
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    // The second prompt's tool is shown, with live decision buttons.
+    expect(screen.getByText("Permission requested: Write")).toBeDefined();
+    fireEvent.click(screen.getByText("Allow"));
+    expect(controller.decide).toHaveBeenCalledWith("s-1", "r-2", "allow");
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({

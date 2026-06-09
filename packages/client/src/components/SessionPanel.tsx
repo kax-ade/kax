@@ -19,7 +19,18 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
 
-  const pending = events.find((e) => e.event.kind === "permission_request");
+  const resolvedIds = new Set(
+    events
+      .filter((e) => e.event.kind === "approval_resolved")
+      .map((e) => String((e.event.data as { requestId?: string }).requestId ?? "")),
+  );
+  const requests = events.filter((e) => e.event.kind === "permission_request");
+  // Prefer the latest still-unresolved request; fall back to the most recent request so
+  // its decided badge stays visible. Picking the first match would stick on an already-
+  // decided prompt and hide a later one (deferred-followups, 3c).
+  const pending =
+    [...requests].reverse().find((e) => !resolvedIds.has(String((e.event.data as { requestId?: string }).requestId ?? ""))) ??
+    requests.at(-1);
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
   const requestId = String(pendingData.requestId ?? "");
   const resolvedEvent = events.find(
