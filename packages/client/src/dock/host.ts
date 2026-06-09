@@ -3,6 +3,7 @@ export interface DockPanelRef {
   params: Record<string, unknown>;
   setActive(): void;
   update(params: Record<string, unknown>): void;
+  setTitle(title: string): void;
 }
 
 export interface AddPanelOpts {
@@ -17,6 +18,7 @@ export interface DockHost {
   addPanel(opts: AddPanelOpts): DockPanelRef;
   removePanel(id: string): void;
   getPanel(id: string): DockPanelRef | undefined;
+  panels(): DockPanelRef[];
   toJSON(): unknown;
   fromJSON(layout: unknown): void;
 }

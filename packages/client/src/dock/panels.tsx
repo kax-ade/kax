@@ -39,6 +39,7 @@ export function dockviewHost(api: DockviewApi): DockHost {
       params: (p.params ?? {}) as Record<string, unknown>,
       setActive: () => p.api.setActive(),
       update: (params) => p.api.updateParameters(params),
+      setTitle: (title) => p.api.setTitle(title),
     };
   };
   return {
@@ -64,6 +65,7 @@ export function dockviewHost(api: DockviewApi): DockHost {
       if (p) api.removePanel(p);
     },
     getPanel: (id) => wrap(id),
+    panels: () => api.panels.map((pp) => wrap(pp.id)).filter((x): x is DockPanelRef => !!x),
     toJSON: () => api.toJSON(),
     fromJSON: (layout) => api.fromJSON(layout as Parameters<DockviewApi["fromJSON"]>[0]),
   };

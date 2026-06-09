@@ -3,19 +3,22 @@ import { createDockController } from "./controller.js";
 import type { DockHost, DockPanelRef } from "./host.js";
 
 function fakeHost() {
-  const panels = new Map<string, DockPanelRef & { params: Record<string, unknown> }>();
+  const panels = new Map<string, DockPanelRef & { params: Record<string, unknown>; title: string }>();
   const calls: string[] = [];
   const host: DockHost = {
-    addPanel: ({ id, params }) => {
+    addPanel: ({ id, params, title }) => {
       const ref = {
         id, params: { ...params },
+        title: title ?? "",
         setActive: vi.fn(() => calls.push(`active:${id}`)),
         update: (p: Record<string, unknown>) => { ref.params = { ...ref.params, ...p }; calls.push(`update:${id}`); },
+        setTitle: (t: string) => { ref.title = t; },
       };
       panels.set(id, ref); calls.push(`add:${id}`); return ref;
     },
     removePanel: (id) => { panels.delete(id); calls.push(`remove:${id}`); },
     getPanel: (id) => panels.get(id),
+    panels: () => [...panels.values()],
     toJSON: () => ({ panels: [...panels.keys()] }),
     fromJSON: vi.fn(),
   };
@@ -43,5 +46,17 @@ describe("DockController", () => {
     expect(calls.filter((x) => x === "add:file:/p/a.ts")).toHaveLength(1);
     c.closeTab("file:/p/a.ts");
     expect(panels.has("file:/p/a.ts")).toBe(false);
+  });
+
+  it("labels file tabs JetBrains-style and re-collapses on close", () => {
+    const { host, panels } = fakeHost();
+    const c = createDockController(host);
+    c.openFile("s", "/proj/src/index.ts");
+    expect(panels.get("file:/proj/src/index.ts")?.title).toBe("index.ts");
+    c.openFile("s", "/proj/lib/index.ts");
+    expect(panels.get("file:/proj/src/index.ts")?.title).toBe("src/index.ts");
+    expect(panels.get("file:/proj/lib/index.ts")?.title).toBe("lib/index.ts");
+    c.closeTab("file:/proj/lib/index.ts");
+    expect(panels.get("file:/proj/src/index.ts")?.title).toBe("index.ts");
   });
 });
