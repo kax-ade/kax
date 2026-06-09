@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, SessionClass, SessionSummary, Vendor } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { Session } from "./session.js";
@@ -26,6 +26,9 @@ export class SessionManager {
   // discovery skips cadred's own rollouts (filename ULID == thread id). Like takenOver,
   // intentionally never cleared: the rollout file outlives the session. See isClaimed / spec §5.
   private readonly claimedNativeIds = new Set<string>();
+  // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
+  // detach/disconnect. Identity is client-asserted (client.hello), unauthenticated — see spec.
+  private readonly connections = new Map<string, { identity: Viewer; sessions: Set<string> }>();
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
@@ -40,13 +43,13 @@ export class SessionManager {
     };
   }
 
-  handle(command: ClientCommandMsg, ctx: ReplyContext = { reply: () => {} }): void {
+  handle(command: ClientCommandMsg, ctx: ReplyContext = { connectionId: "direct", reply: () => {} }): void {
     switch (command.type) {
       case "session.spawn":
         this.spawn(command);
         return;
       case "session.input":
-        this.input(command);
+        this.input(command, ctx);
         return;
       case "permission.decision":
         this.decision(command);
@@ -57,8 +60,14 @@ export class SessionManager {
       case "session.attach":
         this.attach(command, ctx);
         return;
+      case "session.detach":
+        this.detach(command, ctx);
+        return;
       case "session.takeover":
         void this.takeover(command);
+        return;
+      case "client.hello":
+        // Identity is captured by the transport onto ctx; no-op if it reaches here.
         return;
     }
   }
@@ -231,10 +240,44 @@ export class SessionManager {
       });
       return;
     }
+    const conn = this.connections.get(ctx.connectionId) ?? { identity: identityOf(ctx), sessions: new Set<string>() };
+    conn.identity = identityOf(ctx);
+    conn.sessions.add(command.sessionId);
+    this.connections.set(ctx.connectionId, conn);
     for (const event of session.buffered(command.fromSeq)) ctx.reply(event);
+    this.emitPresence(command.sessionId);
   }
 
-  private input(command: Extract<ClientCommandMsg, { type: "session.input" }>): void {
+  private detach(
+    command: Extract<ClientCommandMsg, { type: "session.detach" }>,
+    ctx: ReplyContext,
+  ): void {
+    const conn = this.connections.get(ctx.connectionId);
+    if (!conn || !conn.sessions.delete(command.sessionId)) return;
+    this.emitPresence(command.sessionId);
+  }
+
+  /** Called by the transport when a connection closes; drop its attachments. */
+  onDisconnect(connectionId: string): void {
+    const conn = this.connections.get(connectionId);
+    if (!conn) return;
+    this.connections.delete(connectionId);
+    for (const sessionId of conn.sessions) this.emitPresence(sessionId);
+  }
+
+  private emitPresence(sessionId: string): void {
+    const seen = new Set<string>();
+    const viewers: Viewer[] = [];
+    for (const conn of this.connections.values()) {
+      if (!conn.sessions.has(sessionId)) continue;
+      if (seen.has(conn.identity.userId)) continue;
+      seen.add(conn.identity.userId);
+      viewers.push(conn.identity);
+    }
+    this.emit({ type: "presence", sessionId, viewers });
+  }
+
+  private input(command: Extract<ClientCommandMsg, { type: "session.input" }>, ctx: ReplyContext): void {
     const session = this.sessions.get(command.sessionId);
     if (!session) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
@@ -244,6 +287,8 @@ export class SessionManager {
       this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
       return;
     }
+    const who = ctx.identity ?? { userId: command.userId, name: command.userId };
+    session.emitUserMessage(who.userId, who.name, command.text);
     void session.send(command.text);
   }
 
@@ -303,4 +348,8 @@ export class SessionManager {
 
 function defaultIdHint(vendor: Vendor): string {
   return vendor === "claude" ? "claude" : "codex-app-server";
+}
+
+function identityOf(ctx: ReplyContext): Viewer {
+  return ctx.identity ?? { userId: `anon-${ctx.connectionId.slice(0, 8)}`, name: "anonymous" };
 }

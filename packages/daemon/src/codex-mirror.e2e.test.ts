@@ -51,7 +51,7 @@ describe("codex human-started mirror e2e", () => {
 
     // attach replays the mirrored assistant_text
     const replays: DaemonEventMsg[] = [];
-    mgr.handle({ type: "session.attach", sessionId: ULID, fromSeq: 0 }, { reply: (e) => replays.push(e) });
+    mgr.handle({ type: "session.attach", sessionId: ULID, fromSeq: 0 }, { connectionId: "test", reply: (e) => replays.push(e) });
     const kinds = replays
       .filter((e): e is Extract<DaemonEventMsg, { type: "session.event" }> => e.type === "session.event")
       .map((e) => e.event.kind);
