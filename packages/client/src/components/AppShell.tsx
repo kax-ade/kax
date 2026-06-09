@@ -3,6 +3,7 @@ import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 import { FileTree } from "./FileTree.js";
 import { DockArea } from "./DockArea.js";
+import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useController, useSessionState } from "../react/context.js";
 import { createLocalFileSystem } from "../fs/local.js";
 import type { DockController } from "../dock/controller.js";
@@ -16,6 +17,8 @@ export function AppShell() {
   const [dock, setDock] = useState<DockController | null>(null);
   const activeId = useSessionState((s) => s.activeSessionId);
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
+  const keybindings = useSessionState((s) => s.keybindings);
+  useKeybindings(dock, keybindings);
 
   // v1: every session the GUI sees runs on the local daemon's machine.
   // eslint-disable-next-line react-hooks/exhaustive-deps
