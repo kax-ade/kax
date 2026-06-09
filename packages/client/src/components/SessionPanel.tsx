@@ -17,6 +17,16 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
 
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
+  const requestId = String(pendingData.requestId ?? "");
+  const resolvedEvent = events.find(
+    (e) => e.event.kind === "approval_resolved" && (e.event.data as { requestId?: string }).requestId === requestId,
+  );
+  const resolution = resolvedEvent
+    ? (() => {
+        const d = resolvedEvent.event.data as { name?: string; userId?: string; decision: "allow" | "deny" };
+        return { name: String(d.name ?? d.userId ?? "?"), decision: d.decision };
+      })()
+    : undefined;
 
   useEffect(() => {
     controller.attach(sessionId);
@@ -67,7 +77,14 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
       ) : null}
       <TranscriptView events={events} />
       {pending?.event.kind === "permission_request" ? (
-        status !== "running" ? (
+        resolution ? (
+          <PermissionPrompt
+            requestId={requestId}
+            tool={String(pendingData.tool ?? "tool")}
+            onDecide={() => {}}
+            resolution={resolution}
+          />
+        ) : status !== "running" ? (
           <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
             Session ended — decision no longer applicable.
           </div>
@@ -77,7 +94,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
           </div>
         ) : (
           <PermissionPrompt
-            requestId={String(pendingData.requestId ?? "")}
+            requestId={requestId}
             tool={String(pendingData.tool ?? "tool")}
             onDecide={(rid, decision) => controller.decide(sessionId, rid, decision)}
           />
