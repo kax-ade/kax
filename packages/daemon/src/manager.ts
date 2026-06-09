@@ -11,12 +11,19 @@ export interface SessionManagerDeps {
   registry: AdapterRegistry;
   newId?: () => string;
   now?: () => string;
+  turnTimeoutMs?: number;
+  scheduleTimeout?: (cb: () => void, ms: number) => () => void;
 }
 
 export class SessionManager {
   private readonly registry: AdapterRegistry;
   private readonly newId: () => string;
   private readonly now: () => string;
+  private readonly turnTimeoutMs: number;
+  private readonly scheduleTimeout: (cb: () => void, ms: number) => () => void;
+  // sessionId → current turn holder. Advisory: never gates input. cancel() stops the
+  // idle lease; expiresAt is cosmetic (client countdown). See spec §4.
+  private readonly turns = new Map<string, { holder: Viewer; connectionId: string; cancel: () => void; expiresAt: string }>();
   private readonly sessions = new Map<string, Session>();
   private readonly summaries = new Map<string, SessionSummary>();
   private readonly handlers = new Set<DaemonEventHandler>();
@@ -34,6 +41,13 @@ export class SessionManager {
     this.registry = deps.registry;
     this.newId = deps.newId ?? (() => randomUUID());
     this.now = deps.now ?? (() => new Date().toISOString());
+    this.turnTimeoutMs = deps.turnTimeoutMs ?? 60_000;
+    this.scheduleTimeout =
+      deps.scheduleTimeout ??
+      ((cb, ms) => {
+        const t = setTimeout(cb, ms);
+        return () => clearTimeout(t);
+      });
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -68,6 +82,12 @@ export class SessionManager {
         return;
       case "client.hello":
         // Identity is captured by the transport onto ctx; no-op if it reaches here.
+        return;
+      case "turn.acquire":
+        this.acquireTurn(command, ctx);
+        return;
+      case "turn.release":
+        this.releaseTurn(command, ctx);
         return;
     }
   }
@@ -259,6 +279,12 @@ export class SessionManager {
 
   /** Called by the transport when a connection closes; drop its attachments. */
   onDisconnect(connectionId: string): void {
+    for (const [sessionId, turn] of this.turns) {
+      if (turn.connectionId !== connectionId) continue;
+      turn.cancel();
+      this.turns.delete(sessionId);
+      this.emitTurn(sessionId);
+    }
     const conn = this.connections.get(connectionId);
     if (!conn) return;
     this.connections.delete(connectionId);
@@ -290,6 +316,58 @@ export class SessionManager {
     const who = ctx.identity ?? { userId: command.userId, name: command.userId };
     session.emitUserMessage(who.userId, who.name, command.text);
     void session.send(command.text);
+    const turn = this.turns.get(command.sessionId);
+    if (turn && turn.holder.userId === who.userId) {
+      this.armTurn(command.sessionId, turn.holder, turn.connectionId);
+      this.emitTurn(command.sessionId);
+    }
+  }
+
+  private emitTurn(sessionId: string): void {
+    const t = this.turns.get(sessionId);
+    this.emit({
+      type: "turn",
+      sessionId,
+      holder: t ? t.holder : null,
+      expiresAt: t ? t.expiresAt : null,
+    });
+  }
+
+  private armTurn(sessionId: string, holder: Viewer, connectionId: string): void {
+    this.turns.get(sessionId)?.cancel();
+    const expiresAt = new Date(Date.now() + this.turnTimeoutMs).toISOString();
+    const cancel = this.scheduleTimeout(() => {
+      this.turns.delete(sessionId);
+      this.emitTurn(sessionId);
+    }, this.turnTimeoutMs);
+    this.turns.set(sessionId, { holder, connectionId, cancel, expiresAt });
+  }
+
+  private acquireTurn(
+    command: Extract<ClientCommandMsg, { type: "turn.acquire" }>,
+    ctx: ReplyContext,
+  ): void {
+    if (!this.sessions.has(command.sessionId)) return;
+    const who = identityOf(ctx);
+    const existing = this.turns.get(command.sessionId);
+    if (existing && existing.holder.userId !== who.userId) {
+      // Contested: no stealing. Re-emit so the requester learns who holds it.
+      this.emitTurn(command.sessionId);
+      return;
+    }
+    this.armTurn(command.sessionId, who, ctx.connectionId);
+    this.emitTurn(command.sessionId);
+  }
+
+  private releaseTurn(
+    command: Extract<ClientCommandMsg, { type: "turn.release" }>,
+    ctx: ReplyContext,
+  ): void {
+    const existing = this.turns.get(command.sessionId);
+    if (!existing || existing.holder.userId !== identityOf(ctx).userId) return;
+    existing.cancel();
+    this.turns.delete(command.sessionId);
+    this.emitTurn(command.sessionId);
   }
 
   /** Promote a human-started mirror into a writable app-managed session. Claude
