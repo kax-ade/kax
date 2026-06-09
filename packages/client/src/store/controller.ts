@@ -13,6 +13,8 @@ export interface Controller {
   sendInput(sessionId: string, text: string): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   takeover(sessionId: string): void;
+  acquireTurn(sessionId: string): void;
+  releaseTurn(sessionId: string): void;
 }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
@@ -74,6 +76,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       // (shared with spawn). Not correlated to this exact takeover — see plan out-of-scope.
       selectOnNextCreate = true;
       engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
+    },
+    acquireTurn(sessionId) {
+      engine.send({ type: "turn.acquire", sessionId });
+    },
+    releaseTurn(sessionId) {
+      engine.send({ type: "turn.release", sessionId });
     },
   };
 }

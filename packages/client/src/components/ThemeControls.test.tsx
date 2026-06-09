@@ -17,6 +17,8 @@ function noopController(): Controller {
     attach: vi.fn(),
     detach: vi.fn(),
     takeover: vi.fn(),
+    acquireTurn: vi.fn(),
+    releaseTurn: vi.fn(),
   };
 }
 
