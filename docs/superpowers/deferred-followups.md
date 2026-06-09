@@ -115,7 +115,7 @@ commit when done.
   - **Fix sketch:** render a relative countdown from `turns.get(sessionId).expiresAt` in the turn
     indicator.
 
-- [ ] **Turn state is not replayed on attach (correctness — prioritise).** `SessionManager.attach()`
+- [x] **Turn state is not replayed on attach (correctness — prioritise).** `SessionManager.attach()`
   re-broadcasts presence but never calls `emitTurn`, and the `turn` event is ephemeral (emitted only
   on change; **not** in the session replay buffer, unlike `user_message`/`approval_resolved`). A
   client opening a session where someone already holds the keyboard renders "Keyboard free" until
@@ -125,6 +125,7 @@ commit when done.
     it is genuinely misleading UX, the highest-value item in this list.
   - **Fix sketch:** in `attach`, after replaying the buffer, send the current `turn` to the
     attaching connection via `ctx.reply` (not a broadcast).
+  - **Fixed:** `cb2b1a5`.
 
 - [ ] **`expiresAt` uses real `Date.now()` instead of the injectable `now()` clock**
   (`armTurn` in `manager.ts`). The lease countdown is wall-clock even under a fake test clock.
@@ -148,7 +149,7 @@ commit when done.
   - **Fix sketch:** if `respondPermission` rejects, either un-record the `requestId` and emit a
     correction event, or surface an error — decide alongside the Phase 6 persistent audit log.
 
-- [ ] **The GUI only ever surfaces the *first* `permission_request` of a session (correctness —
+- [x] **The GUI only ever surfaces the *first* `permission_request` of a session (correctness —
   prioritise).** `SessionPanel` computes `pending = events.find(e => e.event.kind ===
   "permission_request")`, which returns the first match for the session's lifetime. Once it is
   resolved, the decided badge sticks and a *later* prompt (different `requestId`) is never shown or
@@ -159,6 +160,7 @@ commit when done.
     one prompt, so it is non-blocking for typical flows.
   - **Fix sketch:** select the latest **unresolved** `permission_request` (no matching
     `approval_resolved`), rather than the first one found.
+  - **Fixed:** `b68118b`.
 
 - [ ] **`decision` does not validate that the `requestId` is actually pending.** It records an audit
   entry and emits `approval_resolved` for any id; idempotency only drops repeats of the same id
