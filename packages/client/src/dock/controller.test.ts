@@ -9,6 +9,7 @@ function fakeHost() {
   const calls: string[] = [];
   const host: DockHost = {
     addPanel: ({ id, params, title, position }) => {
+      // Simplification: only referenceGroup reuses a group; referencePanel always mints a new one.
       const gid = position?.referenceGroup ?? `g${groupSeq++}`;
       groupOf.set(id, gid);
       const ref = {

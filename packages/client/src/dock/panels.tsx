@@ -52,6 +52,7 @@ export function dockviewHost(api: DockviewApi): DockHost {
         } else if (position.referencePanel) {
           pos = { referencePanel: position.referencePanel, ...(position.direction ? { direction: position.direction } : {}) };
         } else if (position.direction && position.direction !== "within") {
+          // "within" is only valid alongside a reference; bare "within" is a no-op.
           pos = { direction: position.direction };
         }
       }
