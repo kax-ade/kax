@@ -16,6 +16,7 @@ export interface SessionState {
   sessions: Map<string, SessionSummary>;
   transcripts: Map<string, SessionEventMsg[]>;
   presence: Map<string, Viewer[]>;
+  turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   activeSessionId?: string;
   themeId: string;
   themeMode: ThemeMode;
@@ -116,6 +117,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     sessions: new Map(),
     transcripts: new Map(),
     presence: new Map(),
+    turns: new Map(),
     activeSessionId: undefined,
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
@@ -177,6 +179,11 @@ export function createSessionStore(): StoreApi<SessionState> {
             const presence = new Map(prev.presence);
             presence.set(event.sessionId, event.viewers);
             return { presence };
+          }
+          case "turn": {
+            const turns = new Map(prev.turns);
+            turns.set(event.sessionId, { holder: event.holder, expiresAt: event.expiresAt });
+            return { turns };
           }
           default:
             return {};
