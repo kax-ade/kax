@@ -68,6 +68,15 @@ the fixing commit when done.
   - **Fix sketch:** allow a sentinel seq (e.g. `-1`) on `SessionEvent`, stamp it on
     `replyError`/`emitError`, and have `insertBySeq` append sentinel-seq events at the end.
 
+- [ ] **CLI does not display the local user's role.** The CLI already renders observer-rejection
+  *errors* (they arrive as `error` session.events via the existing handler), but it shows no "you
+  are observer/owner" status and no role changes. The 3d plan deferred this ("the CLI has no
+  presence UI").
+  - **Why deferred:** the CLI is line-oriented; role display is a nicety, and rejections already
+    surface as error lines.
+  - **Fix sketch:** render `presence` viewer roles (or at least the local user's role) as a CLI
+    status line, mirroring how the 3b turn holder is rendered.
+
 ## Out of this list (tracked elsewhere)
 
 - Strict turn-lock enforcement, per-machine roles, persistent grants, async/HumanLayer fallback,
