@@ -11,3 +11,6 @@ export const ClientMsgId = z.string().min(1);
 export const DisplayName = z.string().min(1);
 
 export const Timestamp = z.string().datetime({ offset: true });
+
+export const Role = z.enum(["owner", "collaborator", "observer"]);
+export type Role = z.infer<typeof Role>;

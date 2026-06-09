@@ -7,6 +7,7 @@ import {
   RequestId,
   ClientMsgId,
   DisplayName,
+  Role,
 } from "./primitives.js";
 
 export const SessionSpawn = z.object({
@@ -82,6 +83,14 @@ export const TurnRelease = z.object({
 });
 export type TurnReleaseMsg = z.infer<typeof TurnRelease>;
 
+export const RoleGrant = z.object({
+  type: z.literal("role.grant"),
+  sessionId: SessionId,
+  userId: UserId,
+  role: Role,
+});
+export type RoleGrantMsg = z.infer<typeof RoleGrant>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
@@ -93,5 +102,6 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionDetach,
   TurnAcquire,
   TurnRelease,
+  RoleGrant,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
