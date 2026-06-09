@@ -10,7 +10,7 @@
     "beforeBuildCommand": "pnpm --filter @cadre/client build"
   },
   "app": {
-    "windows": [{ "title": "CADRE", "width": 1100, "height": 720 }],
+    "windows": [{ "title": "CADRE", "width": 1100, "height": 720, "dragDropEnabled": false }],
     "security": { "csp": null }
   },
   "bundle": {
