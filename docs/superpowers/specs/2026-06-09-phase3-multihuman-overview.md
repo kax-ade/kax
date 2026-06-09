@@ -124,46 +124,10 @@ building from scratch. Lowest priority; depends on 3c + roles.
 - 3c: which humans may approve before roles exist (3d)? (Interim: any connected collaborator.)
 - 3d: are roles per-session or per-machine, and where are grants stored without the relay?
 
-## Post-implementation review follow-ups (2026-06-09)
+## Post-implementation review follow-ups
 
-Found while reviewing the merged 3a–3c code (3a+3b+3c are all merged). These are *undocumented*
-gaps — issues in the implementation that were not already captured in a spec's out-of-scope list.
-File references are to the merged code at review time. Each item names the owning subsystem; the
-subsystem specs (3b/3c) carry the detail in their own "Known gaps" sections.
-
-**Correctness (prioritise):**
-
-- **[3b] Turn state is not replayed on attach.** `SessionManager.attach()` re-broadcasts presence
-  but never `emitTurn`, and `turn` is ephemeral (not in the replay buffer, unlike `user_message`/
-  `approval_resolved`). A client opening a session where someone already holds the keyboard shows
-  "Keyboard free" until the next turn change. Also affects reconnect. Fix: reply the current `turn`
-  to the attaching connection. (`packages/daemon/src/manager.ts` `attach`; `SessionPanel.tsx`.)
-- **[3c/client] The GUI only ever surfaces the *first* `permission_request` of a session.**
-  `pending = events.find(kind === "permission_request")` returns the first match for the session's
-  lifetime; once resolved the decided badge sticks and a *later* prompt is never shown/decidable in
-  the GUI. Pre-existing (Phase 1b) but surfaced by 3c. The CLI handles sequential prompts correctly.
-  (`packages/client/src/components/SessionPanel.tsx`.)
-
-**Consistency:**
-
-- **[3a] Inconsistent identity fallback** for connections that never sent `client.hello`: `input`
-  falls back to `command.userId`, while `decision`/`acquireTurn`/`releaseTurn` use `identityOf(ctx)`
-  → `anon-<connId>`. Harmless in practice (clients always send `client.hello`) but the paths should
-  agree. (`packages/daemon/src/manager.ts`.)
-- **[3c] `decision` does not validate that the `requestId` is actually pending** — it records an
-  audit entry + emits `approval_resolved` for any id; idempotency only dedups repeats.
-- **[3b] Turn-lock is allowed on read-only (`human-started`) mirrors** — `acquireTurn` does not
-  check session class, so a viewer can "hold the keyboard" where no one can send. Cosmetic.
-
-**Minor / cosmetic:**
-
-- **[3b] `expiresAt` uses real `Date.now()`**, not the injectable `now()` clock (cosmetic; affects
-  only fake-clock tests).
-- **[3b/3c] CLI noise:** prints every `turn` change to stderr even without `--lock`, and echoes its
-  own `approval_resolved`.
-- **[3a] `client.hello` re-sent mid-connection** updates `ctx.identity` but existing presence only
-  refreshes on the next `attach`, so a mid-session rename does not propagate.
-- **[3a/3b/3c] `stopAll()` clears `connections`/`turns`/`resolved`** but not `mirrorResumeIds`/
-  `takenOver`/`claimedNativeIds` (shutdown-only; negligible).
-
-Already fixed during review: turn timers leaking on `stop`/`stopAll` (commit `d70da90`).
+Small, non-blocking gaps surfaced while reviewing the merged 3a–3c code are tracked as a single
+living checklist in [phase3-deferred-followups](../phase3-deferred-followups.md) (to be fixed
+together once 3a–3e land). The two highest-value items are correctness-but-non-blocking: the turn
+holder is not replayed on attach (3b), and the GUI surfaces only the first `permission_request` of
+a session (3c).

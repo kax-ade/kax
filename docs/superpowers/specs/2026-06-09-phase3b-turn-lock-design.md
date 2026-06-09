@@ -177,22 +177,9 @@ Per-session turn state, held in a `Map<sessionId, TurnState>` where
 - Whether the GUI should surface a lightweight "request the keyboard" nudge when contested —
   deferred; the no-op-re-emit on contested acquire is enough for v1.
 
-## Known gaps (post-implementation review, 2026-06-09)
+## Known gaps (post-implementation review)
 
-Found reviewing the merged turn-lock code; not yet addressed. See also the consolidated list in
-[[2026-06-09-phase3-multihuman-overview]].
-
-- **Turn state is not replayed on attach (correctness).** `SessionManager.attach()` re-broadcasts
-  presence but never calls `emitTurn`, and the `turn` event is ephemeral — it is emitted only on
-  change and is **not** in the session replay buffer (unlike `user_message`/`approval_resolved`).
-  A client that opens a session where someone already holds the keyboard renders "Keyboard free"
-  until the next acquire/release/holder-input. This also affects reconnect. Fix: on `attach`, send
-  the current `turn` to the attaching connection (e.g. via `ctx.reply`).
-- **Turn-lock is allowed on read-only mirrors.** `acquireTurn` does not check
-  `summary.class === "human-started"`, so a viewer can "hold the keyboard" on a session where no one
-  can send. Cosmetic; consider rejecting (or hiding the control) for mirrors.
-- **`expiresAt` uses real `Date.now()`** rather than the injectable `now()` clock, so the countdown
-  is wall-clock even under a fake test clock. Cosmetic.
-- **CLI prints every `turn` change to stderr even without `--lock`.** Noise; consider gating the
-  status line on `--lock` or a verbosity flag.
-- *Fixed during review:* turn timers leaking on `stop`/`stopAll` (commit `d70da90`).
+Turn-lock gaps found reviewing the merged code (turn-not-replayed-on-attach, turn-lock on mirrors,
+`expiresAt` clock source, CLI turn-line noise) are tracked in the consolidated checklist:
+[phase3-deferred-followups](../phase3-deferred-followups.md). Turn timers leaking on `stop`/`stopAll`
+were fixed during review (commit `d70da90`).
