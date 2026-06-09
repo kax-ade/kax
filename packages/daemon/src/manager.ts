@@ -107,6 +107,8 @@ export class SessionManager {
     this.summaries.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
     this.resolved.delete(sessionId);
+    this.turns.get(sessionId)?.cancel();
+    this.turns.delete(sessionId);
   }
 
   async stopAll(): Promise<void> {
@@ -114,6 +116,10 @@ export class SessionManager {
     this.sessions.clear();
     await Promise.all(all.map((session) => session.stop()));
     this.summaries.clear();
+    for (const turn of this.turns.values()) turn.cancel();
+    this.turns.clear();
+    this.resolved.clear();
+    this.connections.clear();
   }
 
   private emit(event: DaemonEventMsg): void {
