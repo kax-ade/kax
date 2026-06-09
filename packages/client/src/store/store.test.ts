@@ -182,6 +182,24 @@ describe("phase 3b turn state", () => {
   });
 });
 
+describe("phase 3d presence roles", () => {
+  it("preserves the role on presence viewers", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [
+        { userId: "u-1", name: "Alice", role: "owner" },
+        { userId: "u-2", name: "Bob", role: "observer" },
+      ],
+    });
+    expect(store.getState().presence.get("s-1")).toEqual([
+      { userId: "u-1", name: "Alice", role: "owner" },
+      { userId: "u-2", name: "Bob", role: "observer" },
+    ]);
+  });
+});
+
 describe("workspaces slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());

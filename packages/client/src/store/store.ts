@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { DaemonEventMsg, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
+import type { DaemonEventMsg, PresenceViewer, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
@@ -15,7 +15,7 @@ export interface SessionState {
   connectionError?: string;
   sessions: Map<string, SessionSummary>;
   transcripts: Map<string, SessionEventMsg[]>;
-  presence: Map<string, Viewer[]>;
+  presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   activeSessionId?: string;
   themeId: string;
