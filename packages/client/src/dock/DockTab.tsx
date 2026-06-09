@@ -12,6 +12,8 @@ export function DockTab(props: DockTabProps) {
   const { api, containerApi: _containerApi, params, ...rest } = props;
   const dirty = Boolean((params as { dirty?: boolean }).dirty);
   const title = api.title ?? api.id;
+  // File tabs show a disambiguated basename; reveal the full absolute path on hover.
+  const fullPath = (params as { path?: string }).path;
 
   function close(e: MouseEvent) {
     e.stopPropagation();
@@ -20,7 +22,7 @@ export function DockTab(props: DockTabProps) {
   }
 
   return (
-    <div {...rest} className="flex items-center gap-1 px-2 text-xs">
+    <div {...rest} className="flex items-center gap-1 px-2 text-xs" title={fullPath ?? title}>
       <span>{title}</span>
       <span className={cn("text-[10px]", dirty ? "text-primary" : "text-transparent")} aria-hidden>
         ●
