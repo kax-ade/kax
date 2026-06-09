@@ -126,8 +126,8 @@ building from scratch. Lowest priority; depends on 3c + roles.
 
 ## Post-implementation review follow-ups
 
-Small, non-blocking gaps surfaced while reviewing the merged 3a–3c code are tracked as a single
-living checklist in [phase3-deferred-followups](../phase3-deferred-followups.md) (to be fixed
-together once 3a–3e land). The two highest-value items are correctness-but-non-blocking: the turn
-holder is not replayed on attach (3b), and the GUI surfaces only the first `permission_request` of
-a session (3c).
+All of 3a–3e are merged. Small, non-blocking gaps surfaced while reviewing the merged code are
+tracked as a single living checklist in
+[phase3-deferred-followups](../phase3-deferred-followups.md) (the end-of-Phase-3 cleanup pass). The
+two highest-value items are correctness-but-non-blocking: the turn holder is not replayed on attach
+(3b), and the GUI surfaces only the first `permission_request` of a session (3c).

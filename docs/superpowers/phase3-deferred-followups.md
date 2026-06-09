@@ -1,10 +1,16 @@
 # Phase 3 — Deferred follow-ups
 
-> Status: Tracking · Opened 2026-06-09 · A living checklist of small, intentionally-deferred
+> Status: Ready to action · Opened 2026-06-09 · A living checklist of small, intentionally-deferred
 > items surfaced while implementing the Phase 3 subsystems. Per the decision to **fix these
 > together once all Phase 3 subsystems (3a–3e) have landed**, none of them block their
 > originating subsystem. Each was raised in that subsystem's final review and judged
 > non-blocking. Parent: [phase3-multihuman-overview](./specs/2026-06-09-phase3-multihuman-overview.md).
+>
+> **Update 2026-06-09 — all of 3a–3e are now merged.** A holistic re-review confirmed none of the
+> items below have been fixed yet (only the in-flight turn-timer leak and escalation-stopAll
+> symmetry, never tracked here, were resolved in `d70da90`/`e297962`), and added the 3e items. The
+> two highest-value items remain correctness-but-non-blocking: **turn state not replayed on attach**
+> (3b) and **the GUI surfacing only the first `permission_request`** (3c). This is the cleanup pass.
 
 ## How to use this list
 
@@ -144,8 +150,42 @@ the fixing commit when done.
   - **Fix sketch:** render `presence` viewer roles (or at least the local user's role) as a CLI
     status line, mirroring how the 3b turn holder is rendered.
 
+- [ ] **`turn.acquire` is not gated by role.** The 3c decision path and `session.input` reject
+  observers, but `acquireTurn` (`manager.ts`) checks only `sessions.has`, so an observer can still
+  "hold the keyboard". The token is advisory (no send), so this is cosmetic, but it is inconsistent
+  with the other role gates. (Overlaps the 3b mirror-class item — fix both gates in `acquireTurn`.)
+  - **Why deferred:** advisory token; an observer holding it cannot actually send.
+  - **Fix sketch:** in `acquireTurn`, reject when the caller's `effectiveRole` is `observer` (and,
+    per the 3b item, when the session is `human-started`).
+
+### From 3e — async approval fallback
+
+- [ ] **`escalations` is keyed by `requestId` alone, not `(sessionId, requestId)`.**
+  `scheduleEscalation`/`cancelEscalation` (`manager.ts`) use a flat `Map<requestId, …>`. Adapter
+  `requestId`s are generally unique within a session but not guaranteed unique *across* sessions; a
+  collision would make `scheduleEscalation`'s `escalations.has(requestId)` dedup skip the second
+  session's prompt, or `cancelEscalation` cancel the wrong session's timer. (`resolved` is already
+  nested by `sessionId`, so it is unaffected.)
+  - **Why deferred:** collisions are unlikely with current adapters; no observed misbehaviour.
+  - **Fix sketch:** key escalations by a composite `${sessionId} ${requestId}` (or nest like
+    `resolved`).
+
+- [ ] **No daemon-side timeout on the channel wait.** `escalate` awaits
+  `contactChannel.requestApproval(...)` with no timeout; it relies on the channel resolving
+  `undefined` itself (the interface documents this). A channel that never resolves leaves a pending
+  promise and the prompt unresolved indefinitely.
+  - **Why deferred:** the in-memory fake and a well-behaved real adapter self-resolve; no real
+    channel is wired yet (see Out of this list).
+  - **Fix sketch:** wrap the await in a daemon-side timeout (resolve `undefined` past a deadline),
+    and/or make the channel-self-timeout contract explicit + tested in the real adapter.
+
 ## Out of this list (tracked elsewhere)
 
-- Strict turn-lock enforcement, per-machine roles, persistent grants, async/HumanLayer fallback,
-  real authZ/authN — these are explicit out-of-scope items in their respective specs and/or are
-  owned by later phases (relay Phase 0, hardening Phase 6), not deferred bugs.
+- Strict turn-lock enforcement, per-machine roles, persistent grants, real authZ/authN — explicit
+  out-of-scope items in their respective specs and/or owned by later phases (relay Phase 0,
+  hardening Phase 6), not deferred bugs.
+- **Real `ContactChannel` adapter for 3e** — the async-fallback *mechanism* (escalate on no-viewers,
+  inject via `resolveDecision`) is built and tested against `InMemoryContactChannel`, but the actual
+  HumanLayer/Slack adapter and its inbound delivery (cadred HTTP webhook or polling) + credentials
+  are an explicit follow-up behind the `ContactChannel` interface, per the 3e spec. With no channel
+  configured (the default), the daemon never escalates.
