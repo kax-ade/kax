@@ -35,7 +35,7 @@ describe("runSession", () => {
     const out: string[] = [];
     const done = runSession({
       client, spawn: { vendor: "claude", cwd: ".", adapterId: "fake" },
-      permissions: "allow", userId: "u", name: "cli", stdout: (l) => out.push(l), stderr: () => {}, input,
+      permissions: "allow", userId: "u", name: "cli", lock: false, stdout: (l) => out.push(l), stderr: () => {}, input,
     });
     await flush();
     expect(sent[1]).toEqual({ type: "session.spawn", machineId: "cli", vendor: "claude", cwd: ".", args: { adapterId: "fake" } });
@@ -59,7 +59,7 @@ describe("runSession", () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "allow", userId: "u", name: "cli",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "allow", userId: "u", name: "cli", lock: false,
       stdout: () => {}, stderr: () => {}, input,
     });
     await flush();
@@ -80,7 +80,7 @@ describe("runSession", () => {
       const { client, sent, emit } = fakeClient();
       const input = new AsyncEventQueue<string>();
       const done = runSession({
-        client, spawn: { vendor: "claude", cwd: "." }, permissions: policy, userId: "u", name: "cli",
+        client, spawn: { vendor: "claude", cwd: "." }, permissions: policy, userId: "u", name: "cli", lock: false,
         stdout: () => {}, stderr: () => {}, input,
       });
       await flush();
@@ -100,7 +100,7 @@ describe("runSession", () => {
     const input = new AsyncEventQueue<string>();
     const errs: string[] = [];
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli", lock: false,
       stdout: () => {}, stderr: (l) => errs.push(l), input,
     });
     await flush();
@@ -123,7 +123,7 @@ describe("runSession", () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();
     const done = runSession({
-      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli",
+      client, spawn: { vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli", lock: false,
       stdout: () => {}, stderr: () => {}, input,
     });
     await flush();
@@ -157,6 +157,7 @@ describe("runSession", () => {
         permissions: "allow",
         userId: "u",
         name: "cli",
+        lock: false,
         stdout: (l) => out.push(l),
         stderr: () => {},
         input,
@@ -188,6 +189,7 @@ describe("runSession identity", () => {
       permissions: "deny",
       userId: "u-1",
       name: "Alice",
+      lock: false,
       stdout: () => {},
       stderr: () => {},
       input: noInput(),
@@ -195,5 +197,82 @@ describe("runSession identity", () => {
 
     expect(sent[0]).toEqual({ type: "client.hello", userId: "u-1", name: "Alice" });
     expect(sent[1]?.type).toBe("session.spawn");
+  });
+});
+
+describe("runSession lock", () => {
+  it("acquires the turn on spawn and releases on exit when lock is set", async () => {
+    const sent: ClientCommandMsg[] = [];
+    let emit: ((e: DaemonEventMsg) => void) | undefined;
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      onEvent: (h: (e: DaemonEventMsg) => void) => {
+        emit = h;
+        return () => {};
+      },
+      send: (c: ClientCommandMsg) => sent.push(c),
+    } as unknown as TransportClient;
+
+    // Gate input so it only ends AFTER we've emitted the spawned event — this makes
+    // "acquire happens before release" deterministic rather than timing-dependent.
+    let endInput!: () => void;
+    const inputDone = new Promise<void>((r) => {
+      endInput = r;
+    });
+    async function* gatedInput(): AsyncIterable<string> {
+      await inputDone;
+    }
+
+    const run = runSession({
+      client,
+      spawn: { vendor: "claude", cwd: "." },
+      permissions: "deny",
+      userId: "u-1",
+      name: "Alice",
+      lock: true,
+      stdout: () => {},
+      stderr: () => {},
+      input: gatedInput(),
+    });
+
+    // Let connect + client.hello + spawn run, then report the session spawned.
+    await new Promise((r) => setTimeout(r, 0));
+    emit?.({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 0,
+      ts: "T",
+      event: { kind: "status", data: { phase: "spawned" } },
+    });
+    await new Promise((r) => setTimeout(r, 0)); // let the spawned handler send turn.acquire
+    endInput(); // now input ends → finally → turn.release
+    await run;
+
+    expect(sent.some((c) => c.type === "turn.acquire" && c.sessionId === "s-1")).toBe(true);
+    expect(sent.some((c) => c.type === "turn.release" && c.sessionId === "s-1")).toBe(true);
+  });
+
+  it("sends no turn commands without lock", async () => {
+    const sent: ClientCommandMsg[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      onEvent: () => () => {},
+      send: (c: ClientCommandMsg) => sent.push(c),
+    } as unknown as TransportClient;
+    async function* noInput(): AsyncIterable<string> {}
+    await runSession({
+      client,
+      spawn: { vendor: "claude", cwd: "." },
+      permissions: "deny",
+      userId: "u-1",
+      name: "Alice",
+      lock: false,
+      stdout: () => {},
+      stderr: () => {},
+      input: noInput(),
+    });
+    expect(sent.some((c) => c.type === "turn.acquire" || c.type === "turn.release")).toBe(false);
   });
 });

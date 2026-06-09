@@ -38,6 +38,7 @@ describe("cadre end-to-end", () => {
       permissions: "allow",
       userId: "tester",
       name: "cli",
+      lock: false,
       stdout: (l) => out.push(l),
       stderr: () => {},
       input,
