@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Read/write CADRE theme files and the file trees of local session working directories.",
+  "description": "Read/write CADRE theme files and the file trees of local session working directories, which may live on any drive/path on this machine.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -13,10 +13,9 @@
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$APPCONFIG/themes" },
-        { "path": "$APPCONFIG/themes/*" },
-        { "path": "$HOME" },
-        { "path": "$HOME/**" }
+        { "path": "**" },
+        { "path": "?:/**" },
+        { "path": "?:\\**" }
       ]
     }
   ]
