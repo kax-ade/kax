@@ -7,6 +7,10 @@ import { useController, useSessionState } from "../react/context.js";
 import { createLocalFileSystem } from "../fs/local.js";
 import type { DockController } from "../dock/controller.js";
 
+function folderName(p: string): string {
+  return p.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || p;
+}
+
 export function AppShell() {
   const controller = useController();
   const [dock, setDock] = useState<DockController | null>(null);
@@ -28,8 +32,11 @@ export function AppShell() {
       <div className="flex min-h-0 flex-1">
         <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)} />
         {session && fs ? (
-          <div className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
-            <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-muted-foreground">{session.cwd}</div>
+          <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
+            <div className="flex items-baseline gap-2 px-2 py-1" title={session.cwd}>
+              <span className="shrink-0 text-xs font-medium text-foreground">{folderName(session.cwd)}</span>
+              <span className="truncate text-[10px] text-muted-foreground">{session.cwd}</span>
+            </div>
             <FileTree fs={fs} root={session.cwd} onOpenFile={(p) => dock?.openFile(session.sessionId, p)} />
           </div>
         ) : null}

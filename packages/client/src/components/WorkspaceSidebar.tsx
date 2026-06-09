@@ -25,7 +25,7 @@ export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId:
   ];
 
   return (
-    <div className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
+    <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
       <div className="flex gap-2 px-1 pb-2">
         <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("claude", ".")}>+ claude</button>
         <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("codex", ".")}>+ codex</button>

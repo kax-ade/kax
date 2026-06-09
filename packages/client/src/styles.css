@@ -27,6 +27,12 @@
     --destructive: #c0362c; --destructive-foreground: #ffffff;
     --border: #e7e7ec; --input: #e7e7ec; --ring: #4f6bff;
     --color-ok: #1a8f5a; --color-warn: #9a6a12;
+
+    /* Scrollbar slider colors mirror Monaco's `vs` (light) theme tokens. */
+    --scrollbar-size: 14px;
+    --scrollbar-slider: rgba(100, 100, 100, 0.4);
+    --scrollbar-slider-hover: rgba(100, 100, 100, 0.7);
+    --scrollbar-slider-active: rgba(0, 0, 0, 0.6);
   }
 
   .dark {
@@ -40,15 +46,46 @@
     --destructive: #ef6a5e; --destructive-foreground: #ffffff;
     --border: #26262f; --input: #26262f; --ring: #6d7cff;
     --color-ok: #3ecb8a; --color-warn: #e0a84a;
+
+    /* Scrollbar slider colors mirror Monaco's `vs-dark` theme tokens. */
+    --scrollbar-slider: rgba(121, 121, 121, 0.4);
+    --scrollbar-slider-hover: rgba(100, 100, 100, 0.7);
+    --scrollbar-slider-active: rgba(191, 191, 191, 0.4);
   }
 
   html, body, #root { height: 100%; }
+  /* The app shell is a fixed h-screen layout; only inner regions scroll. */
+  html, body { overflow: hidden; }
   body {
     margin: 0;
     background: var(--background);
     color: var(--foreground);
     font-family: var(--font-body);
   }
+}
+
+/* Monaco-style scrollbars for the app's own scroll regions: a flush,
+   square, translucent slider over a transparent track, no arrow buttons. */
+.scrollbar-monaco {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-slider) transparent;
+}
+.scrollbar-monaco::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+.scrollbar-monaco::-webkit-scrollbar-track,
+.scrollbar-monaco::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.scrollbar-monaco::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-slider);
+}
+.scrollbar-monaco::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-slider-hover);
+}
+.scrollbar-monaco::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-slider-active);
 }
 
 /* dockview: map its theme variables to our tokens */
