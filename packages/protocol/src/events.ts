@@ -77,10 +77,19 @@ export const Presence = z.object({
 });
 export type PresenceMsg = z.infer<typeof Presence>;
 
+export const Turn = z.object({
+  type: z.literal("turn"),
+  sessionId: SessionId,
+  holder: Viewer.nullable(),
+  expiresAt: Timestamp.nullable(),
+});
+export type TurnMsg = z.infer<typeof Turn>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   SessionEvent,
   SessionListResult,
   SessionLifecycle,
   Presence,
+  Turn,
 ]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;

@@ -70,6 +70,18 @@ export const SessionDetach = z.object({
 });
 export type SessionDetachMsg = z.infer<typeof SessionDetach>;
 
+export const TurnAcquire = z.object({
+  type: z.literal("turn.acquire"),
+  sessionId: SessionId,
+});
+export type TurnAcquireMsg = z.infer<typeof TurnAcquire>;
+
+export const TurnRelease = z.object({
+  type: z.literal("turn.release"),
+  sessionId: SessionId,
+});
+export type TurnReleaseMsg = z.infer<typeof TurnRelease>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
@@ -79,5 +91,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionTakeover,
   ClientHello,
   SessionDetach,
+  TurnAcquire,
+  TurnRelease,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
