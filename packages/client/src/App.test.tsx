@@ -9,7 +9,7 @@ import { createSessionStore } from "./store/store.js";
 import type { Controller } from "./store/controller.js";
 
 function noopController(): Controller {
-  return { connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), spawn: vi.fn(), openSession: vi.fn(), sendInput: vi.fn(), decide: vi.fn(), takeover: vi.fn() };
+  return { connect: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), spawn: vi.fn(), openSession: vi.fn(), attach: vi.fn(), detach: vi.fn(), sendInput: vi.fn(), decide: vi.fn(), takeover: vi.fn() };
 }
 
 describe("App mount", () => {
