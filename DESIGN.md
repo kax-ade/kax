@@ -298,7 +298,7 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 | 1a. Engine + CLI | cadred + adapter + @cadre/protocol + local WebSocket + minimal cadre CLI (spawn, stream, send, approve). The real de-risking milestone — proves programmatic agent control end-to-end. | clay (adapter), Agent SDK |
 | 1b. Desktop GUI | Tauri 2 client as a second consumer of the identical protocol (machine/session list, live transcript, send, approve). | (build) |
 | 2. Read-only mirror ✅ | Tail human-started session transcripts (Claude + Codex) + show read-only in client; take-over resumes a mirror into a writable app-managed session. (PTY mirror deferred.) | VibeTunnel |
-| 3. Multi-human | Presence, attributed shared-queue send, turn-lock, approval routing (+ HumanLayer async fallback). | clay (co-presence), HumanLayer |
+| 3. Multi-human | Presence, attributed shared-queue send, turn-lock, approval routing (+ HumanLayer async fallback). Decomposed into subsystems **3a** identity+presence+attribution, **3b** turn-lock, **3c** multi-viewer approval+audit, **3d** roles, **3e** async fallback — see `docs/superpowers/specs/2026-06-09-phase3-multihuman-overview.md`. | clay (co-presence), HumanLayer |
 | 4. P2P transport | Replace the WebSocket data path with WebRTC data channels (Option A) and prototype the mycelium overlay (Option B); relay demoted to signaling; add TURN fallback. Riskiest — validate early. | (build), threefoldtech/mycelium |
 | 5. Multi-machine fan-out | Many cadred daemons advertise capabilities; client lists/opens sessions across machines; daemon↔daemon links if needed. | Multica (routing), Orca (fleet UX) |
 | 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC. | Happy (E2E), Ory Hydra |
