@@ -30,4 +30,12 @@ describe("DockTab", () => {
     expect(close).toHaveBeenCalledTimes(1);
     confirmSpy.mockRestore();
   });
+
+  it("forwards dockview's pointer handlers to the tab root so tab drag works", () => {
+    const onPointerDown = vi.fn();
+    // dockview passes onPointerDown/Up/Leave (its drag trigger) as props; the tab must forward them.
+    render(<DockTab {...makeProps(false)} onPointerDown={onPointerDown} />);
+    fireEvent.pointerDown(screen.getByText("a.ts").parentElement as HTMLElement);
+    expect(onPointerDown).toHaveBeenCalled();
+  });
 });
