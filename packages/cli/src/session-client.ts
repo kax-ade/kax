@@ -73,6 +73,11 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       awaitingPromptAnswer = (line) => respond(requestId, /^y(es)?$/i.test(line.trim()) ? "allow" : "deny");
       return;
     }
+    if (kind === "approval_resolved") {
+      const verb = d.decision === "allow" ? "approved" : "denied";
+      stdout(`${String(d.name ?? d.userId ?? "?")} ${verb} ${String(d.requestId ?? "")}`);
+      return;
+    }
     if (kind === "error") stderr(formatEvent(event));
     else stdout(formatEvent(event));
   });
