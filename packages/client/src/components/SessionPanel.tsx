@@ -10,6 +10,10 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
+  const userId = useSessionState((s) => s.userId);
+  const turn = useSessionState((s) => s.turns.get(sessionId));
+  const holder = turn?.holder ?? null;
+  const iHoldIt = holder?.userId === userId;
 
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
@@ -33,6 +37,32 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
               {v.name.slice(0, 2).toUpperCase()}
             </span>
           ))}
+        </div>
+      ) : null}
+      {!readOnly && status === "running" ? (
+        <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+          {holder ? (
+            <span>🔑 {iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`}</span>
+          ) : (
+            <span>🔑 Keyboard free</span>
+          )}
+          {iHoldIt ? (
+            <button
+              type="button"
+              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              onClick={() => controller.releaseTurn(sessionId)}
+            >
+              Release
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              onClick={() => controller.acquireTurn(sessionId)}
+            >
+              Take the keyboard
+            </button>
+          )}
         </div>
       ) : null}
       <TranscriptView events={events} />
