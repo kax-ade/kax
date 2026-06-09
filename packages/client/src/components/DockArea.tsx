@@ -19,9 +19,10 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
       catch { /* ignore serialization errors */ }
     });
     const controller = createDockController(dockviewHost(api));
-    // Re-title file tabs whenever panels are added/removed by ANY path — including
-    // the native tab close button (which calls api.close(), bypassing the controller)
-    // and layout restore — so duplicate names disambiguate and re-collapse correctly.
+    // Drive the controller from dockview events by ANY path — including the native
+    // tab close button (which bypasses the controller) and layout restore. Add re-titles
+    // for disambiguation; remove prunes nav history then re-titles; activation feeds the
+    // MRU group order and nav history.
     api.onDidAddPanel(() => controller.relabel());
     api.onDidRemovePanel((panel) => controller.recordRemoval(panel.id));
     api.onDidActivePanelChange((panel) => controller.recordActivation(panel?.id));
