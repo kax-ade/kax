@@ -37,7 +37,7 @@ describe("SessionManager presence", () => {
     expect(presenceFor(out).at(-1)).toEqual({
       type: "presence",
       sessionId: "s-1",
-      viewers: [{ userId: "u-1", name: "Alice" }, { userId: "u-2", name: "Bob" }],
+      viewers: [{ userId: "u-1", name: "Alice", role: "collaborator" }, { userId: "u-2", name: "Bob", role: "collaborator" }],
     });
   });
 
@@ -45,7 +45,7 @@ describe("SessionManager presence", () => {
     const { mgr, out } = await managerWithSession();
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-2", { userId: "u-1", name: "Alice" }));
-    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-1", name: "Alice" }]);
+    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-1", name: "Alice", role: "collaborator" }]);
   });
 
   it("drops a viewer on session.detach", async () => {
@@ -53,7 +53,7 @@ describe("SessionManager presence", () => {
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-2", { userId: "u-2", name: "Bob" }));
     mgr.handle({ type: "session.detach", sessionId: "s-1" }, ctxFor("c-2", { userId: "u-2", name: "Bob" }));
-    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-1", name: "Alice" }]);
+    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-1", name: "Alice", role: "collaborator" }]);
   });
 
   it("drops all of a connection's viewers on disconnect", async () => {
@@ -61,7 +61,7 @@ describe("SessionManager presence", () => {
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
     mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctxFor("c-2", { userId: "u-2", name: "Bob" }));
     mgr.onDisconnect("c-1");
-    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-2", name: "Bob" }]);
+    expect(presenceFor(out).at(-1)?.viewers).toEqual([{ userId: "u-2", name: "Bob", role: "collaborator" }]);
   });
 });
 
