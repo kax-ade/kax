@@ -308,6 +308,13 @@ export class SessionManager {
     this.connections.set(ctx.connectionId, conn);
     for (const event of session.buffered(command.fromSeq)) ctx.reply(event);
     this.emitPresence(command.sessionId);
+    // The `turn` event is ephemeral (not in the replay buffer), so an attaching client
+    // would otherwise render "Keyboard free" until the next turn change. Replay the
+    // current holder to this connection only (not a broadcast). See spec §4.
+    const turn = this.turns.get(command.sessionId);
+    if (turn) {
+      ctx.reply({ type: "turn", sessionId: command.sessionId, holder: turn.holder, expiresAt: turn.expiresAt });
+    }
   }
 
   private detach(
