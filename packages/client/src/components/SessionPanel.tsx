@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
@@ -8,12 +9,32 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? [];
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
+  const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
 
   const pending = events.find((e) => e.event.kind === "permission_request");
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
 
+  useEffect(() => {
+    controller.attach(sessionId);
+    return () => controller.detach(sessionId);
+  }, [controller, sessionId]);
+
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
+      {viewers.length > 0 ? (
+        <div className="flex items-center gap-1 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+          <span>Viewing:</span>
+          {viewers.map((v) => (
+            <span
+              key={v.userId}
+              title={v.name}
+              className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
+            >
+              {v.name.slice(0, 2).toUpperCase()}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <TranscriptView events={events} />
       {pending?.event.kind === "permission_request" ? (
         status !== "running" ? (

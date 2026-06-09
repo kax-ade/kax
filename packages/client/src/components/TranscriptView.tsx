@@ -16,6 +16,8 @@ function lineFor(event: SessionEventMsg): string {
       return `✖ ${String(d.message ?? "error")}`;
     case "transcript_line":
       return String(d.text ?? d.raw ?? "");
+    case "user_message":
+      return `${String(d.name ?? d.userId ?? "?")}: ${String(d.text ?? "")}`;
     default:
       return kind;
   }
@@ -26,6 +28,7 @@ const KIND: Record<string, string> = {
   status: "text-muted-foreground",
   tool_call: "text-muted-foreground",
   tool_result: "text-ok",
+  user_message: "text-primary",
 };
 
 export function TranscriptView({ events }: { events: SessionEventMsg[] }) {
