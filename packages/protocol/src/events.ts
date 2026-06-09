@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role } from "./primitives.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -64,6 +64,9 @@ export const Viewer = z.object({
 });
 export type Viewer = z.infer<typeof Viewer>;
 
+export const PresenceViewer = Viewer.extend({ role: Role.optional() });
+export type PresenceViewer = z.infer<typeof PresenceViewer>;
+
 export const UserMessageData = z.object({
   userId: UserId,
   name: DisplayName,
@@ -83,7 +86,7 @@ export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 export const Presence = z.object({
   type: z.literal("presence"),
   sessionId: SessionId,
-  viewers: z.array(Viewer),
+  viewers: z.array(PresenceViewer),
 });
 export type PresenceMsg = z.infer<typeof Presence>;
 
