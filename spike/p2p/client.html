@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>cadre p2p spike — client</title>
+<pre id="log"></pre>
+<script type="module">
+  const log = (m) => { document.getElementById("log").textContent += m + "\n"; console.log(m); };
+  const ws = new WebSocket("ws://127.0.0.1:9999");
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  const dc = pc.createDataChannel("cadre");
+
+  dc.onopen = () => {
+    const cmd = { type: "session.list" };
+    log("[client] channel open → sending " + JSON.stringify(cmd));
+    dc.send(JSON.stringify(cmd));
+  };
+  dc.onmessage = (e) => log("[client] ✅ reply received: " + e.data);
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) ws.send(JSON.stringify({ kind: "ice", candidate: e.candidate.candidate, mid: e.candidate.sdpMid }));
+  };
+
+  ws.onopen = async () => {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    ws.send(JSON.stringify({ kind: "sdp", type: "offer", sdp: offer.sdp }));
+    log("[client] offer sent");
+  };
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.kind === "sdp" && msg.type === "answer") {
+      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      log("[client] answer applied");
+    } else if (msg.kind === "ice") {
+      await pc.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.mid });
+    }
+  };
+</script>
