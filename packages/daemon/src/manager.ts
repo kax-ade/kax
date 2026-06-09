@@ -3,6 +3,7 @@ import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ClientCommandMsg, DaemonEventMsg, PresenceViewer, Role, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
+import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
 
 export type DaemonEventHandler = (event: DaemonEventMsg) => void;
@@ -13,6 +14,8 @@ export interface SessionManagerDeps {
   now?: () => string;
   turnTimeoutMs?: number;
   scheduleTimeout?: (cb: () => void, ms: number) => () => void;
+  contactChannel?: ContactChannel;
+  escalationGraceMs?: number;
 }
 
 export class SessionManager {
@@ -36,6 +39,10 @@ export class SessionManager {
   // sessionId → requestId → who decided + outcome. First decision wins; later decisions for
   // the same requestId are dropped. This map IS the in-memory audit. Cleared in stop(). See spec §3.
   private readonly resolved = new Map<string, Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>>();
+  private readonly contactChannel?: ContactChannel;
+  private readonly escalationGraceMs: number;
+  // requestId -> pending escalation. Cleared on resolution (cancelEscalation) or session stop.
+  private readonly escalations = new Map<string, { sessionId: string; cancelTimer: () => void }>();
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
   // detach/disconnect. Identity is client-asserted (client.hello), unauthenticated — see spec.
   private readonly connections = new Map<string, { identity: Viewer; sessions: Set<string> }>();
@@ -55,6 +62,8 @@ export class SessionManager {
         const t = setTimeout(cb, ms);
         return () => clearTimeout(t);
       });
+    this.contactChannel = deps.contactChannel;
+    this.escalationGraceMs = deps.escalationGraceMs ?? 30_000;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -114,6 +123,11 @@ export class SessionManager {
     this.summaries.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
     this.resolved.delete(sessionId);
+    for (const [requestId, pending] of this.escalations) {
+      if (pending.sessionId !== sessionId) continue;
+      pending.cancelTimer();
+      this.escalations.delete(requestId);
+    }
     this.roles.delete(sessionId);
     this.turns.get(sessionId)?.cancel();
     this.turns.delete(sessionId);
@@ -244,7 +258,13 @@ export class SessionManager {
       sessionId,
       agentSession,
       (e) => {
-        if (e.type === "session.event" && e.sessionId === sessionId) summary.lastSeq = e.seq;
+        if (e.type === "session.event" && e.sessionId === sessionId) {
+          summary.lastSeq = e.seq;
+          if (this.contactChannel && summary.class === "app-managed" && e.event.kind === "permission_request") {
+            const data = (e.event.data ?? {}) as { requestId?: string; tool?: string };
+            if (data.requestId) this.scheduleEscalation(sessionId, data.requestId, data.tool, summary.cwd, summary.vendor);
+          }
+        }
         this.emit(e);
       },
       this.now,
@@ -487,19 +507,77 @@ export class SessionManager {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
-    const perSession = this.resolved.get(command.sessionId) ?? new Map();
-    if (perSession.has(command.requestId)) return; // idempotent: first decision wins, drop the rest
-    const by = ctx.identity ?? { userId: command.userId, name: command.userId };
-    perSession.set(command.requestId, { by, decision: command.decision, ts: this.now() });
-    this.resolved.set(command.sessionId, perSession);
-    void session.respondPermission(command.requestId, command.decision, command.scope);
-    session.emitApprovalResolved({
+    this.resolveDecision({
+      sessionId: command.sessionId,
       requestId: command.requestId,
-      userId: by.userId,
-      name: by.name,
       decision: command.decision,
       scope: command.scope,
+      by: ctx.identity ?? { userId: command.userId, name: command.userId },
     });
+  }
+
+  /** Idempotent first-wins resolution of a permission request (shared by the client
+   * decision path and the async ContactChannel injection). Returns true if THIS call
+   * resolved it. Skips role checks — callers gate as appropriate. */
+  private resolveDecision(p: {
+    sessionId: string;
+    requestId: string;
+    decision: "allow" | "deny";
+    scope: "once" | "session";
+    by: Viewer;
+  }): boolean {
+    const session = this.sessions.get(p.sessionId);
+    if (!session) return false;
+    const perSession = this.resolved.get(p.sessionId) ?? new Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>();
+    if (perSession.has(p.requestId)) return false;
+    perSession.set(p.requestId, { by: p.by, decision: p.decision, ts: this.now() });
+    this.resolved.set(p.sessionId, perSession);
+    void session.respondPermission(p.requestId, p.decision, p.scope);
+    session.emitApprovalResolved({ requestId: p.requestId, userId: p.by.userId, name: p.by.name, decision: p.decision, scope: p.scope });
+    this.cancelEscalation(p.requestId);
+    return true;
+  }
+
+  private scheduleEscalation(sessionId: string, requestId: string, tool: string | undefined, cwd: string, vendor: string): void {
+    if (this.escalations.has(requestId)) return;
+    const cancelTimer = this.scheduleTimeout(() => {
+      this.escalations.delete(requestId);
+      void this.escalate({ sessionId, requestId, tool, cwd, vendor });
+    }, this.escalationGraceMs);
+    this.escalations.set(requestId, { sessionId, cancelTimer });
+  }
+
+  private async escalate(ctx: ApprovalContext): Promise<void> {
+    if (!this.contactChannel) return;
+    if (!this.sessions.has(ctx.sessionId)) return;
+    if (this.isResolved(ctx.sessionId, ctx.requestId)) return;
+    if (this.hasViewers(ctx.sessionId)) return;
+    const result = await this.contactChannel.requestApproval(ctx);
+    if (!result) return;
+    this.resolveDecision({
+      sessionId: ctx.sessionId,
+      requestId: ctx.requestId,
+      decision: result.decision,
+      scope: "once",
+      by: result.approver,
+    });
+  }
+
+  private isResolved(sessionId: string, requestId: string): boolean {
+    return this.resolved.get(sessionId)?.has(requestId) ?? false;
+  }
+
+  private hasViewers(sessionId: string): boolean {
+    for (const conn of this.connections.values()) if (conn.sessions.has(sessionId)) return true;
+    return false;
+  }
+
+  private cancelEscalation(requestId: string): void {
+    const pending = this.escalations.get(requestId);
+    if (!pending) return;
+    pending.cancelTimer();
+    this.escalations.delete(requestId);
+    this.contactChannel?.cancel?.(requestId);
   }
 }
 
