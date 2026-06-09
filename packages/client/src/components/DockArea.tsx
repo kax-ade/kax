@@ -18,7 +18,13 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
       try { store.getState().setDockLayout(api.toJSON()); }
       catch { /* ignore serialization errors */ }
     });
-    onReady(createDockController(dockviewHost(api)));
+    const controller = createDockController(dockviewHost(api));
+    // Re-title file tabs whenever panels are added/removed by ANY path — including
+    // the native tab close button (which calls api.close(), bypassing the controller)
+    // and layout restore — so duplicate names disambiguate and re-collapse correctly.
+    api.onDidAddPanel(() => controller.relabel());
+    api.onDidRemovePanel(() => controller.relabel());
+    onReady(controller);
   }
 
   return <DockviewReact className="dockview-theme-cadre h-full" components={dockComponents} defaultTabComponent={DockTab} onReady={handleReady} />;
