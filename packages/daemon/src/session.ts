@@ -78,6 +78,12 @@ export class Session {
     return this.agent.send(text);
   }
 
+  /** Emit an attributed user message into the session's seq stream + replay buffer
+   * so late-joiners replay who-said-what. Does NOT forward to the agent. */
+  emitUserMessage(userId: string, name: string, text: string): void {
+    this.emitEvent("user_message", { userId, name, text });
+  }
+
   respondPermission(
     requestId: string,
     decision: "allow" | "deny",

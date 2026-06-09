@@ -130,3 +130,31 @@ describe("Session replay buffer", () => {
     expect(closes).toEqual([{ id: "s-1", status: "ended" }]);
   });
 });
+
+describe("Session.emitUserMessage", () => {
+  it("emits an attributed user_message event with its own seq and buffers it", async () => {
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    const agent: AgentSession = {
+      events: queue,
+      async send() {},
+      async respondPermission() {},
+      async stop() { queue.close(); },
+    };
+    const out: DaemonEventMsg[] = [];
+    const session = new Session("s-1", agent, (e) => out.push(e), () => "T");
+    session.begin(); // emits status seq 0
+    session.emitUserMessage("u-1", "Alice", "hello");
+    queue.close();
+
+    const um = out.find((e) => e.type === "session.event" && e.event.kind === "user_message");
+    expect(um).toEqual({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 1,
+      ts: "T",
+      event: { kind: "user_message", data: { userId: "u-1", name: "Alice", text: "hello" } },
+    });
+    // It is in the replay buffer for late-joiners.
+    expect(session.buffered(1).some((e) => e.event.kind === "user_message")).toBe(true);
+  });
+});
