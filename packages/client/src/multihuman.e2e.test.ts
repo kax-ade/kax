@@ -87,9 +87,10 @@ describe("multi-human end-to-end", () => {
     const alice2 = makeClient(url, "u-a", "Alice");
     await alice2.controller.connect();
     alice2.controller.attach(sessionId);
-    await waitFor(() => bob.store.getState().sessions.has(sessionId));
-    // Presence still lists exactly 2 distinct users.
-    await new Promise((r) => setTimeout(r, 50));
+    // Wait until alice2's own attach has round-tripped (it receives a presence snapshot);
+    // dedup means that snapshot still lists exactly 2 distinct users, not 3.
+    await waitFor(() => (alice2.store.getState().presence.get(sessionId)?.length ?? 0) > 0);
+    expect(alice2.store.getState().presence.get(sessionId)?.length).toBe(2);
     expect(bob.store.getState().presence.get(sessionId)?.length).toBe(2);
   });
 });
