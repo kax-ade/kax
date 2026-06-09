@@ -226,6 +226,39 @@ commit when done.
   - **Fix sketch:** wrap the await in a daemon-side timeout (resolve `undefined` past a deadline),
     and/or make the channel-self-timeout contract explicit + tested in the real adapter.
 
+### From dock file placement + tab navigation
+
+- [ ] **No test re-enters the controller through host events (sync activation/removal echo).** The
+  controller unit tests drive `recordActivation`/`recordRemoval` manually; the fake host's
+  `setActive`/`removePanel` do not call back into the controller. In production, `openFile()`'s
+  `addPanel().setActive()` and the native close button both route through dockview events
+  (`onDidActivePanelChange`/`onDidRemovePanel`) into the controller. The dedup-guard + `navigating`
+  interaction and the `recordRemoval` path are therefore only spec-validated, not exercised against a
+  re-entrant host (`packages/client/src/dock/controller.test.ts`).
+  - **Why deferred:** the logic is covered via manual calls and the dedup guard is correct under both
+    sync and async delivery; non-blocking.
+  - **Fix sketch:** add a fake-host variant whose `setActive`/`removePanel` synchronously fire the
+    controller's `recordActivation`/`recordRemoval`, and assert no double-push / correct echo-skip.
+
+- [ ] **`closeTab` double-prunes and is currently unused.** `closeTab` calls `host.removePanel(id)`
+  then `recordRemoval(id)` (`packages/client/src/dock/controller.ts`); in production
+  `host.removePanel` → `onDidRemovePanel` → `recordRemoval`, so a live `closeTab` would prune twice.
+  It is harmless (idempotent) and currently dead — the tab close button uses dockview's `api.close()`
+  (`DockTab.tsx`), not `closeTab` — but it is a latent footgun if ever wired up.
+  - **Why deferred:** unused in the UI and idempotent; the direct prune is also what the unit tests
+    rely on.
+  - **Fix sketch:** either delete `closeTab`, or have it only `host.removePanel(id)` and let the
+    `onDidRemovePanel` handler own pruning/relabel (and adjust the tests to fire the event).
+
+- [ ] **Nav keydown listener does no focus/target filtering.** `useKeybindings` matches the configured
+  combo on any `keydown` and `preventDefault`s (`packages/client/src/hooks/useKeybindings.ts`). Safe
+  for the shipped defaults (Alt+Left/Right are not text-editing keys), but once the deferred
+  shortcut-editing UI lets users bind arbitrary combos (e.g. `Ctrl+]`), this could swallow keystrokes
+  inside Monaco or the message input.
+  - **Why deferred:** the editing UI is itself deferred; default bindings carry no interception risk.
+  - **Fix sketch:** when the editor UI lands, skip dispatch if `e.target` is an editable element
+    (input/textarea/contenteditable or inside the Monaco editor).
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
