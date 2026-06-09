@@ -43,3 +43,25 @@ describe("phase 3a schemas", () => {
     expect(UserMessageData.parse(um)).toEqual(um);
   });
 });
+
+describe("phase 3a schema rejection tests", () => {
+  it("rejects ClientHello with empty name", () => {
+    const r = ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "" });
+    expect(r.success).toBe(false);
+  });
+
+  it("rejects ClientHello with empty userId", () => {
+    const r = ClientHello.safeParse({ type: "client.hello", userId: "", name: "Alice" });
+    expect(r.success).toBe(false);
+  });
+
+  it("rejects SessionDetach missing sessionId", () => {
+    const r = SessionDetach.safeParse({ type: "session.detach" });
+    expect(r.success).toBe(false);
+  });
+
+  it("rejects Presence with viewers not an array", () => {
+    const r = Presence.safeParse({ type: "presence", sessionId: "s-1", viewers: "not-an-array" });
+    expect(r.success).toBe(false);
+  });
+});
