@@ -178,22 +178,9 @@ and rides the session replay buffer.
   attribution to the original approver? (Defer; today scope is forwarded to the agent and the
   daemon does not itself remember session-scope grants.)
 
-## Known gaps (post-implementation review, 2026-06-09)
+## Known gaps (post-implementation review)
 
-Found reviewing the merged approval-routing code; not yet addressed. See also the consolidated list
-in [[2026-06-09-phase3-multihuman-overview]].
-
-- **The GUI only ever surfaces the *first* `permission_request` of a session (correctness).**
-  `SessionPanel` computes `pending = events.find(e => e.event.kind === "permission_request")`, which
-  returns the first match for the session's lifetime. Once it is resolved, the decided badge sticks
-  and a *later* prompt (different `requestId`) is never shown or decidable in the GUI. Pre-existing
-  (Phase 1b) but made more visible by 3c's audit focus. The CLI handles sequential prompts correctly
-  (it tracks `awaitingPromptAnswer` per request). Fix: track the latest *unresolved* prompt, not the
-  first. (`packages/client/src/components/SessionPanel.tsx`.)
-- **`decision` does not validate that the `requestId` is actually pending.** It records an audit
-  entry and emits `approval_resolved` for any id; idempotency only drops repeats of the same id. A
-  bogus/duplicate id still produces an attributed audit record (low risk — the adapter ignores
-  unknown ids). Consider validating against an outstanding-request set.
-- **The CLI echoes its own `approval_resolved`.** When the CLI auto-decides (`--permissions
-  allow|deny`), the daemon emits `approval_resolved`, which the CLI then prints — redundant with its
-  own action. Cosmetic.
+Approval-routing gaps found reviewing the merged code (the GUI surfacing only the first
+`permission_request` of a session, `decision` not validating that the `requestId` is pending, the
+CLI echoing its own `approval_resolved`, and the no-rollback-on-`respondPermission`-reject case) are
+tracked in the consolidated checklist: [phase3-deferred-followups](../phase3-deferred-followups.md).

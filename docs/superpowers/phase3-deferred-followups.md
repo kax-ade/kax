@@ -26,6 +26,25 @@ the fixing commit when done.
   - **Fix sketch:** add a small settings field (or connection-bar input) bound to `setName`;
     optionally seed the default from a Tauri OS-username API.
 
+- [ ] **Inconsistent identity fallback across commands.** For a connection that never sent
+  `client.hello`, `input` falls back to `command.userId` (using it for both id and name), while
+  `decision`/`acquireTurn`/`releaseTurn` use `identityOf(ctx)` → `anon-<connId>` / "anonymous"
+  (`packages/daemon/src/manager.ts`). The same caller would be attributed differently depending on
+  the command.
+  - **Why deferred:** harmless in practice — every shipped client (GUI + CLI) sends `client.hello`,
+    so `ctx.identity` is always set; this only affects the no-hello path.
+  - **Fix sketch:** route all attribution through one helper (`identityOf(ctx)` with the
+    `command.userId` fallback folded in) so input/decision/turn agree.
+
+- [ ] **`client.hello` re-sent mid-connection does not propagate to presence.** The transport
+  updates `ctx.identity` on every `client.hello` (`packages/transport/src/server.ts`), but the
+  daemon caches the connection's identity at `attach` time, so a mid-session rename is not reflected
+  in presence until the next `attach`.
+  - **Why deferred:** names are not editable in the GUI yet (see the editable-name item), so a
+    mid-session rename can't happen today.
+  - **Fix sketch:** on `client.hello`, refresh the connection registry identity and re-emit presence
+    for that connection's attached sessions.
+
 ### From 3b — advisory turn-lock
 
 - [ ] **`turn.acquire` is not rejected on read-only (human-started) mirror sessions.**
@@ -43,6 +62,28 @@ the fixing commit when done.
   - **Fix sketch:** render a relative countdown from `turns.get(sessionId).expiresAt` in the turn
     indicator.
 
+- [ ] **Turn state is not replayed on attach (correctness — prioritise).** `SessionManager.attach()`
+  re-broadcasts presence but never calls `emitTurn`, and the `turn` event is ephemeral (emitted only
+  on change; **not** in the session replay buffer, unlike `user_message`/`approval_resolved`). A
+  client opening a session where someone already holds the keyboard renders "Keyboard free" until
+  the next acquire/release/holder-input. This also affects reconnect (`packages/daemon/src/manager.ts`
+  `attach`; `packages/client/src/components/SessionPanel.tsx`).
+  - **Why deferred:** advisory token, so the stale indicator never blocks anyone from sending — but
+    it is genuinely misleading UX, the highest-value item in this list.
+  - **Fix sketch:** in `attach`, after replaying the buffer, send the current `turn` to the
+    attaching connection via `ctx.reply` (not a broadcast).
+
+- [ ] **`expiresAt` uses real `Date.now()` instead of the injectable `now()` clock**
+  (`armTurn` in `manager.ts`). The lease countdown is wall-clock even under a fake test clock.
+  - **Why deferred:** cosmetic; `expiresAt` is display-only and the timer itself uses the injected
+    scheduler correctly.
+  - **Fix sketch:** derive `expiresAt` from `this.now()` (or pass the clock into `armTurn`).
+
+- [ ] **CLI prints every `turn` change to stderr even without `--lock`.** A CLI session that isn't
+  participating in the turn token still emits "🔑 held by …" lines (`packages/cli/src/session-client.ts`).
+  - **Why deferred:** noise only.
+  - **Fix sketch:** gate the turn status line on `--lock` (or a verbosity flag).
+
 ### From 3c — multi-viewer approval routing + audit
 
 - [ ] **No rollback if `respondPermission` rejects.** In `decision` (`manager.ts`), the `requestId`
@@ -53,6 +94,32 @@ the fixing commit when done.
     not an expected path for the current adapters.
   - **Fix sketch:** if `respondPermission` rejects, either un-record the `requestId` and emit a
     correction event, or surface an error — decide alongside the Phase 6 persistent audit log.
+
+- [ ] **The GUI only ever surfaces the *first* `permission_request` of a session (correctness —
+  prioritise).** `SessionPanel` computes `pending = events.find(e => e.event.kind ===
+  "permission_request")`, which returns the first match for the session's lifetime. Once it is
+  resolved, the decided badge sticks and a *later* prompt (different `requestId`) is never shown or
+  decidable in the GUI (`packages/client/src/components/SessionPanel.tsx`). Pre-existing (Phase 1b)
+  but made more visible by 3c's audit focus. The CLI handles sequential prompts correctly (it tracks
+  `awaitingPromptAnswer` per request).
+  - **Why deferred:** pre-existing limitation, not introduced by 3c; many sessions only ever raise
+    one prompt, so it is non-blocking for typical flows.
+  - **Fix sketch:** select the latest **unresolved** `permission_request` (no matching
+    `approval_resolved`), rather than the first one found.
+
+- [ ] **`decision` does not validate that the `requestId` is actually pending.** It records an audit
+  entry and emits `approval_resolved` for any id; idempotency only drops repeats of the same id
+  (`manager.ts`). A bogus or duplicate id still produces an attributed audit record.
+  - **Why deferred:** low risk — adapters ignore unknown `requestId`s, and well-behaved clients only
+    decide on prompts they received.
+  - **Fix sketch:** track outstanding `permission_request` ids per session and ignore decisions
+    whose `requestId` is not outstanding (decide alongside the Phase 6 audit log).
+
+- [ ] **The CLI echoes its own `approval_resolved`.** When the CLI auto-decides
+  (`--permissions allow|deny`), the daemon emits `approval_resolved`, which the CLI then prints —
+  redundant with its own action (`packages/cli/src/session-client.ts`).
+  - **Why deferred:** cosmetic.
+  - **Fix sketch:** suppress the printed line when the resolver `userId` is the CLI's own user.
 
 ### From 3d — roles
 
