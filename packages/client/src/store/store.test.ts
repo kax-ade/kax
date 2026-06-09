@@ -159,6 +159,29 @@ describe("phase 3a store state", () => {
   });
 });
 
+describe("phase 3b turn state", () => {
+  it("applies a held turn event into the turns map", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "turn",
+      sessionId: "s-1",
+      holder: { userId: "u-1", name: "Alice" },
+      expiresAt: "2026-06-09T00:01:00.000Z",
+    });
+    expect(store.getState().turns.get("s-1")).toEqual({
+      holder: { userId: "u-1", name: "Alice" },
+      expiresAt: "2026-06-09T00:01:00.000Z",
+    });
+  });
+
+  it("clears the holder on a free turn event", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "turn", sessionId: "s-1", holder: { userId: "u-1", name: "Alice" }, expiresAt: "x" });
+    store.getState().applyEvent({ type: "turn", sessionId: "s-1", holder: null, expiresAt: null });
+    expect(store.getState().turns.get("s-1")).toEqual({ holder: null, expiresAt: null });
+  });
+});
+
 describe("workspaces slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
