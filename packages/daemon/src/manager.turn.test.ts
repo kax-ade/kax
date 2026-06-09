@@ -97,4 +97,21 @@ describe("SessionManager turn", () => {
     mgr.onDisconnect("c-1");
     expect(turns(out).at(-1)?.holder).toBeNull();
   });
+
+  it("replays the current turn to a connection attaching to a held session", async () => {
+    const { mgr } = await managerWithSession();
+    mgr.handle({ type: "turn.acquire", sessionId: "s-1" }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
+    const replies: DaemonEventMsg[] = [];
+    const ctx: ReplyContext = { connectionId: "c-2", identity: { userId: "u-2", name: "Bob" }, reply: (e) => replies.push(e) };
+    mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctx);
+    expect(turns(replies).at(-1)?.holder).toEqual({ userId: "u-1", name: "Alice" });
+  });
+
+  it("does not replay a turn to a connection attaching to a free session", async () => {
+    const { mgr } = await managerWithSession();
+    const replies: DaemonEventMsg[] = [];
+    const ctx: ReplyContext = { connectionId: "c-1", identity: { userId: "u-1", name: "Alice" }, reply: (e) => replies.push(e) };
+    mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, ctx);
+    expect(turns(replies)).toHaveLength(0);
+  });
 });
