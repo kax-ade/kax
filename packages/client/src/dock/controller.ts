@@ -8,6 +8,9 @@ export interface DockController {
   openSession(sessionId: string): void;
   openFile(sessionId: string, path: string): void;
   closeTab(id: string): void;
+  /** Recompute file-tab titles (basename when unique, disambiguated on clash).
+   * Exposed so the host can re-run it on native add/remove (e.g. the tab close button). */
+  relabel(): void;
   host: DockHost;
 }
 
@@ -42,5 +45,6 @@ export function createDockController(host: DockHost): DockController {
       relabel();
     },
     closeTab(id) { host.removePanel(id); relabel(); },
+    relabel,
   };
 }
