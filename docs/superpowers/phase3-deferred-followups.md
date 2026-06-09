@@ -54,6 +54,20 @@ the fixing commit when done.
   - **Fix sketch:** if `respondPermission` rejects, either un-record the `requestId` and emit a
     correction event, or surface an error — decide alongside the Phase 6 persistent audit log.
 
+### From 3d — roles
+
+- [ ] **Out-of-band error replies render at their `seq:0` position, not last.** Per-connection
+  errors (`replyError`/`emitError` in `manager.ts`) carry a hardcoded `seq: 0`. The client store
+  now dedupes by `seq`+`kind` (so they are no longer dropped — see
+  `packages/client/src/store/store.ts` `insertBySeq`), but because they keep `seq: 0` they sort to
+  the top of the transcript rather than appearing at the moment they occurred (e.g. an observer's
+  "observer role is read-only" rejection shows near the spawn status, not after their blocked send).
+  - **Why deferred:** functional — the error is now visible; only its position is off. A correct
+    fix (append out-of-band notifications last) needs a sentinel seq, which requires loosening the
+    protocol `SessionEvent.seq` from `nonnegative()` and a store sort tweak — broader than 3d.
+  - **Fix sketch:** allow a sentinel seq (e.g. `-1`) on `SessionEvent`, stamp it on
+    `replyError`/`emitError`, and have `insertBySeq` append sentinel-seq events at the end.
+
 ## Out of this list (tracked elsewhere)
 
 - Strict turn-lock enforcement, per-machine roles, persistent grants, async/HumanLayer fallback,

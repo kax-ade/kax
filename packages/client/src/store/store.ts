@@ -94,7 +94,9 @@ function currentSettings(get: () => SessionState): PersistedSettings {
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
-  if (list.some((e) => e.seq === event.seq)) return list;
+  // Dedupe by seq AND kind: real stream events have unique seqs, but out-of-band per-connection
+  // errors (replyError/emitError) reuse seq 0, which must not collide with the seq-0 status event.
+  if (list.some((e) => e.seq === event.seq && e.event.kind === event.event.kind)) return list;
   const next = [...list, event];
   next.sort((a, b) => a.seq - b.seq);
   return next;
