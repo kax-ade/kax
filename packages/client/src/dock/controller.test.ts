@@ -100,3 +100,52 @@ describe("DockController file placement", () => {
     expect(groupOf.get("file:/p/c.ts")).toBe(groupOf.get("file:/p/a.ts"));
   });
 });
+
+describe("DockController navigation history", () => {
+  function setup() {
+    const { host, calls } = fakeHost();
+    const c = createDockController(host);
+    c.openSession("s-1"); c.recordActivation("session");
+    c.openFile("s-1", "/a"); c.recordActivation("file:/a");
+    c.openFile("s-1", "/b"); c.recordActivation("file:/b");
+    return { c, calls };
+  }
+
+  it("steps back and forward through activated tabs", () => {
+    const { c, calls } = setup();
+    expect(c.canGoBack()).toBe(true);
+    expect(c.canGoForward()).toBe(false);
+    c.back();
+    expect(calls).toContain("active:file:/a");
+    c.back();
+    expect(calls).toContain("active:session");
+    expect(c.canGoBack()).toBe(false);
+    c.forward();
+    expect(c.canGoForward()).toBe(true);
+  });
+
+  it("does not record activations triggered by back/forward", () => {
+    const { c } = setup();
+    c.back(); // -> /a
+    c.recordActivation("file:/a"); // dockview echo of the programmatic activation
+    expect(c.canGoForward()).toBe(true); // still pointing mid-history, /b not truncated
+  });
+
+  it("truncates forward history when a new tab is opened after going back", () => {
+    const { c } = setup();
+    c.back(); // -> /a, /b is now ahead
+    c.openFile("s-1", "/d"); c.recordActivation("file:/d");
+    expect(c.canGoForward()).toBe(false); // /b was truncated
+    c.back();
+    c.back();
+    expect(c.canGoBack()).toBe(false); // session, /a, /d only
+  });
+
+  it("prunes a closed tab from history and clamps the cursor", () => {
+    const { c } = setup();
+    c.closeTab("file:/b");
+    expect(c.canGoForward()).toBe(false);
+    c.back();
+    expect(c.canGoBack()).toBe(false); // history is now [session, /a], cursor at /a -> back to session
+  });
+});
