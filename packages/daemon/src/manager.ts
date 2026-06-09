@@ -140,6 +140,8 @@ export class SessionManager {
     this.summaries.clear();
     for (const turn of this.turns.values()) turn.cancel();
     this.turns.clear();
+    for (const pending of this.escalations.values()) pending.cancelTimer();
+    this.escalations.clear();
     this.resolved.clear();
     this.roles.clear();
     this.connections.clear();
