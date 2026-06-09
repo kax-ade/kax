@@ -39,6 +39,8 @@ existing attribution is required, only additions.
 
 ### 3a — Identity + presence + attribution *(build first; foundation)*
 
+> Spec: [phase3a-identity-presence-attribution-design](./2026-06-09-phase3a-identity-presence-attribution-design.md).
+
 The bedrock multi-human capability: know who is connected, who is viewing each session, and
 who said what.
 
