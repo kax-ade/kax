@@ -27,5 +27,6 @@ pc.createDataChannel("probe"); // triggers gathering
 
 setTimeout(() => {
   console.log("[stun-check] ❌ timeout — no gathering completion (STUN unreachable?)");
+  pc.close(); // also keeps `pc` reachable: without this V8 may GC the PeerConnection mid-gathering
   process.exit(1);
 }, 10_000);
