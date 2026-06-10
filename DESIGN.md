@@ -280,7 +280,7 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 
 All daemons/clients connect outbound only. No inbound ports, no port-forwarding.
 
-**Validated (2026-06-10)** by the NAT traversal spike: across two real NATs (office NAT ↔ carrier 5G CGNAT) the direct srflx path failed (symmetric-NAT inference on the mobile side) while the forced-TURN fallback carried a real `session.list` round-trip immediately. Consequence: for mobile-side peers TURN is a **primary path**, not a rare fallback — Phase 4 must always provision TURN, and the Phase 0 relay should pair with a coturn and hand out (ideally ephemeral) TURN credentials. Evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`.
+**Validated (2026-06-10)** by the NAT traversal spike: across two real NATs (an uncharacterized office/home NAT ↔ carrier 5G CGNAT) the direct srflx path failed (symmetric-NAT inference on the mobile side) while the forced-TURN fallback carried a real `session.list` round-trip immediately. Consequence: for mobile-side peers TURN is a **primary path**, not a rare fallback — Phase 4 must always provision TURN, and the Phase 0 relay should pair with a coturn and hand out (ideally ephemeral) TURN credentials. Evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`.
 
 ## 10. Security & Zero-Trust
 
