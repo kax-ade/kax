@@ -58,8 +58,9 @@ A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies and a browser-safe client entry (swappable for P2P in Phase 4). |
 | `cadre` | The CLI: `cadre up` (daemon) and `cadre spawn` (client). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, over the same protocol/transport. |
+| `cadre-relay` | The relay core (Phase 0a): keypair challenge/response auth, invite/pairing enrollment, machine & session registry over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
 
-Not yet built: `cadre-relay`, the P2P (WebRTC) transport, and the read-only mirror of human-started sessions.
+Not yet built: the relay's E2E forwarding + presence (Phases 0b/0c) and the P2P (WebRTC) transport. (The read-only mirror landed in Phase 2.)
 
 ## Getting started
 
