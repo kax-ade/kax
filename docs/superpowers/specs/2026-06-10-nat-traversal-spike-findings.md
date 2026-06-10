@@ -245,3 +245,23 @@ the chosen stack. Two items to carry forward as notes, not blockers:
 - **NAT classification telemetry** (the skipped Task 6) — nice-to-have diagnostics for
   "why did this peer end up on relay?", not a prerequisite. Phase 4 can log the selected
   candidate pair (both sides already know how, per this harness) and infer from there.
+- **IPv6 — deliberately NOT a standalone spike (decided 2026-06-10).** Rationale: v6
+  changes no architecture decision — Chrome and libdatachannel already gather v6
+  candidates when interfaces have them, ICE auto-prefers a working v6 direct pair, and
+  TURN already covers the failure case. The open question ("do our real networks have
+  usable v6?") is environmental, best answered by Phase 4 telemetry or opportunistically:
+  next time the two-network setup (e.g. the mobile hotspot) is available, re-run Pass 1
+  unchanged and check the logs for v6 candidates / a v6 selected pair (~10 minutes, no
+  new code). Why it's worth checking eventually: v6↔v6 goes direct where v4 CGNAT can't
+  (mobile carriers — Chinese ones especially — have high v6 deployment), which is a
+  **TURN-fleet cost-sizing input**, not a feasibility one.
+- **Industry corroboration (context for the TURN-as-primary shift).** Telegram, WhatsApp,
+  Signal, and Tailscale all run always-available relay fleets (Telegram's call relays,
+  Tailscale's DERP over HTTPS/443) and treat direct P2P as an optimization over the relay
+  floor — mobile↔mobile symmetric CGNAT is unsolved by hole punching everywhere, not just
+  here. Two transferable notes: (1) relays-over-443 doubles as the UDP-blocked-network
+  answer (the TURN-over-TLS item above); (2) **IP privacy** — a direct P2P pair reveals
+  each peer's IP to the other, which is why Signal relays calls from non-contacts by
+  default; CADRE's multi-human sessions should consider a "relay-only" privacy toggle
+  when collaborators aren't mutually trusted (a §7/§10 design question for Phase 3/4,
+  recorded here so it isn't lost).
