@@ -23,6 +23,9 @@ export class RelayAuth {
   ) {}
 
   createChallenge(publicKey: string, now = Date.now()): { challengeId: string; nonce: string } {
+    for (const [challengeId, challenge] of this.challenges) {
+      if (challenge.expiresAt <= now) this.challenges.delete(challengeId);
+    }
     const challengeId = randomUUID();
     const nonce = b64(randomBytes(32));
     this.challenges.set(challengeId, { publicKey, nonce, expiresAt: now + this.challengeTtlMs });
@@ -48,7 +51,7 @@ export class RelayAuth {
 
   async checkToken(token: string): Promise<Principal | null> {
     try {
-      const { payload } = await jwtVerify(token, this.secret);
+      const { payload } = await jwtVerify(token, this.secret, { algorithms: ["HS256"] });
       if (typeof payload.sub !== "string") return null;
       if (payload.kind !== "user" && payload.kind !== "machine") return null;
       return { kind: payload.kind, id: payload.sub };
