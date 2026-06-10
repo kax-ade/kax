@@ -11,6 +11,26 @@ This repo ships Claude Code plugins in `.claude/settings.json`. On first launch:
 3. Approve the **plugin trust warning** when the `superpowers` and `andrej-karpathy-skills` plugins install (sourced from the `claude-plugins-official` and `karpathy-skills` marketplaces, auto-registered via `extraKnownMarketplaces`).
 4. If the plugins/skills don't appear, run `/plugin` to reload, or restart `claude`.
 
+## Plan with Claude, implement with Codex
+
+Division of labor for development work in this repo:
+
+- **Claude** does design, specs, implementation plans, task orchestration, and **all
+  reviews** (spec-compliance and code-quality) — the superpowers workflow as usual.
+- **Codex implements the code.** When executing an implementation plan, dispatch each
+  coding task to Codex via the `codex` MCP server (`mcp__codex__codex`, continue threads
+  with `mcp__codex__codex-reply`) instead of Claude implementer subagents, with:
+  - `model: "gpt-5.5"` (Codex 5.5 — note: the `gpt-5.5-codex` id 502s on the configured
+    gateway as of 2026-06-10; use `gpt-5.5`),
+  - `sandbox: "workspace-write"`, `cwd` = repo root,
+  - the same self-contained task briefing an implementer subagent would get (full task
+    text from the plan, conventions, report format).
+- **Fallback:** if the codex MCP is not connected or errors persistently, fall back to
+  Claude implementer subagents and note the fallback in the session.
+- Review loops stay with Claude: Codex's diffs get the same two-stage review before a
+  task is marked complete. Commits made by/for Codex follow the same commit conventions
+  below (no AI co-author trailers).
+
 ## Commit conventions
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
