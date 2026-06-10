@@ -19,8 +19,8 @@ each sub-project gets its own design spec + implementation plan (the Phase 3 pat
 | Sub | Scope | Spec |
 | --- | --- | --- |
 | **0a — Relay core** | Fastify + socket.io skeleton; keypair auth + challenge/response; invite/pairing enrollment; machine & session registry; docker-compose deployment | `2026-06-10-phase0a-relay-core-design.md` |
-| **0b — E2E forwarding + transport integration** | tweetnacl per-session keys; ciphertext forwarding rooms; `@cadre/transport` relay mode (daemon dials out; client/CLI connect via relay) | (designed when 0a lands) |
-| **0c — Relay-wide presence** | Redis pub/sub presence; upgrades Phase 3a presence to relay-authenticated identities across machines | (designed when 0b lands) |
+| **0b — E2E forwarding + transport integration** | tweetnacl per-session keys; ciphertext forwarding rooms; `@cadre/transport` relay mode (daemon dials out; client/CLI connect via relay) | `2026-06-10-phase0b-e2e-forwarding-design.md` |
+| **0c — Relay-wide presence** | Redis pub/sub presence; upgrades Phase 3a presence to relay-authenticated identities across machines | `2026-06-10-phase0c-relay-presence-design.md` |
 
 Order is strict: 0b needs 0a's auth/connections; 0c needs 0b's connected population.
 
