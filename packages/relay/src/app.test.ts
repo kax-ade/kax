@@ -1,5 +1,5 @@
 import nacl from "tweetnacl";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { RelayAuth } from "./auth.js";
@@ -33,6 +33,10 @@ describe("relay app", () => {
       bootstrapAdminPublicKey: b64(adminKp.publicKey),
       inviteTtlMs: 900_000,
     });
+  });
+
+  afterEach(async () => {
+    await app.close();
   });
 
   it("bootstraps the admin and authenticates them", async () => {

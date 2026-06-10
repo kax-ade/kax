@@ -48,7 +48,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
 
-  if (deps.bootstrapAdminPublicKey !== undefined) {
+  if (deps.bootstrapAdminPublicKey) {
     await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
   }
 
