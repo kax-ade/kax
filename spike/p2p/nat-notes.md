@@ -282,9 +282,166 @@ was captured, and the PC1-side node-peer log for Pass 1 (did it receive the
 browser's candidates? what did its checks show?) should be cross-checked
 from the PC1 session before writing the final explanation.
 
-## Teardown reminders (Task 7)
+### PC1 (daemon answerer) side — corroborating evidence
 
-- `systemctl stop cadre-signaling` (transient unit disappears on stop).
-- `systemctl stop coturn && systemctl disable coturn`; restore
-  `/etc/turnserver.conf.bak`; re-comment `TURNSERVER_ENABLED` if desired.
-- `rm -rf /root/cadre-spike`; optionally `apt-get purge coturn nodejs`.
+#### Pass 1 — STUN direct (FAIL): PC1's node-peer log
+
+Verbatim (redacted):
+
+```
+[node-peer] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478"]
+[node-peer] connected to signaling, waiting for offer
+[node-peer] offer applied → answering
+[node-peer] local candidate: a=candidate:1 1 UDP 2122317823 192.0.2.169 60824 typ host
+[node-peer] local candidate: a=candidate:2 1 UDP 2122317567 192.0.2.10 60824 typ host
+[node-peer] local candidate: a=candidate:3 1 UDP 2122317311 192.0.2.208 60824 typ host
+[node-peer] local candidate: a=candidate:4 1 UDP 2122317055 192.0.2.128 60824 typ host
+[node-peer] local candidate: a=candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 60824 typ srflx raddr 0.0.0.0 rport 0
+```
+
+PC1 received the offer, answered, and gathered four host candidates plus its
+srflx — and then nothing. The crucial absence: **no `data channel received`
+line ever appeared.** Signaling and gathering both worked on PC1's side too;
+the ICE connectivity checks themselves never succeeded.
+
+The log has a tail that needs explaining: a second `offer applied →
+answering` followed by a crash —
+
+```
+[node-peer] offer applied → answering
+Error: libdatachannel error while adding remote candidate: Got a remote candidate without ICE transport
+```
+
+The signaling journal timestamps resolve this: the Pass 1 exchange happened
+at **14:24:19**, and the next relayed offer is the **Pass 2 offer at
+14:30:03**. The shim broadcasts to every connected peer, and the spent Pass 1
+node-peer was still connected, so it received Pass 2's offer, "applied" it
+onto its single-use (already-spent) PeerConnection, and crashed on the first
+relayed candidate. This is ~6 minutes *after* the Pass 1 failure was
+observed and does not affect the Pass 1 result (and per the journal it never
+produced a second answer, so it didn't contaminate Pass 2 either — see the
+hygiene note below).
+
+#### Cross-check: did PC1 receive the browser's candidates in Pass 1?
+
+PC2's notes asked exactly this. Yes — the signaling shim journal (captured
+before teardown; the shim logs the first 80 chars of every relayed payload,
+hostname/pid prefix trimmed here) shows the full Pass 1 exchange relayed at
+14:24:19, *including PC2's browser candidates*:
+
+```
+Jun 10 14:24:19 [signaling] relay: {"kind":"sdp","type":"offer","sdp":"v=0\r\no=- 1409723876930328039 2 IN IP4 127.
+Jun 10 14:24:19 [signaling] relay: {"kind":"sdp","type":"answer","sdp":"v=0\r\no=rtc 2863641268 0 IN IP4 127.0.0.1\
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"a=candidate:1 1 UDP 2122317823 192.0.2.169 60824 typ
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"a=candidate:2 1 UDP 2122317567 192.0.2.10 60824
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"a=candidate:3 1 UDP 2122317311 192.0.2.208 60824 typ
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"a=candidate:4 1 UDP 2122317055 192.0.2.128 60824 typ
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"a=candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 60824
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"candidate:1186350537 1 udp 2113937151 9c8ec380-9879-4
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"candidate:1028951087 1 udp 2113939711 c1a1fdbc-ebd8-4
+Jun 10 14:24:19 [signaling] relay: {"kind":"ice","candidate":"candidate:3716283809 1 udp 1677729535 <PC2_HOTSPOT_IP>
+```
+
+The browser contributed two mDNS-masked host candidates (`9c8ec380-…`,
+`c1a1fdbc-…`) and its **srflx `<PC2_HOTSPOT_IP>`** (last line). Per the
+journal's peer-count lines, at 14:24:19 the only other connected peer was
+PC1's node-peer, so those candidates were demonstrably delivered to PC1 —
+and PC1's ICE checks still never succeeded.
+
+Putting both sides together: signaling delivered everything in both
+directions; UDP works from the hotspot (the gate stun-check passed); the
+identical setup connected instantly in Pass 2 once the browser leg had a
+stable relay address. That supports the endpoint-dependent (symmetric) CGNAT
+explanation for the direct-path failure — the hotspot's srflx maps to a
+different public port per remote destination, so the advertised
+srflx↔srflx pair can never validate. It remains **inference, not
+measurement**: Task 6 NAT classification was deliberately skipped to keep
+the hotspot window short, and no webrtc-internals candidate-pair table was
+captured.
+
+#### Pass 2 — forced TURN relay (PASS): PC1's node-peer log
+
+Verbatim (redacted; the TURN credential prints as `***` because the harness
+masks it in the config echo):
+
+```
+[node-peer] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478","turn:cadrespike:***@<SPIKE_SERVER_IP>:3478"]
+[node-peer] connected to signaling, waiting for offer
+[node-peer] offer applied → answering
+[node-peer] local candidate: a=candidate:1 1 UDP 2122317823 192.0.2.169 64709 typ host
+[node-peer] local candidate: a=candidate:2 1 UDP 2122317567 192.0.2.10 64709 typ host
+[node-peer] local candidate: a=candidate:3 1 UDP 2122317311 192.0.2.208 64709 typ host
+[node-peer] local candidate: a=candidate:4 1 UDP 2122317055 192.0.2.128 64709 typ host
+[node-peer] local candidate: a=candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 45086 typ srflx raddr 0.0.0.0 rport 0
+[node-peer] local candidate: a=candidate:6 1 UDP 8387327 <SPIKE_SERVER_IP> 49192 typ relay raddr 0.0.0.0 rport 0
+[node-peer] data channel received
+[node-peer] ✅ command received: {"type":"session.list"}
+[node-peer] reply sent: {"type":"session.list.result","sessions":[]}
+[node-peer] ✅ selected pair: {"local":{"address":"<PC1_PUBLIC_IP>","port":45086,"type":"srflx","transportType":"UDP","candidate":"candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 45086 typ srflx raddr 0.0.0.0 rport 0","mid":"0","priority":1686109183},"remote":{"address":"<SPIKE_SERVER_IP>","port":49173,"type":"relay","transportType":"UDP","candidate":"candidate:1288793219 1 UDP 50339839 <SPIKE_SERVER_IP> 49173 typ relay raddr 0.0.0.0 rport 0","mid":"0","priority":50339839}}
+```
+
+Six local candidates this time (4 host + srflx + PC1's own relay allocation
+on `<SPIKE_SERVER_IP>:49192`), the data channel arrived, and the
+`session.list` round-trip completed. The selected pair —
+local = srflx `<PC1_PUBLIC_IP>:45086`, remote = relay `<SPIKE_SERVER_IP>:49173` —
+is the exact mirror of what PC2 recorded
+(local = relay `<SPIKE_SERVER_IP>:49173`, remote = srflx `<PC1_PUBLIC_IP>:45086`).
+Both sides agree on the same candidate pair.
+
+#### Run hygiene note
+
+During Pass 2 the signaling journal showed **3 connected peers**
+(`peer connected (3 total)` at 14:28:25, when the fresh Pass 2 node-peer
+joined): the stale Pass 1 browser tab still held its WebSocket, and the
+spent Pass 1 node-peer was still connected too. The browser client only
+handles `answer`/`ice` messages, so the stale tab cannot answer offers; the
+spent node-peer *tried* to (see the Pass 1 crash tail above) but crashed
+before producing one — the journal shows exactly one relayed answer at
+14:30:03, so Pass 2's evidence is uncontaminated. Still, the broadcast shim
+relays everything to everyone: future runbooks should say **"close old tabs
+and kill old node-peers before the next pass."**
+
+## Task 7 — teardown (2026-06-10)
+
+All spike services on `<SPIKE_SERVER_IP>` were torn down after the journal
+evidence above was captured (the shim journal is no longer needed).
+
+What was done, in order:
+
+- **Signaling shim:** `systemctl stop cadre-signaling` — it was a transient
+  `systemd-run` unit, so stopping destroys it; `systemctl is-active
+  cadre-signaling` now reports `failed`/not-found, as expected.
+- **coturn:** `systemctl stop coturn && systemctl disable coturn` →
+  `Removed "/etc/systemd/system/multi-user.target.wants/coturn.service"`.
+- **Config restore:** `mv /etc/turnserver.conf.bak /etc/turnserver.conf`
+  (restores the stock 29 KB packaged config, removing the spike user and
+  TURN credential; `chown root:turnserver` re-applied to match the package),
+  and re-commented `TURNSERVER_ENABLED=1` → `#TURNSERVER_ENABLED=1` in
+  `/etc/default/coturn` (the only line Task 2 changed there).
+- **Shim files:** `rm -rf /root/cadre-spike` (node_modules, signaling.ts,
+  package files). The coturn and Node 22 *packages* were left installed —
+  inert with the services stopped/disabled; `apt-get purge coturn nodejs`
+  remains optional if the box should be fully pristine.
+
+Verification (verbatim):
+
+```
+$ ss -lunp | grep 3478 || echo coturn-down
+coturn-down
+$ ss -lntp | grep 9999 || echo shim-down
+shim-down
+$ systemctl is-active coturn; systemctl is-enabled coturn
+inactive
+disabled
+$ grep TURNSERVER_ENABLED /etc/default/coturn
+#TURNSERVER_ENABLED=1
+$ ls /root/cadre-spike
+ls: cannot access '/root/cadre-spike': No such file or directory
+$ head -2 /etc/turnserver.conf
+# Coturn TURN SERVER configuration file
+#
+```
+
+Firewall: nothing to close — Task 2 made no firewall changes (`ufw status`
+was `Status: inactive` then and still is now; the spike relied on the
+existing cloud security-group rules).
