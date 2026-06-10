@@ -34,4 +34,19 @@ describe("RelayAuth", () => {
     expect(await auth.checkToken(token.slice(0, -2) + "xx")).toBeNull();
     expect(await auth.checkToken("not-a-jwt")).toBeNull();
   });
+
+  it("expires tokens", async () => {
+    const auth = new RelayAuth(SECRET, 0);
+    const token = await auth.issueToken({ kind: "machine", id: "m-1" });
+    expect(await auth.checkToken(token)).toBeNull();
+  });
+
+  it("prunes expired challenges on create", () => {
+    const auth = new RelayAuth(SECRET);
+    const kp = nacl.sign.keyPair();
+    const first = auth.createChallenge(b64(kp.publicKey), 1_000_000);
+    const firstSig = b64(nacl.sign.detached(b64decode(first.nonce), kp.secretKey));
+    auth.createChallenge(b64(kp.publicKey), 10_000_000);
+    expect(auth.verifyChallenge(first.challengeId, firstSig, 1_000_001)).toBeNull();
+  });
 });
