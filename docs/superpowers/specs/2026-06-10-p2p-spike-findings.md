@@ -9,8 +9,8 @@ All code is throwaway; the deliverable is this document.
 
 **Status (2026-06-10):**
 - ✅ **Track A — node-datachannel:** complete and verified (this machine, Windows + Node 22).
-- ⏳ **Track B — Rust `webrtc-rs`:** not started — to be run on another PC (Rust toolchain). See "Resume guide".
-- ⏳ **Track C — mycelium:** not started — to be run on another PC. See "Resume guide".
+- ✅ **Track B — Rust `webrtc-rs`:** complete and verified (this machine, Windows + Rust 1.96 — cargo was present, so no second PC was needed).
+- ⏳ **Track C — mycelium:** not started — no `mycelium` binary installed here and a TUN interface needs admin + wintun on Windows. Best run on Linux/macOS or with admin. See "Resume guide".
 
 The harness (signaling shim, browser client, and a **headless verifier**) is built and
 proven by Track A, and is **reused unchanged for Track B** — only the daemon-side peer
@@ -57,16 +57,55 @@ unchanged** (the browser side is identical; only the daemon peer differs).
 
 ---
 
+## Track B — Rust webrtc-rs (TS browser ↔ Rust daemon)
+
+**Verdict: GO.** The same real CADRE protocol message round-tripped between a Rust
+`webrtc-rs` daemon peer and the same real Chromium browser, reusing the Track A harness
+(signaling shim + `client.html` + headless verifier) **unchanged** — only the daemon peer
+swapped from `node-peer.ts` to the Rust `rust-peer`.
+
+| Dimension | Result |
+| --- | --- |
+| Builds/runs here | ✅ `webrtc = "0.11"` resolved and compiled on Windows + Rust 1.96 (cargo 1.96). **Pure-Rust dependency tree — no system libs, no `node-gyp`-style native friction.** Clean debug build **8m47s** (~190 crates incl. dtls/srtp/sctp/ice/turn/stun). Incremental rebuilds are fast. |
+| API drift | ✅ **None.** The plan's skeleton (`APIBuilder`, `on_data_channel`/`on_message` callbacks, `RTCSessionDescription::offer`, `set_remote_description`/`create_answer`/`set_local_description`, `RTCIceCandidateInit`) compiled **verbatim** against 0.11 — no signature tweaks needed. Note: latest crates.io is `0.8.0` stable / `0.20.0-alpha.1` pre-release; `0.11` still resolves and is what the skeleton targets. |
+| Browser interop | ✅ Headless system Chrome established the channel with the Rust peer and round-tripped `session.list` → `session.list.result`. |
+| ICE wiring | ✅ **`on_ice_candidate` forwarding was NOT needed.** The daemon never sent its own candidates (signaling log relayed only the browser's offer + one browser ICE + the daemon's answer); the host candidate embedded in the answer SDP sufficed on loopback. Matches the plan's prediction. |
+| Setup friction | ⚠️ Higher than A: a second toolchain (Rust/cargo) + a one-time ~9-minute cold build. Runtime is a single self-contained binary afterward. |
+| Glue vs Track A | Comparable (~65 lines vs ~35), the extra lines being async-callback boxing (`Box::pin`) and the tungstenite signaling loop — not WebRTC complexity. |
+| Latency feel | ✅ Instant on loopback. |
+| Transport-seam fit | ✅ `dc.on_message` / `dc.send_text` map onto the same `ClientSocket` `onEvent`/`send` shape as Track A, but in a separate process — fitting it to `packages/transport` (TS) implies an **IPC boundary** between the Rust peer and the daemon (the §12 "optional P2P sidecar"). |
+| `str0m` note | Not needed — `webrtc-rs` was not heavy to *use* (only to *build*). `str0m` (sans-IO) remains the alternative if the build weight or the callback/Arc ergonomics become a problem at scale. |
+| Recommendation | **GO.** A Rust `webrtc-rs` daemon peer is viable and interops with the browser identically to Track A. The open question is whether the extra toolchain + IPC seam is justified over the in-process Node path (A). |
+
+**Evidence (observed transcript).** Rust daemon peer (`rust-peer`):
+```
+[rust-peer] connected to signaling, waiting for offer
+[rust-peer] offer applied → answer sent
+[rust-peer] data channel received
+[rust-peer] ✅ command received: {"type":"session.list"}
+[rust-peer] reply sent
+```
+Browser (`client.html`, driven headless via `npm run verify`):
+```
+[client] offer sent
+[client] answer applied
+[client] channel open → sending {"type":"session.list"}
+[client] ✅ reply received: {"sessions":[],"type":"session.list.result"}
+VERIFY: PASS — round-trip reply observed
+```
+
+---
+
 ## Comparison (filled as tracks complete)
 
 | Dimension | A: node-datachannel | B: Rust webrtc-rs | C: mycelium |
 | --- | --- | --- | --- |
-| Builds/runs | ✅ prebuilt binary, Node 22 | _pending_ | _pending_ |
-| Browser interop | ✅ Chrome round-trip | _pending_ | n/a (no native browser join) |
-| Setup friction | ✅ low (1 npm install) | _pending (cargo build)_ | _pending (TUN/runtime)_ |
-| Latency (loopback) | ✅ instant | _pending_ | _pending_ |
-| Transport-seam fit | ✅ direct | _pending_ | _pending_ |
-| Verdict | **GO** | _pending_ | _pending_ |
+| Builds/runs | ✅ prebuilt binary, Node 22 | ✅ pure-Rust, ~9min cold build | _pending_ |
+| Browser interop | ✅ Chrome round-trip | ✅ Chrome round-trip | n/a (no native browser join) |
+| Setup friction | ✅ low (1 npm install) | ⚠️ Rust toolchain + cold build | _pending (TUN/runtime)_ |
+| Latency (loopback) | ✅ instant | ✅ instant | _pending_ |
+| Transport-seam fit | ✅ direct (in-process) | ✅ direct, but cross-process (IPC) | _pending_ |
+| Verdict | **GO** | **GO** | _pending_ |
 
 ## Preliminary recommendation
 
