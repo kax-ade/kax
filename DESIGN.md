@@ -181,19 +181,20 @@ Constraints (keep it thin):
 
 Goal: session payloads never touch the relay; direct, E2E-encrypted peer links.
 
-**Option A — WebRTC (default plan):**
+**Option A — WebRTC (CHOSEN):**
 
 - **Data channels:** RTCDataChannel (SCTP/DTLS) carry the session event/command stream. DTLS gives transport encryption; we add an application-layer E2E key (§10) so even a malicious TURN/relay sees nothing.
 - **Signaling:** relay exchanges SDP + ICE candidates (§4.3).
 - **NAT traversal:** ICE with STUN for host/srflx candidates.
 - **Fallback:** when direct/STUN fails (symmetric NAT, strict firewalls), relay through TURN (sees only ciphertext). This is the pragmatic answer to why Happy/Omnara stayed relay-only — we keep that reliability as a fallback while defaulting to true P2P.
-- **Risk:** WebRTC in a Node daemon needs a native impl (e.g. node-datachannel/werift). Validate early (§11, Phase 4) — riskiest piece.
+- ~~**Risk:** WebRTC in a Node daemon needs a native impl (e.g. node-datachannel/werift). Validate early (§11, Phase 4) — riskiest piece.~~ **Retired (2026-06-10):** the P2P spike round-tripped a real protocol message browser ↔ Node daemon via `node-datachannel` (prebuilt binary, no build friction) *and* browser ↔ Rust `webrtc-rs` peer. See the spike findings.
 
-**Option B — Encrypted overlay network (evaluate):**
+**Option B — Encrypted overlay network (DROPPED for the data path):**
 
 - threefoldtech/mycelium (Rust) provides an E2E-encrypted IPv6 overlay with no central infra and built-in routing — potentially replacing the WebRTC+STUN+TURN stack with a single mesh layer. Pro: simpler peer addressing, encryption built-in. Con: extra runtime dependency, less ubiquitous than WebRTC in browsers (matters when web/mobile clients arrive).
+- **Spike result (2026-06-10):** two local nodes peered and delivered a real CADRE payload E2E (`--no-tun`, no admin) — it *works* daemon↔daemon, but a web/mobile client **cannot natively join the mesh** (needs a native node + TUN; its HTTP message API is localhost-only). That disqualifies it as the client-facing data path. Kept only as a possible daemon↔daemon relay-less fallback if a browser-free multi-machine use case appears.
 
-**Decision:** prototype both in Phase 4; pick based on NAT-traversal reliability and the future browser-client story.
+**Decision (2026-06-10, P2P spike):** Phase 4 commits to **WebRTC data channels with `node-datachannel` in-process in the daemon** (browser/webview side uses native `RTCPeerConnection`). A Rust `webrtc-rs` peer is the **validated fallback** if the data path ever needs to move out-of-process (§12 sidecar). Mycelium is dropped for the data path. Evidence + comparison: `docs/superpowers/specs/2026-06-10-p2p-spike-findings.md`. The spike ran on loopback only — **NAT/STUN traversal is the remaining unknown** (§9, §13).
 
 ## 6. Two Session Classes
 
@@ -326,7 +327,7 @@ Phase **2 is done** — read-only mirroring of human-started sessions plus take-
 | Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon |
 | Relay (cadre-relay) | Node + Fastify + socket.io + Redis + Postgres | Lift from Happy; self-host now, SaaS later |
 | Multi-human logic | TS (presence in relay, ordering in daemon, UI in client) | Daemon = single source of truth; no CRDT needed |
-| P2P | WebRTC (node-datachannel on daemon; webview RTCPeerConnection on client) + STUN/TURN; or mycelium (Rust sidecar) | Evaluate both Phase 4; WebRTC default for browser reach |
+| P2P | WebRTC (node-datachannel in-process on daemon; webview RTCPeerConnection on client) + STUN/TURN | Decided by P2P spike (2026-06-10): browser interop proven on both node-datachannel and webrtc-rs; node-datachannel wins on integration cost (in-process, no IPC). Rust `webrtc-rs` sidecar = validated fallback; mycelium dropped (no browser mesh join) |
 | Client | React + TypeScript in Tauri 2 (desktop v1 → web PWA + mobile later) | TS-first; lighter than Electron; mobile path; free WebRTC in webview |
 | Crypto | tweetnacl (E2E), public-key auth, optional Ory Hydra (OIDC, SaaS) | Happy-proven, auditable |
 | Approvals | In-app + optional HumanLayer ContactChannels | Sync + async human-in-the-loop |
@@ -336,7 +337,7 @@ Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, H
 
 ## 13. Open Questions / Risks
 
-- **P2P transport choice** — WebRTC (Node lib maturity) vs. mycelium overlay (extra dep, browser story). Decide in Phase 4. Biggest technical risk.
+- ~~**P2P transport choice** — WebRTC (Node lib maturity) vs. mycelium overlay (extra dep, browser story). Decide in Phase 4. Biggest technical risk.~~ **Resolved (2026-06-10):** WebRTC via node-datachannel, in-process (§5); webrtc-rs validated as fallback; mycelium dropped. Spike evidence: `docs/superpowers/specs/2026-06-10-p2p-spike-findings.md`. **Successor risk: NAT/STUN traversal** — the spike ran loopback-only; ICE across real NATs (and TURN fallback) is unvalidated. Next spike.
 - **Concurrency model UX** — shared-queue vs. turn-lock; needs user testing with real pairs.
 - **Human-started injection demand** — confirm read-only is acceptable, or whether a "resume into app-managed" upgrade flow is mandatory for v1.
 - **Codex app-server protocol stability** — verify it exposes the streaming input/output we need on par with the Claude SDK.
