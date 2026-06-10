@@ -280,7 +280,7 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 
 All daemons/clients connect outbound only. No inbound ports, no port-forwarding.
 
-**Validated (2026-06-10)** by the NAT traversal spike: across two real NATs (an uncharacterized office/home NAT ↔ carrier 5G CGNAT) the direct srflx path failed (symmetric-NAT inference on the mobile side) while the forced-TURN fallback carried a real `session.list` round-trip immediately. Consequence: for mobile-side peers TURN is a **primary path**, not a rare fallback — Phase 4 must always provision TURN, and the Phase 0 relay should pair with a coturn and hand out (ideally ephemeral) TURN credentials. Evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`.
+**Validated (2026-06-10)** by the NAT traversal spike: across two real NATs (an uncharacterized office/home NAT ↔ carrier 5G CGNAT) the direct srflx path failed (symmetric-NAT inference on the mobile side) while the forced-TURN fallback carried a real `session.list` round-trip immediately. Consequence: for mobile-side peers TURN is a **primary path**, not a rare fallback — Phase 4 must always provision TURN, and the Phase 0 relay should pair with a coturn and hand out (ideally ephemeral) TURN credentials. This matches industry practice (Telegram call relays, Tailscale DERP): direct P2P is an optimization over an always-available relay floor. **IPv6** is deliberately not a separate spike: ICE gathers/prefers v6 automatically and v6↔v6 often goes direct where v4 CGNAT can't (a TURN-cost reducer, not an architecture input) — confirm opportunistically or via Phase 4 telemetry. Evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`.
 
 ## 10. Security & Zero-Trust
 
@@ -344,6 +344,7 @@ Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, H
 - **Human-started injection demand** — confirm read-only is acceptable, or whether a "resume into app-managed" upgrade flow is mandatory for v1.
 - **Codex app-server protocol stability** — verify it exposes the streaming input/output we need on par with the Claude SDK.
 - **Key management UX** — pairing across many machines + many humans without becoming painful.
+- **P2P IP exposure between collaborators** — a direct peer link reveals each peer's IP to the other (why Signal relays calls from non-contacts by default). Multi-human sessions may need a "relay-only" privacy mode when collaborators aren't mutually trusted; decide in Phase 3/4 (§7, §10). Raised by the NAT spike findings (2026-06-10).
 - **Relay-as-SPOF** — even as signaling-only, relay downtime blocks new connections; plan HA before SaaS.
 - **Differentiation vs. Orca** — Orca is the closest existing tool; CADRE's edge is live multi-human + P2P. Validate that gap is real and valued.
 
