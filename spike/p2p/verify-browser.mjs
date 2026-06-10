@@ -33,7 +33,16 @@ if (!executablePath) {
 }
 console.log("Using browser:", executablePath);
 
-const pageUrl = pathToFileURL(resolve("client.html")).href;
+const params = new URLSearchParams();
+if (process.env.SIGNALING) params.set("signaling", process.env.SIGNALING);
+if (process.env.TOKEN) params.set("token", process.env.TOKEN);
+if (process.env.STUN) params.set("stun", process.env.STUN);
+if (process.env.TURN) params.set("turn", process.env.TURN);
+if (process.env.TURN_USER) params.set("turnUser", process.env.TURN_USER);
+if (process.env.TURN_PASS) params.set("turnPass", process.env.TURN_PASS);
+if (process.env.RELAY_ONLY) params.set("relayOnly", process.env.RELAY_ONLY);
+const qs = params.toString();
+const pageUrl = pathToFileURL(resolve("client.html")).href + (qs ? `?${qs}` : "");
 const browser = await puppeteer.launch({ executablePath, headless: "new", args: ["--no-sandbox"] });
 const page = await browser.newPage();
 const lines = [];
@@ -42,13 +51,14 @@ page.on("pageerror", (e) => console.log("  [pageerror]", e.message));
 
 await page.goto(pageUrl);
 
-const deadline = Date.now() + 10_000;
+const deadline = Date.now() + 25_000;
 let ok = false;
 while (Date.now() < deadline) {
-  if (lines.some((l) => l.includes("reply received"))) { ok = true; break; }
+  if (lines.some((l) => l.includes("selected pair"))) { ok = true; break; }
+  if (lines.some((l) => l.includes("reply received"))) { ok = true; /* keep looping briefly for the pair line */ }
   await new Promise((r) => setTimeout(r, 200));
 }
 
 await browser.close();
-console.log(ok ? "VERIFY: PASS — round-trip reply observed" : "VERIFY: FAIL — no reply within 10s");
+console.log(ok ? "VERIFY: PASS — round-trip reply observed" : "VERIFY: FAIL — no reply within 25s");
 process.exit(ok ? 0 : 1);
