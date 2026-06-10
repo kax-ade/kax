@@ -18,7 +18,9 @@
   "dependencies": {
     "@cadre/adapter": "workspace:*",
     "@cadre/protocol": "workspace:*",
-    "chokidar": "^3.6.0"
+    "chokidar": "^3.6.0",
+    "socket.io-client": "^4.8.0",
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@cadre/transport": "workspace:*",
