@@ -280,6 +280,8 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 
 All daemons/clients connect outbound only. No inbound ports, no port-forwarding.
 
+**Validated (2026-06-10)** by the NAT traversal spike: across two real NATs (office NAT ↔ carrier 5G CGNAT) the direct srflx path failed (symmetric-NAT inference on the mobile side) while the forced-TURN fallback carried a real `session.list` round-trip immediately. Consequence: for mobile-side peers TURN is a **primary path**, not a rare fallback — Phase 4 must always provision TURN, and the Phase 0 relay should pair with a coturn and hand out (ideally ephemeral) TURN credentials. Evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`.
+
 ## 10. Security & Zero-Trust
 
 This is remote code execution as a feature. Treat every "send" as authorizing command execution on someone's machine.
@@ -337,7 +339,7 @@ Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, H
 
 ## 13. Open Questions / Risks
 
-- ~~**P2P transport choice** — WebRTC (Node lib maturity) vs. mycelium overlay (extra dep, browser story). Decide in Phase 4. Biggest technical risk.~~ **Resolved (2026-06-10):** WebRTC via node-datachannel, in-process (§5); webrtc-rs validated as fallback; mycelium dropped. Spike evidence: `docs/superpowers/specs/2026-06-10-p2p-spike-findings.md`. **Successor risk: NAT/STUN traversal** — the spike ran loopback-only; ICE across real NATs (and TURN fallback) is unvalidated. Next spike.
+- ~~**P2P transport choice** — WebRTC (Node lib maturity) vs. mycelium overlay (extra dep, browser story). Decide in Phase 4. Biggest technical risk.~~ **Resolved (2026-06-10):** WebRTC via node-datachannel, in-process (§5); webrtc-rs validated as fallback; mycelium dropped. Spike evidence: `docs/superpowers/specs/2026-06-10-p2p-spike-findings.md`. ~~**Successor risk: NAT/STUN traversal** — the spike ran loopback-only; ICE across real NATs (and TURN fallback) is unvalidated. Next spike.~~ **Resolved (2026-06-10):** validated across two real NATs — direct STUN failed on carrier CGNAT (explained), forced TURN carried the real round-trip; §9 model holds with TURN as a primary path. Spike evidence: `docs/superpowers/specs/2026-06-10-nat-traversal-spike-findings.md`. Residual item (non-blocking): TURN-over-TCP/TLS:443 for UDP-blocked networks is untested.
 - **Concurrency model UX** — shared-queue vs. turn-lock; needs user testing with real pairs.
 - **Human-started injection demand** — confirm read-only is acceptable, or whether a "resume into app-managed" upgrade flow is mandatory for v1.
 - **Codex app-server protocol stability** — verify it exposes the streaming input/output we need on par with the Claude SDK.
