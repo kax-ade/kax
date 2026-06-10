@@ -115,6 +115,10 @@ export class SessionManager {
     return [...this.sessions.keys()];
   }
 
+  listSessionSummaries(): SessionSummary[] {
+    return [...this.summaries.values()];
+  }
+
   async stop(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
