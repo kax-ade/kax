@@ -4,13 +4,15 @@
   "type": "module",
   "scripts": {
     "signaling": "tsx signaling.ts",
-    "node-peer": "tsx node-peer.ts"
+    "node-peer": "tsx node-peer.ts",
+    "verify": "node verify-browser.mjs"
   },
   "dependencies": {
     "node-datachannel": "^0.27.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "puppeteer-core": "^25.1.0",
     "tsx": "^4.22.4"
   }
 }
