@@ -1,0 +1,179 @@
+import rateLimit from "@fastify/rate-limit";
+import {
+  AuthChallengeRequest,
+  AuthVerifyRequest,
+  EnrollMachineRequest,
+  EnrollUserRequest,
+  InviteCreateRequest,
+} from "@cadre/protocol";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import type { Principal, RelayAuth } from "./auth.js";
+import type { RelayStore } from "./store.js";
+
+export interface AppDeps {
+  store: RelayStore;
+  auth: RelayAuth;
+  /** machineIds currently connected via the live layer (Task 5 maintains it). */
+  online: Set<string>;
+  bootstrapAdminPublicKey?: string;
+  inviteTtlMs: number;
+}
+
+const BAD_REQUEST = { error: "bad request" } as const;
+const FORBIDDEN = { error: "forbidden" } as const;
+const INVALID_INVITE = { error: "invalid invite" } as const;
+const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
+const UNAUTHORIZED = { error: "unauthorized" } as const;
+
+function sendUnauthorized(reply: FastifyReply) {
+  return reply.code(401).send(UNAUTHORIZED);
+}
+
+async function readBearerPrincipal(request: FastifyRequest, auth: RelayAuth): Promise<Principal | null> {
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) {
+    return null;
+  }
+
+  const token = header.slice("Bearer ".length).trim();
+  if (token.length === 0) {
+    return null;
+  }
+
+  return auth.checkToken(token);
+}
+
+export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
+  const app = Fastify({ logger: false });
+
+  await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
+
+  if (deps.bootstrapAdminPublicKey !== undefined) {
+    await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
+  }
+
+  app.post("/auth/challenge", async (request, reply) => {
+    const parsed = AuthChallengeRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    return deps.auth.createChallenge(parsed.data.publicKey);
+  });
+
+  app.post("/auth/verify", async (request, reply) => {
+    const parsed = AuthVerifyRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const publicKey = await deps.auth.verifyChallenge(parsed.data.challengeId, parsed.data.signature);
+    if (publicKey === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const user = await deps.store.findUserByPublicKey(publicKey);
+    if (user !== null) {
+      const principal: Principal = { kind: "user", id: user.id };
+      return { token: await deps.auth.issueToken(principal), principal };
+    }
+
+    const machine = await deps.store.findMachineByPublicKey(publicKey);
+    if (machine !== null) {
+      const principal: Principal = { kind: "machine", id: machine.id };
+      return { token: await deps.auth.issueToken(principal), principal };
+    }
+
+    return sendUnauthorized(reply);
+  });
+
+  app.post("/invites", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null || principal.kind !== "user") {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = InviteCreateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    if (parsed.data.kind === "user" && !(await deps.store.isAdmin(principal.id))) {
+      return reply.code(403).send(FORBIDDEN);
+    }
+
+    const invite = await deps.store.createInvite(parsed.data.kind, principal.id, Date.now() + deps.inviteTtlMs);
+    return {
+      code: invite.code,
+      kind: invite.kind,
+      expiresAt: new Date(invite.expiresAt).toISOString(),
+    };
+  });
+
+  app.post("/enroll/user", async (request, reply) => {
+    const parsed = EnrollUserRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const invite = await deps.store.consumeInvite(parsed.data.code, "user", Date.now());
+    if (invite === null) {
+      return reply.code(400).send(INVALID_INVITE);
+    }
+
+    const existing = await deps.store.findUserByPublicKey(parsed.data.publicKey);
+    if (existing !== null) {
+      return reply.code(409).send(KEY_ALREADY_ENROLLED);
+    }
+
+    const user = await deps.store.createUser(parsed.data.publicKey, parsed.data.displayName);
+    return { userId: user.id };
+  });
+
+  app.post("/enroll/machine", async (request, reply) => {
+    const parsed = EnrollMachineRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const invite = await deps.store.consumeInvite(parsed.data.code, "machine", Date.now());
+    if (invite === null) {
+      return reply.code(400).send(INVALID_INVITE);
+    }
+
+    const existing = await deps.store.findMachineByPublicKey(parsed.data.publicKey);
+    if (existing !== null) {
+      return reply.code(409).send(KEY_ALREADY_ENROLLED);
+    }
+
+    const machine = await deps.store.createMachine(parsed.data.publicKey, parsed.data.name, invite.createdByUserId);
+    return { machineId: machine.id, ownerUserId: machine.ownerUserId };
+  });
+
+  app.get("/machines", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const machines = await deps.store.listMachines();
+    return machines.map((machine) => ({
+      machineId: machine.id,
+      name: machine.name,
+      online: deps.online.has(machine.id),
+      lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
+    }));
+  });
+
+  app.get("/machines/:id/sessions", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    return deps.store.listSessions(id);
+  });
+
+  return app;
+}
