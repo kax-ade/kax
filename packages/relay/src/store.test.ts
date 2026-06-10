@@ -14,6 +14,7 @@ describe("InMemoryRelayStore", () => {
     const store = new InMemoryRelayStore();
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");
     const invite = await store.createInvite("user", admin!.id, Date.now() + 60_000);
+    expect(await store.consumeInvite(invite.code, "machine", Date.now())).toBeNull();
     expect(await store.consumeInvite(invite.code, "user", Date.now())).toBeTruthy();
     expect(await store.consumeInvite(invite.code, "user", Date.now())).toBeNull();
     const stale = await store.createInvite("machine", admin!.id, Date.now() - 1);
