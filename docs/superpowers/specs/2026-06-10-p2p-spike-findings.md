@@ -7,6 +7,10 @@ Decision record for the Phase 4 P2P data-path choice. Spike design:
 **Disposition:** `spike/p2p/` is **kept** until Phase 4 planning begins, then deleted.
 All code is throwaway; the deliverable is this document.
 
+**Adopted (2026-06-10):** the recommendation below is now the committed decision in
+DESIGN.md §5 (WebRTC via node-datachannel in-process; webrtc-rs = validated fallback;
+mycelium = dropped for the data path). DESIGN.md is authoritative going forward.
+
 **Status (2026-06-10):**
 - ✅ **Track A — node-datachannel:** complete and verified (this machine, Windows + Node 22).
 - ✅ **Track B — Rust `webrtc-rs`:** complete and verified (this machine, Windows + Rust 1.96 — cargo was present, so no second PC was needed).
