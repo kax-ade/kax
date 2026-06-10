@@ -17,6 +17,8 @@ redacted.
 - Note: only 3478 and 9999 are *verified* open end-to-end so far; the TURN
   relay range 49160–49200/udp is unexercised until the forced-relay dry run —
   if relay allocation fails there, suspect the cloud security group first.
+  *(Update: the relay range was exercised and verified in Task 3 — relay
+  allocations on 49174 and 49190 carried traffic end-to-end first try.)*
 
 ## coturn (STUN + TURN)
 
@@ -111,6 +113,88 @@ Gate **passed**.
   `[signaling] rejected connection (bad token)` for the bad one.
 
 Gate **passed**.
+
+## Task 3 — dry runs from PC1 (server infra validation)
+
+Both peers ran on PC1 (node-peer answerer + headless-Chrome offerer), using
+the public server for signaling and TURN. This validates the server infra
+only — it does **not** test NAT traversal (both peers behind the same NAT).
+Run order: node-peer first (the shim only relays to already-connected peers),
+fresh node-peer per run (its PeerConnection is single-use).
+
+### Run 1 — relay-forced (proves TURN allocation end-to-end)
+
+Shell A (node-peer, background):
+
+```
+SIGNALING=ws://<SPIKE_SERVER_IP>:9999 TOKEN=<TOKEN> STUN=stun:<SPIKE_SERVER_IP>:3478 \
+  TURN=turn:cadrespike:<TURN_PASS>@<SPIKE_SERVER_IP>:3478 npm run node-peer
+```
+
+Shell B (verifier, after node-peer logged "connected to signaling"):
+
+```
+SIGNALING=ws://<SPIKE_SERVER_IP>:9999 TOKEN=<TOKEN> STUN=stun:<SPIKE_SERVER_IP>:3478 \
+  TURN=turn:<SPIKE_SERVER_IP>:3478 TURN_USER=cadrespike TURN_PASS=<TURN_PASS> \
+  RELAY_ONLY=1 npm run verify
+```
+
+Verifier/page side:
+
+```
+  [page] [client] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478","turn:<SPIKE_SERVER_IP>:3478"] relayOnly=true
+  [page] [client] ✅ reply received: {"type":"session.list.result","sessions":[]}
+  [page] [client] ✅ selected pair: local=[relay <SPIKE_SERVER_IP>:49190] remote=[srflx <PC1_PUBLIC_IP>:61402]
+VERIFY: PASS — round-trip reply observed
+```
+
+node-peer side (key lines):
+
+```
+[node-peer] connected to signaling, waiting for offer
+[node-peer] local candidate: a=candidate:5 1 UDP 1686109183 <PC1_PUBLIC_IP> 61402 typ srflx raddr 0.0.0.0 rport 0
+[node-peer] local candidate: a=candidate:6 1 UDP 8387327 <SPIKE_SERVER_IP> 49174 typ relay raddr 0.0.0.0 rport 0
+[node-peer] ✅ command received: {"type":"session.list"}
+[node-peer] reply sent: {"type":"session.list.result","sessions":[]}
+[node-peer] ✅ selected pair: local=[srflx <PC1_PUBLIC_IP>:61402] remote=[relay <SPIKE_SERVER_IP>:49190]
+```
+
+- **Relay range worked first try** — no coturn-journal digging or security
+  group changes needed. The browser's selected local candidate is `relay`
+  (`<SPIKE_SERVER_IP>:49190`, inside 49160–49200), proving data flowed through
+  coturn; the node-peer also obtained its own relay allocation (49174).
+- Only the browser was forced to relay (`RELAY_ONLY=1` →
+  `iceTransportPolicy: "relay"`); the node-peer's selected local candidate is
+  its srflx — expected, the relay leg on the browser side is what the run
+  proves.
+
+### Run 2 — plain (signaling sanity, no TURN)
+
+Same commands minus `TURN`/`TURN_USER`/`TURN_PASS`/`RELAY_ONLY` (fresh
+node-peer process):
+
+```
+  [page] [client] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478"] relayOnly=false
+  [page] [client] ✅ reply received: {"type":"session.list.result","sessions":[]}
+  [page] [client] ✅ selected pair: local=[host :53406] remote=[host 192.0.2.169:50062]
+VERIFY: PASS — round-trip reply observed
+```
+
+node-peer side: `✅ selected pair` = local `host 192.0.2.169:50062` /
+remote `prflx 192.0.2.169:53406`. Host↔host on the LAN address is the
+expected outcome for two peers on the same machine; the browser's local
+candidate address is mDNS-masked (prints as `host :53406`), hence prflx on
+the node side.
+
+### Outcome / deviations
+
+- Both runs **PASS** on the first attempt; no deviations from the plan, no
+  retries, no server-side changes.
+- Server infra (signaling shim, STUN, TURN incl. the 49160–49200/udp relay
+  range) is validated; shim and coturn left running for Tasks 4–5.
+- Cleanup confirmed: all node-peer/verify processes killed;
+  `netstat -ano | grep 9999` shows only TIME_WAIT entries to the server, no
+  local LISTENING on 9999.
 
 ## Teardown reminders (Task 7)
 
