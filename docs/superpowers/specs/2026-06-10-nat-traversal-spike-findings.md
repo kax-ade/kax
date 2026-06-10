@@ -24,9 +24,12 @@ restored — nat-notes.md "Task 7").
 - ⏭️ **Task 6 — NAT classification: skipped** deliberately to keep PC2's mobile-hotspot
   window short. Consequence: the Pass 1 explanation is inference (caveated below).
 
-Per the design's success criteria — *"Pass 1 fails with an explained cause and Pass 2
-succeeds"* — **the spike succeeds**: the §5 TURN fallback is the proven reliability
-answer.
+Per the design's success criteria — *"Pass 1 fails with an explained cause (Pass 3) and
+Pass 2 succeeds"* — **the spike succeeds in substance, with one acknowledged deviation
+from the letter**: the explained cause comes from cross-side inference (journal-proven
+candidate delivery + working UDP + instant relay success), not from the prescribed Pass 3
+NAT classification, which was skipped. The §5 TURN fallback is the proven reliability
+answer either way.
 
 **Topology (actual):** PC1 = this Windows dev machine running the node-datachannel
 daemon peer (`node-peer.ts`) behind its office/home NAT. PC2 = a macOS laptop running
