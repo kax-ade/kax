@@ -1,17 +1,21 @@
+import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
 import { TransportClient } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
+import { defaultConfigDir, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
+  | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean }
   | { cmd: "error"; message: string };
 
 const USAGE = [
   "usage:",
   "  cadre up [--port <n>]",
+  "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
@@ -54,6 +58,15 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         lock: values.lock ?? false,
       };
     }
+    if (sub === "pair") {
+      const { values, positionals } = parseArgs({
+        args: rest, allowPositionals: true,
+        options: { name: { type: "string" } },
+      });
+      const [url, code] = positionals;
+      if (!url || !code) return { cmd: "error", message: "usage: cadre pair <relay-url> <code> [--name <machine-name>]" };
+      return { cmd: "pair", url, code, name: values.name ?? hostname() };
+    }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
   } catch (err) {
     return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
@@ -79,11 +92,24 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (parsed.cmd === "up") {
-    const handle = await startDaemon({ port: parsed.port, mirror: true });
+    const handle = await startDaemon({ port: parsed.port, mirror: true, relay: true });
     io.stdout(`cadre daemon listening on ws://127.0.0.1:${handle.port}`);
     await io.waitForShutdown();
     await handle.stop();
     return 0;
+  }
+
+  if (parsed.cmd === "pair") {
+    try {
+      const { machineId, configPath } = await runPair({
+        relayUrl: parsed.url, code: parsed.code, name: parsed.name, configDir: defaultConfigDir(),
+      });
+      io.stdout(`paired as machine ${machineId}; config written to ${configPath}`);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
   }
 
   const client = new TransportClient(parsed.url);

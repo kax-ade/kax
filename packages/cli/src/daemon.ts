@@ -1,6 +1,7 @@
 import { TransportServer, type SessionHost } from "@cadre/transport";
 import { createSessionHostHandle } from "./host.js";
-import type { MirrorDiscovery, SessionManager } from "cadred";
+import { RelayUplink, type MirrorDiscovery, type SessionManager } from "cadred";
+import { defaultConfigDir, readRelayConfig } from "./pair.js";
 
 export interface DaemonHandle {
   port: number;
@@ -8,10 +9,11 @@ export interface DaemonHandle {
 }
 
 export async function startDaemon(
-  options: { port?: number; host?: SessionHost; mirror?: boolean } = {},
+  options: { port?: number; host?: SessionHost; mirror?: boolean; relay?: boolean } = {},
 ): Promise<DaemonHandle> {
   let discovery: MirrorDiscovery | undefined;
   let manager: SessionManager | undefined;
+  let uplink: RelayUplink | undefined;
   let host: SessionHost;
   if (options.host) {
     host = options.host;
@@ -29,9 +31,28 @@ export async function startDaemon(
     await server.stop();
     throw err;
   }
+  const config = options.relay && manager ? readRelayConfig(defaultConfigDir()) : null;
+  if (config && manager) {
+    const relayManager = manager;
+    uplink = new RelayUplink({
+      relayUrl: config.relayUrl,
+      machineId: config.machineId,
+      publicKey: config.publicKey,
+      secretKey: config.secretKey,
+      listSessions: () => relayManager.listSessionSummaries(),
+      onLifecycle: (cb) =>
+        relayManager.onEvent((event) => {
+          if (event.type === "session.lifecycle") cb({ summary: event.summary });
+        }),
+    });
+    uplink.start().catch((err) => {
+      console.error(`[cadred] relay uplink failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
   return {
     port: server.port,
     stop: async () => {
+      uplink?.stop();
       await discovery?.stop();
       await manager?.stopAll();
       await server.stop();
