@@ -10,7 +10,7 @@ All code is throwaway; the deliverable is this document.
 **Status (2026-06-10):**
 - ✅ **Track A — node-datachannel:** complete and verified (this machine, Windows + Node 22).
 - ✅ **Track B — Rust `webrtc-rs`:** complete and verified (this machine, Windows + Rust 1.96 — cargo was present, so no second PC was needed).
-- ⏳ **Track C — mycelium:** not started — no `mycelium` binary installed here and a TUN interface needs admin + wintun on Windows. Best run on Linux/macOS or with admin. See "Resume guide".
+- ✅ **Track C — mycelium:** complete and verified (this machine, Windows + mycelium 0.7.10, `--no-tun` mode — no admin needed). Payload delivered E2E; verdict DROP for the data path (no browser mesh join).
 
 The harness (signaling shim, browser client, and a **headless verifier**) is built and
 proven by Track A, and is **reused unchanged for Track B** — only the daemon-side peer
@@ -100,24 +100,37 @@ VERIFY: PASS — round-trip reply observed
 
 | Dimension | A: node-datachannel | B: Rust webrtc-rs | C: mycelium |
 | --- | --- | --- | --- |
-| Builds/runs | ✅ prebuilt binary, Node 22 | ✅ pure-Rust, ~9min cold build | _pending_ |
-| Browser interop | ✅ Chrome round-trip | ✅ Chrome round-trip | n/a (no native browser join) |
-| Setup friction | ✅ low (1 npm install) | ⚠️ Rust toolchain + cold build | _pending (TUN/runtime)_ |
-| Latency (loopback) | ✅ instant | ✅ instant | _pending_ |
-| Transport-seam fit | ✅ direct (in-process) | ✅ direct, but cross-process (IPC) | _pending_ |
-| Verdict | **GO** | **GO** | _deferred (needs Linux/macOS or admin TUN)_ |
+| Builds/runs | ✅ prebuilt binary, Node 22 | ✅ pure-Rust, ~9min cold build | ✅ MSI binary, `--no-tun` (no admin) |
+| Browser interop | ✅ Chrome round-trip | ✅ Chrome round-trip | ❌ no native browser mesh join |
+| Setup friction | ✅ low (1 npm install) | ⚠️ Rust toolchain + cold build | ⚠️ 2 servers/ports, IPv6-only peer, TUN for L3 |
+| Latency (loopback) | ✅ instant | ✅ instant | ✅ instant (message delivered) |
+| Transport-seam fit | ✅ direct (in-process) | ✅ direct, but cross-process (IPC) | ⚠️ daemon↔daemon only, not browser |
+| Verdict | **GO (default)** | **GO (fallback)** | **DROP for data path** |
 
-## Track C — mycelium (deferred)
+## Track C — mycelium (overlay sanity check)
 
-**Not run on this machine.** No `mycelium` binary is installed here, and mycelium routes
-over a **TUN interface**, which on Windows requires admin elevation + wintun — not
-available in this session. The resume guide already flags Linux/macOS (or an elevated
-Windows shell) as the right host. **This is a deferred, not failed, track:** the §5
-browser-reach limitation (a web/mobile client cannot natively join the mesh) is already a
-known design fact, so Track C is about *quantifying* mycelium's runtime weight and
-relay-fallback value, not about a yes/no on the data path. Run it per the resume guide
-below when a suitable host is available, then fill the Track C column and revisit the
-mycelium verdict.
+**Verdict: works as a daemon-to-daemon transport; DROP for the browser-facing data path.**
+Two local mycelium 0.7.10 nodes peered and a real CADRE payload (`{"type":"session.list"}`)
+was delivered E2E across the overlay — but mycelium cannot give browsers a native mesh
+join, which disqualifies it as the primary Phase 4 data path. Full setup log:
+`spike/p2p/mycelium-notes.md`.
+
+| Dimension | Result |
+| --- | --- |
+| Builds/runs here | ✅ Windows MSI (`mycelium_installer.msi`, v0.7.10). Extracted the binary + `wintun.dll` via an **administrative install** (`msiexec /a`) — **no admin / no system install needed**. `mycelium --version` → `mycelium 0.7.10`. |
+| TUN / privileges | ✅ Ran two nodes with **`--no-tun`** → no wintun, no admin. Logs `WARN ... L3 functionality disabled`, but the **message subsystem stays available**. Real L3 mesh routing (the normal mode) *does* need TUN → admin + wintun on Windows; easier on Linux/macOS. |
+| Two nodes peered | ✅ node2 dialed node1 and `Acquired route subnet=…/64`; node1's `peers list` showed node2 **Inbound / Alive**. Gotchas: (a) mycelium runs **two** servers — HTTP API (`--api-addr`, dflt 8989) + JSON-RPC (`--jsonrpc-addr`, dflt 8990) — both must be distinct per node or the 2nd panics `AddrInUse`; (b) it binds `[::]` and Windows isn't dual-stack, so peer over `tcp://[::1]:…`, not `127.0.0.1`. |
+| Message E2E | ✅ `message send <node2-addr> '{"type":"session.list"}'` → node2's `message receive` got the **exact payload** with matching message id + `srcPk`/`dstPk` (per-node keypair, E2E-encrypted overlay). |
+| Runtime weight | ✅ Single ~5MB binary; lightweight in `--no-tun` message mode. |
+| Browser reach (§5) | ❌ **A web/mobile client cannot natively join the mesh** — it needs a native mycelium node (+ TUN for L3). The HTTP message API is a localhost control surface, not a browser transport. This is the decisive con for CADRE's browser/mobile clients. |
+| Recommendation | **DROP for the data path; optionally keep as a daemon↔daemon relay-less fallback** (multi-machine, no browser in the loop). Not worth a deeper spike unless a concrete daemon-mesh use case appears. |
+
+**Evidence (observed).** Sender (node1) → `{"id":"06efd0d30de93084"}`. Receiver (node2):
+```json
+{"id":"06efd0d30de93084","srcIp":"59b:244e:77d1:c030:5032:ddce:3e30:34d9",
+ "srcPk":"91974b09…","dstIp":"5db:816e:80b:e565:b054:d6da:1014:fa9e",
+ "dstPk":"ea4739d5…","payload":"{\"type\":\"session.list\"}"}
+```
 
 ## Recommendation
 
@@ -152,11 +165,13 @@ hosts behind NATs with a STUN server (and a TURN fallback), wiring full ICE cand
 exchange through the relay's signaling surface. That is the highest-value unknown left for
 the P2P data path.
 
-**Mycelium verdict: open (lean "drop for the data path, reconsider only as a relay-less
-fallback").** It cannot give browsers a native mesh join (§5), so it can't be the primary
-path for web/mobile clients regardless of Track C's outcome. Track C should decide whether
-its E2E-encrypted overlay is worth keeping as a *daemon-to-daemon* relay alternative; until
-run, do not commit to it.
+**Mycelium verdict: DROP for the data path.** Track C confirmed it *works* — two nodes
+peered and a CADRE payload was delivered E2E-encrypted over the overlay — but it **cannot
+give browsers a native mesh join** (§5): joining needs a native node (+ TUN for L3), and
+its message API is a localhost control surface, not a browser transport. So it can't serve
+CADRE's web/mobile clients, which is the whole point of the data path. Keep it only as a
+possible *daemon↔daemon* relay-less fallback for future multi-machine scenarios with no
+browser in the loop; not worth a deeper spike until such a use case is concrete.
 
 ---
 
