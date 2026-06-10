@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "cadred": "workspace:*",
+    "tweetnacl": "^1.0.3",
     "@cadre/transport": "workspace:*",
     "@cadre/adapter": "workspace:*",
     "@cadre/protocol": "workspace:*"
