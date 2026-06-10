@@ -11,7 +11,7 @@
   const turn = q.get("turn");                       // e.g. turn:1.2.3.4:3478
   const turnUser = q.get("turnUser") ?? "";
   const turnPass = q.get("turnPass") ?? "";
-  const relayOnly = q.get("relayOnly") === "1";
+  const relayOnly = ["1", "true"].includes(q.get("relayOnly") ?? "");
 
   const iceServers = [];
   if (stun) iceServers.push({ urls: stun });
