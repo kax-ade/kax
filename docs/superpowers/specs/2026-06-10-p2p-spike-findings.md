@@ -105,19 +105,58 @@ VERIFY: PASS — round-trip reply observed
 | Setup friction | ✅ low (1 npm install) | ⚠️ Rust toolchain + cold build | _pending (TUN/runtime)_ |
 | Latency (loopback) | ✅ instant | ✅ instant | _pending_ |
 | Transport-seam fit | ✅ direct (in-process) | ✅ direct, but cross-process (IPC) | _pending_ |
-| Verdict | **GO** | **GO** | _pending_ |
+| Verdict | **GO** | **GO** | _deferred (needs Linux/macOS or admin TUN)_ |
 
-## Preliminary recommendation
+## Track C — mycelium (deferred)
 
-Track A already establishes that **WebRTC via node-datachannel is a viable Phase 4 data
-path** on the primary platform, and the §13 "is Node WebRTC viable?" risk is largely
-retired for the daemon side. Tracks B and C remain to answer:
-- **B:** whether a Rust daemon peer is meaningfully more robust/ergonomic enough to
-  justify a second toolchain + IPC boundary (the §12 "optional P2P sidecar").
-- **C:** whether mycelium is worth keeping as a relay-fallback transport, given its
-  browser-reach limitation.
+**Not run on this machine.** No `mycelium` binary is installed here, and mycelium routes
+over a **TUN interface**, which on Windows requires admin elevation + wintun — not
+available in this session. The resume guide already flags Linux/macOS (or an elevated
+Windows shell) as the right host. **This is a deferred, not failed, track:** the §5
+browser-reach limitation (a web/mobile client cannot natively join the mesh) is already a
+known design fact, so Track C is about *quantifying* mycelium's runtime weight and
+relay-fallback value, not about a yes/no on the data path. Run it per the resume guide
+below when a suitable host is available, then fill the Track C column and revisit the
+mycelium verdict.
 
-Final recommendation + synthesis is deferred to plan Task 6 once B and C land.
+## Recommendation
+
+**Phase 4 daemon-side data path: WebRTC `RTCDataChannel`. Default implementation:
+Track A (node-datachannel, in-process with the Node daemon). Track B (Rust `webrtc-rs`)
+is the validated fallback** if/when the daemon wants the data path out-of-process or in a
+Rust sidecar.
+
+Rationale:
+- Both A and B cleared the same bar — a real CADRE `session.list` round-trip with a real
+  Chromium browser — so the §13 "is WebRTC viable from the daemon?" risk is **retired on
+  both toolchains**, not just one. The choice between them is therefore an engineering/
+  ergonomics call, not a feasibility one.
+- **A wins on integration cost:** it lives in-process with the existing TS daemon and its
+  `dc.onMessage`/`dc.sendMessage` map directly onto the `ClientSocket` seam in
+  `packages/transport/src/client.ts`. B is equally capable but implies a **second
+  toolchain + an IPC boundary** (the §12 "optional P2P sidecar") and a ~9-minute cold
+  build — cost worth paying only if a concrete need arises (e.g. a Rust daemon, or
+  isolating the native WebRTC stack from the Node event loop).
+- Neither needed STUN or manual ICE plumbing on loopback; both relied on host candidates
+  in the SDP. **NAT traversal is the real open question**, not the library choice.
+
+Implications for the **Phase 0 relay (§5)**:
+- The relay's first job is **SDP/ICE signaling** — exactly what the throwaway
+  `signaling.ts` shim stands in for. The relay needs a signaling surface that brokers an
+  offer/answer + ICE exchange between a browser offerer and a daemon answerer. The spike's
+  message shape (`{kind:"sdp",...}` / `{kind:"ice",...}`) is a reasonable starting contract.
+- Because loopback hid NAT, the relay must also front **STUN/TURN** for real networks.
+
+**Next spike: NAT/STUN traversal.** Re-run the A (and/or B) round-trip across two real
+hosts behind NATs with a STUN server (and a TURN fallback), wiring full ICE candidate
+exchange through the relay's signaling surface. That is the highest-value unknown left for
+the P2P data path.
+
+**Mycelium verdict: open (lean "drop for the data path, reconsider only as a relay-less
+fallback").** It cannot give browsers a native mesh join (§5), so it can't be the primary
+path for web/mobile clients regardless of Track C's outcome. Track C should decide whether
+its E2E-encrypted overlay is worth keeping as a *daemon-to-daemon* relay alternative; until
+run, do not commit to it.
 
 ---
 
