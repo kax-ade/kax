@@ -14,6 +14,9 @@ redacted.
 - `ufw status` → `Status: inactive`; no firewall changes were needed.
 - Ports used (no conflicts found): UDP/TCP 3478 (coturn), UDP 49160–49200
   (TURN relay range), TCP 9999 (signaling shim).
+- Note: only 3478 and 9999 are *verified* open end-to-end so far; the TURN
+  relay range 49160–49200/udp is unexercised until the forced-relay dry run —
+  if relay allocation fails there, suspect the cloud security group first.
 
 ## coturn (STUN + TURN)
 
@@ -89,6 +92,9 @@ Gate **passed**.
     /root/cadre-spike/node_modules/.bin/tsx signaling.ts
   ```
 
+- The transient unit has no `Restart=` and won't survive a reboot or crash;
+  if `systemctl is-active cadre-signaling` fails, re-run the `systemd-run`
+  command from this section.
 - Verified: `systemctl is-active cadre-signaling` → `active`; `ss -lntp`
   shows node on `0.0.0.0:9999`; `journalctl -u cadre-signaling` shows
   `[signaling] listening on ws://0.0.0.0:9999 (token required)`.

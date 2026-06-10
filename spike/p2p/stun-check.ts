@@ -17,6 +17,7 @@ pc.onGatheringStateChange((state) => {
   if (state === "complete") {
     if (sawSrflx) {
       console.log("[stun-check] gathering complete");
+      pc.close();
       process.exit(0);
     }
     console.log("[stun-check] ❌ gathering complete but no srflx candidate (STUN unreachable/filtered?)");
