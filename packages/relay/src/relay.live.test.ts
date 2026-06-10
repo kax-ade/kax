@@ -79,14 +79,14 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
 
     const machineToken = await authToken(machineKp);
     const client = ioc(`http://127.0.0.1:${port}`, { auth: { token: adminToken }, transports: ["websocket"] });
-    await new Promise((resolve) => client.once("connect", resolve));
+    await new Promise<void>((resolve) => client.once("connect", () => resolve()));
     const sawUpsert = new Promise<{ type: string }>((resolve) => {
       client.on("registry", (ev: { type: string }) => {
         if (ev.type === "registry.session.upsert") resolve(ev);
       });
     });
     const machine = ioc(`http://127.0.0.1:${port}`, { auth: { token: machineToken }, transports: ["websocket"] });
-    await new Promise((resolve) => machine.once("connect", resolve));
+    await new Promise<void>((resolve) => machine.once("connect", () => resolve()));
     machine.emit("uplink", {
       type: "uplink.hello",
       sessions: [{

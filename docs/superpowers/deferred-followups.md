@@ -261,6 +261,34 @@ commit when done.
   - **Fix sketch:** when the editor UI lands, skip dispatch if `e.target` is an editable element
     (input/textarea/contenteditable or inside the Monaco editor).
 
+### From Phase 0a (relay core)
+
+- [ ] **Uplink reconnects with a stale token after JWT expiry.** `RelayUplink.start()` fetches the
+  token once; socket.io auto-reconnect reuses it forever (`packages/daemon/src/uplink.ts`). A daemon
+  disconnected past the ~1h TTL reconnects with a dead token and stays offline until restart.
+  - **Why deferred:** 0a sessions are short-lived dev runs; re-auth flow touches the same code 0b
+    rewrites for forwarding.
+  - **Fix sketch:** on `connect_error` with "unauthorized", re-run challenge/verify and reconnect
+    with the fresh token (socket.io's `auth` callback form makes this clean).
+
+- [ ] **`readRelayConfig` does not validate the file shape.** Bare `JSON.parse` cast
+  (`packages/cli/src/pair.ts`); a malformed relay.json yields an uplink with undefined fields and a
+  confusing startup warning instead of a clear error.
+  - **Why deferred:** the file is machine-written by `cadre pair`; manual corruption is the only path.
+  - **Fix sketch:** zod-validate and warn "relay.json invalid — re-run cadre pair".
+
+- [ ] **Tests exercising `cadre up` need `CADRE_CONFIG_DIR` isolation.** `defaultConfigDir()` falls
+  back to the real `~/.cadre`; no current test passes `relay: true`, but any future `up`-path test on
+  a paired dev machine would dial the real relay.
+  - **Why deferred:** latent only; no such test exists today.
+  - **Fix sketch:** set `CADRE_CONFIG_DIR` to a temp dir in any test that reaches `startDaemon` with
+    `relay: true` (note for the 0b test plan).
+
+- [ ] **No index on `Session.machineId`.** `listSessions` filters by `machineId` but
+  `packages/relay/prisma/schema.prisma` declares no `@@index([machineId])`; Postgres seq-scans.
+  - **Why deferred:** irrelevant at single-team scale.
+  - **Fix sketch:** add the index + migration alongside the next schema change (0b/0c).
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
