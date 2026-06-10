@@ -26,3 +26,6 @@ build/
 # Rust / Tauri build output
 target/
 packages/client/src-tauri/gen/
+
+# P2P spike: standalone npm lockfile (deps pinned via package.json ranges)
+spike/p2p/package-lock.json
