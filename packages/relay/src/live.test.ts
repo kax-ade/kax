@@ -15,6 +15,7 @@ describe("relay live layer", () => {
   let auth: RelayAuth;
   let online: Set<string>;
   let port: number;
+  let adminId: string;
   let machineId: string;
   const sockets: Socket[] = [];
 
@@ -31,6 +32,7 @@ describe("relay live layer", () => {
     auth = new RelayAuth(SECRET);
     online = new Set();
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");
+    adminId = admin!.id;
     machineId = (await store.createMachine("pk-m", "dev-box", admin!.id)).id;
     httpServer = createServer();
     io = new Server(httpServer);
@@ -95,14 +97,57 @@ describe("relay live layer", () => {
     expect(await store.listSessions("someone-else")).toHaveLength(0);
   });
 
+  it("ingests only own sessions from a mixed hello", async () => {
+    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
+    const client = connect(userToken);
+    await once(client, "connect");
+    const onlineEvent = once<unknown>(client, "registry");
+    const machine = connect(machineToken);
+    await once(machine, "connect");
+    await onlineEvent;
+    const upsertEvent = once<unknown>(client, "registry");
+    machine.emit("uplink", {
+      type: "uplink.hello",
+      sessions: [
+        {
+          sessionId: "s-own", machineId, class: "app-managed", status: "running",
+          encryptedMeta: "own", updatedAt: new Date().toISOString(),
+        },
+        {
+          sessionId: "s-foreign", machineId: "someone-else", class: "app-managed",
+          status: "running", encryptedMeta: "foreign", updatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await upsertEvent;
+    expect(await store.listSessions(machineId)).toHaveLength(1);
+    expect(await store.listSessions("someone-else")).toHaveLength(0);
+  });
+
+  it("ignores removal of foreign sessions", async () => {
+    const foreignMachineId = (await store.createMachine("pk-foreign", "foreign-box", adminId)).id;
+    await store.upsertSession({
+      sessionId: "s-foreign", machineId: foreignMachineId, class: "app-managed",
+      status: "running", encryptedMeta: "foreign", updatedAt: new Date().toISOString(),
+    });
+    const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
+    const machine = connect(machineToken);
+    await once(machine, "connect");
+    machine.emit("uplink", { type: "uplink.session.removed", sessionId: "s-foreign" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await store.listSessions(foreignMachineId)).toHaveLength(1);
+  });
+
   it("broadcasts machine.offline on disconnect", async () => {
     const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
+    const onlineEvent = once<unknown>(client, "registry");
     const machine = connect(machineToken);
     await once(machine, "connect");
-    await new Promise((resolve) => setTimeout(resolve, 50)); // let online event pass
+    await onlineEvent;
     const offlineEvent = once<{ type: string; machineId: string }>(client, "registry");
     machine.disconnect();
     const offline = await offlineEvent;

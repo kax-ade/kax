@@ -22,6 +22,8 @@ const sessionBelongsToMachine = (session: RegistrySession, machineId: string): b
   session.machineId === machineId;
 
 export const attachLive = (io: Server, deps: LiveDeps): void => {
+  const connections = new Map<string, number>();
+
   const broadcast = (event: RegistryEvent): void => {
     io.to("clients").emit("registry", event);
   };
@@ -66,16 +68,23 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     }
 
     const machineId = principal.id;
-    deps.online.add(machineId);
-    void deps.store
-      .touchMachine(machineId, Date.now())
-      .then(() => deps.store.listMachines())
-      .then((machines) => {
-        const machine = machines.find((candidate) => candidate.id === machineId);
-        if (!machine) return;
-        broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine) });
-      })
-      .catch(() => undefined);
+    const currentConnections = connections.get(machineId) ?? 0;
+    connections.set(machineId, currentConnections + 1);
+
+    const touched = deps.store.touchMachine(machineId, Date.now());
+    if (currentConnections === 0) {
+      deps.online.add(machineId);
+      void touched
+        .then(() => deps.store.listMachines())
+        .then((machines) => {
+          const machine = machines.find((candidate) => candidate.id === machineId);
+          if (!machine) return;
+          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine) });
+        })
+        .catch(() => undefined);
+    } else {
+      void touched.catch(() => undefined);
+    }
 
     socket.on("uplink", (message: unknown) => {
       void (async () => {
@@ -99,13 +108,18 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     });
 
     socket.on("disconnect", () => {
+      void deps.store.touchMachine(machineId, Date.now()).catch(() => undefined);
+
+      const remainingConnections = connections.get(machineId);
+      if (remainingConnections === undefined) return;
+      if (remainingConnections > 1) {
+        connections.set(machineId, remainingConnections - 1);
+        return;
+      }
+
+      connections.delete(machineId);
       deps.online.delete(machineId);
-      void deps.store
-        .touchMachine(machineId, Date.now())
-        .then(() => {
-          broadcast({ type: "registry.machine.offline", machineId });
-        })
-        .catch(() => undefined);
+      broadcast({ type: "registry.machine.offline", machineId });
     });
   });
 };
