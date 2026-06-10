@@ -2,8 +2,8 @@
 
 Throwaway infrastructure notes for the Phase 4 NAT traversal spike. Secrets are
 redacted: `<TURN_PASS>` (TURN long-term credential), `<TOKEN>` (signaling shim
-token), `<PC1_PUBLIC_IP>` (PC1's public IP). The server IP is intentionally not
-redacted.
+token), `<PC1_PUBLIC_IP>` (PC1's public IP), `<PC2_HOTSPOT_IP>` (PC2's public
+IP on the mobile hotspot). The server IP is intentionally not redacted.
 
 ## Server
 
@@ -195,6 +195,92 @@ the node side.
 - Cleanup confirmed: all node-peer/verify processes killed;
   `netstat -ano | grep 9999` shows only TIME_WAIT entries to the server, no
   local LISTENING on 9999.
+
+## Tasks 4–5 — PC2 (browser offerer) side, across two real NATs
+
+PC2 = a macOS laptop (Darwin 25.5, Node v25.9.0, Chrome) that normally sits
+on the **same LAN as PC1** — confirmed by a LAN `stun-check` returning
+`<PC1_PUBLIC_IP>` as its srflx address. To get a genuinely different NAT it
+was switched to a **China Telecom 5G mobile hotspot** for the two measurement
+passes only, then back. No ZeroTier interface on PC2 (`ifconfig` clean), so
+no overlay shortcut was possible, per the design's topology requirement.
+
+### PC2 setup friction (found on the LAN, before the hotspot window)
+
+- **node-datachannel on Node 25:** `npm install` completed but the native
+  module failed to load (`Cannot find module
+  '../../../build/Release/node_datachannel.node'`). `npm rebuild
+  node-datachannel` fixed it. Prebuilt-binary installs are only smooth on
+  Node 22 (as on PC1); newer Node majors may need the rebuild.
+- **`npx serve` drops query strings:** serve@14's clean-URLs feature 301s
+  `/client.html` → `/client` and **discards `?...` params**, so the page
+  silently fell back to `signaling=ws://127.0.0.1:9999 ice=[]`. Fix: open
+  `/client?...` (no `.html`), or run `serve --no-clean-urls`. Worth
+  remembering for any future runbook that hands a human a `client.html` URL.
+
+### Hotspot gate (different-NAT proof)
+
+```
+[stun-check] ✅ srflx: a=candidate:4 1 UDP 1686109439 <PC2_HOTSPOT_IP> 21576 typ srflx raddr 0.0.0.0 rport 0
+```
+
+Public IP differs from the LAN run (`<PC1_PUBLIC_IP>`), and UDP to the STUN
+server works from the hotspot.
+
+### Pass 1 — STUN direct: FAIL (no connection)
+
+Complete page log (PC1's node-peer was connected to signaling first):
+
+```
+[client] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478"] relayOnly=false
+[client] offer sent
+[client] answer applied
+```
+
+Signaling worked end-to-end (PC1's answer applied), but ICE never connected:
+no `channel open`, no further log lines after >30 s of waiting.
+`chrome://webrtc-internals` was **not** captured and Task 6 NAT
+classification was **skipped** — both to keep the hotspot window short.
+
+### Pass 2 — forced TURN relay: PASS
+
+PC1 restarted its node-peer with TURN creds; browser opened with
+`relayOnly=1`. Complete page log:
+
+```
+[client] config: signaling=ws://<SPIKE_SERVER_IP>:9999 ice=["stun:<SPIKE_SERVER_IP>:3478","turn:<SPIKE_SERVER_IP>:3478"] relayOnly=true
+[client] offer sent
+[client] answer applied
+[client] channel open → sending {"type":"session.list"}
+[client] ✅ reply received: {"type":"session.list.result","sessions":[]}
+[client] ✅ selected pair: local=[relay <SPIKE_SERVER_IP>:49173] remote=[srflx <PC1_PUBLIC_IP>:45086]
+```
+
+Relay allocation on 49173 (inside 49160–49200). A real CADRE
+`session.list` round-trip across **two real NATs** with the browser leg
+through coturn — the §5 TURN fallback is proven, this time with the peers on
+genuinely different networks.
+
+### PC2-side analysis of the Pass 1 failure
+
+Most consistent explanation: the mobile side's **CGNAT is
+endpoint-dependent (symmetric) for UDP**, common on Chinese carrier 5G. The
+srflx candidate the browser learned via the STUN server maps to a different
+public port for each remote destination, so the srflx↔srflx pair to PC1 can
+never validate. Supporting evidence:
+
+- UDP per se is fine on the hotspot (the gate stun-check succeeded).
+- The identical browser/peer/server combination connected immediately in
+  Pass 2 — only the *direct* path is broken.
+- In Pass 2 the relay reached **PC1's srflx** (remote side of the selected
+  pair), i.e. PC1's NAT validated fine once the far end had a stable
+  address — pointing at the hotspot side's mapping behavior, not PC1's NAT.
+
+Caveats for the findings doc: this is inference, not measurement — Task 6
+(NAT classification) was skipped, no webrtc-internals candidate-pair table
+was captured, and the PC1-side node-peer log for Pass 1 (did it receive the
+browser's candidates? what did its checks show?) should be cross-checked
+from the PC1 session before writing the final explanation.
 
 ## Teardown reminders (Task 7)
 
