@@ -6,13 +6,21 @@ const STUN = process.env.STUN ?? "stun:stun.l.google.com:19302";
 console.log(`[stun-check] probing via ${STUN}`);
 
 const pc = new nodeDataChannel.PeerConnection("probe", { iceServers: [STUN] });
+let sawSrflx = false;
 pc.onLocalCandidate((candidate) => {
-  if (candidate.includes("srflx")) console.log(`[stun-check] ✅ srflx: ${candidate}`);
+  if (candidate.includes("srflx")) {
+    sawSrflx = true;
+    console.log(`[stun-check] ✅ srflx: ${candidate}`);
+  }
 });
 pc.onGatheringStateChange((state) => {
   if (state === "complete") {
-    console.log("[stun-check] gathering complete");
-    process.exit(0);
+    if (sawSrflx) {
+      console.log("[stun-check] gathering complete");
+      process.exit(0);
+    }
+    console.log("[stun-check] ❌ gathering complete but no srflx candidate (STUN unreachable/filtered?)");
+    process.exit(1);
   }
 });
 pc.createDataChannel("probe"); // triggers gathering
