@@ -1,0 +1,35 @@
+services:
+  relay:
+    build: { context: .., dockerfile: deploy/relay.Dockerfile }
+    ports: ["8787:8787"]
+    environment:
+      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      REDIS_URL: redis://redis:6379
+      RELAY_JWT_SECRET: ${RELAY_JWT_SECRET}
+      CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
+    depends_on: [postgres, redis]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cadre
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: cadre
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  # Idle until Phase 4 (SDP/TURN surface); config follows the NAT-spike runbook.
+  coturn:
+    image: coturn/coturn:4
+    network_mode: host  # TURN needs the real interfaces + relay port range
+    volumes: ["./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro"]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
