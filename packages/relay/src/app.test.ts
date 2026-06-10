@@ -1,0 +1,131 @@
+import nacl from "tweetnacl";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "./app.js";
+import { RelayAuth } from "./auth.js";
+import { b64, b64decode } from "./crypto.js";
+import { InMemoryRelayStore } from "./store.js";
+
+const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
+
+async function authenticate(app: FastifyInstance, kp: nacl.SignKeyPair): Promise<string> {
+  const ch = await app.inject({ method: "POST", url: "/auth/challenge", payload: { publicKey: b64(kp.publicKey) } });
+  const { challengeId, nonce } = ch.json();
+  const signature = b64(nacl.sign.detached(b64decode(nonce), kp.secretKey));
+  const v = await app.inject({ method: "POST", url: "/auth/verify", payload: { challengeId, signature } });
+  expect(v.statusCode).toBe(200);
+  return v.json().token as string;
+}
+
+describe("relay app", () => {
+  let app: FastifyInstance;
+  let store: InMemoryRelayStore;
+  let online: Set<string>;
+  const adminKp = nacl.sign.keyPair();
+
+  beforeEach(async () => {
+    store = new InMemoryRelayStore();
+    online = new Set();
+    app = await buildApp({
+      store,
+      auth: new RelayAuth(SECRET),
+      online,
+      bootstrapAdminPublicKey: b64(adminKp.publicKey),
+      inviteTtlMs: 900_000,
+    });
+  });
+
+  it("bootstraps the admin and authenticates them", async () => {
+    const token = await authenticate(app, adminKp);
+    expect(token.length).toBeGreaterThan(20);
+  });
+
+  it("rejects auth for unknown keys with a uniform 401", async () => {
+    const stranger = nacl.sign.keyPair();
+    const ch = await app.inject({ method: "POST", url: "/auth/challenge", payload: { publicKey: b64(stranger.publicKey) } });
+    const { challengeId, nonce } = ch.json();
+    const signature = b64(nacl.sign.detached(b64decode(nonce), stranger.secretKey));
+    const v = await app.inject({ method: "POST", url: "/auth/verify", payload: { challengeId, signature } });
+    expect(v.statusCode).toBe(401);
+    expect(v.json()).toEqual({ error: "unauthorized" });
+  });
+
+  it("enrolls a user via an admin invite (single-use)", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const inv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "user" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(inv.statusCode).toBe(200);
+    expect(typeof inv.json().expiresAt).toBe("string"); // ISO timestamp on the wire
+    const { code } = inv.json();
+    const newcomer = nacl.sign.keyPair();
+    const enroll = await app.inject({
+      method: "POST", url: "/enroll/user",
+      payload: { code, publicKey: b64(newcomer.publicKey), displayName: "New Person" },
+    });
+    expect(enroll.statusCode).toBe(200);
+    await authenticate(app, newcomer);
+    const again = await app.inject({
+      method: "POST", url: "/enroll/user",
+      payload: { code, publicKey: b64(nacl.sign.keyPair().publicKey), displayName: "Too Late" },
+    });
+    expect(again.statusCode).toBe(400);
+  });
+
+  it("requires admin for user invites but not machine invites", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const inv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "user" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const memberKp = nacl.sign.keyPair();
+    await app.inject({
+      method: "POST", url: "/enroll/user",
+      payload: { code: inv.json().code, publicKey: b64(memberKp.publicKey), displayName: "Member" },
+    });
+    const memberToken = await authenticate(app, memberKp);
+    const userInvite = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "user" },
+      headers: { authorization: `Bearer ${memberToken}` },
+    });
+    expect(userInvite.statusCode).toBe(403);
+    const machineInvite = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "machine" },
+      headers: { authorization: `Bearer ${memberToken}` },
+    });
+    expect(machineInvite.statusCode).toBe(200);
+  });
+
+  it("pairs a machine and lists it in the registry with online flag", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const inv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "machine" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const machineKp = nacl.sign.keyPair();
+    const enroll = await app.inject({
+      method: "POST", url: "/enroll/machine",
+      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+    });
+    expect(enroll.statusCode).toBe(200);
+    const machineId = enroll.json().machineId as string;
+    online.add(machineId);
+    const list = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${adminToken}` } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([
+      { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String) },
+    ]);
+    const sessions = await app.inject({
+      method: "GET", url: `/machines/${machineId}/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(sessions.statusCode).toBe(200);
+    expect(sessions.json()).toEqual([]);
+  });
+
+  it("rejects registry reads without a token", async () => {
+    const res = await app.inject({ method: "GET", url: "/machines" });
+    expect(res.statusCode).toBe(401);
+  });
+});
