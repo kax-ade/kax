@@ -38,6 +38,13 @@ const app = await buildApp({
   shareEvents,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
+  iceConfig: {
+    stunUrl: process.env.STUN_URL,
+    turnUrl: process.env.TURN_URL,
+    turnTlsUrl: process.env.TURN_TLS_URL,
+    turnSecret: process.env.TURN_SECRET,
+    turnTtlSeconds: process.env.TURN_TTL_SECONDS ? Number(process.env.TURN_TTL_SECONDS) : undefined,
+  },
 });
 
 await app.ready();

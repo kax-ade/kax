@@ -7,6 +7,7 @@ import { RelayAuth } from "./auth.js";
 import { b64, b64decode } from "./crypto.js";
 import { InMemoryRelayStore } from "./store.js";
 import { InMemoryPresenceTracker } from "./presence.js";
+import { turnCredential } from "./turn.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
 
@@ -24,6 +25,7 @@ describe("relay app", () => {
   let store: InMemoryRelayStore;
   let shareEvents: EventEmitter;
   let presence: InMemoryPresenceTracker;
+  let auth: RelayAuth;
   let online: Set<string>;
   const adminKp = nacl.sign.keyPair();
 
@@ -31,11 +33,12 @@ describe("relay app", () => {
     store = new InMemoryRelayStore();
     shareEvents = new EventEmitter();
     presence = new InMemoryPresenceTracker();
+    auth = new RelayAuth(SECRET);
     online = new Set();
     app = await buildApp({
       store,
       shareEvents,
-      auth: new RelayAuth(SECRET),
+      auth,
       online,
       presence,
       bootstrapAdminPublicKey: b64(adminKp.publicKey),
@@ -214,6 +217,39 @@ describe("relay app", () => {
       { userId: expect.any(String), displayName: "admin", online: true },
     ]);
     expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
+  });
+
+  it("serves STUN-only ICE servers when TURN is unconfigured", async () => {
+    const stunApp = await buildApp({
+      store, auth, online, presence, shareEvents, inviteTtlMs: 900_000,
+      iceConfig: { stunUrl: "stun:relay:3478" },
+    });
+    const token = await authenticate(stunApp, adminKp);
+    const res = await stunApp.inject({ method: "GET", url: "/ice-servers", headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ iceServers: [{ urls: ["stun:relay:3478"] }], ttlSeconds: 3600 });
+  });
+
+  it("issues ephemeral TURN credentials when configured", async () => {
+    const turnApp = await buildApp({
+      store, auth, online, presence, shareEvents, inviteTtlMs: 900_000,
+      iceConfig: { stunUrl: "stun:relay:3478", turnUrl: "turn:relay:3478", turnTlsUrl: "turns:relay:5349", turnSecret: "sek", turnTtlSeconds: 600 },
+    });
+    const token = await authenticate(turnApp, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const body = (await turnApp.inject({ method: "GET", url: "/ice-servers", headers: { authorization: `Bearer ${token}` } })).json();
+    expect(body.ttlSeconds).toBe(600);
+    const turn = body.iceServers.find((s: { urls: string[] }) => s.urls[0].startsWith("turn:"));
+    expect(turn.urls).toEqual(["turn:relay:3478", "turns:relay:5349"]);
+    const [expiry, id] = turn.username.split(":");
+    expect(id).toBe(admin.id);
+    // credential matches an independent computation for that username
+    expect(turn.credential).toBe(turnCredential("sek", admin.id, 600, Number(expiry) * 1000 - 600 * 1000).credential);
+  });
+
+  it("rejects /ice-servers without auth", async () => {
+    const res = await app.inject({ method: "GET", url: "/ice-servers" });
+    expect(res.statusCode).toBe(401);
   });
 
   it("creates and lists machine shares (owner-only create)", async () => {
