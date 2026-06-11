@@ -1,16 +1,16 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
-import { TransportClient } from "@cadre/transport";
+import { RelayTransportClient, TransportClient, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
-import { defaultConfigDir, runLogin, runPair } from "./pair.js";
+import { defaultConfigDir, readUserConfig, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
-  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string }
   | { cmd: "error"; message: string };
 
 const USAGE = [
@@ -18,7 +18,7 @@ const USAGE = [
   "  cadre up [--port <n>]",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre login <relay-url> <code> [--name <display-name>]",
-  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
 export function parseCliArgs(argv: string[]): ParsedCommand {
@@ -36,6 +36,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
           cwd: { type: "string" },
           adapter: { type: "string" },
           url: { type: "string" },
+          machine: { type: "string" },
           permissions: { type: "string" },
           name: { type: "string" },
           lock: { type: "boolean" },
@@ -58,6 +59,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         permissions,
         name: values.name,
         lock: values.lock ?? false,
+        ...(values.machine ? { machine: values.machine } : {}),
       };
     }
     if (sub === "pair") {
@@ -136,7 +138,21 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     }
   }
 
-  const client = new TransportClient(parsed.url);
+  let client: SessionTransport;
+  if (parsed.machine) {
+    const user = readUserConfig(defaultConfigDir());
+    if (!user) {
+      io.stderr("error: not logged in — run `cadre login <relay-url> <code>` first");
+      return 1;
+    }
+    client = new RelayTransportClient({
+      relayUrl: user.relayUrl,
+      machineId: parsed.machine,
+      identity: { userId: user.userId, publicKey: user.publicKey, secretKey: user.secretKey },
+    });
+  } else {
+    client = new TransportClient(parsed.url);
+  }
   try {
     await runSession({
       client,

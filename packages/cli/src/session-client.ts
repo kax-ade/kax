@@ -1,11 +1,11 @@
 import type { ClientCommandMsg, DaemonEventMsg, Vendor } from "@cadre/protocol";
-import type { TransportClient } from "@cadre/transport";
+import type { SessionTransport } from "@cadre/transport";
 import { formatEvent } from "./format.js";
 
 export type PermissionPolicy = "allow" | "deny" | "prompt";
 
 export interface RunSessionOptions {
-  client: TransportClient;
+  client: SessionTransport;
   spawn: { vendor: Vendor; cwd: string; adapterId?: string };
   permissions: PermissionPolicy;
   userId: string;
