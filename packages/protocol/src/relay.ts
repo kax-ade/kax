@@ -1,4 +1,6 @@
 import { z } from "zod";
+
+import { PresenceViewer } from "./events.js";
 import { MachineId, SessionId, Timestamp, UserId } from "./primitives.js";
 
 // ---- auth (REST) ----
@@ -75,7 +77,20 @@ export const RegistryMachineOffline = z.object({ type: z.literal("registry.machi
 export const RegistrySessionUpsert = z.object({ type: z.literal("registry.session.upsert"), session: RegistrySession });
 export const RegistrySessionRemoved = z.object({ type: z.literal("registry.session.removed"), sessionId: SessionId });
 
+// ---- presence (0c) ----
+export const UplinkPresence = z.object({
+  type: z.literal("uplink.presence"),
+  sessionId: SessionId,
+  viewers: z.array(PresenceViewer), // daemon-local viewers only (loop guard lives daemon-side)
+});
+export type UplinkPresence = z.infer<typeof UplinkPresence>;
+
+export const RegistryUserOnline = z.object({ type: z.literal("registry.user.online"), userId: UserId });
+export const RegistryUserOffline = z.object({ type: z.literal("registry.user.offline"), userId: UserId });
+
 export const RegistryEvent = z.discriminatedUnion("type", [
+  RegistryUserOnline,
+  RegistryUserOffline,
   RegistryMachineOnline, RegistryMachineOffline, RegistrySessionUpsert, RegistrySessionRemoved,
 ]);
 export type RegistryEvent = z.infer<typeof RegistryEvent>;
@@ -147,6 +162,7 @@ export const MachineOwnerResponse = z.object({
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 
 export const UplinkMessage = z.discriminatedUnion("type", [
+  UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
 ]);
 export type UplinkMessage = z.infer<typeof UplinkMessage>;
