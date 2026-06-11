@@ -2,24 +2,54 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { generateSigningKeyPair } from "@cadre/crypto";
+import { z } from "zod";
 
-export interface RelayConfig {
-  relayUrl: string;
-  machineId: string;
-  publicKey: string; // base64
-  secretKey: string; // base64
-}
+const RelayConfigSchema = z.object({
+  relayUrl: z.string().min(1),
+  machineId: z.string().min(1),
+  publicKey: z.string().min(1),
+  secretKey: z.string().min(1),
+});
+export type RelayConfig = z.infer<typeof RelayConfigSchema>;
+
+const UserConfigSchema = z.object({
+  relayUrl: z.string().min(1),
+  userId: z.string().min(1),
+  publicKey: z.string().min(1),
+  secretKey: z.string().min(1),
+  displayName: z.string().min(1),
+});
+export type UserConfig = z.infer<typeof UserConfigSchema>;
 
 export function relayConfigPath(configDir: string): string {
   return join(configDir, "relay.json");
 }
 
-export function readRelayConfig(configDir: string): RelayConfig | null {
+function readConfigFile<T>(path: string, schema: z.ZodType<T>, label: string): T | null {
+  let raw: string;
   try {
-    return JSON.parse(readFileSync(relayConfigPath(configDir), "utf8")) as RelayConfig;
+    raw = readFileSync(path, "utf8");
   } catch {
     return null;
   }
+  try {
+    return schema.parse(JSON.parse(raw));
+  } catch {
+    console.error(`[cadre] ${label} is invalid — re-run the pairing/login command to regenerate it`);
+    return null;
+  }
+}
+
+export function readRelayConfig(configDir: string): RelayConfig | null {
+  return readConfigFile(relayConfigPath(configDir), RelayConfigSchema, "relay.json");
+}
+
+export function userConfigPath(configDir: string): string {
+  return join(configDir, "user.json");
+}
+
+export function readUserConfig(configDir: string): UserConfig | null {
+  return readConfigFile(userConfigPath(configDir), UserConfigSchema, "user.json");
 }
 
 export function defaultConfigDir(): string {
@@ -48,4 +78,28 @@ export async function runPair(opts: {
   const configPath = relayConfigPath(opts.configDir);
   writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
   return { machineId, configPath };
+}
+
+export async function runLogin(opts: {
+  relayUrl: string; code: string; displayName: string; configDir: string; fetchImpl?: typeof fetch;
+}): Promise<{ userId: string; configPath: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const relayUrl = opts.relayUrl.replace(/\/$/, "");
+  const keyPair = generateSigningKeyPair();
+  const res = await fetchImpl(`${relayUrl}/enroll/user`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: opts.code, publicKey: keyPair.publicKey, displayName: opts.displayName }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(`login failed (${res.status}): ${body.error ?? "unknown error"}`);
+  }
+  const { userId } = (await res.json()) as { userId: string };
+  const config: UserConfig = {
+    relayUrl, userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey, displayName: opts.displayName,
+  };
+  mkdirSync(opts.configDir, { recursive: true });
+  const configPath = userConfigPath(opts.configDir);
+  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  return { userId, configPath };
 }

@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readRelayConfig, runPair } from "./pair.js";
+import { readRelayConfig, readUserConfig, runLogin, runPair } from "./pair.js";
 
 describe("cadre pair", () => {
   it("generates a keypair, enrolls, and persists relay.json", async () => {
@@ -39,5 +39,52 @@ describe("cadre pair", () => {
     await expect(
       runPair({ relayUrl: "http://relay.test", code: "EXPIRED000", name: "x", configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch }),
     ).rejects.toThrow(/invalid invite|400/);
+  });
+});
+
+describe("cadre login", () => {
+  it("generates a keypair, enrolls the user, and persists user.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-login-"));
+    const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
+      expect(url).toBe("http://relay.test/enroll/user");
+      const body = JSON.parse(init!.body!) as { code: string; publicKey: string; displayName: string };
+      expect(body.code).toBe("AB12CD34EF");
+      expect(body.displayName).toBe("Yihao");
+      expect(body.publicKey.length).toBeGreaterThan(20);
+      return { ok: true, json: async () => ({ userId: "u-relay-1" }) };
+    });
+    const result = await runLogin({
+      relayUrl: "http://relay.test", code: "AB12CD34EF", displayName: "Yihao",
+      configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result.userId).toBe("u-relay-1");
+    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
+    expect(config).toEqual({
+      relayUrl: "http://relay.test", userId: "u-relay-1", displayName: "Yihao",
+      publicKey: expect.any(String), secretKey: expect.any(String),
+    });
+    expect(readUserConfig(dir)).toEqual(config);
+  });
+
+  it("returns null user config when not logged in", () => {
+    expect(readUserConfig(mkdtempSync(join(tmpdir(), "cadre-login-")))).toBeNull();
+  });
+
+  it("surfaces enrollment failures", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-login-"));
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 400, json: async () => ({ error: "invalid invite" }) }));
+    await expect(
+      runLogin({ relayUrl: "http://relay.test", code: "EXPIRED000", displayName: "x", configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow(/invalid invite|400/);
+  });
+});
+
+describe("config validation (0a deferred item)", () => {
+  it("rejects malformed relay.json and user.json instead of returning garbage", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-config-"));
+    writeFileSync(join(dir, "relay.json"), JSON.stringify({ relayUrl: "http://x" })); // missing keys
+    expect(readRelayConfig(dir)).toBeNull();
+    writeFileSync(join(dir, "user.json"), "not json {");
+    expect(readUserConfig(dir)).toBeNull();
   });
 });
