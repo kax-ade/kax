@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MachineId, SessionId, Timestamp } from "./primitives.js";
+import { MachineId, SessionId, Timestamp, UserId } from "./primitives.js";
 
 // ---- auth (REST) ----
 export const PrincipalKind = z.enum(["user", "machine"]);
@@ -93,5 +93,60 @@ export type UplinkSessionUpsert = z.infer<typeof UplinkSessionUpsert>;
 export const UplinkSessionRemoved = z.object({ type: z.literal("uplink.session.removed"), sessionId: SessionId });
 export type UplinkSessionRemoved = z.infer<typeof UplinkSessionRemoved>;
 
-export const UplinkMessage = z.discriminatedUnion("type", [UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved]);
+// ---- E2E forwarding (0b) ----
+export const FrameScope = z.enum(["machine", "session"]);
+export type FrameScope = z.infer<typeof FrameScope>;
+
+/** The one envelope all forwarded traffic rides in. The relay routes it; it cannot read it. */
+export const RelayFrame = z
+  .object({
+    type: z.literal("relay.frame"),
+    scope: FrameScope,
+    machineId: MachineId,
+    sessionId: SessionId.optional(), // required when scope=session — plaintext routing only
+    nonce: z.string().min(1),
+    ciphertext: z.string().min(1), // secretbox(encoded ClientCommandMsg | DaemonEventMsg, scope key)
+  })
+  .refine((frame) => frame.scope === "machine" || frame.sessionId !== undefined, {
+    message: "sessionId is required when scope=session",
+  });
+export type RelayFrame = z.infer<typeof RelayFrame>;
+
+/** A symmetric scope key boxed (nacl box) from the machine to a grantee user. */
+export const KeyGrant = z.object({
+  scope: FrameScope,
+  machineId: MachineId,
+  sessionId: SessionId.optional(), // present iff scope=session
+  granteeUserId: UserId,
+  boxedKey: z.string().min(1),
+  nonce: z.string().min(1),
+  /** Machine ed25519 public key (b64) the grantee unboxes against. Relay-asserted in 0b; client-side pinning is a deferred follow-up. */
+  senderPublicKey: z.string().min(1),
+});
+export type KeyGrant = z.infer<typeof KeyGrant>;
+
+export const UplinkKeyGrant = z.object({ type: z.literal("uplink.key.grant"), grant: KeyGrant });
+export type UplinkKeyGrant = z.infer<typeof UplinkKeyGrant>;
+
+export const KeyGrantEvent = z.object({ type: z.literal("key.grant"), grant: KeyGrant });
+export type KeyGrantEvent = z.infer<typeof KeyGrantEvent>;
+
+// ---- rooms (client -> relay, socket "room" event with `{ ok }` ack) ----
+export const MachineJoin = z.object({ type: z.literal("machine.join"), machineId: MachineId });
+export const SessionJoin = z.object({ type: z.literal("session.join"), sessionId: SessionId });
+export const SessionLeave = z.object({ type: z.literal("session.leave"), sessionId: SessionId });
+export const RoomRequest = z.discriminatedUnion("type", [MachineJoin, SessionJoin, SessionLeave]);
+export type RoomRequest = z.infer<typeof RoomRequest>;
+
+/** GET /machines/:id/owner — the daemon's grant target. */
+export const MachineOwnerResponse = z.object({
+  userId: UserId,
+  publicKey: z.string().min(1), // owner ed25519 (b64)
+  displayName: z.string(),
+});
+export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
+
+export const UplinkMessage = z.discriminatedUnion("type", [
+  UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
+]);
 export type UplinkMessage = z.infer<typeof UplinkMessage>;

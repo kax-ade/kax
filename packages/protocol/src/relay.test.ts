@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
-  MachineInfo, RegistrySession, RegistryEvent, UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved,
+  KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
+  UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved,
 } from "./relay.js";
 
 describe("relay schemas", () => {
@@ -53,5 +54,43 @@ describe("relay schemas", () => {
     expect(UplinkSessionUpsert.parse(up)).toEqual(up);
     const rm = { type: "uplink.session.removed", sessionId: "s-1" };
     expect(UplinkSessionRemoved.parse(rm)).toEqual(rm);
+  });
+});
+
+describe("relay forwarding schemas (0b)", () => {
+  it("accepts machine- and session-scope frames; rejects session scope without sessionId", () => {
+    const mf = { type: "relay.frame", scope: "machine", machineId: "m-1", nonce: "n", ciphertext: "c" };
+    expect(RelayFrame.parse(mf)).toEqual(mf);
+    const sf = { type: "relay.frame", scope: "session", machineId: "m-1", sessionId: "s-1", nonce: "n", ciphertext: "c" };
+    expect(RelayFrame.parse(sf)).toEqual(sf);
+    expect(RelayFrame.safeParse({ ...sf, sessionId: undefined }).success).toBe(false);
+    expect(RelayFrame.safeParse({ ...mf, ciphertext: "" }).success).toBe(false);
+  });
+
+  it("accepts key grants and the uplink/event wrappers", () => {
+    const grant = {
+      scope: "session", machineId: "m-1", sessionId: "s-1", granteeUserId: "u-1",
+      boxedKey: "bk", nonce: "n", senderPublicKey: "mpk",
+    };
+    expect(KeyGrant.parse(grant)).toEqual(grant);
+    const machineGrant = { ...grant, scope: "machine", sessionId: undefined };
+    delete (machineGrant as Record<string, unknown>).sessionId;
+    expect(KeyGrant.parse(machineGrant)).toEqual(machineGrant);
+    const up = { type: "uplink.key.grant", grant };
+    expect(UplinkMessage.parse(up)).toEqual(up);
+    const ev = { type: "key.grant", grant };
+    expect(KeyGrantEvent.parse(ev)).toEqual(ev);
+  });
+
+  it("accepts room requests and rejects unknown kinds", () => {
+    expect(RoomRequest.parse({ type: "machine.join", machineId: "m-1" })).toEqual({ type: "machine.join", machineId: "m-1" });
+    expect(RoomRequest.parse({ type: "session.join", sessionId: "s-1" })).toEqual({ type: "session.join", sessionId: "s-1" });
+    expect(RoomRequest.parse({ type: "session.leave", sessionId: "s-1" })).toEqual({ type: "session.leave", sessionId: "s-1" });
+    expect(RoomRequest.safeParse({ type: "room.join", roomId: "x" }).success).toBe(false);
+  });
+
+  it("accepts the machine owner response", () => {
+    const owner = { userId: "u-1", publicKey: "upk", displayName: "Yihao" };
+    expect(MachineOwnerResponse.parse(owner)).toEqual(owner);
   });
 });
