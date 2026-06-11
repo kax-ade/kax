@@ -1,6 +1,6 @@
 # CADRE
 
-A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), and Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session) are built and tested end-to-end; later phases (relay, multi-human, P2P, multi-machine) remain at the design stage.
+A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session), Phase 0a (relay core), and Phase 0b (E2E relay forwarding + relay-mode clients) are built and tested end-to-end; later phases (relay presence, multi-human, P2P, multi-machine) remain at the design stage.
 
 ## First-time setup
 

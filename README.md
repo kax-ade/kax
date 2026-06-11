@@ -4,7 +4,7 @@
 
 Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
 
-> **Status:** Phases 1a (the engine) and 1b (the desktop GUI) are built — six TypeScript packages (158 passing tests) prove programmatic agent control end-to-end from both a CLI and a React/Tauri desktop client, through the daemon and adapters and back. The remaining phases (relay, P2P transport, multi-human, read-only mirror) are still at the design stage. See [DESIGN.md](./DESIGN.md).
+> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), 0a (relay core), and 0b (E2E relay forwarding) are built and tested end-to-end. The remaining phases — relay-wide presence (0c), multi-human collaboration over relay, P2P transport, multi-machine fan-out, hardening — are still to come. See [DESIGN.md](./DESIGN.md).
 
 ## What it does
 
@@ -15,7 +15,7 @@ Think "Claude Desktop for distributed teams": view and steer agent sessions runn
 
 ## Architecture at a glance
 
-Three tiers. The relay handles discovery and signaling only; session data flows peer-to-peer, end-to-end encrypted.
+Three tiers. The relay handles discovery and signaling; in the interim Phase 0b relay mode it also forwards session data — but only as `relay.frame` ciphertext envelopes it cannot read. The target data path remains peer-to-peer, end-to-end encrypted.
 
 ```
   Remote Engineers (CLI + desktop clients)
@@ -55,19 +55,20 @@ A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
 | `@cadre/protocol` | Vendor-agnostic wire schema — Zod schemas + inferred types for commands (spawn, input, permission decision, session list/attach) and events (session event, list result, lifecycle) (DESIGN.md §8). |
 | `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. |
 | `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. |
-| `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies and a browser-safe client entry (swappable for P2P in Phase 4). |
-| `cadre` | The CLI: `cadre up` (daemon) and `cadre spawn` (client). |
-| `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, over the same protocol/transport. |
-| `cadre-relay` | The relay core (Phase 0a): keypair challenge/response auth, invite/pairing enrollment, machine & session registry over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
+| `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, and `RelayTransportClient` — the E2E-encrypted relay mode (swappable for P2P in Phase 4). |
+| `cadre` | The CLI: `cadre up` (daemon), `cadre pair` / `cadre login` (relay enrollment), and `cadre spawn` (client, local WebSocket or `--machine` relay mode). |
+| `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker, over the same protocol/transport. |
+| `cadre-relay` | The relay (Phases 0a + 0b): keypair challenge/response auth, invite/pairing enrollment, machine & session registry, boxed key grants, and `relay.frame` ciphertext forwarding over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
+| `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the relay, daemon, transport, CLI, and GUI. |
 
-Not yet built: the relay's E2E forwarding + presence (Phases 0b/0c) and the P2P (WebRTC) transport. (The read-only mirror landed in Phase 2.)
+Not yet built: relay-wide presence (Phase 0c) and the P2P (WebRTC) transport. (The read-only mirror landed in Phase 2.)
 
 ## Getting started
 
 ```bash
 pnpm install          # Corepack provisions pnpm; Node 22+
 pnpm -r build         # build every package first — packages consume each other's built dist
-pnpm -r test          # run the suite (158 tests; live-vendor tests skipped)
+pnpm -r test          # run the suite (live-vendor/relay tests skipped without env)
 ```
 
 > Run `pnpm -r build` before `pnpm -r test`: downstream packages (transport, cli, client) import sibling packages from their built `dist`, so a stale build makes their tests fail against an old schema.
@@ -93,7 +94,7 @@ Spawning a real session needs the corresponding agent CLI/SDK and credentials in
 
 ## Status & roadmap
 
-**Phases 1a (engine + CLI) and 1b (desktop GUI) are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues through read-only mirroring (2), multi-human collaboration (3), P2P transport (4), multi-machine fan-out (5), and SaaS hardening (6); `cadre-relay` (Phase 0) is still to come.
+**Phases 1a, 1b, 2, 0a, and 0b are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues through relay-wide presence (0c), multi-human collaboration (3), P2P transport (4), multi-machine fan-out (5), and SaaS hardening (6).
 
 ## Contributing
 
