@@ -4,3 +4,4 @@ export { attachLive, type LiveDeps } from "./live.js";
 export { InMemoryRelayStore, type RelayStore } from "./store.js";
 export { InMemoryPresenceTracker, type PresenceTracker, type RelayViewer } from "./presence.js";
 export { RedisPresenceTracker } from "./presence-redis.js";
+export { turnCredential, type TurnCredential } from "./turn.js";
