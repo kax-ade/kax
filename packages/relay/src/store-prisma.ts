@@ -1,7 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
-import type { InviteRow, MachineRow, RelayStore, UserRow } from "./store.js";
+import type { InviteRow, MachineRow, RelayStore, ShareRow, UserRow } from "./store.js";
 
 type PrismaUserRow = {
   id: string;
@@ -113,7 +113,46 @@ function isPrismaKnownRequestError(
   );
 }
 
+type PrismaShareRow = {
+  machineId: string;
+  userId: string;
+  role: string;
+  createdAt: Date;
+};
+
+function toShareRole(role: string): ShareRow["role"] {
+  if (role !== "collaborator" && role !== "observer") {
+    throw new Error(`unknown share role: ${role}`);
+  }
+  return role;
+}
+
+function toShare(row: PrismaShareRow): ShareRow {
+  return {
+    machineId: row.machineId,
+    userId: row.userId,
+    role: toShareRole(row.role),
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
 export class PrismaRelayStore implements RelayStore {
+  async upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow> {
+    return toShare(await this.prisma.share.upsert({
+      where: { machineId_userId: { machineId, userId } },
+      create: { machineId, userId, role },
+      update: { role },
+    }));
+  }
+
+  async findShare(machineId: string, userId: string): Promise<ShareRow | null> {
+    const row = await this.prisma.share.findUnique({ where: { machineId_userId: { machineId, userId } } });
+    return row ? toShare(row) : null;
+  }
+
+  async listShares(machineId: string): Promise<ShareRow[]> {
+    return (await this.prisma.share.findMany({ where: { machineId } })).map(toShare);
+  }
   async listUsers(): Promise<UserRow[]> {
     return (await this.prisma.user.findMany({ orderBy: { createdAt: "asc" } })).map(toUser);
   }
