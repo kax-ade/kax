@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
-import { RelayTransportClient, TransportClient, type SessionTransport } from "@cadre/transport";
+import { RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import { defaultConfigDir, readUserConfig, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
@@ -11,6 +11,8 @@ export type ParsedCommand =
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string }
+  | { cmd: "users" }
+  | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
   | { cmd: "error"; message: string };
 
 const USAGE = [
@@ -18,6 +20,8 @@ const USAGE = [
   "  cadre up [--port <n>]",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre login <relay-url> <code> [--name <display-name>]",
+  "  cadre users",
+  "  cadre share <machineId> <userId> [--role collaborator|observer]",
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
@@ -27,6 +31,23 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
     if (sub === "up") {
       const { values } = parseArgs({ args: rest, options: { port: { type: "string" } }, allowPositionals: false });
       return { cmd: "up", port: values.port ? Number(values.port) : 7878 };
+    }
+    if (sub === "users") {
+      parseArgs({ args: rest, options: {}, allowPositionals: false });
+      return { cmd: "users" };
+    }
+    if (sub === "share") {
+      const { values, positionals } = parseArgs({
+        args: rest, allowPositionals: true,
+        options: { role: { type: "string" } },
+      });
+      const [machineId, userId] = positionals;
+      if (!machineId || !userId) return { cmd: "error", message: "usage: cadre share <machineId> <userId> [--role collaborator|observer]" };
+      const role = values.role ?? "collaborator";
+      if (role !== "collaborator" && role !== "observer") {
+        return { cmd: "error", message: "--role must be collaborator or observer" };
+      }
+      return { cmd: "share", machineId, userId, role };
     }
     if (sub === "spawn") {
       const { values } = parseArgs({
@@ -131,6 +152,35 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         relayUrl: parsed.url, code: parsed.code, displayName: parsed.name, configDir: defaultConfigDir(),
       });
       io.stdout(`logged in as user ${userId}; config written to ${configPath}`);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  if (parsed.cmd === "users" || parsed.cmd === "share") {
+    const user = readUserConfig(defaultConfigDir());
+    if (!user) {
+      io.stderr("error: not logged in — run `cadre login <relay-url> <code>` first");
+      return 1;
+    }
+    try {
+      const token = await relayAuthenticate(user.relayUrl, user.publicKey, user.secretKey);
+      if (parsed.cmd === "users") {
+        const res = await fetch(`${user.relayUrl}/users`, { headers: { authorization: `Bearer ${token}` } });
+        if (!res.ok) throw new Error(`relay users failed: ${res.status}`);
+        const users = (await res.json()) as { userId: string; displayName: string; online: boolean }[];
+        for (const u of users) io.stdout(`${u.userId}  ${u.displayName}${u.online ? "  (online)" : ""}`);
+        return 0;
+      }
+      const res = await fetch(`${user.relayUrl}/machines/${parsed.machineId}/shares`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ userId: parsed.userId, role: parsed.role }),
+      });
+      if (!res.ok) throw new Error(`relay share failed: ${res.status}`);
+      io.stdout(`shared ${parsed.machineId} with ${parsed.userId} as ${parsed.role}`);
       return 0;
     } catch (err) {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);

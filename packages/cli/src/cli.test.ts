@@ -19,6 +19,17 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["spawn", "--vendor", "claude", "--permissions", "maybe"]).cmd).toBe("error");
     expect(parseCliArgs(["frobnicate"]).cmd).toBe("error");
   });
+
+  it("parses users", () => {
+    expect(parseCliArgs(["users"])).toEqual({ cmd: "users" });
+  });
+
+  it("parses share with default and explicit role", () => {
+    expect(parseCliArgs(["share", "m-1", "u-2"])).toEqual({ cmd: "share", machineId: "m-1", userId: "u-2", role: "collaborator" });
+    expect(parseCliArgs(["share", "m-1", "u-2", "--role", "observer"])).toEqual({ cmd: "share", machineId: "m-1", userId: "u-2", role: "observer" });
+    expect(parseCliArgs(["share", "m-1"])).toMatchObject({ cmd: "error" });
+    expect(parseCliArgs(["share", "m-1", "u-2", "--role", "owner"])).toMatchObject({ cmd: "error" });
+  });
 });
 
 describe("main", () => {
