@@ -7,6 +7,11 @@ services:
       REDIS_URL: redis://redis:6379
       RELAY_JWT_SECRET: ${RELAY_JWT_SECRET}
       CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
+      STUN_URL: ${STUN_URL}
+      TURN_URL: ${TURN_URL}
+      TURN_TLS_URL: ${TURN_TLS_URL}
+      TURN_SECRET: ${TURN_SECRET}
+      TURN_TTL_SECONDS: ${TURN_TTL_SECONDS}
     depends_on: [postgres, redis]
     restart: unless-stopped
 
@@ -24,11 +29,11 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
 
-  # Idle until Phase 4 (SDP/TURN surface); config follows the NAT-spike runbook.
   coturn:
     image: coturn/coturn:4
     network_mode: host  # TURN needs the real interfaces + relay port range
     volumes: ["./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro"]
+    command: ["-c", "/etc/coturn/turnserver.conf", "--static-auth-secret=${TURN_SECRET}"]
     restart: unless-stopped
 
 volumes:
