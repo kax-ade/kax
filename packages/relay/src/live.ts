@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import { RelayFrame, RoomRequest, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
@@ -9,6 +10,8 @@ export type LiveDeps = {
   auth: RelayAuth;
   online: Set<string>;
   presence: PresenceTracker;
+  /** 3R: REST share creations arrive here; forwarded to the owning machine's uplink room. */
+  shareEvents?: EventEmitter;
   touchIntervalMs?: number;
 };
 
@@ -64,6 +67,15 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     })().catch(() => next(new Error("unauthorized")));
   });
 
+  // attachLive must be called at most once per emitter (no teardown; a second attach would double-forward).
+  deps.shareEvents?.on("share", (share: { machineId: string }) => {
+    try {
+      io.to(`uplink:${share.machineId}`).emit("share", share);
+    } catch {
+      // never throw into the emitting REST route
+    }
+  });
+
   io.on("connection", (socket) => {
     const principal = socket.data.principal;
     if (!principal) {
@@ -109,7 +121,10 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
               ? request.machineId
               : (await deps.store.findSession(request.sessionId))?.machineId;
           const machine = machineId ? await deps.store.findMachine(machineId) : null;
-          if (!machine || machine.ownerUserId !== principal.id) return ack?.({ ok: false }); // uniform deny
+          const allowed = machine !== null &&
+            (machine.ownerUserId === principal.id ||
+              (await deps.store.findShare(machine.id, principal.id)) !== null);
+          if (!machine || !allowed) return ack?.({ ok: false }); // uniform deny
           void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
           if (request.type === "session.join") {
             await ready;
@@ -128,7 +143,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         const frame = parsed.data;
         const membership = frame.scope === "machine" ? `machine:${frame.machineId}` : `session:${frame.sessionId}`;
         if (!socket.rooms.has(membership)) return; // not authorized for this scope -> drop
-        io.to(`uplink:${frame.machineId}`).emit("frame", frame);
+        io.to(`uplink:${frame.machineId}`).emit("frame", { ...frame, senderUserId: principal.id });
       });
 
       socket.on("disconnect", () => {
@@ -177,6 +192,10 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
       const parsed = RelayFrame.safeParse(raw);
       if (!parsed.success || parsed.data.machineId !== machineId) return;
       const frame = parsed.data;
+      if (frame.targetUserId) {
+        io.to(`user:${frame.targetUserId}`).emit("frame", frame);
+        return;
+      }
       const room = frame.scope === "machine" ? `machine:${machineId}` : `session:${frame.sessionId}`;
       io.to(room).emit("frame", frame);
     });

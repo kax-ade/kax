@@ -7,6 +7,7 @@ import {
   EnrollUserRequest,
   InviteCreateRequest,
   ShareCreateRequest,
+  type MachineShareInfo,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
@@ -231,7 +232,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     deps.shareEvents?.emit("share", {
       machineId: share.machineId, userId: share.userId, role: share.role,
       publicKey: sharee.publicKey, displayName: sharee.displayName,
-    });
+    } satisfies MachineShareInfo);
     return { machineId: share.machineId, userId: share.userId, role: share.role };
   });
 
