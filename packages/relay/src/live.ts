@@ -1,4 +1,4 @@
-import { UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import { type RelayStore } from "./store.js";
@@ -63,7 +63,37 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     }
 
     if (principal.kind === "user") {
-      socket.join("clients");
+      void socket.join("clients");
+      void socket.join(`user:${principal.id}`);
+
+      socket.on("room", (raw: unknown, ack?: (result: { ok: boolean }) => void) => {
+        void (async () => {
+          const parsed = RoomRequest.safeParse(raw);
+          if (!parsed.success) return ack?.({ ok: false });
+          const request = parsed.data;
+          if (request.type === "session.leave") {
+            void socket.leave(`session:${request.sessionId}`);
+            return ack?.({ ok: true });
+          }
+          const machineId =
+            request.type === "machine.join"
+              ? request.machineId
+              : (await deps.store.findSession(request.sessionId))?.machineId;
+          const machine = machineId ? await deps.store.findMachine(machineId) : null;
+          if (!machine || machine.ownerUserId !== principal.id) return ack?.({ ok: false }); // uniform deny
+          void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
+          return ack?.({ ok: true });
+        })().catch(() => ack?.({ ok: false }));
+      });
+
+      socket.on("frame", (raw: unknown) => {
+        const parsed = RelayFrame.safeParse(raw);
+        if (!parsed.success) return;
+        const frame = parsed.data;
+        const membership = frame.scope === "machine" ? `machine:${frame.machineId}` : `session:${frame.sessionId}`;
+        if (!socket.rooms.has(membership)) return; // not authorized for this scope -> drop
+        io.to(`uplink:${frame.machineId}`).emit("frame", frame);
+      });
       return;
     }
 
@@ -86,6 +116,16 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
       void touched.catch(() => undefined);
     }
 
+    void socket.join(`uplink:${machineId}`);
+
+    socket.on("frame", (raw: unknown) => {
+      const parsed = RelayFrame.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== machineId) return;
+      const frame = parsed.data;
+      const room = frame.scope === "machine" ? `machine:${machineId}` : `session:${frame.sessionId}`;
+      io.to(room).emit("frame", frame);
+    });
+
     socket.on("uplink", (message: unknown) => {
       void (async () => {
         const parsed = UplinkMessage.safeParse(message);
@@ -102,6 +142,11 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
             break;
           case "uplink.session.removed":
             await removeSession(machineId, parsed.data.sessionId);
+            break;
+          case "uplink.key.grant":
+            if (parsed.data.grant.machineId !== machineId) return;
+            await deps.store.upsertKeyGrant(parsed.data.grant);
+            io.to(`user:${parsed.data.grant.granteeUserId}`).emit("key.grant", { type: "key.grant", grant: parsed.data.grant });
             break;
         }
       })().catch(() => undefined);
