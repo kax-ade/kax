@@ -96,7 +96,7 @@ describe("relay e2e (0b full path)", () => {
       });
       next();
     });
-    attachLive(io, { store, auth, online });
+    attachLive(io, { store, auth, online, presence: new InMemoryPresenceTracker() });
 
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;

@@ -16,19 +16,20 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
 const store = new PrismaRelayStore(new PrismaClient());
 const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET));
 const online = new Set<string>();
+const presence = new InMemoryPresenceTracker();
 
 const app = await buildApp({
   store,
   auth,
-    online,
-    presence: new InMemoryPresenceTracker(),
+  online,
+  presence,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
 });
 
 await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
-attachLive(io, { store, auth, online });
+attachLive(io, { store, auth, online, presence });
 
 await app.listen({ host: "0.0.0.0", port: PORT });
 console.log(`[relay] listening on :${PORT}`);

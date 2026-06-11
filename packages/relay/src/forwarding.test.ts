@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant, RelayFrame } from "@cadre/protocol";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
+import { InMemoryPresenceTracker } from "./presence.js";
 import { InMemoryRelayStore } from "./store.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
@@ -48,7 +49,7 @@ describe("relay forwarding", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set() });
+    attachLive(io, { store, auth, online: new Set(), presence: new InMemoryPresenceTracker() });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });

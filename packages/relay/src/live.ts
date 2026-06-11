@@ -1,12 +1,15 @@
 import { RelayFrame, RoomRequest, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
+import type { PresenceTracker } from "./presence.js";
 import { type RelayStore } from "./store.js";
 
 export type LiveDeps = {
   store: RelayStore;
   auth: RelayAuth;
   online: Set<string>;
+  presence: PresenceTracker;
+  touchIntervalMs?: number;
 };
 
 type MachineRow = Awaited<ReturnType<RelayStore["listMachines"]>>[number];
@@ -23,9 +26,15 @@ const sessionBelongsToMachine = (session: RegistrySession, machineId: string): b
 
 export const attachLive = (io: Server, deps: LiveDeps): void => {
   const connections = new Map<string, number>();
+  const touchIntervalMs = deps.touchIntervalMs ?? 30_000;
 
   const broadcast = (event: RegistryEvent): void => {
     io.to("clients").emit("registry", event);
+  };
+
+  const emitPresence = async (sessionId: string, machineId: string): Promise<void> => {
+    const viewers = await deps.presence.listViewers(sessionId);
+    io.to(`session:${sessionId}`).to(`uplink:${machineId}`).emit("presence", { type: "presence", sessionId, viewers });
   };
 
   const upsertSession = async (machineId: string, session: RegistrySession): Promise<void> => {
@@ -66,6 +75,21 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
       void socket.join("clients");
       void socket.join(`user:${principal.id}`);
 
+      const joinedSessions = new Set<string>();
+      const sessionMachines = new Map<string, string>();
+      let displayName = principal.id;
+      const ready = (async () => {
+        const user = await deps.store.findUserById(principal.id);
+        displayName = user?.displayName ?? principal.id;
+        if (await deps.presence.addOnline(principal.id)) {
+          broadcast({ type: "registry.user.online", userId: principal.id });
+        }
+      })().catch(() => undefined);
+
+      const touchTimer = setInterval(() => {
+        void deps.presence.touch([...joinedSessions], principal.id).catch(() => undefined);
+      }, touchIntervalMs);
+
       socket.on("room", (raw: unknown, ack?: (result: { ok: boolean }) => void) => {
         void (async () => {
           const parsed = RoomRequest.safeParse(raw);
@@ -73,6 +97,11 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
           const request = parsed.data;
           if (request.type === "session.leave") {
             void socket.leave(`session:${request.sessionId}`);
+            if (joinedSessions.delete(request.sessionId)) {
+              const sessionMachineId = sessionMachines.get(request.sessionId);
+              await deps.presence.removeRelayViewer(request.sessionId, principal.id);
+              if (sessionMachineId) await emitPresence(request.sessionId, sessionMachineId);
+            }
             return ack?.({ ok: true });
           }
           const machineId =
@@ -82,6 +111,13 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
           const machine = machineId ? await deps.store.findMachine(machineId) : null;
           if (!machine || machine.ownerUserId !== principal.id) return ack?.({ ok: false }); // uniform deny
           void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
+          if (request.type === "session.join") {
+            await ready;
+            joinedSessions.add(request.sessionId);
+            sessionMachines.set(request.sessionId, machine.id);
+            await deps.presence.addRelayViewer(request.sessionId, { userId: principal.id, name: displayName });
+            await emitPresence(request.sessionId, machine.id);
+          }
           return ack?.({ ok: true });
         })().catch(() => ack?.({ ok: false }));
       });
@@ -93,6 +129,20 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         const membership = frame.scope === "machine" ? `machine:${frame.machineId}` : `session:${frame.sessionId}`;
         if (!socket.rooms.has(membership)) return; // not authorized for this scope -> drop
         io.to(`uplink:${frame.machineId}`).emit("frame", frame);
+      });
+
+      socket.on("disconnect", () => {
+        clearInterval(touchTimer);
+        void (async () => {
+          for (const sessionId of joinedSessions) {
+            await deps.presence.removeRelayViewer(sessionId, principal.id);
+            const sessionMachineId = sessionMachines.get(sessionId);
+            if (sessionMachineId) await emitPresence(sessionId, sessionMachineId);
+          }
+          if (await deps.presence.removeOnline(principal.id)) {
+            broadcast({ type: "registry.user.offline", userId: principal.id });
+          }
+        })().catch(() => undefined);
       });
       return;
     }
@@ -117,6 +167,11 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     }
 
     void socket.join(`uplink:${machineId}`);
+
+    const localPresenceSessions = new Set<string>();
+    const machineTouchTimer = setInterval(() => {
+      void deps.presence.touch([...localPresenceSessions], null).catch(() => undefined);
+    }, touchIntervalMs);
 
     socket.on("frame", (raw: unknown) => {
       const parsed = RelayFrame.safeParse(raw);
@@ -148,11 +203,23 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
             await deps.store.upsertKeyGrant(parsed.data.grant);
             io.to(`user:${parsed.data.grant.granteeUserId}`).emit("key.grant", { type: "key.grant", grant: parsed.data.grant });
             break;
+          case "uplink.presence": {
+            const session = await deps.store.findSession(parsed.data.sessionId);
+            if (!session || session.machineId !== machineId) return;
+            localPresenceSessions.add(parsed.data.sessionId);
+            await deps.presence.setLocalViewers(
+              parsed.data.sessionId,
+              parsed.data.viewers.map((viewer) => ({ userId: viewer.userId, name: viewer.name })),
+            );
+            await emitPresence(parsed.data.sessionId, machineId);
+            break;
+          }
         }
       })().catch(() => undefined);
     });
 
     socket.on("disconnect", () => {
+      clearInterval(machineTouchTimer);
       void deps.store.touchMachine(machineId, Date.now()).catch(() => undefined);
 
       const remainingConnections = connections.get(machineId);
@@ -164,6 +231,9 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
 
       connections.delete(machineId);
       deps.online.delete(machineId);
+      for (const sessionId of localPresenceSessions) {
+        void deps.presence.setLocalViewers(sessionId, []).then(() => emitPresence(sessionId, machineId)).catch(() => undefined);
+      }
       broadcast({ type: "registry.machine.offline", machineId });
     });
   });

@@ -4,6 +4,7 @@ import { io as ioc, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
+import { InMemoryPresenceTracker } from "./presence.js";
 import { InMemoryRelayStore } from "./store.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
@@ -36,7 +37,7 @@ describe("relay live layer", () => {
     machineId = (await store.createMachine("pk-m", "dev-box", admin!.id)).id;
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online });
+    attachLive(io, { store, auth, online, presence: new InMemoryPresenceTracker() });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
