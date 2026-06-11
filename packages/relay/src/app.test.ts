@@ -5,6 +5,7 @@ import { buildApp } from "./app.js";
 import { RelayAuth } from "./auth.js";
 import { b64, b64decode } from "./crypto.js";
 import { InMemoryRelayStore } from "./store.js";
+import { InMemoryPresenceTracker } from "./presence.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
 
@@ -20,16 +21,19 @@ async function authenticate(app: FastifyInstance, kp: nacl.SignKeyPair): Promise
 describe("relay app", () => {
   let app: FastifyInstance;
   let store: InMemoryRelayStore;
+  let presence: InMemoryPresenceTracker;
   let online: Set<string>;
   const adminKp = nacl.sign.keyPair();
 
   beforeEach(async () => {
     store = new InMemoryRelayStore();
+    presence = new InMemoryPresenceTracker();
     online = new Set();
     app = await buildApp({
       store,
       auth: new RelayAuth(SECRET),
       online,
+      presence,
       bootstrapAdminPublicKey: b64(adminKp.publicKey),
       inviteTtlMs: 900_000,
     });
@@ -195,5 +199,16 @@ describe("relay app", () => {
 
     const noAuth = await app.inject({ method: "GET", url: `/machines/${machineId}/owner` });
     expect(noAuth.statusCode).toBe(401);
+  });
+
+  it("lists users with online flags for authenticated callers", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    await presence.addOnline((await store.findUserByPublicKey(b64(adminKp.publicKey)))!.id);
+    const res = await app.inject({ method: "GET", url: "/users", headers: { authorization: `Bearer ${adminToken}` } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual([
+      { userId: expect.any(String), displayName: "admin", online: true },
+    ]);
+    expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
   });
 });

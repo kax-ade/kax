@@ -7,6 +7,7 @@ import { io as ioc } from "socket.io-client";
 import nacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
+import { InMemoryPresenceTracker } from "./presence.js";
 import { RelayAuth } from "./auth.js";
 import { b64, b64decode } from "./crypto.js";
 import { attachLive } from "./live.js";
@@ -32,7 +33,8 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
     const store = new PrismaRelayStore(prisma);
     const auth = new RelayAuth(SECRET);
     const online = new Set<string>();
-    app = await buildApp({
+  app = await buildApp({
+    presence: new InMemoryPresenceTracker(),
       store, auth, online,
       bootstrapAdminPublicKey: b64(adminKp.publicKey), inviteTtlMs: 900_000,
     });

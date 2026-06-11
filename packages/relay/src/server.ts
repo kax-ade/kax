@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { Server } from "socket.io";
 import { buildApp } from "./app.js";
+import { InMemoryPresenceTracker } from "./presence.js";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
 import { PrismaRelayStore } from "./store-prisma.js";
@@ -19,7 +20,8 @@ const online = new Set<string>();
 const app = await buildApp({
   store,
   auth,
-  online,
+    online,
+    presence: new InMemoryPresenceTracker(),
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
 });

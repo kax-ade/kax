@@ -28,6 +28,8 @@ export type InviteRow = {
 };
 
 export interface RelayStore {
+  listUsers(): Promise<UserRow[]>;
+
   bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null>;
   findUserByPublicKey(publicKey: string): Promise<UserRow | null>;
   findUserById(userId: string): Promise<UserRow | null>;
@@ -50,6 +52,10 @@ export interface RelayStore {
 }
 
 export class InMemoryRelayStore implements RelayStore {
+  async listUsers(): Promise<UserRow[]> {
+    return [...this.users.values()].map((user) => ({ ...user }));
+  }
+
   private readonly users = new Map<string, UserRow>();
   private readonly machines = new Map<string, MachineRow>();
   private readonly invites = new Map<string, InviteRow>();

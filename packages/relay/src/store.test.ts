@@ -38,6 +38,15 @@ describe("InMemoryRelayStore", () => {
     await store.removeSession("s-1");
     expect(await store.listSessions(machine.id)).toHaveLength(0);
   });
+
+  it("lists users", async () => {
+    const store = new InMemoryRelayStore();
+    const admin = await store.bootstrapAdmin("pk-admin", "Admin");
+    await store.createUser("pk-u2", "Member");
+    const users = await store.listUsers();
+    expect(users.map((u) => u.displayName).sort()).toEqual(["Admin", "Member"]);
+    expect(users.find((u) => u.id === admin!.id)?.isAdmin).toBe(true);
+  });
 });
 
 describe("InMemoryRelayStore key grants + lookups", () => {

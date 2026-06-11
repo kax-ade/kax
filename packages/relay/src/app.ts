@@ -9,8 +9,10 @@ import {
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { RelayStore } from "./store.js";
+import type { PresenceTracker } from "./presence.js";
 
 export interface AppDeps {
+  presence: PresenceTracker;
   store: RelayStore;
   auth: RelayAuth;
   /** machineIds currently connected via the live layer (Task 5 maintains it). */
@@ -197,6 +199,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const owner = await deps.store.findUserById(machine.ownerUserId);
     if (!owner) return sendUnauthorized(reply);
     return { userId: owner.id, publicKey: owner.publicKey, displayName: owner.displayName };
+  });
+
+  app.get("/users", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+    const [users, online] = await Promise.all([deps.store.listUsers(), deps.presence.listOnline()]);
+    const onlineSet = new Set(online);
+    return users.map((user) => ({ userId: user.id, displayName: user.displayName, online: onlineSet.has(user.id) }));
   });
 
   return app;

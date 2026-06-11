@@ -11,7 +11,7 @@ import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/pr
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import type { ReplyContext } from "@cadre/transport";
 import { RelayForwarder } from "cadred";
-import { attachLive, buildApp, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { runPair } from "./pair.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
@@ -83,7 +83,7 @@ describe("relay e2e (0b full path)", () => {
     const store = new InMemoryRelayStore();
     const auth = new RelayAuth(SECRET);
     online = new Set();
-    app = await buildApp({ store, auth, online, bootstrapAdminPublicKey: adminKp.publicKey, inviteTtlMs: 900_000 });
+    app = await buildApp({ store, auth, online, presence: new InMemoryPresenceTracker(), bootstrapAdminPublicKey: adminKp.publicKey, inviteTtlMs: 900_000 });
     await app.ready();
 
     io = new Server(app.server);

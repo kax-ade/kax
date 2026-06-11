@@ -114,6 +114,10 @@ function isPrismaKnownRequestError(
 }
 
 export class PrismaRelayStore implements RelayStore {
+  async listUsers(): Promise<UserRow[]> {
+    return (await this.prisma.user.findMany({ orderBy: { createdAt: "asc" } })).map(toUser);
+  }
+
   constructor(private readonly prisma: PrismaClient) {}
 
   async bootstrapAdmin(
