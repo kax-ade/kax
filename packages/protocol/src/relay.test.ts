@@ -4,6 +4,9 @@ import {
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
+  MachineShareInfo,
+  ShareCreateRequest,
+  ShareRole,
 } from "./relay.js";
 
 describe("relay schemas", () => {
@@ -54,6 +57,30 @@ describe("relay schemas", () => {
     expect(UplinkSessionUpsert.parse(up)).toEqual(up);
     const rm = { type: "uplink.session.removed", sessionId: "s-1" };
     expect(UplinkSessionRemoved.parse(rm)).toEqual(rm);
+  });
+
+  it("accepts relay frames with sender/target user ids (3R)", () => {
+    const base = {
+      type: "relay.frame", scope: "session", machineId: "m-1", sessionId: "s-1",
+      nonce: "n", ciphertext: "c",
+    };
+    expect(RelayFrame.parse(base)).toEqual(base);
+    const stamped = { ...base, senderUserId: "u-1" };
+    expect(RelayFrame.parse(stamped)).toEqual(stamped);
+    const targeted = { ...base, targetUserId: "u-2" };
+    expect(RelayFrame.parse(targeted)).toEqual(targeted);
+  });
+
+  it("accepts share schemas (3R)", () => {
+    expect(ShareRole.parse("collaborator")).toBe("collaborator");
+    expect(ShareRole.safeParse("owner").success).toBe(false); // owner is not shareable
+    const req = { userId: "u-2", role: "observer" };
+    expect(ShareCreateRequest.parse(req)).toEqual(req);
+    const info = {
+      machineId: "m-1", userId: "u-2", role: "collaborator",
+      publicKey: "pk", displayName: "Bob",
+    };
+    expect(MachineShareInfo.parse(info)).toEqual(info);
   });
 });
 
