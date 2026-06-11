@@ -45,4 +45,19 @@ model Session {
   status        String   // "running" | "ended" | "error"
   encryptedMeta String   // opaque blob
   updatedAt     DateTime
+
+  @@index([machineId])
+}
+
+model KeyGrant {
+  machineId       String
+  scope           String // "machine" | "session"
+  sessionId       String @default("")
+  granteeUserId   String
+  boxedKey        String
+  nonce           String
+  senderPublicKey String
+
+  @@id([machineId, scope, sessionId, granteeUserId])
+  @@index([machineId, granteeUserId])
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { KeyGrant } from "@cadre/protocol";
 import { InMemoryRelayStore } from "./store.js";
 
 describe("InMemoryRelayStore", () => {
@@ -36,5 +37,42 @@ describe("InMemoryRelayStore", () => {
     expect(sessions[0]!.status).toBe("ended");
     await store.removeSession("s-1");
     expect(await store.listSessions(machine.id)).toHaveLength(0);
+  });
+});
+
+describe("InMemoryRelayStore key grants + lookups", () => {
+  const grant = (over: Partial<KeyGrant> = {}): KeyGrant => ({
+    scope: "session", machineId: "m-1", sessionId: "s-1", granteeUserId: "u-1",
+    boxedKey: "bk", nonce: "n", senderPublicKey: "mpk", ...over,
+  });
+
+  it("upserts grants idempotently keyed by (machine, scope, session, grantee)", async () => {
+    const store = new InMemoryRelayStore();
+    await store.upsertKeyGrant(grant());
+    await store.upsertKeyGrant(grant({ boxedKey: "bk-2" })); // same key tuple -> replace
+    await store.upsertKeyGrant(grant({ scope: "machine", sessionId: undefined, boxedKey: "bk-m" }));
+    await store.upsertKeyGrant(grant({ granteeUserId: "u-2" })); // other grantee -> invisible to u-1
+    const grants = await store.listKeyGrants("m-1", "u-1");
+    expect(grants).toHaveLength(2);
+    expect(grants.find((g) => g.scope === "session")?.boxedKey).toBe("bk-2");
+    expect(grants.find((g) => g.scope === "machine")?.boxedKey).toBe("bk-m");
+    expect(await store.listKeyGrants("m-1", "u-3")).toEqual([]);
+  });
+
+  it("finds machines, users, and sessions by id", async () => {
+    const store = new InMemoryRelayStore();
+    const admin = await store.bootstrapAdmin("pk-admin", "Admin");
+    const machine = await store.createMachine("pk-m", "dev-box", admin!.id);
+    expect((await store.findMachine(machine.id))?.ownerUserId).toBe(admin!.id);
+    expect(await store.findMachine("nope")).toBeNull();
+    expect((await store.findUserById(admin!.id))?.publicKey).toBe("pk-admin");
+    expect(await store.findUserById("nope")).toBeNull();
+    const session = {
+      sessionId: "s-1", machineId: machine.id, class: "app-managed" as const,
+      status: "running" as const, encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+    };
+    await store.upsertSession(session);
+    expect(await store.findSession("s-1")).toEqual(session);
+    expect(await store.findSession("nope")).toBeNull();
   });
 });
