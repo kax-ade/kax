@@ -247,7 +247,7 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 { "sessionId": "…", "machineId": "…", "vendor": "claude" | "codex", "cwd": "…",
   "status": "running" | "ended" | "error", "startedAt": "…", "lastSeq": 1423 }
 
-{ "type": "presence", "sessionId": "…", "viewers": [ { "userId": "…", "name": "…" } ] }   // designed; not built
+{ "type": "presence", "sessionId": "…", "viewers": [ { "userId": "…", "name": "…", "verified": true } ] }   // built (Phase 0c); `verified` true = relay-authenticated
 
 // Client → Daemon (commands)
 { "type": "session.input", "sessionId": "…", "userId": "…",
@@ -268,7 +268,7 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 
 - `seq` per session enables ordered replay after reconnect; `session.attach`'s `fromSeq` requests replay from a given point.
 - `clientMsgId` enables idempotent send / dedupe.
-- **Implemented (Phase 1a/1b):** `session.event`, `session.list.result`, `session.lifecycle`, `SessionSummary`, `session.input`, `permission.decision`, `session.spawn`, `session.list`, `session.attach` — as Zod schemas in `@cadre/protocol`. `presence` and `turn.*` remain designed but unbuilt (Phase 3).
+- **Implemented (Phase 1a/1b):** `session.event`, `session.list.result`, `session.lifecycle`, `SessionSummary`, `session.input`, `permission.decision`, `session.spawn`, `session.list`, `session.attach` — as Zod schemas in `@cadre/protocol`. `presence` is built (daemon-local in Phase 3a, relay-authenticated in Phase 0c — viewers carry `verified`); `turn.*` remains designed but unbuilt (Phase 3).
 
 ## 9. Connectivity & NAT Traversal
 
@@ -297,7 +297,7 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 
 | Phase | Goal | Borrows from |
 | --- | --- | --- |
-| 0. Foundation | Self-host cadre-relay (auth, machine registry, presence). | Happy server |
+| 0. Foundation ✅ | Self-host cadre-relay (auth, machine registry, E2E forwarding, relay-wide presence). | Happy server |
 | 1a. Engine + CLI | cadred + adapter + @cadre/protocol + local WebSocket + minimal cadre CLI (spawn, stream, send, approve). The real de-risking milestone — proves programmatic agent control end-to-end. | clay (adapter), Agent SDK |
 | 1b. Desktop GUI | Tauri 2 client as a second consumer of the identical protocol (machine/session list, live transcript, send, approve). | (build) |
 | 2. Read-only mirror ✅ | Tail human-started session transcripts (Claude + Codex) + show read-only in client; take-over resumes a mirror into a writable app-managed session. (PTY mirror deferred.) | VibeTunnel |
@@ -312,9 +312,11 @@ Phase **1b is done** — the `@cadre/client` Tauri 2 + React GUI is a second con
 
 Phase **2 is done** — read-only mirroring of human-started sessions plus take-over, for **both** Claude and Codex. `MirrorDiscovery` (in `cadred`) scans per-vendor `sources` (Claude `~/.claude/projects`, Codex `~/.codex/sessions`), and read-only tail adapters (`ClaudeTailAdapter`/`CodexTailAdapter`, reusing a shared `FileTailer`) stream normalized transcript events through the existing `Session` pipeline as `class: "human-started"` sessions; writes are rejected. `SessionSummary` gained a `class` field; the client disables the composer and shows a read-only badge. **Take-over** (`session.takeover`) resumes a mirror into a writable app-managed session — Claude forks via the SDK (`resume`+`forkSession`+pinned `sessionId`), Codex resumes the same thread via the app-server's `thread/resume`. A **claimed-id** mechanism (`SessionManager.isClaimed`, fed by each app-managed session's pinned id / surfaced `vendorSessionId`) stops discovery from re-mirroring cadred's own sessions. See the three Phase 2 specs/plans under `docs/superpowers/`. Deferred: PTY mirror; take-over failure correlation; the Codex same-thread take-over race (mitigated by the idle-terminal convention). The local WebSocket transport carries this; presence/turn-locks (§7/§8) remain Phase 3.
 
-Phase **0a is done** — the relay core. `cadre-relay` provides keypair challenge/response auth with short-lived JWTs, invite/pairing enrollment (admin-gated user invites, `cadre pair` for machines), and a machine & session registry (Fastify REST + socket.io live events, Postgres/Prisma; session metadata stored as opaque encrypted blobs). `cadred` gained a `RelayUplink` (outbound-only socket that advertises session lifecycle to the relay), and `deploy/` ships a docker-compose self-host stack (relay, postgres, redis, coturn idle until Phase 4). Unit-tested per module plus a `CADRE_LIVE_RELAY=1` live integration test against real Postgres. Phase **0c** (relay-wide presence) remains — see `docs/superpowers/specs/2026-06-10-phase0-relay-overview.md`.
+Phase **0a is done** — the relay core. `cadre-relay` provides keypair challenge/response auth with short-lived JWTs, invite/pairing enrollment (admin-gated user invites, `cadre pair` for machines), and a machine & session registry (Fastify REST + socket.io live events, Postgres/Prisma; session metadata stored as opaque encrypted blobs). `cadred` gained a `RelayUplink` (outbound-only socket that advertises session lifecycle to the relay), and `deploy/` ships a docker-compose self-host stack (relay, postgres, redis, coturn idle until Phase 4). Unit-tested per module plus a `CADRE_LIVE_RELAY=1` live integration test against real Postgres. See `docs/superpowers/specs/2026-06-10-phase0-relay-overview.md`.
 
-Phase **0b is done** — E2E ciphertext forwarding over the relay. `@cadre/crypto` centralizes the browser-safe NaCl helpers; `relay.frame` envelopes carry only ciphertext plus routing metadata; boxed key grants distribute machine/session scope keys; `RelayForwarder` bridges cadred sessions to the relay; `RelayTransportClient` gives the CLI and desktop a relay-mode transport (`cadre login`, `cadre spawn --machine`, and the GUI machine picker). An in-process full-path test proves the spawn → input → event round-trip while the relay sees only ciphertext. See `docs/superpowers/specs/2026-06-10-phase0b-e2e-forwarding-design.md`. Phase **0c** (relay-wide presence) is still pending.
+Phase **0b is done** — E2E ciphertext forwarding over the relay. `@cadre/crypto` centralizes the browser-safe NaCl helpers; `relay.frame` envelopes carry only ciphertext plus routing metadata; boxed key grants distribute machine/session scope keys; `RelayForwarder` bridges cadred sessions to the relay; `RelayTransportClient` gives the CLI and desktop a relay-mode transport (`cadre login`, `cadre spawn --machine`, and the GUI machine picker). An in-process full-path test proves the spawn → input → event round-trip while the relay sees only ciphertext. See `docs/superpowers/specs/2026-06-10-phase0b-e2e-forwarding-design.md`.
+
+Phase **0c is done** — relay-wide presence, completing Phase 0. The relay is now the presence merge authority: a `PresenceTracker` (in-memory for single-node, Redis-backed behind `REDIS_URL` for multi-node) counts per-session relay viewers (`verified: true`, multi-tab deduped) and merges daemon-local 3a snapshots (`verified: false`); `session.join`/`leave`/disconnect emit a merged plaintext `presence` event to both the `session:<id>` room and the owning machine's `uplink:<id>` room. The daemon uplinks its local viewers as `uplink.presence` deltas (loop-guarded via the `verified` field — relay-merged lists never echo back up) and rebroadcasts inbound relay presence to local clients; user online/offline broadcast as `registry.user.*` events, and `GET /users` reports online flags. The socket.io Redis adapter fans rooms + presence across relay nodes. Presence and registry events stay plaintext (routing metadata, like session status) — session content remains inside 0b's encrypted frames. Unit + in-process integration tests, plus a `CADRE_LIVE_RELAY=1` + `REDIS_URL` live test against real Redis. See `docs/superpowers/specs/2026-06-10-phase0c-relay-presence-design.md`.
 
 **Tracked follow-ups / known gaps:**
 

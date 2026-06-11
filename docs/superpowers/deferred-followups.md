@@ -319,6 +319,24 @@ commit when done.
   - **Fix sketch:** on picker expand, `GET /machines/:id/sessions` + `GET /machines/:id/keys`,
     unbox the grants, then `secretboxOpen` each `encryptedMeta`.
 
+### From Phase 0c (relay presence)
+
+- [ ] **GUI `verified`-badge rendering.** Relay-authenticated viewers now carry `verified: true` and
+  daemon-local ones `verified: false`, threaded all the way to the client, but the presence UI does
+  not yet distinguish them visually.
+  - **Why deferred:** the data plumbing is the 0c deliverable; the badge is UI polish owned by a
+    later presence-UI pass.
+  - **Fix sketch:** in the client presence rendering, show a verified marker (and/or de-emphasize
+    unverified local viewers) keyed off `PresenceViewer.verified`.
+
+- [ ] **Presence TTL tuning + heartbeat source.** Redis keys use a fixed 90s TTL refreshed by a
+  per-socket 30s `setInterval` (socket.io heartbeats aren't surfaced as an event); both are
+  constructor-tunable but unmeasured at scale.
+  - **Why deferred:** the interval-driven refresh is correct and cheap for single/few-node relays;
+    tuning needs real multi-node load data.
+  - **Fix sketch:** drive `touch()` off the transport's actual ping/pong if exposed, and size the
+    TTL against observed reconnect windows (Phase 4/6 telemetry).
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.

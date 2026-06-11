@@ -4,7 +4,7 @@
 
 Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
 
-> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), 0a (relay core), and 0b (E2E relay forwarding) are built and tested end-to-end. The remaining phases — relay-wide presence (0c), multi-human collaboration over relay, P2P transport, multi-machine fan-out, hardening — are still to come. See [DESIGN.md](./DESIGN.md).
+> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), and 0a/0b/0c (the relay: core, E2E forwarding, relay-wide presence) are built and tested end-to-end — Phase 0 is complete. The remaining phases — multi-human collaboration over relay, P2P transport, multi-machine fan-out, hardening — are still to come. See [DESIGN.md](./DESIGN.md).
 
 ## What it does
 
@@ -58,10 +58,10 @@ A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, and `RelayTransportClient` — the E2E-encrypted relay mode (swappable for P2P in Phase 4). |
 | `cadre` | The CLI: `cadre up` (daemon), `cadre pair` / `cadre login` (relay enrollment), and `cadre spawn` (client, local WebSocket or `--machine` relay mode). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker, over the same protocol/transport. |
-| `cadre-relay` | The relay (Phases 0a + 0b): keypair challenge/response auth, invite/pairing enrollment, machine & session registry, boxed key grants, and `relay.frame` ciphertext forwarding over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
+| `cadre-relay` | The relay (Phases 0a + 0b + 0c): keypair challenge/response auth, invite/pairing enrollment, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding, and relay-authenticated presence (Redis-backed behind `REDIS_URL`) over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
 | `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the relay, daemon, transport, CLI, and GUI. |
 
-Not yet built: relay-wide presence (Phase 0c) and the P2P (WebRTC) transport. (The read-only mirror landed in Phase 2.)
+Not yet built: the P2P (WebRTC) transport (Phase 4). (The read-only mirror landed in Phase 2; relay-wide presence landed in Phase 0c.)
 
 ## Getting started
 
@@ -94,7 +94,7 @@ Spawning a real session needs the corresponding agent CLI/SDK and credentials in
 
 ## Status & roadmap
 
-**Phases 1a, 1b, 2, 0a, and 0b are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues through relay-wide presence (0c), multi-human collaboration (3), P2P transport (4), multi-machine fan-out (5), and SaaS hardening (6).
+**Phases 1a, 1b, 2, and 0 (0a + 0b + 0c) are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues through multi-human collaboration (3), P2P transport (4), multi-machine fan-out (5), and SaaS hardening (6).
 
 ## Contributing
 
