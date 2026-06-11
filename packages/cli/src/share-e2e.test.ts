@@ -1,0 +1,180 @@
+// Full 3R path, in-process with a REAL SessionManager: the owner shares the machine;
+// the sharee decrypts, sends attributed input, gets targeted replies, appears in
+// verified presence, and a role downgrade to observer is enforced by the daemon.
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Server } from "socket.io";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { FakeAdapter } from "@cadre/adapter";
+import { generateSigningKeyPair } from "@cadre/crypto";
+import type { DaemonEventMsg } from "@cadre/protocol";
+import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
+import { AdapterRegistry, RelayForwarder, SessionManager } from "cadred";
+import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { runLogin, runPair } from "./pair.js";
+
+const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
+
+describe("share e2e (3R two users, real manager)", () => {
+  const adminKp = generateSigningKeyPair();
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let io: Server;
+  let relayUrl: string;
+  let manager: SessionManager;
+  let forwarder: RelayForwarder;
+  let ownerClient: RelayTransportClient;
+  let shareeClient: RelayTransportClient;
+  let machineId: string;
+  let adminToken: string;
+  let adminUserId: string;
+  let shareeUserId: string;
+  let sessionId: string;
+  const ownerEvents: DaemonEventMsg[] = [];
+  const shareeEvents: DaemonEventMsg[] = [];
+
+  const share = (role: "collaborator" | "observer") =>
+    fetch(`${relayUrl}/machines/${machineId}/shares`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ userId: shareeUserId, role }),
+    });
+
+  beforeAll(async () => {
+    const store = new InMemoryRelayStore();
+    const auth = new RelayAuth(SECRET);
+    const online = new Set<string>();
+    const shareEvents = new EventEmitter();
+    app = await buildApp({
+      store, auth, online, presence: new InMemoryPresenceTracker(), shareEvents,
+      bootstrapAdminPublicKey: adminKp.publicKey, inviteTtlMs: 900_000,
+    });
+    await app.ready();
+    io = new Server(app.server);
+    attachLive(io, { store, auth, online, presence: new InMemoryPresenceTracker(), shareEvents });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+    adminToken = await relayAuthenticate(relayUrl, adminKp.publicKey, adminKp.secretKey);
+    adminUserId = (await store.findUserByPublicKey(adminKp.publicKey))!.id;
+
+    const invite = (kind: "user" | "machine") =>
+      fetch(`${relayUrl}/invites`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ kind }),
+      }).then((res) => res.json() as Promise<{ code: string }>);
+
+    const shareeDir = mkdtempSync(join(tmpdir(), "cadre-3r-u-"));
+    const sharee = await runLogin({ relayUrl, code: (await invite("user")).code, displayName: "Bob", configDir: shareeDir });
+    shareeUserId = sharee.userId;
+    const shareeConfig = JSON.parse(readFileSync(join(shareeDir, "user.json"), "utf8")) as {
+      publicKey: string; secretKey: string;
+    };
+
+    const machineDir = mkdtempSync(join(tmpdir(), "cadre-3r-m-"));
+    const paired = await runPair({ relayUrl, code: (await invite("machine")).code, name: "3r-box", configDir: machineDir });
+    machineId = paired.machineId;
+    const relayConfig = JSON.parse(readFileSync(join(machineDir, "relay.json"), "utf8")) as {
+      publicKey: string; secretKey: string;
+    };
+
+    const registry = new AdapterRegistry();
+    registry.register(new FakeAdapter({ scripted: [] }));
+    manager = new SessionManager({ registry });
+
+    forwarder = new RelayForwarder({
+      relayUrl, machineId,
+      publicKey: relayConfig.publicKey, secretKey: relayConfig.secretKey,
+      listSessions: () => manager.listSessionSummaries(),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+      setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
+    });
+    await forwarder.start();
+    await vi.waitFor(() => expect(online.has(machineId)).toBe(true));
+
+    expect((await share("collaborator")).status).toBe(200);
+
+    ownerClient = new RelayTransportClient({
+      relayUrl, machineId,
+      identity: { userId: adminUserId, publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+    });
+    await ownerClient.connect();
+    ownerClient.onEvent((event) => ownerEvents.push(event));
+    shareeClient = new RelayTransportClient({
+      relayUrl, machineId,
+      identity: { userId: shareeUserId, publicKey: shareeConfig.publicKey, secretKey: shareeConfig.secretKey },
+    });
+    await shareeClient.connect();
+    shareeClient.onEvent((event) => shareeEvents.push(event));
+  }, 30_000);
+
+  afterAll(async () => {
+    await ownerClient?.close();
+    await shareeClient?.close();
+    forwarder?.stop();
+    io?.close();
+    await app?.close();
+  });
+
+  it("spawns, attaches both users, and shows both in verified presence", async () => {
+    ownerClient.send({ type: "client.hello", userId: adminUserId, name: "Admin" });
+    shareeClient.send({ type: "client.hello", userId: shareeUserId, name: "Bob" });
+    ownerClient.send({ type: "session.spawn", machineId, vendor: "claude", cwd: "C:/3r", args: { adapterId: "fake" } });
+    // Broadcast lifecycle events go to the (still-empty) session room over the relay;
+    // production discovers new sessions via the registry — mirror that here.
+    await vi.waitFor(async () => {
+      const res = await fetch(`${relayUrl}/machines/${machineId}/sessions`, {
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      const sessions = (await res.json()) as { sessionId: string }[];
+      expect(sessions.length).toBeGreaterThan(0);
+      sessionId = sessions[0]!.sessionId;
+    }, { timeout: 10_000 });
+
+    ownerClient.send({ type: "session.attach", sessionId, fromSeq: 0 });
+    const expected = [adminUserId, shareeUserId].sort();
+    await vi.waitFor(() => {
+      shareeClient.send({ type: "session.attach", sessionId, fromSeq: 0 }); // retried until the key grant lands
+      const seen = shareeEvents.some((e) =>
+        e.type === "presence" &&
+        JSON.stringify(e.viewers.filter((v) => v.verified === true).map((v) => v.userId).sort()) === JSON.stringify(expected),
+      );
+      expect(seen).toBe(true);
+    }, { timeout: 10_000 });
+  }, 20_000);
+
+  it("attributes the sharee's input with the relay-verified identity", async () => {
+    shareeClient.send({ type: "session.input", sessionId, userId: shareeUserId, text: "hi from bob", clientMsgId: "c-1" });
+    await vi.waitFor(() => {
+      const um = ownerEvents.find(
+        (e) => e.type === "session.event" && e.event.kind === "user_message" &&
+          JSON.stringify(e.event.data).includes("hi from bob"),
+      );
+      expect(um).toBeDefined();
+      expect((um as { event: { data: { userId: string; name: string } } }).event.data).toMatchObject({
+        userId: shareeUserId, name: "Bob",
+      });
+    }, { timeout: 10_000 });
+  }, 20_000);
+
+  it("targets session.list replies at the requesting user only", async () => {
+    const ownerBefore = ownerEvents.filter((e) => e.type === "session.list.result").length;
+    shareeClient.send({ type: "session.list" });
+    await vi.waitFor(() => expect(shareeEvents.some((e) => e.type === "session.list.result")).toBe(true), { timeout: 5_000 });
+    expect(ownerEvents.filter((e) => e.type === "session.list.result")).toHaveLength(ownerBefore); // not broadcast
+  });
+
+  it("enforces an observer downgrade via re-share", async () => {
+    expect((await share("observer")).status).toBe(200);
+    await vi.waitFor(() => {
+      shareeClient.send({ type: "session.input", sessionId, userId: shareeUserId, text: "should fail", clientMsgId: "c-2" });
+      const err = shareeEvents.find((e) => e.type === "session.event" && e.event.kind === "error");
+      expect(err).toBeDefined(); // retried: the share role update propagates async via the share event
+    }, { timeout: 10_000 });
+    // the rejection is a targeted reply, not a broadcast
+    expect(ownerEvents.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(false);
+  }, 20_000);
+});
