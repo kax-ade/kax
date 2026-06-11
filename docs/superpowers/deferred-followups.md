@@ -337,7 +337,14 @@ commit when done.
   - **Fix sketch:** drive `touch()` off the transport's actual ping/pong if exposed, and size the
     TTL against observed reconnect windows (Phase 4/6 telemetry).
 
-## Out of this list (tracked elsewhere)
+- [ ] **Multi-relay-node convergence is untested.** The socket.io Redis adapter + shared Redis state
+  are wired (`server.ts`, behind `REDIS_URL`) to fan rooms + presence across relay nodes, but every
+  test runs a single node — no test proves a viewer on node A is seen by a watcher on node B.
+  - **Why deferred:** the adapter is a maintained library trusted to do this; the 0c spec (§8) scopes
+    out multi-node deployment, and single-node presence is fully covered by the live Redis test.
+  - **Fix sketch:** a `CADRE_LIVE_RELAY` test that starts two `attachLive` servers sharing one Redis
+    and asserts a join on one surfaces in the other's `session:<id>` room (lands with Phase 5/6
+    multi-node work).
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
 
