@@ -1,10 +1,12 @@
 import rateLimit from "@fastify/rate-limit";
+import type { EventEmitter } from "node:events";
 import {
   AuthChallengeRequest,
   AuthVerifyRequest,
   EnrollMachineRequest,
   EnrollUserRequest,
   InviteCreateRequest,
+  ShareCreateRequest,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
@@ -14,6 +16,8 @@ import type { PresenceTracker } from "./presence.js";
 export interface AppDeps {
   presence: PresenceTracker;
   store: RelayStore;
+  /** 3R: app emits "share" (MachineShareInfo) here; the live layer forwards to the machine uplink. */
+  shareEvents?: EventEmitter;
   auth: RelayAuth;
   /** machineIds currently connected via the live layer (Task 5 maintains it). */
   online: Set<string>;
@@ -182,8 +186,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!principal || principal.kind !== "user") return sendUnauthorized(reply);
     const { id } = request.params as { id: string };
     const machine = await deps.store.findMachine(id);
-    // uniform 401 — no machine/ownership enumeration
-    if (!machine || machine.ownerUserId !== principal.id) return sendUnauthorized(reply);
+    // uniform 401 — no machine/ownership enumeration (3R: sharees may fetch their grants)
+    const allowed = machine !== null &&
+      (machine.ownerUserId === principal.id || (await deps.store.findShare(machine.id, principal.id)) !== null);
+    if (!machine || !allowed) return sendUnauthorized(reply);
     return await deps.store.listKeyGrants(id, principal.id);
   });
 
@@ -209,6 +215,42 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const [users, online] = await Promise.all([deps.store.listUsers(), deps.presence.listOnline()]);
     const onlineSet = new Set(online);
     return users.map((user) => ({ userId: user.id, displayName: user.displayName, online: onlineSet.has(user.id) }));
+  });
+
+  app.post("/machines/:id/shares", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (!principal || principal.kind !== "user") return sendUnauthorized(reply);
+    const { id } = request.params as { id: string };
+    const machine = await deps.store.findMachine(id);
+    if (!machine || machine.ownerUserId !== principal.id) return sendUnauthorized(reply); // uniform deny
+    const parsed = ShareCreateRequest.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+    const sharee = await deps.store.findUserById(parsed.data.userId);
+    if (!sharee) return reply.code(400).send(BAD_REQUEST);
+    const share = await deps.store.upsertShare(machine.id, sharee.id, parsed.data.role);
+    deps.shareEvents?.emit("share", {
+      machineId: share.machineId, userId: share.userId, role: share.role,
+      publicKey: sharee.publicKey, displayName: sharee.displayName,
+    });
+    return { machineId: share.machineId, userId: share.userId, role: share.role };
+  });
+
+  app.get("/machines/:id/shares", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    const { id } = request.params as { id: string };
+    const machine = await deps.store.findMachine(id);
+    const allowed = machine !== null && principal !== null &&
+      ((principal.kind === "machine" && principal.id === id) ||
+        (principal.kind === "user" && principal.id === machine.ownerUserId));
+    if (!machine || !allowed) return sendUnauthorized(reply);
+    const shares = await deps.store.listShares(id);
+    const out = [];
+    for (const share of shares) {
+      const user = await deps.store.findUserById(share.userId);
+      if (!user) continue;
+      out.push({ machineId: share.machineId, userId: share.userId, role: share.role, publicKey: user.publicKey, displayName: user.displayName });
+    }
+    return out;
   });
 
   return app;

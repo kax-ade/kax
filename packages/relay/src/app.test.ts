@@ -1,4 +1,5 @@
 import nacl from "tweetnacl";
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
@@ -21,16 +22,19 @@ async function authenticate(app: FastifyInstance, kp: nacl.SignKeyPair): Promise
 describe("relay app", () => {
   let app: FastifyInstance;
   let store: InMemoryRelayStore;
+  let shareEvents: EventEmitter;
   let presence: InMemoryPresenceTracker;
   let online: Set<string>;
   const adminKp = nacl.sign.keyPair();
 
   beforeEach(async () => {
     store = new InMemoryRelayStore();
+    shareEvents = new EventEmitter();
     presence = new InMemoryPresenceTracker();
     online = new Set();
     app = await buildApp({
       store,
+      shareEvents,
       auth: new RelayAuth(SECRET),
       online,
       presence,
@@ -210,5 +214,69 @@ describe("relay app", () => {
       { userId: expect.any(String), displayName: "admin", online: true },
     ]);
     expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
+  });
+
+  it("creates and lists machine shares (owner-only create)", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machine = await store.createMachine("pk-m", "box", admin.id);
+    const sharee = await store.createUser("pk-sharee", "Bob");
+
+    const pushed: unknown[] = [];
+    shareEvents.on("share", (share) => pushed.push(share));
+
+    const created = await app.inject({
+      method: "POST", url: `/machines/${machine.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: sharee.id, role: "observer" },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json()).toEqual({ machineId: machine.id, userId: sharee.id, role: "observer" });
+    expect(pushed).toEqual([
+      { machineId: machine.id, userId: sharee.id, role: "observer", publicKey: "pk-sharee", displayName: "Bob" },
+    ]);
+
+    const listed = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(listed.json()).toEqual([
+      { machineId: machine.id, userId: sharee.id, role: "observer", publicKey: "pk-sharee", displayName: "Bob" },
+    ]);
+  });
+
+  it("rejects share creation by non-owners and for unknown users", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machine = await store.createMachine("pk-m2", "box2", "someone-else");
+    expect((await app.inject({
+      method: "POST", url: `/machines/${machine.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: admin.id, role: "collaborator" },
+    })).statusCode).toBe(401); // uniform deny: not the owner
+
+    const owned = await store.createMachine("pk-m3", "box3", admin.id);
+    expect((await app.inject({
+      method: "POST", url: `/machines/${owned.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: "no-such-user", role: "collaborator" },
+    })).statusCode).toBe(400); // sharee must exist
+  });
+
+  it("serves key grants to sharees", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machine = await store.createMachine("pk-m4", "box4", "other-owner");
+    await store.upsertShare(machine.id, admin.id, "collaborator");
+    await store.upsertKeyGrant({
+      scope: "machine", machineId: machine.id, granteeUserId: admin.id,
+      boxedKey: "bk", nonce: "n", senderPublicKey: "spk",
+    });
+    const res = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/keys`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toHaveLength(1);
   });
 });
