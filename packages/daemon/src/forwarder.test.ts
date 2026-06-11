@@ -39,6 +39,9 @@ function makeFakeSocket(): FakeSocket {
 function makeHarness() {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
+  const shareeKp = generateSigningKeyPair();
+  const harnessShares: { machineId: string; userId: string; role: string; publicKey: string; displayName: string }[] = [];
+  const roleCalls: { userId: string; role: string }[] = [];
   const nonce = b64(crypto.getRandomValues(new Uint8Array(32)));
   const fetchImpl = vi.fn(async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
     if (url.endsWith("/auth/challenge")) {
@@ -46,6 +49,9 @@ function makeHarness() {
     }
     if (url.endsWith("/auth/verify")) {
       return { ok: true, json: async () => ({ token: "jwt-token", principal: { kind: "machine", id: "m-relay" } }) };
+    }
+    if (url.endsWith("/machines/m-relay/shares")) {
+      return { ok: true, json: async () => harnessShares };
     }
     if (url.endsWith("/machines/m-relay/owner")) {
       expect(init?.headers?.authorization).toBe("Bearer jwt-token");
@@ -65,6 +71,7 @@ function makeHarness() {
     handle: (command, ctx) => handled.push({ command, ctx }),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
     emitExternalPresence: (msg) => injected.push(msg),
+    setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
   });
@@ -75,7 +82,7 @@ function makeHarness() {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected };
+  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, shareeKp, harnessShares, roleCalls };
 }
 
 describe("RelayForwarder", () => {
@@ -231,5 +238,76 @@ describe("RelayForwarder", () => {
       (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.presence",
     );
     expect(snapshots.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("publishes grants to sharees listed at connect and applies their roles", async () => {
+    const h = makeHarness();
+    h.harnessShares.push({
+      machineId: "m-relay", userId: "u-sharee", role: "observer",
+      publicKey: h.shareeKp.publicKey, displayName: "Bob",
+    });
+    await h.forwarder.start();
+    const shareeGrants = h.grants().filter((g) => g.granteeUserId === "u-sharee");
+    expect(shareeGrants.map((g) => g.scope).sort()).toEqual(["machine", "session"]);
+    // boxed to the sharee's key, openable by the sharee
+    const opened = boxOpen(
+      { ciphertext: shareeGrants[0]!.boxedKey, nonce: shareeGrants[0]!.nonce },
+      convertPublicKey(shareeGrants[0]!.senderPublicKey)!, convertSecretKey(h.shareeKp.secretKey),
+    );
+    expect(opened).not.toBeNull();
+    expect(h.roleCalls).toContainEqual({ userId: "u-sharee", role: "observer" });
+  });
+
+  it("grants keys to a sharee added live via the share event", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    expect(h.grants().some((g) => g.granteeUserId === "u-late")).toBe(false);
+    // the socket "share" handler is synchronous — no settling needed
+    h.socket.emit("share", {
+      machineId: "m-relay", userId: "u-late", role: "collaborator",
+      publicKey: h.shareeKp.publicKey, displayName: "Late",
+    });
+    const lateGrants = h.grants().filter((g) => g.granteeUserId === "u-late");
+    expect(lateGrants.map((g) => g.scope).sort()).toEqual(["machine", "session"]);
+    expect(h.roleCalls).toContainEqual({ userId: "u-late", role: "collaborator" });
+    // wrong-machine share events are dropped
+    h.socket.emit("share", {
+      machineId: "other", userId: "u-evil", role: "collaborator",
+      publicKey: h.shareeKp.publicKey, displayName: "Evil",
+    });
+    expect(h.grants().some((g) => g.granteeUserId === "u-evil")).toBe(false);
+  });
+
+  it("demuxes senders by relay-stamped id; identities do not clobber (3R)", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+    const helloA = secretboxSeal(JSON.stringify({ type: "client.hello", userId: "u-a", name: "Alice" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-a", ...helloA });
+    const helloB = secretboxSeal(JSON.stringify({ type: "client.hello", userId: "ignored", name: "Bob" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-b", ...helloB });
+
+    const listA = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-a", ...listA });
+    const listB = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-b", ...listB });
+
+    expect(h.handled).toHaveLength(2);
+    expect(h.handled[0]!.ctx.connectionId).toBe("relay:m-relay:u-a");
+    expect(h.handled[0]!.ctx.identity).toEqual({ userId: "u-a", name: "Alice" });
+    expect(h.handled[1]!.ctx.connectionId).toBe("relay:m-relay:u-b");
+    expect(h.handled[1]!.ctx.identity).toEqual({ userId: "u-b", name: "Bob" }); // verified id wins over hello's userId
+  });
+
+  it("addresses replies to the requesting user (targetUserId)", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+    const list = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-a", ...list });
+    const framesBefore = h.frames().length;
+    h.handled.at(-1)!.ctx.reply({ type: "session.list.result", sessions: [] });
+    const reply = h.frames()[framesBefore]!;
+    expect((reply as { targetUserId?: string }).targetUserId).toBe("u-a");
   });
 });
