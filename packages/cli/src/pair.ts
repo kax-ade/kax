@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import nacl from "tweetnacl";
+import { generateSigningKeyPair } from "@cadre/crypto";
 
 export interface RelayConfig {
   relayUrl: string;
@@ -9,8 +9,6 @@ export interface RelayConfig {
   publicKey: string; // base64
   secretKey: string; // base64
 }
-
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
 export function relayConfigPath(configDir: string): string {
   return join(configDir, "relay.json");
@@ -33,10 +31,10 @@ export async function runPair(opts: {
 }): Promise<{ machineId: string; configPath: string }> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const relayUrl = opts.relayUrl.replace(/\/$/, "");
-  const keyPair = nacl.sign.keyPair();
+  const keyPair = generateSigningKeyPair();
   const res = await fetchImpl(`${relayUrl}/enroll/machine`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: opts.code, publicKey: b64(keyPair.publicKey), name: opts.name }),
+    body: JSON.stringify({ code: opts.code, publicKey: keyPair.publicKey, name: opts.name }),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -44,7 +42,7 @@ export async function runPair(opts: {
   }
   const { machineId } = (await res.json()) as { machineId: string };
   const config: RelayConfig = {
-    relayUrl, machineId, publicKey: b64(keyPair.publicKey), secretKey: b64(keyPair.secretKey),
+    relayUrl, machineId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey,
   };
   mkdirSync(opts.configDir, { recursive: true });
   const configPath = relayConfigPath(opts.configDir);
