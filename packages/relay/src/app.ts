@@ -7,12 +7,15 @@ import {
   EnrollUserRequest,
   InviteCreateRequest,
   ShareCreateRequest,
+  type IceServer,
+  type IceServersResponse,
   type MachineShareInfo,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { RelayStore } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
+import { turnCredential } from "./turn.js";
 
 export interface AppDeps {
   presence: PresenceTracker;
@@ -24,6 +27,14 @@ export interface AppDeps {
   online: Set<string>;
   bootstrapAdminPublicKey?: string;
   inviteTtlMs: number;
+  /** 4a: ICE/TURN config for GET /ice-servers. Absent or partial -> STUN-only / empty. */
+  iceConfig?: {
+    stunUrl?: string;
+    turnUrl?: string;
+    turnTlsUrl?: string;
+    turnSecret?: string;
+    turnTtlSeconds?: number;
+  };
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
@@ -216,6 +227,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const [users, online] = await Promise.all([deps.store.listUsers(), deps.presence.listOnline()]);
     const onlineSet = new Set(online);
     return users.map((user) => ({ userId: user.id, displayName: user.displayName, online: onlineSet.has(user.id) }));
+  });
+
+  app.get("/ice-servers", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const cfg = deps.iceConfig ?? {};
+    const ttlSeconds = cfg.turnTtlSeconds ?? 3600;
+    const iceServers: IceServer[] = [];
+    if (cfg.stunUrl) iceServers.push({ urls: [cfg.stunUrl] });
+    if (cfg.turnSecret && cfg.turnUrl) {
+      const { username, credential } = turnCredential(cfg.turnSecret, principal.id, ttlSeconds, Date.now());
+      iceServers.push({ urls: [cfg.turnUrl, ...(cfg.turnTlsUrl ? [cfg.turnTlsUrl] : [])], username, credential });
+    }
+    return { iceServers, ttlSeconds } satisfies IceServersResponse;
   });
 
   app.post("/machines/:id/shares", async (request, reply) => {
