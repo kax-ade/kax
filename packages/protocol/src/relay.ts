@@ -120,6 +120,10 @@ export const RelayFrame = z
     machineId: MachineId,
     sessionId: SessionId.optional(), // required when scope=session — plaintext routing only
     nonce: z.string().min(1),
+    /** 3R: relay-stamped verified sender on client->machine frames (relay always overwrites). */
+    senderUserId: UserId.optional(),
+    /** 3R: daemon-set reply target; relay routes to user:<id> instead of the scope room. */
+    targetUserId: UserId.optional(),
     ciphertext: z.string().min(1), // secretbox(encoded ClientCommandMsg | DaemonEventMsg, scope key)
   })
   .refine((frame) => frame.scope === "machine" || frame.sessionId !== undefined, {
@@ -160,6 +164,23 @@ export const MachineOwnerResponse = z.object({
   displayName: z.string(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
+
+// ---- machine sharing (3R) ----
+export const ShareRole = z.enum(["collaborator", "observer"]);
+export type ShareRole = z.infer<typeof ShareRole>;
+
+export const ShareCreateRequest = z.object({ userId: UserId, role: ShareRole });
+export type ShareCreateRequest = z.infer<typeof ShareCreateRequest>;
+
+/** Shares listing entry / `share` uplink event payload. publicKey is relay-asserted (spec §7). */
+export const MachineShareInfo = z.object({
+  machineId: MachineId,
+  userId: UserId,
+  role: ShareRole,
+  publicKey: z.string().min(1),
+  displayName: z.string(),
+});
+export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
 
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
