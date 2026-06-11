@@ -61,3 +61,12 @@ model KeyGrant {
   @@id([machineId, scope, sessionId, granteeUserId])
   @@index([machineId, granteeUserId])
 }
+model Share {
+  machineId String
+  userId    String
+  role      String // "collaborator" | "observer"
+  createdAt DateTime @default(now())
+
+  @@id([machineId, userId])
+  @@index([machineId])
+}

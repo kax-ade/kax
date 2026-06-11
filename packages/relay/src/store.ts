@@ -27,6 +27,15 @@ export type InviteRow = {
   usedByPrincipalId?: string;
 };
 
+export type ShareRole = "collaborator" | "observer";
+
+export type ShareRow = {
+  machineId: string;
+  userId: string;
+  role: ShareRole;
+  createdAt: number;
+};
+
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
 
@@ -49,9 +58,37 @@ export interface RelayStore {
   /** Idempotent upsert keyed by (machineId, scope, sessionId ?? "", granteeUserId). */
   upsertKeyGrant(grant: KeyGrant): Promise<void>;
   listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]>;
+  /** Idempotent upsert keyed by (machineId, userId); re-share updates the role. */
+  upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow>;
+  findShare(machineId: string, userId: string): Promise<ShareRow | null>;
+  listShares(machineId: string): Promise<ShareRow[]>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
+  private static shareKey(machineId: string, userId: string): string {
+    return `${machineId}\0${userId}`;
+  }
+
+  private readonly shares = new Map<string, ShareRow>();
+
+  async upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow> {
+    const key = InMemoryRelayStore.shareKey(machineId, userId);
+    const existing = this.shares.get(key);
+    const row: ShareRow = existing ? { ...existing, role } : { machineId, userId, role, createdAt: Date.now() };
+    this.shares.set(key, row);
+    return { ...row };
+  }
+
+  async findShare(machineId: string, userId: string): Promise<ShareRow | null> {
+    const row = this.shares.get(InMemoryRelayStore.shareKey(machineId, userId));
+    return row ? { ...row } : null;
+  }
+
+  async listShares(machineId: string): Promise<ShareRow[]> {
+    return [...this.shares.values()]
+      .filter((row) => row.machineId === machineId)
+      .map((row) => ({ ...row }));
+  }
   async listUsers(): Promise<UserRow[]> {
     return [...this.users.values()].map((user) => ({ ...user }));
   }

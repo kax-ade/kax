@@ -47,6 +47,19 @@ describe("InMemoryRelayStore", () => {
     expect(users.map((u) => u.displayName).sort()).toEqual(["Admin", "Member"]);
     expect(users.find((u) => u.id === admin!.id)?.isAdmin).toBe(true);
   });
+
+  it("upserts, finds, and lists machine shares", async () => {
+    const store = new InMemoryRelayStore();
+    const created = await store.upsertShare("m-1", "u-2", "collaborator");
+    expect(created).toMatchObject({ machineId: "m-1", userId: "u-2", role: "collaborator" });
+    const updated = await store.upsertShare("m-1", "u-2", "observer"); // re-share updates role
+    expect(updated.role).toBe("observer");
+    expect(updated.createdAt).toBe(created.createdAt); // re-share preserves createdAt
+    expect(await store.listShares("m-1")).toHaveLength(1);
+    expect(await store.findShare("m-1", "u-2")).toMatchObject({ role: "observer" });
+    expect(await store.findShare("m-1", "u-9")).toBeNull();
+    expect(await store.listShares("m-9")).toEqual([]);
+  });
 });
 
 describe("InMemoryRelayStore key grants + lookups", () => {
