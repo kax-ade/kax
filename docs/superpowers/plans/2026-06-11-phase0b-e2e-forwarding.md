@@ -174,7 +174,9 @@ describe("box (key grants)", () => {
   });
 
   it("convertPublicKey returns null for an invalid point", () => {
-    expect(convertPublicKey(b64(new Uint8Array(32)))).toBeNull();
+    const invalid = new Uint8Array(32);
+    invalid[0] = 2; // y = 2 is not on the ed25519 curve (all-zeros IS convertible — don't use it)
+    expect(convertPublicKey(b64(invalid))).toBeNull();
   });
 });
 ```
