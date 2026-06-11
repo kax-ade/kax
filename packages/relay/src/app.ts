@@ -175,5 +175,29 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return deps.store.listSessions(id);
   });
 
+  app.get("/machines/:id/keys", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (!principal || principal.kind !== "user") return sendUnauthorized(reply);
+    const { id } = request.params as { id: string };
+    const machine = await deps.store.findMachine(id);
+    // uniform 401 — no machine/ownership enumeration
+    if (!machine || machine.ownerUserId !== principal.id) return sendUnauthorized(reply);
+    return await deps.store.listKeyGrants(id, principal.id);
+  });
+
+  app.get("/machines/:id/owner", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    const { id } = request.params as { id: string };
+    const machine = await deps.store.findMachine(id);
+    const allowed =
+      machine !== null &&
+      ((principal?.kind === "machine" && principal.id === id) ||
+        (principal?.kind === "user" && principal.id === machine.ownerUserId));
+    if (!machine || !allowed) return sendUnauthorized(reply);
+    const owner = await deps.store.findUserById(machine.ownerUserId);
+    if (!owner) return sendUnauthorized(reply);
+    return { userId: owner.id, publicKey: owner.publicKey, displayName: owner.displayName };
+  });
+
   return app;
 }
