@@ -77,19 +77,20 @@ describe("relay sharing (3R)", () => {
     await store.upsertShare(machineId, shareeId, "collaborator");
     const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
     await once(machine, "connect");
-    const received: { senderUserId?: string }[] = [];
-    machine.on("frame", (frame: { senderUserId?: string }) => received.push(frame));
+    const received: { senderUserId?: string; targetUserId?: string }[] = [];
+    machine.on("frame", (frame: { senderUserId?: string; targetUserId?: string }) => received.push(frame));
 
     const sharee = connect(await auth.issueToken({ kind: "user", id: shareeId }));
     await once(sharee, "connect");
     await joinRoom(sharee, { type: "session.join", sessionId: "s-1" });
     sharee.emit("frame", {
       type: "relay.frame", scope: "session", machineId, sessionId: "s-1",
-      nonce: "n", ciphertext: "c", senderUserId: "spoofed-owner",
+      nonce: "n", ciphertext: "c", senderUserId: "spoofed-owner", targetUserId: "smuggled",
     });
     await settle();
     expect(received).toHaveLength(1);
     expect(received[0]!.senderUserId).toBe(shareeId); // relay-verified, not the spoof
+    expect(received[0]!.targetUserId).toBeUndefined(); // daemon-only field never arrives client-set
   });
 
   it("routes targetUserId frames to that user only", async () => {

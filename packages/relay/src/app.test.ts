@@ -261,6 +261,12 @@ describe("relay app", () => {
       headers: { authorization: `Bearer ${adminToken}` },
       payload: { userId: "no-such-user", role: "collaborator" },
     })).statusCode).toBe(400); // sharee must exist
+
+    expect((await app.inject({
+      method: "POST", url: `/machines/${owned.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: admin.id, role: "observer" },
+    })).statusCode).toBe(400); // self-share would downgrade the owner
   });
 
   it("serves key grants to sharees", async () => {
