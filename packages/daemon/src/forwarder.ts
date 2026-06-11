@@ -1,0 +1,195 @@
+import { io, type Socket } from "socket.io-client";
+import {
+  decodeClientCommand,
+  type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
+  type MachineOwnerResponse, type RegistrySession, type SessionSummary,
+} from "@cadre/protocol";
+import { RelayFrame } from "@cadre/protocol";
+import {
+  boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
+  secretboxOpen, secretboxSeal, signDetached,
+} from "@cadre/crypto";
+import type { CallerIdentity, ReplyContext } from "@cadre/transport";
+
+export interface RelayForwarderOptions {
+  relayUrl: string;
+  machineId: string; // relay-assigned machine id (from `cadre pair`)
+  publicKey: string; // base64 ed25519 (machine identity)
+  secretKey: string; // base64 ed25519
+  listSessions: () => SessionSummary[];
+  /** Full daemon event stream (manager.onEvent). Returns unsubscribe. */
+  onEvent: (cb: (event: DaemonEventMsg) => void) => () => void;
+  /** Dispatch a decrypted client command into the session host (manager.handle). */
+  handle: (command: ClientCommandMsg, ctx: ReplyContext) => void;
+  fetchImpl?: typeof fetch;
+  /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
+  socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
+}
+
+export class RelayForwarder {
+  private socket?: Socket;
+  private unsubscribe?: () => void;
+  private machineKey = "";
+  private readonly sessionKeys = new Map<string, string>();
+  private owner?: MachineOwnerResponse;
+  private identity?: CallerIdentity;
+  private restToken = "";
+
+  constructor(private readonly options: RelayForwarderOptions) {}
+
+  /** Challenge/verify -> JWT. Re-run per connection attempt so reconnects never reuse a stale token. */
+  private async authenticate(): Promise<string> {
+    const { relayUrl, publicKey, secretKey } = this.options;
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    const challengeRes = await fetchImpl(`${relayUrl}/auth/challenge`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ publicKey }),
+    });
+    if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
+    const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
+    const signature = signDetached(nonce, secretKey);
+    const verifyRes = await fetchImpl(`${relayUrl}/auth/verify`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ challengeId, signature }),
+    });
+    if (!verifyRes.ok) throw new Error(`relay auth failed: ${verifyRes.status}`);
+    const { token } = (await verifyRes.json()) as { token: string };
+    this.restToken = token;
+    return token;
+  }
+
+  async start(): Promise<void> {
+    const { relayUrl, machineId } = this.options;
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    await this.authenticate();
+
+    const ownerRes = await fetchImpl(`${relayUrl}/machines/${machineId}/owner`, {
+      headers: { authorization: `Bearer ${this.restToken}` },
+    });
+    if (!ownerRes.ok) throw new Error(`relay owner lookup failed: ${ownerRes.status}`);
+    this.owner = (await ownerRes.json()) as MachineOwnerResponse;
+
+    this.machineKey = generateSymmetricKey();
+
+    const getToken = () => this.authenticate();
+    const socket = this.options.socketFactory
+      ? this.options.socketFactory(relayUrl, getToken)
+      : io(relayUrl, {
+          transports: ["websocket"],
+          auth: (cb) => { getToken().then((token) => cb({ token }), () => cb({ token: "" })); },
+        });
+    this.socket = socket;
+
+    socket.on("connect", () => {
+      // Republished on every (re)connect: grants are idempotent upserts, hello replaces the snapshot.
+      // Order matters: republish EXISTING keys first (no-op on first connect), then build the
+      // snapshot. toRegistrySession() creates-and-publishes any keys that don't exist yet, so
+      // each grant is published exactly once per connect.
+      this.publishGrant("machine", undefined, this.machineKey);
+      for (const [sessionId, key] of this.sessionKeys) this.publishGrant("session", sessionId, key);
+      const sessions = this.options.listSessions().map((summary) => this.toRegistrySession(summary));
+      socket.emit("uplink", { type: "uplink.hello", sessions });
+    });
+
+    socket.on("frame", (raw: unknown) => this.onFrame(raw));
+
+    this.unsubscribe = this.options.onEvent((event) => {
+      if (event.type === "session.lifecycle") {
+        socket.emit("uplink", { type: "uplink.session.upsert", session: this.toRegistrySession(event.summary) });
+      }
+      this.sendEvent(event);
+    });
+
+    if (this.options.socketFactory) {
+      // injected fakes connect explicitly; let the queued 'connect' fire before returning
+      (socket as unknown as { connect?: () => void }).connect?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  stop(): void {
+    this.unsubscribe?.();
+    this.socket?.disconnect();
+  }
+
+  private ensureSessionKey(sessionId: string): string {
+    const existing = this.sessionKeys.get(sessionId);
+    if (existing) return existing;
+    const key = generateSymmetricKey();
+    this.sessionKeys.set(sessionId, key);
+    this.publishGrant("session", sessionId, key);
+    return key;
+  }
+
+  private publishGrant(scope: "machine" | "session", sessionId: string | undefined, key: string): void {
+    if (!this.owner) return;
+    const ownerCurve = convertPublicKey(this.owner.publicKey);
+    if (!ownerCurve) return;
+    const sealed = boxSeal(key, ownerCurve, convertSecretKey(this.options.secretKey));
+    const grant: KeyGrant = {
+      scope, machineId: this.options.machineId, sessionId,
+      granteeUserId: this.owner.userId,
+      boxedKey: sealed.ciphertext, nonce: sealed.nonce,
+      senderPublicKey: this.options.publicKey,
+    };
+    this.socket?.emit("uplink", { type: "uplink.key.grant", grant });
+  }
+
+  /** Real E2E meta (replaces the 0a placeholder): secretbox under the session key. */
+  private toRegistrySession(summary: SessionSummary): RegistrySession {
+    const key = this.ensureSessionKey(summary.sessionId);
+    const status = summary.status === "running" ? "running" : summary.status === "error" ? "error" : "ended";
+    return {
+      sessionId: summary.sessionId,
+      machineId: this.options.machineId,
+      class: summary.class,
+      status,
+      encryptedMeta: JSON.stringify(secretboxSeal(JSON.stringify({ vendor: summary.vendor, cwd: summary.cwd }), key)),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  private sendEvent(event: DaemonEventMsg): void {
+    const socket = this.socket;
+    if (!socket) return;
+    if (event.type === "session.list.result") {
+      const sealed = secretboxSeal(JSON.stringify(event), this.machineKey);
+      socket.emit("frame", {
+        type: "relay.frame", scope: "machine", machineId: this.options.machineId,
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      });
+      return;
+    }
+    // session.event / session.lifecycle / presence / turn all carry sessionId
+    const sessionId = (event as { sessionId: string }).sessionId;
+    const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
+    socket.emit("frame", {
+      type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
+      nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    });
+  }
+
+  private onFrame(raw: unknown): void {
+    const parsed = RelayFrame.safeParse(raw);
+    if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+    const frame = parsed.data;
+    const key = frame.scope === "machine" ? this.machineKey : this.sessionKeys.get(frame.sessionId ?? "");
+    if (!key) return;
+    const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
+    if (plain === null) return;
+    let json: unknown;
+    try { json = JSON.parse(plain); } catch { return; }
+    const decoded = decodeClientCommand(json);
+    if (!decoded.success) return; // zero-trust boundary: drop, never throw
+    const command = decoded.data;
+    if (command.type === "client.hello") {
+      this.identity = { userId: command.userId, name: command.name };
+      return;
+    }
+    this.options.handle(command, {
+      connectionId: `relay:${this.options.machineId}`,
+      identity: this.identity,
+      reply: (event) => this.sendEvent(event),
+    });
+  }
+}
