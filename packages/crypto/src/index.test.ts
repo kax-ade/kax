@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import {
+  b64, b64decode, utf8ToBytes, bytesToUtf8,
+  generateSigningKeyPair, signDetached, verifyDetached,
+  convertPublicKey, convertSecretKey,
+  generateSymmetricKey, secretboxSeal, secretboxOpen, boxSeal, boxOpen,
+} from "./index.js";
+
+describe("codecs", () => {
+  it("round-trips base64 and utf8", () => {
+    const bytes = new Uint8Array([0, 1, 2, 250, 251, 255]);
+    expect(b64decode(b64(bytes))).toEqual(bytes);
+    expect(bytesToUtf8(utf8ToBytes("héllo ✨"))).toBe("héllo ✨");
+  });
+});
+
+describe("signing", () => {
+  it("signs and verifies; rejects wrong key", () => {
+    const a = generateSigningKeyPair();
+    const b = generateSigningKeyPair();
+    const message = b64(utf8ToBytes("challenge"));
+    const signature = signDetached(message, a.secretKey);
+    expect(verifyDetached(message, signature, a.publicKey)).toBe(true);
+    expect(verifyDetached(message, signature, b.publicKey)).toBe(false);
+  });
+
+  it("verifyDetached returns false on garbage instead of throwing", () => {
+    expect(verifyDetached("!!!", "???", "@@@")).toBe(false);
+  });
+});
+
+describe("secretbox", () => {
+  it("seals and opens under the same key", () => {
+    const key = generateSymmetricKey();
+    const sealed = secretboxSeal('{"type":"session.list"}', key);
+    expect(secretboxOpen(sealed, key)).toBe('{"type":"session.list"}');
+  });
+
+  it("returns null for the wrong key or tampered ciphertext", () => {
+    const key = generateSymmetricKey();
+    const sealed = secretboxSeal("secret", key);
+    expect(secretboxOpen(sealed, generateSymmetricKey())).toBeNull();
+    expect(secretboxOpen({ nonce: sealed.nonce, ciphertext: b64(new Uint8Array(8)) }, key)).toBeNull();
+    expect(secretboxOpen({ nonce: "!!!", ciphertext: "???" }, key)).toBeNull();
+  });
+});
+
+describe("box (key grants)", () => {
+  it("boxes a symmetric key from machine to user via converted ed25519 keys", () => {
+    const machine = generateSigningKeyPair();
+    const user = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+
+    const userCurvePub = convertPublicKey(user.publicKey);
+    expect(userCurvePub).not.toBeNull();
+    const sealed = boxSeal(sessionKey, userCurvePub!, convertSecretKey(machine.secretKey));
+
+    const machineCurvePub = convertPublicKey(machine.publicKey);
+    const opened = boxOpen(sealed, machineCurvePub!, convertSecretKey(user.secretKey));
+    expect(opened).toBe(sessionKey);
+  });
+
+  it("returns null when opened with the wrong recipient key", () => {
+    const machine = generateSigningKeyPair();
+    const user = generateSigningKeyPair();
+    const stranger = generateSigningKeyPair();
+    const sealed = boxSeal(generateSymmetricKey(), convertPublicKey(user.publicKey)!, convertSecretKey(machine.secretKey));
+    expect(boxOpen(sealed, convertPublicKey(machine.publicKey)!, convertSecretKey(stranger.secretKey))).toBeNull();
+  });
+
+  it("convertPublicKey returns null for an invalid point", () => {
+    const invalid = new Uint8Array(32);
+    invalid[0] = 2; // y = 2 is not on the ed25519 curve
+    expect(convertPublicKey(b64(invalid))).toBeNull();
+  });
+});
