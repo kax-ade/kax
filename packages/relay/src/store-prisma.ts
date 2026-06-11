@@ -1,5 +1,5 @@
 import { Prisma, PrismaClient } from "@prisma/client";
-import type { RegistrySession } from "@cadre/protocol";
+import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import type { InviteRow, MachineRow, RelayStore, UserRow } from "./store.js";
 
@@ -161,11 +161,21 @@ export class PrismaRelayStore implements RelayStore {
     return user === null ? null : toUser(user);
   }
 
+  async findUserById(userId: string): Promise<UserRow | null> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    return user ? toUser(user) : null;
+  }
+
   async findMachineByPublicKey(publicKey: string): Promise<MachineRow | null> {
     const machine = await this.prisma.machine.findUnique({
       where: { publicKey },
     });
     return machine === null ? null : toMachine(machine);
+  }
+
+  async findMachine(machineId: string): Promise<MachineRow | null> {
+    const machine = await this.prisma.machine.findUnique({ where: { id: machineId } });
+    return machine ? toMachine(machine) : null;
   }
 
   async isAdmin(userId: string): Promise<boolean> {
@@ -301,11 +311,42 @@ export class PrismaRelayStore implements RelayStore {
     });
   }
 
+  async findSession(sessionId: string): Promise<RegistrySession | null> {
+    const session = await this.prisma.session.findUnique({ where: { id: sessionId } });
+    return session ? toSession(session) : null;
+  }
+
   async listSessions(machineId: string): Promise<RegistrySession[]> {
     const sessions = await this.prisma.session.findMany({
       where: { machineId },
       orderBy: { updatedAt: "asc" },
     });
     return sessions.map(toSession);
+  }
+
+  async upsertKeyGrant(grant: KeyGrant): Promise<void> {
+    const where = {
+      machineId_scope_sessionId_granteeUserId: {
+        machineId: grant.machineId, scope: grant.scope,
+        sessionId: grant.sessionId ?? "", granteeUserId: grant.granteeUserId,
+      },
+    };
+    const data = {
+      machineId: grant.machineId, scope: grant.scope, sessionId: grant.sessionId ?? "",
+      granteeUserId: grant.granteeUserId, boxedKey: grant.boxedKey, nonce: grant.nonce,
+      senderPublicKey: grant.senderPublicKey,
+    };
+    await this.prisma.keyGrant.upsert({ where, create: data, update: data });
+  }
+
+  async listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]> {
+    const rows = await this.prisma.keyGrant.findMany({ where: { machineId, granteeUserId } });
+    return rows.map((row) => ({
+      scope: row.scope === "machine" ? ("machine" as const) : ("session" as const),
+      machineId: row.machineId,
+      sessionId: row.sessionId === "" ? undefined : row.sessionId,
+      granteeUserId: row.granteeUserId,
+      boxedKey: row.boxedKey, nonce: row.nonce, senderPublicKey: row.senderPublicKey,
+    }));
   }
 }

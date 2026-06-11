@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RegistrySession } from "@cadre/protocol";
+import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 
 export type UserRow = {
@@ -30,7 +30,9 @@ export type InviteRow = {
 export interface RelayStore {
   bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null>;
   findUserByPublicKey(publicKey: string): Promise<UserRow | null>;
+  findUserById(userId: string): Promise<UserRow | null>;
   findMachineByPublicKey(publicKey: string): Promise<MachineRow | null>;
+  findMachine(machineId: string): Promise<MachineRow | null>;
   isAdmin(userId: string): Promise<boolean>;
   createUser(publicKey: string, displayName: string): Promise<UserRow>;
   createMachine(publicKey: string, name: string, ownerUserId: string): Promise<MachineRow>;
@@ -40,7 +42,11 @@ export interface RelayStore {
   listMachines(): Promise<MachineRow[]>;
   upsertSession(session: RegistrySession): Promise<void>;
   removeSession(sessionId: string): Promise<void>;
+  findSession(sessionId: string): Promise<RegistrySession | null>;
   listSessions(machineId: string): Promise<RegistrySession[]>;
+  /** Idempotent upsert keyed by (machineId, scope, sessionId ?? "", granteeUserId). */
+  upsertKeyGrant(grant: KeyGrant): Promise<void>;
+  listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
@@ -48,6 +54,11 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly machines = new Map<string, MachineRow>();
   private readonly invites = new Map<string, InviteRow>();
   private readonly sessions = new Map<string, RegistrySession>();
+  private readonly keyGrants = new Map<string, KeyGrant>();
+
+  private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
+    return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
+  }
 
   async bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null> {
     if (this.users.size > 0) return null;
@@ -66,8 +77,18 @@ export class InMemoryRelayStore implements RelayStore {
     return [...this.users.values()].find((user) => user.publicKey === publicKey) ?? null;
   }
 
+  async findUserById(userId: string): Promise<UserRow | null> {
+    const user = this.users.get(userId);
+    return user ? { ...user } : null;
+  }
+
   async findMachineByPublicKey(publicKey: string): Promise<MachineRow | null> {
     return [...this.machines.values()].find((machine) => machine.publicKey === publicKey) ?? null;
+  }
+
+  async findMachine(machineId: string): Promise<MachineRow | null> {
+    const machine = this.machines.get(machineId);
+    return machine ? { ...machine } : null;
   }
 
   async isAdmin(userId: string): Promise<boolean> {
@@ -139,9 +160,24 @@ export class InMemoryRelayStore implements RelayStore {
     this.sessions.delete(sessionId);
   }
 
+  async findSession(sessionId: string): Promise<RegistrySession | null> {
+    const session = this.sessions.get(sessionId);
+    return session ? { ...session } : null;
+  }
+
   async listSessions(machineId: string): Promise<RegistrySession[]> {
     return [...this.sessions.values()]
       .filter((session) => session.machineId === machineId)
       .map((row) => ({ ...row }));
+  }
+
+  async upsertKeyGrant(grant: KeyGrant): Promise<void> {
+    this.keyGrants.set(InMemoryRelayStore.grantKey(grant), { ...grant });
+  }
+
+  async listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]> {
+    return [...this.keyGrants.values()]
+      .filter((grant) => grant.machineId === machineId && grant.granteeUserId === granteeUserId)
+      .map((grant) => ({ ...grant }));
   }
 }
