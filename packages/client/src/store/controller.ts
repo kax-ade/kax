@@ -1,10 +1,12 @@
 import type { StoreApi } from "zustand/vanilla";
 import type { Role, Vendor } from "@cadre/protocol";
+import { RelayTransportClient } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
 
 export interface Controller {
   connect(): Promise<void>;
+  connectRelay(machineId: string): Promise<void>;
   disconnect(): Promise<void>;
   spawn(vendor: Vendor, cwd: string): void;
   openSession(sessionId: string): void;
@@ -46,6 +48,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
         engine.send({ type: "session.list" });
       } catch (err) {
         setConnection("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    async connectRelay(machineId: string) {
+      const { relayUser } = store.getState();
+      if (!relayUser) throw new Error("no relay user configured");
+      store.getState().setConnection("connecting");
+      try {
+        await engine.connectWith(new RelayTransportClient({
+          relayUrl: relayUser.relayUrl,
+          machineId,
+          identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
+        }));
+        store.getState().setConnection("connected");
+        engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
+        engine.send({ type: "session.list" });
+      } catch (err) {
+        store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
       }
     },
     async disconnect() {

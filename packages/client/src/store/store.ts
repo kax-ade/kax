@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { DaemonEventMsg, PresenceViewer, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
+import type { DaemonEventMsg, MachineInfo, PresenceViewer, RegistryEvent, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
@@ -11,13 +11,23 @@ export interface KeyBindings { navBack: string; navForward: string }
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
 
+export interface RelayUser {
+  relayUrl: string;
+  userId: string;
+  publicKey: string;
+  secretKey: string;
+  displayName: string;
+}
+
 export interface SessionState {
   daemonUrl: string;
   userId: string;
   name: string;
+  relayUser?: RelayUser;
   connection: ConnectionState;
   connectionError?: string;
   sessions: Map<string, SessionSummary>;
+  machines: Map<string, MachineInfo>;
   transcripts: Map<string, SessionEventMsg[]>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
@@ -36,6 +46,9 @@ export interface SessionState {
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setName(name: string): void;
+  setRelayUser(user: RelayUser | undefined): void;
+  setMachines(machines: MachineInfo[]): void;
+  applyRegistryEvent(event: RegistryEvent): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
@@ -57,6 +70,7 @@ interface PersistedSettings {
   daemonUrl: string;
   userId: string;
   name: string;
+  relayUser?: RelayUser;
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -98,7 +112,7 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces, keybindings: s.keybindings };
+  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, relayUser: s.relayUser, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces, keybindings: s.keybindings };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -116,6 +130,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
     name: initial.name,
+    relayUser: initial.relayUser,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
@@ -127,6 +142,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     connection: "disconnected",
     sessions: new Map(),
     transcripts: new Map(),
+    machines: new Map(),
     presence: new Map(),
     turns: new Map(),
     activeSessionId: undefined,
@@ -136,6 +152,30 @@ export function createSessionStore(): StoreApi<SessionState> {
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
+    setRelayUser: (relayUser) => { set({ relayUser }); saveSettings(currentSettings(get)); },
+    setMachines: (machines) => set({ machines: new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine])) }),
+    applyRegistryEvent: (event) =>
+      set((prev) => {
+        switch (event.type) {
+          case "registry.machine.online": {
+            const machines = new Map(prev.machines);
+            machines.set(event.machine.machineId, event.machine);
+            return { machines };
+          }
+          case "registry.machine.offline": {
+            const current = prev.machines.get(event.machineId);
+            if (!current) return {};
+            const machines = new Map(prev.machines);
+            machines.set(event.machineId, { ...current, online: false });
+            return { machines };
+          }
+          case "registry.session.upsert":
+          case "registry.session.removed":
+            return {};
+          default:
+            return {};
+        }
+      }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },

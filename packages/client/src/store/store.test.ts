@@ -96,6 +96,33 @@ describe("settings persistence", () => {
   });
 });
 
+describe("relay state", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("persists the relay user and applies registry events", () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser({
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    });
+    expect(store.getState().relayUser?.userId).toBe("u-1");
+    expect(createSessionStore().getState().relayUser?.userId).toBe("u-1");
+
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString() }]);
+    store.getState().applyRegistryEvent({ type: "registry.machine.offline", machineId: "m-1" });
+    expect(store.getState().machines.get("m-1")?.online).toBe(false);
+    store.getState().applyRegistryEvent({
+      type: "registry.machine.online",
+      machine: { machineId: "m-2", name: "laptop", online: true, lastSeenAt: new Date().toISOString() },
+    });
+    expect(store.getState().machines.get("m-2")?.online).toBe(true);
+  });
+});
+
 describe("theme slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
