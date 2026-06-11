@@ -303,12 +303,10 @@ commit when done.
   - **Fix sketch:** pin the machine public key out-of-band at pair time (it is already in
     `relay.json`) and have clients verify grants against a pinned key list.
 
-- [ ] **Relay reply fan-out.** Over the relay, `ctx.reply` events broadcast to the scope room rather
-  than targeting the requesting client (`RelayForwarder.sendEvent`).
-  - **Why deferred:** harmless in the 0b single-owner path — the room only ever contains the owner's
-    own clients.
-  - **Fix sketch:** revisit with multi-user grants (Phase 3 over relay): thread requester routing
-    metadata through the envelope, or give each client a private reply room.
+- [x] **Relay reply fan-out.** ~~Over the relay, `ctx.reply` events broadcast to the scope room rather
+  than targeting the requesting client (`RelayForwarder.sendEvent`).~~
+  - **Fixed in Phase 3R:** replies carry `RelayFrame.targetUserId`; the relay routes them to the
+    requesting user's `user:<id>` room only.
 
 - [ ] **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
   decrypting each registry session's `encryptedMeta` via granted session keys for human-readable
@@ -345,6 +343,46 @@ commit when done.
   - **Fix sketch:** a `CADRE_LIVE_RELAY` test that starts two `attachLive` servers sharing one Redis
     and asserts a join on one surfaces in the other's `session:<id>` room (lands with Phase 5/6
     multi-node work).
+
+### From Phase 3R (machine sharing)
+
+- [ ] **`cadre spawn --machine` cannot learn its sessionId over the relay.** `runSession` keys off
+  the broadcast `status/spawned` session event, but over the relay broadcast session events go to
+  the `session:<id>` room — empty at spawn time, so the spawner never receives it and input stays
+  buffered. Pre-existing 0b gap surfaced by the 3R e2e (which discovers sessions via the registry
+  REST instead, like the GUI does).
+  - **Why deferred:** the GUI flow (registry → attach → targeted replay) is unaffected; fixing the
+    CLI needs either registry polling in `runSession` or a targeted spawn confirmation.
+  - **Fix sketch:** reply the `created` lifecycle (or the spawned status) via `ctx.reply` so 3R's
+    `targetUserId` routing delivers it to the spawner; or have relay-mode `runSession` poll
+    `GET /machines/:id/sessions`.
+
+- [ ] **Client frame signatures (trust-removal hardening).** The daemon trusts the relay's
+  `senderUserId` stamp; a malicious relay could impersonate users (spec §7 accepted boundary).
+  - **Fix sketch:** clients sign frames with their ed25519 key; the daemon verifies against keys
+    pinned at share time (Phase 6, alongside the 0b machine-key pinning item).
+
+- [ ] **Per-user scope keys + rotation → real revocation/unshare.** Shares are irrevocable this
+  phase (role downgrades are enforcement-only; the sharee keeps decryption keys).
+  - **Fix sketch:** per-(machine,user) keys, rotate on revoke (Phase 6; spec §7 hardening ladder).
+
+- [ ] **Owner-side GUI sharing.** Sharing is CLI-only (`cadre share`); the machine picker has no
+  share affordance and sharees have no visibility into what is shared with them.
+
+- [ ] **Registry visibility filtering.** `GET /machines` lists all machines to any enrolled user;
+  tightening to owned+shared is privacy polish.
+
+- [ ] **Per-session shares.** The grant schema is ready (`KeyGrant.sessionId`); the share model,
+  REST, and room auth are per-machine only this phase (spec scope guard).
+
+- [ ] **Repeated `session.join` inflates relay viewer counts.** A socket re-sending `session.join`
+  (e.g. retry loops) increments the 0c per-user count each time, but disconnect decrements once per
+  session — Redis TTLs self-heal the leak; the in-memory tracker can ghost a viewer. Surfaced by the
+  3R e2e's retried attach.
+  - **Fix sketch:** make `session.join` idempotent per (socket, sessionId) in the live layer (skip
+    `addRelayViewer` when the socket already joined that room).
+
+## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
 
