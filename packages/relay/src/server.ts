@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PrismaClient } from "@prisma/client";
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
@@ -19,6 +20,7 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
 const store = new PrismaRelayStore(new PrismaClient());
 const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET));
 const online = new Set<string>();
+const shareEvents = new EventEmitter();
 const redisUrl = process.env.REDIS_URL;
 let presence: PresenceTracker = new InMemoryPresenceTracker();
 let adapterClients: [Redis, Redis] | undefined;
@@ -33,6 +35,7 @@ const app = await buildApp({
   auth,
   online,
   presence,
+  shareEvents,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
 });
@@ -40,7 +43,7 @@ const app = await buildApp({
 await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
-attachLive(io, { store, auth, online, presence });
+attachLive(io, { store, auth, online, presence, shareEvents });
 
 await app.listen({ host: "0.0.0.0", port: PORT });
 console.log(`[relay] listening on :${PORT}`);
