@@ -3,7 +3,7 @@ import {
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
-  UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved,
+  UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
 } from "./relay.js";
 
 describe("relay schemas", () => {
@@ -92,5 +92,23 @@ describe("relay forwarding schemas (0b)", () => {
   it("accepts the machine owner response", () => {
     const owner = { userId: "u-1", publicKey: "upk", displayName: "Yihao" };
     expect(MachineOwnerResponse.parse(owner)).toEqual(owner);
+  });
+});
+describe("relay presence schemas (0c)", () => {
+  it("accepts uplink.presence deltas", () => {
+    const msg = {
+      type: "uplink.presence",
+      sessionId: "s-1",
+      viewers: [{ userId: "u-1", name: "Local" }],
+    };
+    expect(UplinkPresence.parse(msg)).toEqual(msg);
+    expect(UplinkMessage.parse(msg)).toEqual(msg);
+  });
+
+  it("accepts user online/offline registry events", () => {
+    const on = { type: "registry.user.online", userId: "u-1" };
+    const off = { type: "registry.user.offline", userId: "u-1" };
+    expect(RegistryEvent.parse(on)).toEqual(on);
+    expect(RegistryEvent.parse(off)).toEqual(off);
   });
 });

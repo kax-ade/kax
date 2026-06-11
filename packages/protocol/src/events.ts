@@ -64,7 +64,11 @@ export const Viewer = z.object({
 });
 export type Viewer = z.infer<typeof Viewer>;
 
-export const PresenceViewer = Viewer.extend({ role: Role.optional() });
+export const PresenceViewer = Viewer.extend({
+  role: Role.optional(),
+  /** true = relay-authenticated principal; false = daemon-local self-declared (3a); absent = legacy local. */
+  verified: z.boolean().optional(),
+});
 export type PresenceViewer = z.infer<typeof PresenceViewer>;
 
 export const UserMessageData = z.object({

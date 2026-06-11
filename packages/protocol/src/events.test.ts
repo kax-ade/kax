@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent, SessionClass, SessionSummary } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, SessionClass, SessionSummary, Presence, PresenceViewer } from "./events.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -103,5 +103,15 @@ describe("SessionLifecycle", () => {
     expect(
       DaemonEvent.safeParse({ type: "session.lifecycle", sessionId: "s-1", change: "nope", summary }).success,
     ).toBe(false);
+  });
+});
+describe("presence verified flag (0c)", () => {
+  it("accepts viewers with and without verified", () => {
+    const legacy = { userId: "u-1", name: "Local" };
+    expect(PresenceViewer.parse(legacy)).toEqual(legacy);
+    const relay = { userId: "u-2", name: "Remote", verified: true };
+    expect(PresenceViewer.parse(relay)).toEqual(relay);
+    const msg = { type: "presence", sessionId: "s-1", viewers: [legacy, relay] };
+    expect(Presence.parse(msg)).toEqual(msg);
   });
 });
