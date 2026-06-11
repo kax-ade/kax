@@ -91,6 +91,7 @@ function summary(sessionId: string, cls: SessionSummary["class"]): SessionSummar
 function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
+    connectRelay: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
     openSession: vi.fn(),

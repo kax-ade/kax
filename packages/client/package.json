@@ -13,6 +13,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@cadre/crypto": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
     "@fontsource/figtree": "^5.2.10",
@@ -29,6 +30,7 @@
     "monaco-editor": "^0.55.1",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
+    "socket.io-client": "^4.8.0",
     "tailwind-merge": "^3.6.0",
     "zod": "^3.23.8",
     "zustand": "^4.5.0"

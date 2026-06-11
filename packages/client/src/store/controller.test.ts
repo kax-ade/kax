@@ -1,15 +1,22 @@
 import { describe, it, expect } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import type { Engine } from "../engine/engine.js";
 
-function fakeEngine(): Engine & { sent: ClientCommandMsg[]; fire: (e: DaemonEventMsg) => void } {
+function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; fire: (e: DaemonEventMsg) => void } {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
   const sent: ClientCommandMsg[] = [];
+  const connectWithCalls: SessionTransport[] = [];
   return {
     sent,
+    connectWithCalls,
     async connect() {},
+    async connectWith(transport) {
+      connectWithCalls.push(transport);
+      onConnectWith?.();
+    },
     async disconnect() {},
     send: (c) => sent.push(c),
     onEvent: (h) => { handlers.add(h); return () => handlers.delete(h); },
@@ -29,6 +36,29 @@ describe("controller", () => {
 
     engine.fire({ type: "session.list.result", sessions: [] });
     expect(store.getState().connection).toBe("connected");
+  });
+
+  it("connectRelay uses the relay transport and sends hello + session.list", async () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser({
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    });
+    let sawConnecting = false;
+    const engine = fakeEngine(() => {
+      sawConnecting = store.getState().connection === "connecting";
+    });
+    const controller = createController(store, engine);
+
+    await controller.connectRelay("m-1");
+    expect(sawConnecting).toBe(true);
+    expect(engine.connectWithCalls).toHaveLength(1);
+    expect(store.getState().connection).toBe("connected");
+    expect(engine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "Yihao" });
+    expect(engine.sent).toContainEqual({ type: "session.list" });
   });
 
   it("spawn sends session.spawn with machineId 'gui'", () => {
