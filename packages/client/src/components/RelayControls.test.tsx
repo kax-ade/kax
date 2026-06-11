@@ -1,0 +1,71 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createSessionStore } from "../store/store.js";
+import { AppProvider } from "../react/context.js";
+import { RelayControls } from "./RelayControls.js";
+import type { Controller } from "../store/controller.js";
+
+function noopController(overrides: Partial<Controller> = {}): Controller {
+  return {
+    connect: vi.fn(async () => {}),
+    connectRelay: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    openSession: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+    takeover: vi.fn(),
+    grantRole: vi.fn(),
+    acquireTurn: vi.fn(),
+    releaseTurn: vi.fn(),
+    ...overrides,
+  };
+}
+
+function renderWith(
+  store: ReturnType<typeof createSessionStore>,
+  controller: Partial<Controller> = {},
+  props: { fetchImpl?: typeof fetch } = {},
+) {
+  return render(
+    <AppProvider value={{ store, controller: noopController(controller) }}>
+      <RelayControls {...props} />
+    </AppProvider>,
+  );
+}
+
+describe("RelayControls", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("shows the login form when no relay user is configured and enrolls on submit", async () => {
+    const store = createSessionStore();
+    const enroll = vi.fn(async () => ({ ok: true, json: async () => ({ userId: "u-9" }) }));
+    renderWith(store, {}, { fetchImpl: enroll as unknown as typeof fetch });
+    fireEvent.click(screen.getByText(/relay/i));
+    fireEvent.change(screen.getByPlaceholderText(/relay url/i), { target: { value: "http://relay.test" } });
+    fireEvent.change(screen.getByPlaceholderText(/invite code/i), { target: { value: "AB12CD34EF" } });
+    fireEvent.change(screen.getByPlaceholderText(/display name/i), { target: { value: "Yihao" } });
+    fireEvent.click(screen.getByText(/^join$/i));
+    await waitFor(() => expect(store.getState().relayUser?.userId).toBe("u-9"));
+    expect(enroll).toHaveBeenCalledWith(
+      "http://relay.test/enroll/user",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("shows the machine picker when configured and connects on pick", async () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
+    store.getState().setMachines([
+      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString() },
+      { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString() },
+    ]);
+    const connectRelay = vi.fn(async () => {});
+    renderWith(store, { connectRelay });
+    fireEvent.click(screen.getByText(/relay/i));
+    fireEvent.click(screen.getByText(/dev-box/));
+    expect(connectRelay).toHaveBeenCalledWith("m-1");
+  });
+});

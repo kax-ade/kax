@@ -1,4 +1,5 @@
 import { useController, useSessionState } from "../react/context.js";
+import { RelayControls } from "./RelayControls.js";
 import { ThemeControls } from "./ThemeControls.js";
 
 const DOT: Record<string, string> = {
@@ -21,6 +22,7 @@ export function ConnectionBar() {
       <span className={`text-[10px] ${DOT[connection] ?? "text-muted-foreground"}`}>●</span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
       <div className="ml-auto flex items-center gap-2">
+        <RelayControls />
         <ThemeControls />
         {connection === "connected" ? (
           <button

@@ -6,6 +6,7 @@ import { DockArea } from "./DockArea.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useController, useSessionState } from "../react/context.js";
 import { createLocalFileSystem } from "../fs/local.js";
+import { createRelayRegistry } from "../relay/registry.js";
 import type { DockController } from "../dock/controller.js";
 
 function folderName(p: string): string {
@@ -18,6 +19,9 @@ export function AppShell() {
   const activeId = useSessionState((s) => s.activeSessionId);
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
   const keybindings = useSessionState((s) => s.keybindings);
+  const relayUser = useSessionState((s) => s.relayUser);
+  const setMachines = useSessionState((s) => s.setMachines);
+  const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
   useKeybindings(dock, keybindings);
 
   // v1: every session the GUI sees runs on the local daemon's machine.
@@ -28,6 +32,18 @@ export function AppShell() {
   useEffect(() => {
     if (dock && activeId) dock.openSession(activeId);
   }, [dock, activeId]);
+
+  useEffect(() => {
+    if (!relayUser) return;
+    const registry = createRelayRegistry({
+      relayUrl: relayUser.relayUrl,
+      identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
+      onMachines: setMachines,
+      onRegistryEvent: applyRegistryEvent,
+    });
+    registry.start().catch(() => undefined);
+    return () => registry.stop();
+  }, [relayUser]);
 
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
