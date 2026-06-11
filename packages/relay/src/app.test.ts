@@ -132,4 +132,68 @@ describe("relay app", () => {
     const res = await app.inject({ method: "GET", url: "/machines" });
     expect(res.statusCode).toBe(401);
   });
+
+  it("serves key grants to the machine owner only", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const inv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "machine" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const machineKp = nacl.sign.keyPair();
+    const enroll = await app.inject({
+      method: "POST", url: "/enroll/machine",
+      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+    });
+    const machineId = enroll.json().machineId as string;
+    await store.upsertKeyGrant({
+      scope: "machine", machineId, granteeUserId: enroll.json().ownerUserId,
+      boxedKey: "bk", nonce: "n", senderPublicKey: b64(machineKp.publicKey),
+    });
+
+    const ok = await app.inject({ method: "GET", url: `/machines/${machineId}/keys`, headers: { authorization: `Bearer ${adminToken}` } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toHaveLength(1);
+    expect(ok.json()[0].boxedKey).toBe("bk");
+
+    // non-owner user -> uniform 401
+    const userInv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "user" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const strangerKp = nacl.sign.keyPair();
+    await app.inject({
+      method: "POST", url: "/enroll/user",
+      payload: { code: userInv.json().code, publicKey: b64(strangerKp.publicKey), displayName: "Stranger" },
+    });
+    const strangerToken = await authenticate(app, strangerKp);
+    const denied = await app.inject({ method: "GET", url: `/machines/${machineId}/keys`, headers: { authorization: `Bearer ${strangerToken}` } });
+    expect(denied.statusCode).toBe(401);
+    const noAuth = await app.inject({ method: "GET", url: `/machines/${machineId}/keys` });
+    expect(noAuth.statusCode).toBe(401);
+  });
+
+  it("serves the machine owner to the machine itself and to the owner", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const inv = await app.inject({
+      method: "POST", url: "/invites", payload: { kind: "machine" },
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const machineKp = nacl.sign.keyPair();
+    const enroll = await app.inject({
+      method: "POST", url: "/enroll/machine",
+      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+    });
+    const machineId = enroll.json().machineId as string;
+    const machineToken = await authenticate(app, machineKp);
+
+    const asMachine = await app.inject({ method: "GET", url: `/machines/${machineId}/owner`, headers: { authorization: `Bearer ${machineToken}` } });
+    expect(asMachine.statusCode).toBe(200);
+    expect(asMachine.json()).toEqual({ userId: enroll.json().ownerUserId, publicKey: b64(adminKp.publicKey), displayName: expect.any(String) });
+
+    const asOwner = await app.inject({ method: "GET", url: `/machines/${machineId}/owner`, headers: { authorization: `Bearer ${adminToken}` } });
+    expect(asOwner.statusCode).toBe(200);
+
+    const noAuth = await app.inject({ method: "GET", url: `/machines/${machineId}/owner` });
+    expect(noAuth.statusCode).toBe(401);
+  });
 });
