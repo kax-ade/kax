@@ -3,6 +3,9 @@
 Four services: `relay` (auth + registry + signaling), `postgres`, `redis`
 (used from Phase 0c), and `coturn` (idle until Phase 4).
 
+The relay consumes `REDIS_URL` for cross-node presence and room fan-out via the
+socket.io Redis adapter, and degrades to single-node in-memory presence when unset.
+
 ## Run
 
 1. `cp .env.example .env` and fill in real values. Generate the admin keypair

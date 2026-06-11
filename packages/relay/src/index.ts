@@ -3,3 +3,4 @@ export { RelayAuth, type Principal } from "./auth.js";
 export { attachLive, type LiveDeps } from "./live.js";
 export { InMemoryRelayStore, type RelayStore } from "./store.js";
 export { InMemoryPresenceTracker, type PresenceTracker, type RelayViewer } from "./presence.js";
+export { RedisPresenceTracker } from "./presence-redis.js";
