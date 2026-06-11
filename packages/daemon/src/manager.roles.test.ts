@@ -40,6 +40,28 @@ describe("SessionManager roles — presence + ownership", () => {
       { userId: "u-b", name: "Bob", role: "collaborator" },
     ]);
   });
+
+  it("applies machine-level default roles beneath per-session grants (3R)", async () => {
+    const { mgr } = await ownedSession();
+    mgr.setDefaultRole("u-obs", "observer");
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "u-obs", text: "nope", clientMsgId: "m-1" },
+      ctxWith("c-obs", { userId: "u-obs", name: "Obs" }, replies),
+    );
+    await flush();
+    expect(replies.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(true);
+
+    // a per-session grant overrides the machine-level default
+    mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "u-obs", role: "collaborator" }, ctxWith("c-a", { userId: "u-a", name: "Alice" }));
+    const after: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "u-obs", text: "now ok", clientMsgId: "m-2" },
+      ctxWith("c-obs", { userId: "u-obs", name: "Obs" }, after),
+    );
+    await flush();
+    expect(after.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(false);
+  });
 });
 
 describe("SessionManager roles — enforcement", () => {

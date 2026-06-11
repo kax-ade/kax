@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
@@ -50,6 +50,10 @@ export class SessionManager {
   // (the default). The spawner/taker-over is recorded as owner. Per-session, in-memory,
   // dropped in stop(). Advisory guardrail only — userId is self-asserted. See spec.
   private readonly roles = new Map<string, Map<string, Role>>();
+  // 3R: machine-level default roles (from relay shares). Consulted beneath per-session
+  // grants; relay-verified userIds make this enforceable, not advisory. Cleared never —
+  // shares are irrevocable this phase.
+  private readonly defaultRoles = new Map<string, Role>();
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
@@ -374,8 +378,13 @@ export class SessionManager {
     this.emit(this.presenceFor(sessionId));
   }
 
+  /** 3R: set a user's machine-level default role (relay share role — never "owner"). */
+  setDefaultRole(userId: string, role: ShareRole): void {
+    this.defaultRoles.set(userId, role);
+  }
+
   private effectiveRole(sessionId: string, userId: string): Role {
-    return this.roles.get(sessionId)?.get(userId) ?? "collaborator";
+    return this.roles.get(sessionId)?.get(userId) ?? this.defaultRoles.get(userId) ?? "collaborator";
   }
 
   private setRole(sessionId: string, userId: string, role: Role): void {

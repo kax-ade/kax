@@ -2,9 +2,9 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
-  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type SessionSummary,
+  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary,
 } from "@cadre/protocol";
-import { RelayFrame, Presence } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineShareInfo } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
@@ -25,6 +25,8 @@ export interface RelayForwarderOptions {
   listLocalPresence?: () => PresenceMsg[];
   /** 0c: inject relay-merged presence into the local broadcast (manager.emitExternalPresence). */
   emitExternalPresence?: (msg: PresenceMsg) => void;
+  /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
+  setDefaultRole?: (userId: string, role: ShareRole) => void;
   fetchImpl?: typeof fetch;
   /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
   socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
@@ -37,6 +39,11 @@ export class RelayForwarder {
   private readonly sessionKeys = new Map<string, string>();
   private owner?: MachineOwnerResponse;
   private identity?: CallerIdentity;
+  /** 3R: key grantees — owner + sharees. Map userId -> ed25519 publicKey (b64). */
+  private readonly grantees = new Map<string, string>();
+  /** 3R: per-sender identities, keyed by relay-stamped senderUserId. Never evicted:
+   *  bounded by grantees, and relay-side disconnects aren't signaled to the daemon. */
+  private readonly identities = new Map<string, CallerIdentity>();
   private restToken = "";
 
   constructor(private readonly options: RelayForwarderOptions) {}
@@ -72,8 +79,10 @@ export class RelayForwarder {
     });
     if (!ownerRes.ok) throw new Error(`relay owner lookup failed: ${ownerRes.status}`);
     this.owner = (await ownerRes.json()) as MachineOwnerResponse;
+    this.grantees.set(this.owner.userId, this.owner.publicKey);
 
     this.machineKey = generateSymmetricKey();
+    await this.syncShares();
 
     const getToken = () => this.authenticate();
     const socket = this.options.socketFactory
@@ -85,6 +94,7 @@ export class RelayForwarder {
     this.socket = socket;
 
     socket.on("connect", () => {
+      void this.syncShares().catch(() => undefined); // catch shares created while disconnected
       // Republished on every (re)connect: grants are idempotent upserts, hello replaces the snapshot.
       // Order matters: republish EXISTING keys first (no-op on first connect), then build the
       // snapshot. toRegistrySession() creates-and-publishes any keys that don't exist yet, so
@@ -102,6 +112,11 @@ export class RelayForwarder {
     socket.on("presence", (raw: unknown) => {
       const parsed = Presence.safeParse(raw);
       if (parsed.success) this.options.emitExternalPresence?.(parsed.data);
+    });
+    socket.on("share", (raw: unknown) => {
+      const parsed = MachineShareInfo.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+      this.admitSharee(parsed.data);
     });
 
     this.unsubscribe = this.options.onEvent((event) => {
@@ -139,14 +154,47 @@ export class RelayForwarder {
     return key;
   }
 
+  /** 3R: fetch the share list and admit any new grantees (idempotent; live push may be missed while disconnected). */
+  private async syncShares(): Promise<void> {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/shares`, {
+      headers: { authorization: `Bearer ${this.restToken}` },
+    });
+    if (!res.ok) return; // older relay: sharing simply stays off
+    for (const raw of (await res.json()) as unknown[]) {
+      const parsed = MachineShareInfo.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== this.options.machineId) continue;
+      this.admitSharee(parsed.data);
+    }
+  }
+
+  /** Register a sharee, push their role to the manager, and publish all current keys to them. */
+  private admitSharee(share: MachineShareInfo): void {
+    this.options.setDefaultRole?.(share.userId, share.role);
+    if (this.grantees.get(share.userId) === share.publicKey) return; // already granted
+    this.grantees.set(share.userId, share.publicKey);
+    this.publishGrantTo(share.userId, share.publicKey, "machine", undefined, this.machineKey);
+    for (const [sessionId, key] of this.sessionKeys) {
+      this.publishGrantTo(share.userId, share.publicKey, "session", sessionId, key);
+    }
+  }
+
   private publishGrant(scope: "machine" | "session", sessionId: string | undefined, key: string): void {
-    if (!this.owner) return;
-    const ownerCurve = convertPublicKey(this.owner.publicKey);
-    if (!ownerCurve) return;
-    const sealed = boxSeal(key, ownerCurve, convertSecretKey(this.options.secretKey));
+    for (const [userId, publicKey] of this.grantees) {
+      this.publishGrantTo(userId, publicKey, scope, sessionId, key);
+    }
+  }
+
+  private publishGrantTo(
+    granteeUserId: string, granteePublicKey: string,
+    scope: "machine" | "session", sessionId: string | undefined, key: string,
+  ): void {
+    const granteeCurve = convertPublicKey(granteePublicKey);
+    if (!granteeCurve) return;
+    const sealed = boxSeal(key, granteeCurve, convertSecretKey(this.options.secretKey));
     const grant: KeyGrant = {
       scope, machineId: this.options.machineId, sessionId,
-      granteeUserId: this.owner.userId,
+      granteeUserId,
       boxedKey: sealed.ciphertext, nonce: sealed.nonce,
       senderPublicKey: this.options.publicKey,
     };
@@ -167,13 +215,15 @@ export class RelayForwarder {
     };
   }
 
-  private sendEvent(event: DaemonEventMsg): void {
+  /** 3R: replies carry targetUserId so the relay delivers to the requesting user only. */
+  private sendEvent(event: DaemonEventMsg, targetUserId?: string): void {
     const socket = this.socket;
     if (!socket) return;
     if (event.type === "session.list.result") {
       const sealed = secretboxSeal(JSON.stringify(event), this.machineKey);
       socket.emit("frame", {
         type: "relay.frame", scope: "machine", machineId: this.options.machineId,
+        ...(targetUserId ? { targetUserId } : {}),
         nonce: sealed.nonce, ciphertext: sealed.ciphertext,
       });
       return;
@@ -183,6 +233,7 @@ export class RelayForwarder {
     const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
     socket.emit("frame", {
       type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
+      ...(targetUserId ? { targetUserId } : {}),
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     });
   }
@@ -200,8 +251,19 @@ export class RelayForwarder {
     const decoded = decodeClientCommand(json);
     if (!decoded.success) return; // zero-trust boundary: drop, never throw
     const command = decoded.data;
+    // Trustworthy only because the relay stamps it over anything client-set (RelayFrame.senderUserId).
+    const sender = frame.senderUserId;
     if (command.type === "client.hello") {
-      this.identity = { userId: command.userId, name: command.name };
+      if (sender) this.identities.set(sender, { userId: sender, name: command.name }); // verified id wins
+      else this.identity = { userId: command.userId, name: command.name }; // legacy relay: single slot
+      return;
+    }
+    if (sender) {
+      this.options.handle(command, {
+        connectionId: `relay:${this.options.machineId}:${sender}`,
+        identity: this.identities.get(sender) ?? { userId: sender, name: sender },
+        reply: (event) => this.sendEvent(event, sender),
+      });
       return;
     }
     this.options.handle(command, {
