@@ -3,12 +3,13 @@ import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
 import { TransportClient } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
-import { defaultConfigDir, runPair } from "./pair.js";
+import { defaultConfigDir, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
   | { cmd: "pair"; url: string; code: string; name: string }
+  | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean }
   | { cmd: "error"; message: string };
 
@@ -16,6 +17,7 @@ const USAGE = [
   "usage:",
   "  cadre up [--port <n>]",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
+  "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
@@ -67,6 +69,15 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
       if (!url || !code) return { cmd: "error", message: "usage: cadre pair <relay-url> <code> [--name <machine-name>]" };
       return { cmd: "pair", url, code, name: values.name ?? hostname() };
     }
+    if (sub === "login") {
+      const { values, positionals } = parseArgs({
+        args: rest, allowPositionals: true,
+        options: { name: { type: "string" } },
+      });
+      const [url, code] = positionals;
+      if (!url || !code) return { cmd: "error", message: "usage: cadre login <relay-url> <code> [--name <display-name>]" };
+      return { cmd: "login", url, code, name: values.name ?? hostname() };
+    }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
   } catch (err) {
     return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
@@ -105,6 +116,19 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         relayUrl: parsed.url, code: parsed.code, name: parsed.name, configDir: defaultConfigDir(),
       });
       io.stdout(`paired as machine ${machineId}; config written to ${configPath}`);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  if (parsed.cmd === "login") {
+    try {
+      const { userId, configPath } = await runLogin({
+        relayUrl: parsed.url, code: parsed.code, displayName: parsed.name, configDir: defaultConfigDir(),
+      });
+      io.stdout(`logged in as user ${userId}; config written to ${configPath}`);
       return 0;
     } catch (err) {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);

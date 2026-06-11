@@ -21,7 +21,8 @@
     "cadred": "workspace:*",
     "@cadre/transport": "workspace:*",
     "@cadre/adapter": "workspace:*",
-    "@cadre/protocol": "workspace:*"
+    "@cadre/protocol": "workspace:*",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
