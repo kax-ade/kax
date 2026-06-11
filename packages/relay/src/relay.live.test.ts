@@ -40,7 +40,7 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
     });
     await app.ready();
     const io = new Server(app.server);
-    attachLive(io, { store, auth, online });
+    attachLive(io, { store, auth, online, presence: new InMemoryPresenceTracker() });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = app.server.address();
     if (address === null || typeof address === "string") throw new Error("no port");
