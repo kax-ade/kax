@@ -216,7 +216,7 @@ commit when done.
   session's prompt, or `cancelEscalation` cancel the wrong session's timer. (`resolved` is already
   nested by `sessionId`, so it is unaffected.)
   - **Why deferred:** collisions are unlikely with current adapters; no observed misbehaviour.
-  - **Fix sketch:** key escalations by a composite `${sessionId} ${requestId}` (or nest like
+  - **Fix sketch:** key escalations by a composite `${sessionId}0000${requestId}` (or nest like
     `resolved`).
 
 - [ ] **No daemon-side timeout on the channel wait.** `escalate` awaits
@@ -263,31 +263,61 @@ commit when done.
 
 ### From Phase 0a (relay core)
 
-- [ ] **Uplink reconnects with a stale token after JWT expiry.** `RelayUplink.start()` fetches the
+- [x] **Uplink reconnects with a stale token after JWT expiry.** `RelayUplink.start()` fetches the
   token once; socket.io auto-reconnect reuses it forever (`packages/daemon/src/uplink.ts`). A daemon
   disconnected past the ~1h TTL reconnects with a dead token and stays offline until restart.
   - **Why deferred:** 0a sessions are short-lived dev runs; re-auth flow touches the same code 0b
     rewrites for forwarding.
   - **Fix sketch:** on `connect_error` with "unauthorized", re-run challenge/verify and reconnect
     with the fresh token (socket.io's `auth` callback form makes this clean).
+  - **Fixed:** `7433bd5` — `RelayForwarder` uses socket.io's auth-callback form, re-running
+    challenge/verify on every connection attempt.
 
-- [ ] **`readRelayConfig` does not validate the file shape.** Bare `JSON.parse` cast
+- [x] **`readRelayConfig` does not validate the file shape.** Bare `JSON.parse` cast
   (`packages/cli/src/pair.ts`); a malformed relay.json yields an uplink with undefined fields and a
   confusing startup warning instead of a clear error.
   - **Why deferred:** the file is machine-written by `cadre pair`; manual corruption is the only path.
   - **Fix sketch:** zod-validate and warn "relay.json invalid — re-run cadre pair".
+  - **Fixed:** `df61044`.
 
-- [ ] **Tests exercising `cadre up` need `CADRE_CONFIG_DIR` isolation.** `defaultConfigDir()` falls
+- [x] **Tests exercising `cadre up` need `CADRE_CONFIG_DIR` isolation.** `defaultConfigDir()` falls
   back to the real `~/.cadre`; no current test passes `relay: true`, but any future `up`-path test on
   a paired dev machine would dial the real relay.
   - **Why deferred:** latent only; no such test exists today.
   - **Fix sketch:** set `CADRE_CONFIG_DIR` to a temp dir in any test that reaches `startDaemon` with
     `relay: true` (note for the 0b test plan).
+  - **Fixed:** `888295b` — codified in `packages/cli/src/daemon.relay.test.ts`.
 
-- [ ] **No index on `Session.machineId`.** `listSessions` filters by `machineId` but
+- [x] **No index on `Session.machineId`.** `listSessions` filters by `machineId` but
   `packages/relay/prisma/schema.prisma` declares no `@@index([machineId])`; Postgres seq-scans.
   - **Why deferred:** irrelevant at single-team scale.
   - **Fix sketch:** add the index + migration alongside the next schema change (0b/0c).
+  - **Fixed:** `c68e698`.
+
+### From Phase 0b (E2E forwarding)
+
+- [ ] **Client-side machine-key pinning.** `KeyGrant.senderPublicKey` is relay-asserted; a malicious
+  relay could substitute its own keypair and MITM the boxed key grants.
+  - **Why deferred:** 0b proves the encrypted forwarding path with an explicit trust boundary;
+    grant pinning belongs with the Phase 6 hardening pass.
+  - **Fix sketch:** pin the machine public key out-of-band at pair time (it is already in
+    `relay.json`) and have clients verify grants against a pinned key list.
+
+- [ ] **Relay reply fan-out.** Over the relay, `ctx.reply` events broadcast to the scope room rather
+  than targeting the requesting client (`RelayForwarder.sendEvent`).
+  - **Why deferred:** harmless in the 0b single-owner path — the room only ever contains the owner's
+    own clients.
+  - **Fix sketch:** revisit with multi-user grants (Phase 3 over relay): thread requester routing
+    metadata through the envelope, or give each client a private reply room.
+
+- [ ] **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
+  decrypting each registry session's `encryptedMeta` via granted session keys for human-readable
+  titles before connecting; the shipped picker lists machines only — titles appear post-connect via
+  the normal `session.list`.
+  - **Why deferred:** the picker is functional without session previews; pre-connect decryption
+    needs extra registry/key fetch orchestration in the GUI.
+  - **Fix sketch:** on picker expand, `GET /machines/:id/sessions` + `GET /machines/:id/keys`,
+    unbox the grants, then `secretboxOpen` each `encryptedMeta`.
 
 ## Out of this list (tracked elsewhere)
 
