@@ -154,6 +154,21 @@ Stores only ciphertext metadata + routing info. Never session payloads.
 
 Stack: Node + Fastify + socket.io + Redis (pub/sub) + Postgres (registry) — mirrors Happy so we can lift code. Self-host via Docker now; same service multi-tenants later for SaaS.
 
+**Scope boundary:** the relay contains only what must sit on the connection path (auth issuance, registry, presence, signaling, forwarding). Product-level REST features live in sibling services instead — see §4.6.
+
+### 4.6 Application API services (cadre-api) — future, boundary decided
+
+**Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `packages/api`). Not built yet; the boundary is recorded now so the relay doesn't accrete application logic.
+
+The rule of thumb: **the relay only contains what must sit on the connection path** (auth issuance, machine/session registry, presence, handshake brokering, ciphertext forwarding). Its Phase 4 trajectory is to *shrink* into a thin signaling plane; an issue tracker is the opposite kind of component — a product application with its own data model and growth curve. Split along domain boundaries, not infrastructure layers: user management + connection handling stay together in the relay (they share the auth/presence hot path), while a task board is a genuinely separate bounded context.
+
+Shape of a cadre-api service when one lands:
+
+- **Same stack, separate app** — TypeScript + Fastify, its own routes and its own Prisma models (shared Postgres instance is fine; shared tables are not). Keeps the §12 TS-first posture and consumes `@cadre/protocol` directly — no polyglot rewrite, which would reintroduce schema drift.
+- **Share identity, don't duplicate it** — the relay stays the identity provider. Extract token verification from `packages/relay/src/auth.ts` into a shared package (e.g. `@cadre/auth`) so API services verify relay-issued tokens locally (one issuer, many verifiers; no per-request network call).
+- **Relay client for anything live** — when a task spawns a session on a machine, the API service goes through the relay's existing brokering (`session.spawn` etc.) like any other client; live task-board updates ride the relay's socket layer as new `@cadre/protocol` message types. No second WebSocket stack.
+- **Deployment stays simple** — two Fastify apps can mount in one process/container for the self-host story and split into separate deployments later if scaling needs diverge. The boundary that matters is in the code; the process boundary is a deployment detail decided late.
+
 ### 4.4 Desktop Client — for the "Remote Engineers"
 
 - Lists machines → sessions (with live presence badges).
