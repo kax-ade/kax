@@ -1,8 +1,8 @@
 export { AdapterRegistry } from "./registry.js";
 export { Session } from "./session.js";
 export { SessionManager } from "./manager.js";
-export { RelayUplink, summaryToRegistrySession } from "./uplink.js";
-export type { RelayUplinkOptions } from "./uplink.js";
+export { RelayForwarder } from "./forwarder.js";
+export type { RelayForwarderOptions } from "./forwarder.js";
 export type { DaemonEventHandler, SessionManagerDeps } from "./manager.js";
 export { MirrorDiscovery } from "./mirror-discovery.js";
 export type { MirrorDiscoveryOptions, MirrorSource } from "./mirror-discovery.js";

@@ -204,6 +204,9 @@ importers:
       '@cadre/adapter':
         specifier: workspace:*
         version: link:../adapter
+      '@cadre/crypto':
+        specifier: workspace:*
+        version: link:../crypto
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
@@ -213,9 +216,6 @@ importers:
       socket.io-client:
         specifier: ^4.8.0
         version: 4.8.3
-      tweetnacl:
-        specifier: ^1.0.3
-        version: 1.0.3
     devDependencies:
       '@cadre/transport':
         specifier: workspace:*

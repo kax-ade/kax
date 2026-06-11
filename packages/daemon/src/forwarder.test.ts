@@ -1,0 +1,190 @@
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
+import {
+  b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
+  generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
+} from "@cadre/crypto";
+import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary } from "@cadre/protocol";
+import type { ReplyContext } from "@cadre/transport";
+import { RelayForwarder } from "./forwarder.js";
+
+const SUMMARY: SessionSummary = {
+  sessionId: "s-1", machineId: "m-local", vendor: "claude", cwd: "C:/work",
+  status: "running", startedAt: new Date().toISOString(), lastSeq: 4, class: "app-managed",
+};
+
+interface FakeSocket extends EventEmitter {
+  sent: { event: string; payload: unknown }[];
+  connected: boolean;
+  connect(): FakeSocket;
+  disconnect(): void;
+}
+
+function makeFakeSocket(): FakeSocket {
+  const socket = Object.assign(new EventEmitter(), {
+    sent: [] as { event: string; payload: unknown }[],
+    connected: false,
+    connect() { this.connected = true; queueMicrotask(() => (this as unknown as EventEmitter).emit("connect")); return this; },
+    disconnect() { this.connected = false; },
+  }) as FakeSocket;
+  const realEmit = socket.emit.bind(socket);
+  (socket as unknown as { emit: (event: string, payload?: unknown) => boolean }).emit = (event, payload) => {
+    if (event === "uplink") { socket.sent.push({ event, payload }); return true; }
+    if (event === "frame") { socket.sent.push({ event, payload }); return realEmit(event, payload); }
+    return realEmit(event, payload);
+  };
+  return socket;
+}
+
+function makeHarness() {
+  const machineKp = generateSigningKeyPair();
+  const ownerKp = generateSigningKeyPair();
+  const nonce = b64(crypto.getRandomValues(new Uint8Array(32)));
+  const fetchImpl = vi.fn(async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
+    if (url.endsWith("/auth/challenge")) {
+      return { ok: true, json: async () => ({ challengeId: "c-1", nonce }) };
+    }
+    if (url.endsWith("/auth/verify")) {
+      return { ok: true, json: async () => ({ token: "jwt-token", principal: { kind: "machine", id: "m-relay" } }) };
+    }
+    if (url.endsWith("/machines/m-relay/owner")) {
+      expect(init?.headers?.authorization).toBe("Bearer jwt-token");
+      return { ok: true, json: async () => ({ userId: "u-owner", publicKey: ownerKp.publicKey, displayName: "Owner" }) };
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  });
+  const socket = makeFakeSocket();
+  const lifecycle = new EventEmitter();
+  const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
+  const forwarder = new RelayForwarder({
+    relayUrl: "http://relay.test", machineId: "m-relay",
+    publicKey: machineKp.publicKey, secretKey: machineKp.secretKey,
+    listSessions: () => [SUMMARY],
+    onEvent: (cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); },
+    handle: (command, ctx) => handled.push({ command, ctx }),
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+    socketFactory: () => socket as never,
+  });
+  const openGrant = (grant: KeyGrant): string | null =>
+    boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
+      convertPublicKey(grant.senderPublicKey)!, convertSecretKey(ownerKp.secretKey));
+  const grants = () => socket.sent
+    .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
+    .map((m) => (m.payload as { grant: KeyGrant }).grant);
+  const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
+  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp };
+}
+
+describe("RelayForwarder", () => {
+  it("publishes machine + session grants and a sealed hello snapshot on connect", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const grants = h.grants();
+    expect(grants.map((g) => g.scope).sort()).toEqual(["machine", "session"]);
+    const sessionGrant = grants.find((g) => g.scope === "session")!;
+    expect(sessionGrant.sessionId).toBe("s-1");
+    expect(sessionGrant.granteeUserId).toBe("u-owner");
+    const sessionKey = h.openGrant(sessionGrant);
+    expect(sessionKey).not.toBeNull();
+
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { sessions: { sessionId: string; encryptedMeta: string }[] };
+    expect(hello.sessions).toHaveLength(1);
+    const meta = secretboxOpen(JSON.parse(hello.sessions[0]!.encryptedMeta), sessionKey!);
+    expect(JSON.parse(meta!)).toEqual({ vendor: "claude", cwd: "C:/work" });
+  });
+
+  it("encrypts outbound session events; plaintext never appears in the envelope", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const event: DaemonEventMsg = {
+      type: "session.event", sessionId: "s-1", seq: 5, ts: new Date().toISOString(),
+      event: { kind: "assistant_text", data: { text: "super-secret-token" } },
+    };
+    h.lifecycle.emit("event", event);
+    const frame = h.frames().find((f) => f.scope === "session")!;
+    expect(frame.sessionId).toBe("s-1");
+    expect(JSON.stringify(frame)).not.toContain("super-secret-token");
+    const sessionKey = h.openGrant(h.grants().find((g) => g.scope === "session")!)!;
+    const opened = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, sessionKey);
+    expect(JSON.parse(opened!)).toEqual(event);
+  });
+
+  it("decrypts inbound command frames into handle() and drops garbage", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const sessionKey = h.openGrant(h.grants().find((g) => g.scope === "session")!)!;
+    const command: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-owner", text: "hi", clientMsgId: "c1" };
+    const sealed = secretboxSeal(JSON.stringify(command), sessionKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "session", machineId: "m-relay", sessionId: "s-1", ...sealed });
+    expect(h.handled).toHaveLength(1);
+    expect(h.handled[0]!.command).toEqual(command);
+
+    h.socket.emit("frame", { type: "relay.frame", scope: "session", machineId: "m-relay", sessionId: "s-1", nonce: "n", ciphertext: "garbage" });
+    h.socket.emit("frame", { type: "relay.frame", scope: "session", machineId: "other", sessionId: "s-1", ...sealed });
+    h.socket.emit("frame", { nonsense: true });
+    const wrongShape = secretboxSeal(JSON.stringify({ type: "not.a.command" }), sessionKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "session", machineId: "m-relay", sessionId: "s-1", ...wrongShape });
+    expect(h.handled).toHaveLength(1);
+  });
+
+  it("consumes client.hello as identity and stamps it on later commands", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const machineGrant = h.grants().find((g) => g.scope === "machine")!;
+    const machineKey = h.openGrant(machineGrant)!;
+    const hello = secretboxSeal(JSON.stringify({ type: "client.hello", userId: "u-owner", name: "Owner" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", ...hello });
+    expect(h.handled).toHaveLength(0); // hello not forwarded
+
+    const list = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", ...list });
+    expect(h.handled).toHaveLength(1);
+    expect(h.handled[0]!.ctx.identity).toEqual({ userId: "u-owner", name: "Owner" });
+    expect(h.handled[0]!.ctx.connectionId).toBe("relay:m-relay");
+  });
+
+  it("encrypts replies under the right scope key", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+    const list = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", ...list });
+    const framesBefore = h.frames().length;
+    h.handled[0]!.ctx.reply({ type: "session.list.result", sessions: [SUMMARY] });
+    const reply = h.frames()[framesBefore]!;
+    expect(reply.scope).toBe("machine");
+    const opened = secretboxOpen({ nonce: reply.nonce, ciphertext: reply.ciphertext }, machineKey);
+    expect((JSON.parse(opened!) as { type: string }).type).toBe("session.list.result");
+  });
+
+  it("still advertises lifecycle changes as registry upserts (0a behavior)", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    h.lifecycle.emit("event", { type: "session.lifecycle", sessionId: "s-1", change: "ended", summary: { ...SUMMARY, status: "ended" } });
+    const upserts = h.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.session.upsert",
+    );
+    expect(upserts.length).toBeGreaterThanOrEqual(1);
+    const last = upserts.at(-1)!.payload as { session: { status: string } };
+    expect(last.session.status).toBe("ended");
+  });
+
+  it("fetches a fresh token per connection attempt (getToken)", async () => {
+    const h = makeHarness();
+    let captured: (() => Promise<string>) | undefined;
+    const forwarder = new RelayForwarder({
+      relayUrl: "http://relay.test", machineId: "m-relay",
+      publicKey: h.machineKp.publicKey, secretKey: h.machineKp.secretKey,
+      listSessions: () => [], onEvent: () => () => {}, handle: () => {},
+      fetchImpl: h.fetchImpl as unknown as typeof fetch,
+      socketFactory: (_url, getToken) => { captured = getToken; return makeFakeSocket() as never; },
+    });
+    await forwarder.start();
+    const callsAfterStart = h.fetchImpl.mock.calls.length;
+    await captured!();
+    await captured!();
+    // each getToken() re-runs challenge + verify (2 fetches each)
+    expect(h.fetchImpl.mock.calls.length).toBe(callsAfterStart + 4);
+  });
+});
