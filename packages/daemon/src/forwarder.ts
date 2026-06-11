@@ -2,9 +2,9 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
-  type MachineOwnerResponse, type RegistrySession, type SessionSummary,
+  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type SessionSummary,
 } from "@cadre/protocol";
-import { RelayFrame } from "@cadre/protocol";
+import { RelayFrame, Presence } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
@@ -21,6 +21,10 @@ export interface RelayForwarderOptions {
   onEvent: (cb: (event: DaemonEventMsg) => void) => () => void;
   /** Dispatch a decrypted client command into the session host (manager.handle). */
   handle: (command: ClientCommandMsg, ctx: ReplyContext) => void;
+  /** 0c: local 3a presence snapshot, uplinked on every connect (manager.listLocalPresence). */
+  listLocalPresence?: () => PresenceMsg[];
+  /** 0c: inject relay-merged presence into the local broadcast (manager.emitExternalPresence). */
+  emitExternalPresence?: (msg: PresenceMsg) => void;
   fetchImpl?: typeof fetch;
   /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
   socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
@@ -89,13 +93,27 @@ export class RelayForwarder {
       for (const [sessionId, key] of this.sessionKeys) this.publishGrant("session", sessionId, key);
       const sessions = this.options.listSessions().map((summary) => this.toRegistrySession(summary));
       socket.emit("uplink", { type: "uplink.hello", sessions });
+      for (const presence of this.options.listLocalPresence?.() ?? []) {
+        socket.emit("uplink", { type: "uplink.presence", sessionId: presence.sessionId, viewers: presence.viewers });
+      }
     });
 
     socket.on("frame", (raw: unknown) => this.onFrame(raw));
+    socket.on("presence", (raw: unknown) => {
+      const parsed = Presence.safeParse(raw);
+      if (parsed.success) this.options.emitExternalPresence?.(parsed.data);
+    });
 
     this.unsubscribe = this.options.onEvent((event) => {
       if (event.type === "session.lifecycle") {
         socket.emit("uplink", { type: "uplink.session.upsert", session: this.toRegistrySession(event.summary) });
+      }
+      if (event.type === "presence") {
+        // Loop guard: only daemon-local viewers flow up; relay-merged lists carry `verified`.
+        if (event.viewers.every((viewer) => viewer.verified === undefined)) {
+          socket.emit("uplink", { type: "uplink.presence", sessionId: event.sessionId, viewers: event.viewers });
+        }
+        return;
       }
       this.sendEvent(event);
     });

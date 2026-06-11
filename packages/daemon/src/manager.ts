@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, PresenceViewer, Role, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
@@ -344,7 +344,21 @@ export class SessionManager {
     for (const sessionId of conn.sessions) this.emitPresence(sessionId);
   }
 
-  private emitPresence(sessionId: string): void {
+  /** 0c: relay-merged presence injected by the RelayForwarder; rebroadcast to local clients. */
+  emitExternalPresence(msg: PresenceMsg): void {
+    this.emit(msg);
+  }
+
+  /** 0c: current local viewer lists (the same data the 3a presence events carry). */
+  listLocalPresence(): PresenceMsg[] {
+    const sessionIds = new Set<string>();
+    for (const conn of this.connections.values()) {
+      for (const sessionId of conn.sessions) sessionIds.add(sessionId);
+    }
+    return [...sessionIds].map((sessionId) => this.presenceFor(sessionId));
+  }
+
+  private presenceFor(sessionId: string): PresenceMsg {
     const seen = new Set<string>();
     const viewers: PresenceViewer[] = [];
     for (const conn of this.connections.values()) {
@@ -353,7 +367,11 @@ export class SessionManager {
       seen.add(conn.identity.userId);
       viewers.push({ ...conn.identity, role: this.effectiveRole(sessionId, conn.identity.userId) });
     }
-    this.emit({ type: "presence", sessionId, viewers });
+    return { type: "presence", sessionId, viewers };
+  }
+
+  private emitPresence(sessionId: string): void {
+    this.emit(this.presenceFor(sessionId));
   }
 
   private effectiveRole(sessionId: string, userId: string): Role {

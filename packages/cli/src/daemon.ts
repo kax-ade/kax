@@ -43,6 +43,8 @@ export async function startDaemon(
       listSessions: () => relayManager.listSessionSummaries(),
       onEvent: (cb) => relayManager.onEvent(cb),
       handle: (command, ctx) => relayManager.handle(command, ctx),
+      listLocalPresence: () => relayManager.listLocalPresence(),
+      emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
     });
     forwarder.start().catch((err) => {
       console.error(`[cadred] relay forwarder failed: ${err instanceof Error ? err.message : String(err)}`);

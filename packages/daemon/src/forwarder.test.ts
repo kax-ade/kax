@@ -56,12 +56,15 @@ function makeHarness() {
   const socket = makeFakeSocket();
   const lifecycle = new EventEmitter();
   const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
+  const injected: unknown[] = [];
   const forwarder = new RelayForwarder({
     relayUrl: "http://relay.test", machineId: "m-relay",
     publicKey: machineKp.publicKey, secretKey: machineKp.secretKey,
     listSessions: () => [SUMMARY],
     onEvent: (cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); },
     handle: (command, ctx) => handled.push({ command, ctx }),
+    listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
+    emitExternalPresence: (msg) => injected.push(msg),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
   });
@@ -72,7 +75,7 @@ function makeHarness() {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp };
+  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected };
 }
 
 describe("RelayForwarder", () => {
@@ -186,5 +189,47 @@ describe("RelayForwarder", () => {
     await captured!();
     // each getToken() re-runs challenge + verify (2 fetches each)
     expect(h.fetchImpl.mock.calls.length).toBe(callsAfterStart + 4);
+  });
+
+  it("uplinks local presence deltas but never relay-derived ones (loop guard)", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const local = { type: "presence", sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] };
+    h.lifecycle.emit("event", local);
+    const uplinked = h.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.presence",
+    );
+    // one snapshot on connect + this delta
+    expect(uplinked.length).toBeGreaterThanOrEqual(1);
+    expect((uplinked.at(-1)!.payload as { viewers: unknown[] }).viewers).toEqual(local.viewers);
+    // presence is NOT encrypted-forwarded anymore
+    expect(h.frames().filter((f) => f.scope === "session")).toHaveLength(0);
+
+    const before = uplinked.length;
+    const merged = { type: "presence", sessionId: "s-1", viewers: [{ userId: "u-1", name: "Remote", verified: true }] };
+    h.lifecycle.emit("event", merged);
+    const after = h.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.presence",
+    );
+    expect(after).toHaveLength(before); // unchanged — guarded
+  });
+
+  it("injects inbound relay presence into the local broadcast", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const msg = { type: "presence", sessionId: "s-1", viewers: [{ userId: "u-1", name: "Remote", verified: true }] };
+    h.socket.emit("presence", msg);
+    expect(h.injected).toEqual([msg]);
+    h.socket.emit("presence", { garbage: true });
+    expect(h.injected).toHaveLength(1);
+  });
+
+  it("uplinks a local presence snapshot on connect", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const snapshots = h.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.presence",
+    );
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
   });
 });
