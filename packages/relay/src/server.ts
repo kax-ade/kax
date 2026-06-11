@@ -1,7 +1,10 @@
 import { PrismaClient } from "@prisma/client";
 import { Server } from "socket.io";
+import { createAdapter } from "@socket.io/redis-adapter";
+import { Redis } from "ioredis";
 import { buildApp } from "./app.js";
-import { InMemoryPresenceTracker } from "./presence.js";
+import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
+import { RedisPresenceTracker } from "./presence-redis.js";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
 import { PrismaRelayStore } from "./store-prisma.js";
@@ -16,7 +19,14 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
 const store = new PrismaRelayStore(new PrismaClient());
 const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET));
 const online = new Set<string>();
-const presence = new InMemoryPresenceTracker();
+const redisUrl = process.env.REDIS_URL;
+let presence: PresenceTracker = new InMemoryPresenceTracker();
+let adapterClients: [Redis, Redis] | undefined;
+if (redisUrl) {
+  const pub = new Redis(redisUrl);
+  presence = new RedisPresenceTracker(pub);
+  adapterClients = [pub, pub.duplicate()];
+}
 
 const app = await buildApp({
   store,
@@ -29,6 +39,7 @@ const app = await buildApp({
 
 await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
+if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
 attachLive(io, { store, auth, online, presence });
 
 await app.listen({ host: "0.0.0.0", port: PORT });
