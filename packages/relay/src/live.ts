@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import type { PresenceTracker } from "./presence.js";
@@ -147,6 +147,14 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         io.to(`uplink:${frame.machineId}`).emit("frame", { ...frame, senderUserId: principal.id, targetUserId: undefined });
       });
 
+      socket.on("signal", (raw: unknown) => {
+        const parsed = SignalMessage.safeParse(raw);
+        if (!parsed.success) return;
+        const sig = parsed.data;
+        if (!socket.rooms.has(`machine:${sig.machineId}`)) return; // same auth as a machine-scoped frame
+        io.to(`uplink:${sig.machineId}`).emit("signal", { ...sig, senderUserId: principal.id, targetUserId: undefined });
+      });
+
       socket.on("disconnect", () => {
         clearInterval(touchTimer);
         void (async () => {
@@ -199,6 +207,14 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
       }
       const room = frame.scope === "machine" ? `machine:${machineId}` : `session:${frame.sessionId}`;
       io.to(room).emit("frame", frame);
+    });
+
+    socket.on("signal", (raw: unknown) => {
+      const parsed = SignalMessage.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== machineId) return;
+      const sig = parsed.data;
+      if (!sig.targetUserId) return; // machine signaling always replies to a specific offerer
+      io.to(`user:${sig.targetUserId}`).emit("signal", sig);
     });
 
     socket.on("uplink", (message: unknown) => {
