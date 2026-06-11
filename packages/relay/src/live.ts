@@ -143,7 +143,8 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         const frame = parsed.data;
         const membership = frame.scope === "machine" ? `machine:${frame.machineId}` : `session:${frame.sessionId}`;
         if (!socket.rooms.has(membership)) return; // not authorized for this scope -> drop
-        io.to(`uplink:${frame.machineId}`).emit("frame", { ...frame, senderUserId: principal.id });
+        // senderUserId is relay-verified (always overwritten); targetUserId is daemon-only — strip it.
+        io.to(`uplink:${frame.machineId}`).emit("frame", { ...frame, senderUserId: principal.id, targetUserId: undefined });
       });
 
       socket.on("disconnect", () => {

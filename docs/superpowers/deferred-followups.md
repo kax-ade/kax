@@ -382,6 +382,16 @@ commit when done.
   - **Fix sketch:** make `session.join` idempotent per (socket, sessionId) in the live layer (skip
     `addRelayViewer` when the socket already joined that room).
 
+- [ ] **Daemon-side relay viewers are never disconnected.** Relay attaches register manager
+  connections keyed `relay:<machineId>:<userId>`, but the relay never signals a user's disconnect
+  to the daemon — `manager.onDisconnect` only fires for local WebSocket clients. A disconnected
+  relay user therefore lingers in the daemon's 3a viewer snapshot and resurfaces in merged presence
+  as a permanent `verified: false` ghost. Pre-existing with 0b's single shared slot; 3R's per-user
+  demux turns it into one ghost per user who ever attached.
+  - **Fix sketch:** relay forwards a viewer-left signal to the machine uplink on user disconnect
+    (the relay already tracks per-socket joined sessions for 0c presence), or the daemon expires
+    relay connections on a TTL.
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.

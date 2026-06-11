@@ -228,6 +228,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const sharee = await deps.store.findUserById(parsed.data.userId);
     if (!sharee) return reply.code(400).send(BAD_REQUEST);
+    if (sharee.id === machine.ownerUserId) return reply.code(400).send(BAD_REQUEST); // self-share would downgrade the owner
     const share = await deps.store.upsertShare(machine.id, sharee.id, parsed.data.role);
     deps.shareEvents?.emit("share", {
       machineId: share.machineId, userId: share.userId, role: share.role,
