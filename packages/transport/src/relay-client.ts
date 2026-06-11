@@ -2,7 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import { KeyGrant, RelayFrame, type ClientCommandMsg, type DaemonEventMsg } from "@cadre/protocol";
+import { KeyGrant, Presence, RelayFrame, type ClientCommandMsg, type DaemonEventMsg } from "@cadre/protocol";
 import { decodeDaemonFrame } from "./frame.js";
 import type { SessionTransport } from "./session-transport.js";
 
@@ -60,6 +60,11 @@ export class RelayTransportClient implements SessionTransport {
     const factory = this.options.ioFactory ?? ((url, opts) => io(url, opts));
     const socket = factory(relayUrl, { auth: { token: this.token }, transports: ["websocket"] });
     this.socket = socket;
+    socket.on("presence", (raw: unknown) => {
+      const parsed = Presence.safeParse(raw);
+      if (!parsed.success) return;
+      for (const handler of this.handlers) handler(parsed.data);
+    });
 
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", () => resolve());
@@ -139,7 +144,7 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   private onFrame(raw: unknown): void {
-    const parsed = RelayFrame.safeParse(raw);
+      const parsed = RelayFrame.safeParse(raw);
     if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
     const frame = parsed.data;
     const key = frame.scope === "machine" ? this.machineKey : this.sessionKeys.get(frame.sessionId ?? "");

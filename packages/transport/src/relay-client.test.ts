@@ -159,4 +159,15 @@ describe("RelayTransportClient", () => {
     await expect(denied.connect()).rejects.toThrow(/denied/);
     await denied.close();
   });
+
+  it("dispatches plaintext relay presence events", async () => {
+    await client.connect();
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const msg = { type: "presence", sessionId: "s-1", viewers: [{ userId: "u-1", name: "Y", verified: true }] };
+    serverSockets[0]!.emit("presence", msg);
+    serverSockets[0]!.emit("presence", { bad: true });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toEqual(msg);
+  });
 });
