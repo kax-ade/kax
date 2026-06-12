@@ -87,11 +87,22 @@ class CodexAppServerSession implements AgentSession {
     });
   }
 
-  async respondPermission(requestId: string, decision: "allow" | "deny", _scope: "once" | "session"): Promise<void> {
+  async respondPermission(requestId: string, decision: "allow" | "deny", scope: "once" | "session"): Promise<void> {
     const req = this.approvals.get(requestId);
     if (!req) return;
     this.approvals.delete(requestId);
-    this.client.respond((req as any).id, { decision: decision === "allow" ? "approved" : "denied" });
+    // Two reply dialects (live-validated against codex-cli 0.133): the v2
+    // item/*/requestApproval requests deserialize a CommandExecutionRequestApprovalResponse
+    // ("accept" | "acceptForSession" | "decline" | "cancel" | ...) and REJECT the legacy
+    // "approved"/"denied" variants; the legacy execCommandApproval/applyPatchApproval
+    // requests use "approved"/"denied".
+    const method = (req as any).method as string;
+    const value = method.startsWith("item/")
+      ? decision === "allow"
+        ? scope === "session" ? "acceptForSession" : "accept"
+        : "decline"
+      : decision === "allow" ? "approved" : "denied";
+    this.client.respond((req as any).id, { decision: value });
   }
 
   async stop(): Promise<void> {

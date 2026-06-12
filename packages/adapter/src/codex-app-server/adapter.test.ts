@@ -121,6 +121,33 @@ describe("CodexAppServerAdapter", () => {
     await session.respondPermission("77", "allow", "once");
     const reply = sent.find((m) => "id" in m && (m as any).id === 77 && "result" in m);
     expect(reply).toBeDefined();
+    // legacy dialect keeps approved/denied
+    expect((reply as any).result).toEqual({ decision: "approved" });
+  });
+
+  it("replies to item/*/requestApproval in the v2 dialect (accept / acceptForSession / decline)", async () => {
+    // codex-cli 0.133 rejects the legacy "approved" variant on item/* requests
+    // (live-validated: unknown variant `approved`, expected `accept` | `acceptForSession` | ... | `decline` | `cancel`)
+    const { incoming, sent, client } = fakeClient();
+    const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    const push = (id: number) =>
+      incoming.push({ jsonrpc: "2.0", id, method: "item/commandExecution/requestApproval", params: { itemId: `c-${id}` } });
+    const replyFor = (id: number) => (sent.find((m) => "id" in m && (m as any).id === id && "result" in m) as any)?.result;
+
+    push(1);
+    await take(session.events, 1);
+    await session.respondPermission("1", "allow", "once");
+    expect(replyFor(1)).toEqual({ decision: "accept" });
+
+    push(2);
+    await take(session.events, 1);
+    await session.respondPermission("2", "allow", "session");
+    expect(replyFor(2)).toEqual({ decision: "acceptForSession" });
+
+    push(3);
+    await take(session.events, 1);
+    await session.respondPermission("3", "deny", "once");
+    expect(replyFor(3)).toEqual({ decision: "decline" });
   });
 
   it("stop() closes the transport (would kill the child process)", async () => {
