@@ -10,7 +10,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./client": { "types": "./dist/client-entry.d.ts", "import": "./dist/client-entry.js" }
+    "./client": { "types": "./dist/client-entry.d.ts", "import": "./dist/client-entry.js" },
+    "./webrtc-node": { "types": "./dist/webrtc-node-entry.d.ts", "import": "./dist/webrtc-node-entry.js" }
   },
   "files": ["dist"],
   "scripts": {
@@ -21,6 +22,7 @@
   "dependencies": {
     "@cadre/crypto": "workspace:*",
     "@cadre/protocol": "workspace:*",
+    "node-datachannel": "^0.27.0",
     "socket.io-client": "^4.8.0",
     "ws": "^8.18.0"
   },
