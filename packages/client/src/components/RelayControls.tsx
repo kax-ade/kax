@@ -45,21 +45,31 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       {open ? (
         <div className="absolute right-0 z-10 mt-2 w-72 rounded-md border border-border bg-card p-2 shadow">
           {relayUser ? (
-            <ul>
-              {[...machines.values()].map((machine) => (
-                <li key={machine.machineId}>
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent"
-                    onClick={() => void controller.connectRelay(machine.machineId)}
-                  >
-                    <span className={machine.online ? "text-ok" : "text-muted-foreground"}>●</span>
-                    <span>{machine.name}</span>
-                  </button>
-                </li>
-              ))}
-              {machines.size === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">no machines paired</li> : null}
-            </ul>
+            <>
+              <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={relayUser.relayOnly ?? false}
+                  onChange={(event) => setRelayUser({ ...relayUser, relayOnly: event.target.checked })}
+                />
+                relay-only (hide IP from peers)
+              </label>
+              <ul>
+                {[...machines.values()].map((machine) => (
+                  <li key={machine.machineId}>
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent"
+                      onClick={() => void controller.connectRelay(machine.machineId)}
+                    >
+                      <span className={machine.online ? "text-ok" : "text-muted-foreground"}>●</span>
+                      <span>{machine.name}</span>
+                    </button>
+                  </li>
+                ))}
+                {machines.size === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">no machines paired</li> : null}
+              </ul>
+            </>
           ) : (
             <form
               className="flex flex-col gap-1"

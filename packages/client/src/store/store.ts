@@ -17,6 +17,7 @@ export interface RelayUser {
   publicKey: string;
   secretKey: string;
   displayName: string;
+  relayOnly?: boolean;
 }
 
 export interface SessionState {
