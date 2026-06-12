@@ -1,6 +1,8 @@
 import type { IceServer, SignalBody, SignalMessage } from "@cadre/protocol";
 import type { PeerFactory, PeerRole, RtcDataPeer, SignalingChannel } from "./types.js";
 
+export type ActiveDataPath = "direct" | "relay-turn" | "relay-socket";
+
 export interface WebRTCDataPathOptions {
   role: PeerRole;
   machineId: string;
@@ -63,6 +65,16 @@ export class WebRTCDataPath {
 
   selectedCandidatePair(): { local: string; remote: string } | undefined {
     return this.peer?.selectedCandidatePair();
+  }
+
+  /** 4c telemetry: where session frames currently flow (overview section 2 preference order).
+   *  "direct" = P2P (host/srflx pair), "relay-turn" = WebRTC via a TURN relay candidate,
+   *  "relay-socket" = channel not open, owner is on the socket.io floor. */
+  activePath(): ActiveDataPath {
+    if (!this.open) return "relay-socket";
+    const pair = this.selectedCandidatePair();
+    if (!pair) return "direct"; // open but backend can't report a pair
+    return / typ relay/.test(pair.local) || / typ relay/.test(pair.remote) ? "relay-turn" : "direct";
   }
 
   close(): void {

@@ -140,6 +140,34 @@ describe("WebRTCDataPath", () => {
     expect(got).toEqual(["hello"]);
   });
 
+  it("classifies the active path from the selected candidate pair", async () => {
+    const peers: FakePeer[] = [];
+    let pair: { local: string; remote: string } | undefined;
+    const signaling = makeSignaling();
+    const path = new WebRTCDataPath({
+      role: "offerer", machineId: "m-1", peerId: "p-1", iceServers: [],
+      peerFactory: (opts) => {
+        const p = makeFakePeer(opts);
+        p.selectedCandidatePair = () => pair;
+        peers.push(p);
+        return p;
+      },
+      signaling,
+    });
+    await path.start();
+    expect(path.activePath()).toBe("relay-socket"); // not open yet
+    peers[0]!.fireOpen();
+    expect(path.activePath()).toBe("direct"); // open, no pair info -> assume direct
+    pair = { local: "candidate:1 1 UDP 999 10.0.0.2 50000 typ host", remote: "candidate:2 1 UDP 999 93.184.216.34 3478 typ relay raddr ..." };
+    expect(path.activePath()).toBe("relay-turn");
+    pair = { local: "candidate:1 1 UDP 999 10.0.0.2 50000 typ host", remote: "candidate:2 1 UDP 999 10.0.0.3 50001 typ host" };
+    expect(path.activePath()).toBe("direct");
+    pair = { local: "candidate:1 1 UDP 999 1.2.3.4 60000 typ srflx raddr 10.0.0.2", remote: "candidate:2 1 UDP 999 5.6.7.8 60001 typ srflx" };
+    expect(path.activePath()).toBe("direct"); // srflx is still peer-to-peer
+    peers[0]!.fireClose();
+    expect(path.activePath()).toBe("relay-socket");
+  });
+
   it("answerer: creates the peer on the offer, stamps targetUserId on outbound signals", async () => {
     const peers: FakePeer[] = [];
     const signaling = makeSignaling();

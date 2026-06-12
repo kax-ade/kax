@@ -179,6 +179,73 @@ describe("RelayTransportClient", () => {
     expect(events[0]).toEqual({ type: "session.list.result", sessions: [] });
   });
 
+  it("re-establishes a closed data path with a new peerId under backoff, floor meanwhile", async () => {
+    const peers: ReturnType<typeof makeControllablePeer>[] = [];
+    const logs: string[] = [];
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => { const p = makeControllablePeer(); peers.push(p); return p as never; },
+      dataPathRetry: { baseMs: 5, maxMs: 20 },
+      log: (line) => logs.push(line),
+    });
+    await client.connect();
+    peers[0]!.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals).toHaveLength(1));
+    peers[0]!.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+
+    peers[0]!.fireClose(); // drop the channel
+    expect(client.dataPathOpen).toBe(false);
+    // floor carries frames while re-establishing
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(0));
+    // a fresh attempt arrives with a NEW peerId
+    await vi.waitFor(() => expect(peers.length).toBeGreaterThanOrEqual(2));
+    peers.at(-1)!.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals.length).toBeGreaterThanOrEqual(2));
+    const ids = (uplink.signals as { peerId: string }[]).map((s) => s.peerId);
+    expect(new Set(ids).size).toBe(ids.length); // every attempt has its own peerId
+    peers.at(-1)!.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+    expect(logs.some((l) => l.includes("data path open"))).toBe(true);
+    expect(logs.some((l) => l.includes("relay-socket floor"))).toBe(true);
+  });
+
+  it("re-joins rooms, re-fetches grants, and restarts the data path after a relay drop", async () => {
+    const peers: ReturnType<typeof makeControllablePeer>[] = [];
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => { const p = makeControllablePeer(); peers.push(p); return p as never; },
+      dataPathRetry: { baseMs: 5, maxMs: 20 },
+      log: () => undefined,
+    });
+    await client.connect();
+    peers[0]!.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals).toHaveLength(1));
+    peers[0]!.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+    const joinsBefore = uplink.joins.length;
+    const fetchesBefore = keysFetches;
+
+    // Drop the transport (not socket.disconnect(): an explicit server disconnect tells
+    // the client NOT to reconnect — a real relay drop is a transport close).
+    serverSockets.at(-1)!.conn.close();
+    // socket.io auto-reconnects; the client re-joins + re-fetches (long-tracked DESIGN.md section 11 follow-up)
+    await vi.waitFor(() => expect(uplink.joins.length).toBeGreaterThan(joinsBefore), { timeout: 10_000 });
+    await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(fetchesBefore), { timeout: 10_000 });
+    // the OPEN channel survived the relay blip: it does not depend on the relay socket
+    expect(client.dataPathOpen).toBe(true);
+    expect(peers).toHaveLength(1);
+
+    peers[0]!.fireClose(); // now the channel itself dies (network change / ICE failure)
+    // the supervisor establishes a fresh attempt on the reconnected relay
+    await vi.waitFor(() => expect(peers.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
+  }, 20_000);
+
   it("session.attach joins the room before the frame goes out", async () => {
     await client.connect();
     client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
