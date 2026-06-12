@@ -71,7 +71,7 @@ function makeFakePeer() {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function makeHarness(extra: { peerFactory?: PeerFactory } = {}) {
+function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; log?: (line: string) => void } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
   const shareeKp = generateSigningKeyPair();
@@ -113,6 +113,8 @@ function makeHarness(extra: { peerFactory?: PeerFactory } = {}) {
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
     peerFactory: extra.peerFactory,
+    relayOnly: extra.relayOnly,
+    log: extra.log,
   });
   const openGrant = (grant: KeyGrant): string | null =>
     boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
@@ -372,6 +374,40 @@ describe("RelayForwarder", () => {
       .find((p) => p.body.kind === "answer")!;
     expect(answer.targetUserId).toBe("u-owner");
     expect(answer.peerId).toBe("p-1");
+  });
+
+  it("forces relay-only answerer peers when configured machine-wide", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const h = makeHarness({
+      relayOnly: true,
+      peerFactory: (opts) => { const p = makeFakePeer(); p.opts = opts as never; peers.push(p); return p as never; },
+    });
+    await h.forwarder.start();
+    h.socket.emit("signal", {
+      type: "relay.signal", machineId: "m-relay", peerId: "p-1", senderUserId: "u-owner",
+      body: { kind: "offer", sdp: "v=0" }, // offer does NOT request relayOnly
+    });
+    await settle(); await settle();
+    expect((peers[0]!.opts as { relayOnly?: boolean }).relayOnly).toBe(true);
+  });
+
+  it("logs a structured line when a channel opens and closes", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const logs: string[] = [];
+    const h = makeHarness({
+      log: (line) => logs.push(line),
+      peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; },
+    });
+    await h.forwarder.start();
+    h.socket.emit("signal", {
+      type: "relay.signal", machineId: "m-relay", peerId: "p-1", senderUserId: "u-owner",
+      body: { kind: "offer", sdp: "v=0" },
+    });
+    await settle(); await settle();
+    peers[0]!.fireOpen();
+    expect(logs.some((l) => l.includes("data path open") && l.includes("user=u-owner"))).toBe(true);
+    peers[0]!.fireClose();
+    expect(logs.some((l) => l.includes("data path closed") && l.includes("user=u-owner"))).toBe(true);
   });
 
   it("ignores unstamped offers (no relay-verified sender)", async () => {

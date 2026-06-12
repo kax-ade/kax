@@ -10,7 +10,13 @@ describe("parseCliArgs", () => {
 
   it("parses spawn with defaults and flags", () => {
     const parsed = parseCliArgs(["spawn", "--vendor", "codex", "--adapter", "codex-sdk", "--permissions", "allow", "--url", "ws://h:1"]);
-    expect(parsed).toEqual({ cmd: "spawn", vendor: "codex", cwd: process.cwd(), adapterId: "codex-sdk", url: "ws://h:1", permissions: "allow", lock: false });
+    expect(parsed).toEqual({ cmd: "spawn", vendor: "codex", cwd: process.cwd(), adapterId: "codex-sdk", url: "ws://h:1", permissions: "allow", lock: false, relayOnly: false });
+  });
+
+  it("parses --relay-only for relay-mode spawns", () => {
+    const parsed = parseCliArgs(["spawn", "--vendor", "claude", "--machine", "m-1", "--relay-only"]);
+    expect(parsed).toMatchObject({ cmd: "spawn", machine: "m-1", relayOnly: true });
+    expect(parseCliArgs(["spawn", "--vendor", "claude"])).toMatchObject({ cmd: "spawn", relayOnly: false });
   });
 
   it("errors on missing/invalid vendor and unknown command", () => {
