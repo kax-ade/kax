@@ -1,10 +1,20 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { Vendor } from "@cadre/protocol";
+import type { PeerFactory } from "@cadre/transport";
 import { RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import { defaultConfigDir, readUserConfig, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
+
+/** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
+async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
+  try {
+    return (await import("@cadre/transport/webrtc-node")).createNodePeer;
+  } catch {
+    return undefined;
+  }
+}
 
 export type ParsedCommand =
   | { cmd: "up"; port: number }
@@ -199,6 +209,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       relayUrl: user.relayUrl,
       machineId: parsed.machine,
       identity: { userId: user.userId, publicKey: user.publicKey, secretKey: user.secretKey },
+      peerFactory: await loadNodePeerFactory(),
     });
   } else {
     client = new TransportClient(parsed.url);
