@@ -1,6 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import type { Role, Vendor } from "@cadre/protocol";
-import { RelayTransportClient } from "@cadre/transport/client";
+import { RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
 
@@ -59,6 +59,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
           relayUrl: relayUser.relayUrl,
           machineId,
           identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
+          peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         }));
         store.getState().setConnection("connected");
         engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
