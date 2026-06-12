@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { useController, useSessionState } from "../react/context.js";
+import { SharePanel } from "./SharePanel.js";
 
 /** Relay onboarding + machine picker. fetchImpl is a test seam. */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
@@ -13,6 +14,7 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const [code, setCode] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string>();
+  const [sharingMachineId, setSharingMachineId] = useState<string>();
 
   async function join() {
     setError(undefined);
@@ -57,14 +59,27 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               <ul>
                 {[...machines.values()].map((machine) => (
                   <li key={machine.machineId}>
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent"
-                      onClick={() => void controller.connectRelay(machine.machineId)}
-                    >
-                      <span className={machine.online ? "text-ok" : "text-muted-foreground"}>●</span>
-                      <span>{machine.name}</span>
-                    </button>
+                    <div className="flex items-center">
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent"
+                        onClick={() => void controller.connectRelay(machine.machineId)}
+                      >
+                        <span className={machine.online ? "text-ok" : "text-muted-foreground"}>●</span>
+                        <span>{machine.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        title={`share ${machine.name}`}
+                        className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+                        onClick={() => setSharingMachineId((prev) => (prev === machine.machineId ? undefined : machine.machineId))}
+                      >
+                        share
+                      </button>
+                    </div>
+                    {sharingMachineId === machine.machineId ? (
+                      <SharePanel machineId={machine.machineId} fetchImpl={fetchImpl} />
+                    ) : null}
                   </li>
                 ))}
                 {machines.size === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">no machines paired</li> : null}
