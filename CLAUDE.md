@@ -22,7 +22,9 @@ Division of labor for development work in this repo:
   with `mcp__codex__codex-reply`) instead of Claude implementer subagents, with:
   - `model: "gpt-5.5"` (Codex 5.5 — note: the `gpt-5.5-codex` id 502s on the configured
     gateway as of 2026-06-10; use `gpt-5.5`),
-  - `sandbox: "workspace-write"`, `cwd` = repo root,
+  - `sandbox: "danger-full-access"`, `approval-policy: "never"`, `cwd` = repo root
+    (the user's `~/.codex/config.toml` sets these as defaults too — Codex must never
+    block on approval prompts),
   - the same self-contained task briefing an implementer subagent would get (full task
     text from the plan, conventions, report format).
 - **Fallback:** if the codex MCP is not connected or errors persistently, fall back to
