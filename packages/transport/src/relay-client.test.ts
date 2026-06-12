@@ -7,8 +7,18 @@ import {
 } from "@cadre/crypto";
 import type { ClientCommandMsg, KeyGrant } from "@cadre/protocol";
 import { RelayTransportClient } from "./relay-client.js";
+import type { RtcDataPeer } from "./webrtc/types.js";
 
 const MACHINE_ID = "m-1";
+
+type ControllablePeer = RtcDataPeer & {
+  sent: string[];
+  opts: unknown;
+  fireOffer: () => void;
+  fireOpen: () => void;
+  fireClose: () => void;
+  fireMessage: (data: string) => void;
+};
 
 describe("RelayTransportClient", () => {
   const machineKp = generateSigningKeyPair();
@@ -18,7 +28,7 @@ describe("RelayTransportClient", () => {
   let port: number;
   let machineKey: string;
   let sessionKey: string;
-  let uplink: { frames: unknown[]; joins: unknown[] };
+  let uplink: { frames: unknown[]; joins: unknown[]; signals: unknown[] };
   let serverSockets: ServerSocket[];
   let grants: KeyGrant[];
   let keysFetches: number;
@@ -36,21 +46,48 @@ describe("RelayTransportClient", () => {
     if (url.endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
     if (url.endsWith("/auth/verify")) return { ok: true, json: async () => ({ token: "tok", principal: { kind: "user", id: "u-1" } }) };
     if (url.endsWith(`/machines/${MACHINE_ID}/keys`)) { keysFetches += 1; return { ok: true, json: async () => grants }; }
+    if (url.endsWith("/ice-servers")) return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     throw new Error(`unexpected fetch ${url}`);
   });
+
+  function makeControllablePeer(): ControllablePeer {
+    const cbs: { desc?: (sdp: string, type: "offer" | "answer") => void; open?: () => void; close?: () => void; msg?: (data: string) => void } = {};
+    const peer: ControllablePeer = {
+      sent: [] as string[],
+      opts: undefined as unknown,
+      start: async () => undefined,
+      acceptRemoteDescription: async () => undefined,
+      addRemoteCandidate: () => undefined,
+      onLocalDescription: (cb: (sdp: string, type: "offer" | "answer") => void) => { cbs.desc = cb; },
+      onLocalCandidate: () => undefined,
+      onChannelOpen: (cb: () => void) => { cbs.open = cb; },
+      onChannelClose: (cb: () => void) => { cbs.close = cb; },
+      onMessage: (cb: (data: string) => void) => { cbs.msg = cb; },
+      onStateChange: () => undefined,
+      selectedCandidatePair: () => undefined,
+      send: (data: string) => { peer.sent.push(data); },
+      close: () => undefined,
+      fireOffer: () => cbs.desc?.("v=0-offer", "offer"),
+      fireOpen: () => cbs.open?.(),
+      fireClose: () => cbs.close?.(),
+      fireMessage: (data: string) => cbs.msg?.(data),
+    };
+    return peer;
+  }
 
   beforeEach(async () => {
     machineKey = generateSymmetricKey();
     sessionKey = generateSymmetricKey();
     grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
     keysFetches = 0;
-    uplink = { frames: [], joins: [] };
+    uplink = { frames: [], joins: [], signals: [] };
     serverSockets = [];
     httpServer = createServer();
     io = new Server(httpServer);
     io.on("connection", (socket) => {
       serverSockets.push(socket);
       socket.on("frame", (frame) => uplink.frames.push(frame));
+      socket.on("signal", (msg) => uplink.signals.push(msg));
       socket.on("room", (request: { type: string; sessionId?: string }, ack?: (r: { ok: boolean }) => void) => {
         uplink.joins.push(request);
         ack?.({ ok: request.type !== "session.join" || request.sessionId !== "denied" });
@@ -81,6 +118,65 @@ describe("RelayTransportClient", () => {
     expect(frame.scope).toBe("machine");
     expect(JSON.stringify(frame)).not.toContain("session.list");
     expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!)).toEqual({ type: "session.list" });
+  });
+
+  it("sends the offer signal and prefers the open data channel for frames", async () => {
+    const peer = makeControllablePeer();
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: (opts) => { peer.opts = opts; return peer as unknown as RtcDataPeer; },
+    });
+    await client.connect();
+    peer.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals).toHaveLength(1));
+    const offer = uplink.signals[0] as { machineId: string; peerId: string; body: { kind: string; sdp: string } };
+    expect(offer.machineId).toBe(MACHINE_ID);
+    expect(offer.peerId).not.toBe("");
+    expect(offer.body).toEqual({ kind: "offer", sdp: "v=0-offer" });
+    expect((peer.opts as { iceServers: unknown }).iceServers).toEqual([{ urls: ["stun:s:3478"] }]);
+
+    // floor before open
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    expect(peer.sent).toHaveLength(0);
+
+    // channel after open
+    peer.fireOpen();
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(peer.sent).toHaveLength(1));
+    expect(uplink.frames).toHaveLength(1); // unchanged
+    const frame = JSON.parse(peer.sent[0]!) as { scope: string; nonce: string; ciphertext: string };
+    expect(frame.scope).toBe("machine");
+    expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!)).toEqual({ type: "session.list" });
+
+    // back to the floor after close
+    peer.fireClose();
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(2));
+    expect(peer.sent).toHaveLength(1);
+  });
+
+  it("delivers inbound channel frames through onEvent like socket frames", async () => {
+    const peer = makeControllablePeer();
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => peer as unknown as RtcDataPeer,
+    });
+    await client.connect();
+    peer.fireOpen();
+    const events: unknown[] = [];
+    client.onEvent((event) => events.push(event));
+    const sealed = secretboxSeal(JSON.stringify({ type: "session.list.result", sessions: [] }), machineKey);
+    peer.fireMessage(JSON.stringify({
+      type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+      nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    }));
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toEqual({ type: "session.list.result", sessions: [] });
   });
 
   it("session.attach joins the room before the frame goes out", async () => {
