@@ -2,9 +2,14 @@ import { io, type Socket } from "socket.io-client";
 import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import { KeyGrant, Presence, RelayFrame, type ClientCommandMsg, type DaemonEventMsg } from "@cadre/protocol";
+import {
+  KeyGrant, Presence, RelayFrame, SignalMessage,
+  type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
+} from "@cadre/protocol";
 import { decodeDaemonFrame } from "./frame.js";
 import type { SessionTransport } from "./session-transport.js";
+import { WebRTCDataPath } from "./webrtc/data-path.js";
+import type { PeerFactory } from "./webrtc/types.js";
 
 export interface RelayIdentity {
   userId: string;
@@ -19,6 +24,10 @@ export interface RelayTransportClientOptions {
   fetchImpl?: typeof fetch;
   /** Injectable for tests. Default: socket.io-client. */
   ioFactory?: (url: string, opts: { auth: { token: string }; transports: string[] }) => Socket;
+  /** 4b: WebRTC data-path peer backend. Omitted -> socket.io floor only (today's behavior). */
+  peerFactory?: PeerFactory;
+  /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
+  relayOnly?: boolean;
 }
 
 const MACHINE_SCOPE_COMMANDS = new Set(["client.hello", "session.list", "session.spawn"]);
@@ -49,8 +58,14 @@ export class RelayTransportClient implements SessionTransport {
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly joinedSessions = new Set<string>();
   private refetching = false;
+  private dataPath?: WebRTCDataPath;
 
   constructor(private readonly options: RelayTransportClientOptions) {}
+
+  /** 4b: true while frames ride the WebRTC data channel (4c surfaces this as telemetry). */
+  get dataPathOpen(): boolean {
+    return this.dataPath?.isOpen ?? false;
+  }
 
   async connect(): Promise<void> {
     const { relayUrl, machineId, identity } = this.options;
@@ -93,6 +108,8 @@ export class RelayTransportClient implements SessionTransport {
       }
       void this.fetchGrants();
     });
+
+    if (this.options.peerFactory) await this.startDataPath(socket);
   }
 
   send(command: ClientCommandMsg): void {
@@ -117,6 +134,8 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   async close(): Promise<void> {
+    this.dataPath?.close();
+    this.dataPath = undefined;
     this.socket?.disconnect();
     this.socket = undefined;
   }
@@ -136,11 +155,60 @@ export class RelayTransportClient implements SessionTransport {
     }
     const sealed = secretboxSeal(JSON.stringify(command), key);
     const scope = MACHINE_SCOPE_COMMANDS.has(command.type) ? "machine" : "session";
-    socket.emit("frame", {
+    const frame = {
       type: "relay.frame", scope, machineId: this.options.machineId,
       ...(scope === "session" ? { sessionId: (command as { sessionId: string }).sessionId } : {}),
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    };
+    if (this.dataPath?.isOpen) {
+      try {
+        this.dataPath.send(JSON.stringify(frame));
+        return;
+      } catch { /* oversized/raced send: fall through to the floor */ }
+    }
+    socket.emit("frame", frame);
+  }
+
+  /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
+  private async startDataPath(socket: Socket): Promise<void> {
+    const peerFactory = this.options.peerFactory;
+    if (!peerFactory) return;
+    let iceServers: IceServer[] = [];
+    try {
+      const fetchImpl = this.options.fetchImpl ?? fetch;
+      const res = await fetchImpl(`${this.options.relayUrl}/ice-servers`, {
+        headers: { authorization: `Bearer ${this.token}` },
+      });
+      if (res.ok) iceServers = ((await res.json()) as IceServersResponse).iceServers;
+    } catch { /* no ICE servers: host candidates only (LAN/loopback still works) */ }
+    const path = new WebRTCDataPath({
+      role: "offerer",
+      machineId: this.options.machineId,
+      peerId: globalThis.crypto.randomUUID(),
+      iceServers,
+      relayOnly: this.options.relayOnly,
+      peerFactory,
+      signaling: {
+        sendSignal: (msg) => socket.emit("signal", msg),
+        onSignal: (cb) => {
+          const handler = (raw: unknown) => {
+            const parsed = SignalMessage.safeParse(raw);
+            if (parsed.success) cb(parsed.data);
+          };
+          socket.on("signal", handler);
+          return () => { socket.off("signal", handler); };
+        },
+      },
     });
+    path.onFrame((data) => {
+      try { this.onFrame(JSON.parse(data)); } catch { /* malformed channel payload: drop */ }
+    });
+    try {
+      await path.start();
+      this.dataPath = path;
+    } catch {
+      path.close(); // peer backend unavailable: stay on the floor
+    }
   }
 
   private onFrame(raw: unknown): void {
