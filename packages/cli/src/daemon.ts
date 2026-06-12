@@ -1,7 +1,16 @@
-import { TransportServer, type SessionHost } from "@cadre/transport";
+import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
 import { createSessionHostHandle } from "./host.js";
 import { RelayForwarder, type MirrorDiscovery, type SessionManager } from "cadred";
 import { defaultConfigDir, readRelayConfig } from "./pair.js";
+
+/** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
+async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
+  try {
+    return (await import("@cadre/transport/webrtc-node")).createNodePeer;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface DaemonHandle {
   port: number;
@@ -46,6 +55,7 @@ export async function startDaemon(
       listLocalPresence: () => relayManager.listLocalPresence(),
       emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
       setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
+      peerFactory: await loadNodePeerFactory(),
     });
     forwarder.start().catch((err) => {
       console.error(`[cadred] relay forwarder failed: ${err instanceof Error ? err.message : String(err)}`);
