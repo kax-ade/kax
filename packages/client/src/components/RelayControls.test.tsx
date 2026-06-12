@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { createSessionStore } from "../store/store.js";
 import { AppProvider } from "../react/context.js";
 import { RelayControls } from "./RelayControls.js";
@@ -67,5 +68,23 @@ describe("RelayControls", () => {
     fireEvent.click(screen.getByText(/relay/i));
     fireEvent.click(screen.getByText(/dev-box/));
     expect(connectRelay).toHaveBeenCalledWith("m-1");
+  });
+
+  it("toggles the share panel for a machine", async () => {
+    const kp = generateSigningKeyPair();
+    const store = createSessionStore();
+    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y" });
+    store.getState().setMachines([{ machineId: "m-1", name: "box", online: true, lastSeenAt: new Date().toISOString() }]);
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) return { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: b64(new Uint8Array(32)) }) };
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "t" }) };
+      return { ok: true, status: 200, json: async () => [] };
+    }) as unknown as typeof fetch;
+    renderWith(store, {}, { fetchImpl });
+    fireEvent.click(screen.getByText(/relay/i));
+    fireEvent.click(screen.getByTitle(/share box/i)); // per-machine share toggle
+    await screen.findByText(/no other enrolled users/i); // panel rendered
+    fireEvent.click(screen.getByTitle(/share box/i));
+    expect(screen.queryByText(/no other enrolled users/i)).toBeNull(); // toggled closed
   });
 });
