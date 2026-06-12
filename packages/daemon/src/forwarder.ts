@@ -1,15 +1,16 @@
 import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
-  type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
+  type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineShareInfo } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineShareInfo, SignalMessage } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import type { CallerIdentity, ReplyContext } from "@cadre/transport";
+import { WebRTCDataPath } from "@cadre/transport";
+import type { CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
 
 export interface RelayForwarderOptions {
   relayUrl: string;
@@ -30,6 +31,31 @@ export interface RelayForwarderOptions {
   fetchImpl?: typeof fetch;
   /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
   socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
+  /** 4b: WebRTC answerer backend (the daemon composition root passes createNodePeer).
+   *  Omitted -> socket.io frames only. */
+  peerFactory?: PeerFactory;
+}
+
+/** Buffers signals until the data path subscribes (the answerer is created asynchronously). */
+interface SignalBus {
+  push(msg: SignalMessage): void;
+  subscribe(cb: (msg: SignalMessage) => void): () => void;
+}
+
+function makeSignalBus(): SignalBus {
+  const queue: SignalMessage[] = [];
+  let deliver: ((msg: SignalMessage) => void) | undefined;
+  return {
+    push(msg) {
+      if (deliver) deliver(msg);
+      else queue.push(msg);
+    },
+    subscribe(cb) {
+      deliver = cb;
+      for (const msg of queue.splice(0)) cb(msg);
+      return () => { if (deliver === cb) deliver = undefined; };
+    },
+  };
 }
 
 export class RelayForwarder {
@@ -44,6 +70,9 @@ export class RelayForwarder {
   /** 3R: per-sender identities, keyed by relay-stamped senderUserId. Never evicted:
    *  bounded by grantees, and relay-side disconnects aren't signaled to the daemon. */
   private readonly identities = new Map<string, CallerIdentity>();
+  /** 4b: one answerer path per relay-verified user; a new offer replaces the old path. */
+  private readonly dataPaths = new Map<string, WebRTCDataPath>();
+  private readonly signalBuses = new Map<string, SignalBus>();
   private restToken = "";
 
   constructor(private readonly options: RelayForwarderOptions) {}
@@ -109,6 +138,7 @@ export class RelayForwarder {
     });
 
     socket.on("frame", (raw: unknown) => this.onFrame(raw));
+    socket.on("signal", (raw: unknown) => void this.onSignal(raw));
     socket.on("presence", (raw: unknown) => {
       const parsed = Presence.safeParse(raw);
       if (parsed.success) this.options.emitExternalPresence?.(parsed.data);
@@ -142,6 +172,9 @@ export class RelayForwarder {
 
   stop(): void {
     this.unsubscribe?.();
+    for (const path of this.dataPaths.values()) path.close();
+    this.dataPaths.clear();
+    this.signalBuses.clear();
     this.socket?.disconnect();
   }
 
@@ -215,33 +248,116 @@ export class RelayForwarder {
     };
   }
 
-  /** 3R: replies carry targetUserId so the relay delivers to the requesting user only. */
+  /** 3R: replies carry targetUserId so the relay delivers to the requesting user only.
+   *  4b: if that user has an open data channel, the reply rides it instead (no relay hop). */
   private sendEvent(event: DaemonEventMsg, targetUserId?: string): void {
     const socket = this.socket;
     if (!socket) return;
+    let frame: RelayFrame;
     if (event.type === "session.list.result") {
       const sealed = secretboxSeal(JSON.stringify(event), this.machineKey);
-      socket.emit("frame", {
+      frame = {
         type: "relay.frame", scope: "machine", machineId: this.options.machineId,
         ...(targetUserId ? { targetUserId } : {}),
         nonce: sealed.nonce, ciphertext: sealed.ciphertext,
-      });
+      };
+    } else {
+      // session.event / session.lifecycle / presence / turn all carry sessionId
+      const sessionId = (event as { sessionId: string }).sessionId;
+      const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
+      frame = {
+        type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
+        ...(targetUserId ? { targetUserId } : {}),
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      };
+    }
+    if (targetUserId) {
+      const path = this.dataPaths.get(targetUserId);
+      if (path?.isOpen) {
+        try {
+          path.send(JSON.stringify(frame));
+          return;
+        } catch { /* oversized/raced send: fall through to the floor */ }
+      }
+    }
+    socket.emit("frame", frame);
+  }
+
+  private async fetchIceServers(): Promise<IceServer[]> {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    const get = () => fetchImpl(`${this.options.relayUrl}/ice-servers`, {
+      headers: { authorization: `Bearer ${this.restToken}` },
+    });
+    try {
+      let res = await get();
+      if (res.status === 401) { await this.authenticate(); res = await get(); }
+      if (!res.ok) return [];
+      return ((await res.json()) as IceServersResponse).iceServers;
+    } catch {
+      return []; // no ICE servers: host candidates only
+    }
+  }
+
+  private async onSignal(raw: unknown): Promise<void> {
+    const peerFactory = this.options.peerFactory;
+    const socket = this.socket;
+    if (!peerFactory || !socket) return;
+    const parsed = SignalMessage.safeParse(raw);
+    if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+    const msg = parsed.data;
+    const sender = msg.senderUserId; // relay-stamped; an unstamped signal is untrusted
+    if (!sender) return;
+
+    if (msg.body.kind !== "offer") {
+      this.signalBuses.get(sender)?.push(msg);
       return;
     }
-    // session.event / session.lifecycle / presence / turn all carry sessionId
-    const sessionId = (event as { sessionId: string }).sessionId;
-    const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
-    socket.emit("frame", {
-      type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
-      ...(targetUserId ? { targetUserId } : {}),
-      nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+
+    // Fresh peer per attempt: a new offer replaces the user's existing path (4b spec section 4).
+    this.dataPaths.get(sender)?.close();
+    this.dataPaths.delete(sender);
+    const bus = makeSignalBus();
+    this.signalBuses.set(sender, bus);
+    bus.push(msg); // the offer itself is delivered once the path subscribes
+
+    const iceServers = await this.fetchIceServers();
+    if (this.signalBuses.get(sender) !== bus) return; // superseded while fetching
+    const path = new WebRTCDataPath({
+      role: "answerer",
+      machineId: this.options.machineId,
+      peerId: msg.peerId,
+      iceServers,
+      relayOnly: msg.relayOnly, // policy enforcement lands in 4c; pass-through is harmless
+      peerFactory,
+      userId: sender,
+      signaling: {
+        sendSignal: (out) => socket.emit("signal", out),
+        onSignal: (cb) => bus.subscribe(cb),
+      },
     });
+    this.dataPaths.set(sender, path);
+    path.onFrame((data) => this.onChannelFrame(sender, data));
+    await path.start();
+  }
+
+  /** Channel frames are attributed to the channel-bound user (relay-verified at signaling
+   *  time) - any senderUserId inside the frame is ignored. */
+  private onChannelFrame(sender: string, data: string): void {
+    let raw: unknown;
+    try { raw = JSON.parse(data); } catch { return; }
+    const parsed = RelayFrame.safeParse(raw);
+    if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+    this.dispatchFrame(parsed.data, sender);
   }
 
   private onFrame(raw: unknown): void {
     const parsed = RelayFrame.safeParse(raw);
     if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
-    const frame = parsed.data;
+    // Trustworthy only because the relay stamps it over anything client-set (RelayFrame.senderUserId).
+    this.dispatchFrame(parsed.data, parsed.data.senderUserId);
+  }
+
+  private dispatchFrame(frame: RelayFrame, sender: string | undefined): void {
     const key = frame.scope === "machine" ? this.machineKey : this.sessionKeys.get(frame.sessionId ?? "");
     if (!key) return;
     const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
@@ -251,8 +367,6 @@ export class RelayForwarder {
     const decoded = decodeClientCommand(json);
     if (!decoded.success) return; // zero-trust boundary: drop, never throw
     const command = decoded.data;
-    // Trustworthy only because the relay stamps it over anything client-set (RelayFrame.senderUserId).
-    const sender = frame.senderUserId;
     if (command.type === "client.hello") {
       if (sender) this.identities.set(sender, { userId: sender, name: command.name }); // verified id wins
       else this.identity = { userId: command.userId, name: command.name }; // legacy relay: single slot

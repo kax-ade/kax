@@ -5,7 +5,7 @@ import {
   generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary } from "@cadre/protocol";
-import type { ReplyContext } from "@cadre/transport";
+import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { RelayForwarder } from "./forwarder.js";
 
 const SUMMARY: SessionSummary = {
@@ -31,12 +31,47 @@ function makeFakeSocket(): FakeSocket {
   (socket as unknown as { emit: (event: string, payload?: unknown) => boolean }).emit = (event, payload) => {
     if (event === "uplink") { socket.sent.push({ event, payload }); return true; }
     if (event === "frame") { socket.sent.push({ event, payload }); return realEmit(event, payload); }
+    if (event === "signal") { socket.sent.push({ event, payload }); return realEmit(event, payload); }
     return realEmit(event, payload);
   };
   return socket;
 }
 
-function makeHarness() {
+function makeFakePeer() {
+  const cbs: {
+    desc?: (sdp: string, type: "offer" | "answer") => void;
+    open?: () => void;
+    close?: () => void;
+    msg?: (data: string) => void;
+  } = {};
+  const peer = {
+    sent: [] as string[],
+    closed: false,
+    opts: undefined as { role?: string; iceServers?: unknown } | undefined,
+    accepted: [] as { sdp: string; type: string }[],
+    start: async () => undefined,
+    acceptRemoteDescription: async (sdp: string, type: string) => { peer.accepted.push({ sdp, type }); },
+    addRemoteCandidate: () => undefined,
+    onLocalDescription: (cb: (sdp: string, type: "offer" | "answer") => void) => { cbs.desc = cb; },
+    onLocalCandidate: () => undefined,
+    onChannelOpen: (cb: () => void) => { cbs.open = cb; },
+    onChannelClose: (cb: () => void) => { cbs.close = cb; },
+    onMessage: (cb: (data: string) => void) => { cbs.msg = cb; },
+    onStateChange: () => undefined,
+    selectedCandidatePair: () => undefined,
+    send: (data: string) => { peer.sent.push(data); },
+    close: () => { peer.closed = true; },
+    fireAnswer: () => cbs.desc?.("v=0-answer", "answer"),
+    fireOpen: () => cbs.open?.(),
+    fireClose: () => cbs.close?.(),
+    fireMessage: (data: string) => cbs.msg?.(data),
+  };
+  return peer;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function makeHarness(extra: { peerFactory?: PeerFactory } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
   const shareeKp = generateSigningKeyPair();
@@ -49,6 +84,9 @@ function makeHarness() {
     }
     if (url.endsWith("/auth/verify")) {
       return { ok: true, json: async () => ({ token: "jwt-token", principal: { kind: "machine", id: "m-relay" } }) };
+    }
+    if (url.endsWith("/ice-servers")) {
+      return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     }
     if (url.endsWith("/machines/m-relay/shares")) {
       return { ok: true, json: async () => harnessShares };
@@ -74,6 +112,7 @@ function makeHarness() {
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
+    peerFactory: extra.peerFactory,
   });
   const openGrant = (grant: KeyGrant): string | null =>
     boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
@@ -309,5 +348,106 @@ describe("RelayForwarder", () => {
     h.handled.at(-1)!.ctx.reply({ type: "session.list.result", sessions: [] });
     const reply = h.frames()[framesBefore]!;
     expect((reply as { targetUserId?: string }).targetUserId).toBe("u-a");
+  });
+
+  it("answers a relay-stamped offer with a targeted answer signal", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const h = makeHarness({ peerFactory: (opts) => { const p = makeFakePeer(); p.opts = opts as never; peers.push(p); return p as never; } });
+    await h.forwarder.start();
+    h.socket.emit("signal", {
+      type: "relay.signal", machineId: "m-relay", peerId: "p-1", senderUserId: "u-owner",
+      body: { kind: "offer", sdp: "v=0-offer" },
+    });
+    await settle();
+    await settle(); // ice fetch + path start are async
+    expect(peers).toHaveLength(1);
+    expect(peers[0]!.opts!.role).toBe("answerer");
+    expect(peers[0]!.opts!.iceServers).toEqual([{ urls: ["stun:s:3478"] }]);
+    expect(peers[0]!.accepted).toEqual([{ sdp: "v=0-offer", type: "offer" }]);
+    peers[0]!.fireAnswer();
+    // the inbound offer is also recorded in sent (the fake socket records all "signal" emits) - pick the answer
+    const answer = h.socket.sent
+      .filter((m) => m.event === "signal")
+      .map((m) => m.payload as { targetUserId?: string; peerId: string; body: { kind: string } })
+      .find((p) => p.body.kind === "answer")!;
+    expect(answer.targetUserId).toBe("u-owner");
+    expect(answer.peerId).toBe("p-1");
+  });
+
+  it("ignores unstamped offers (no relay-verified sender)", async () => {
+    const peers: unknown[] = [];
+    const h = makeHarness({ peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; } });
+    await h.forwarder.start();
+    h.socket.emit("signal", { type: "relay.signal", machineId: "m-relay", peerId: "p-1", body: { kind: "offer", sdp: "v=0" } });
+    await settle();
+    expect(peers).toHaveLength(0);
+  });
+
+  it("a new offer for the same user replaces the old path", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const h = makeHarness({ peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; } });
+    await h.forwarder.start();
+    const offer = (peerId: string) => ({
+      type: "relay.signal", machineId: "m-relay", peerId, senderUserId: "u-owner", body: { kind: "offer", sdp: "v=0" },
+    });
+    h.socket.emit("signal", offer("p-1"));
+    await settle(); await settle();
+    h.socket.emit("signal", offer("p-2"));
+    await settle(); await settle();
+    expect(peers).toHaveLength(2);
+    expect(peers[0]!.closed).toBe(true);
+    expect(peers[1]!.closed).toBe(false);
+  });
+
+  it("attributes channel frames to the channel-bound user, ignoring any in-frame sender", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const h = makeHarness({ peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; } });
+    await h.forwarder.start();
+    h.socket.emit("signal", { type: "relay.signal", machineId: "m-relay", peerId: "p-1", senderUserId: "u-owner", body: { kind: "offer", sdp: "v=0" } });
+    await settle(); await settle();
+    peers[0]!.fireOpen();
+
+    const machineGrant = h.grants().find((g) => g.scope === "machine")!;
+    const machineKey = h.openGrant(machineGrant)!;
+    const sealed = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    peers[0]!.fireMessage(JSON.stringify({
+      type: "relay.frame", scope: "machine", machineId: "m-relay",
+      senderUserId: "u-evil", // must be ignored - the channel binding wins
+      nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    }));
+    await settle();
+    expect(h.handled).toHaveLength(1);
+    expect(h.handled[0]!.command.type).toBe("session.list");
+    expect(h.handled[0]!.ctx.connectionId).toBe("relay:m-relay:u-owner");
+    expect(h.handled[0]!.ctx.identity?.userId).toBe("u-owner");
+  });
+
+  it("targeted replies ride the open channel and fall back to the socket when closed", async () => {
+    const peers: ReturnType<typeof makeFakePeer>[] = [];
+    const h = makeHarness({ peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; } });
+    await h.forwarder.start();
+    h.socket.emit("signal", { type: "relay.signal", machineId: "m-relay", peerId: "p-1", senderUserId: "u-owner", body: { kind: "offer", sdp: "v=0" } });
+    await settle(); await settle();
+    peers[0]!.fireOpen();
+
+    const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+    const sealed = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+    peers[0]!.fireMessage(JSON.stringify({
+      type: "relay.frame", scope: "machine", machineId: "m-relay", nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    }));
+    await settle();
+    const socketFramesBefore = h.frames().length;
+    h.handled[0]!.ctx.reply({ type: "session.list.result", sessions: [] });
+    expect(peers[0]!.sent).toHaveLength(1); // reply rode the channel
+    expect(h.frames()).toHaveLength(socketFramesBefore); // not the socket
+    const reply = JSON.parse(peers[0]!.sent[0]!) as { nonce: string; ciphertext: string };
+    expect(JSON.parse(secretboxOpen({ nonce: reply.nonce, ciphertext: reply.ciphertext }, machineKey)!))
+      .toEqual({ type: "session.list.result", sessions: [] });
+
+    peers[0]!.fireClose();
+    h.handled[0]!.ctx.reply({ type: "session.list.result", sessions: [] });
+    expect(peers[0]!.sent).toHaveLength(1); // channel closed: not used
+    const socketReply = h.frames().at(-1)! as { targetUserId?: string };
+    expect(socketReply.targetUserId).toBe("u-owner"); // floor reply, 3R-targeted
   });
 });
