@@ -28,6 +28,10 @@ export interface RelayTransportClientOptions {
   peerFactory?: PeerFactory;
   /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
   relayOnly?: boolean;
+  /** 4c: data-path re-establish backoff (test hook). Defaults: base 1000ms, max 30000ms. */
+  dataPathRetry?: { baseMs?: number; maxMs?: number };
+  /** 4c: structured telemetry sink. Default: console.error. */
+  log?: (line: string) => void;
 }
 
 const MACHINE_SCOPE_COMMANDS = new Set(["client.hello", "session.list", "session.spawn"]);
@@ -59,6 +63,9 @@ export class RelayTransportClient implements SessionTransport {
   private readonly joinedSessions = new Set<string>();
   private refetching = false;
   private dataPath?: WebRTCDataPath;
+  private dataPathAttempts = 0;
+  private dataPathTimer?: ReturnType<typeof setTimeout>;
+  private dataPathClosed = false; // set by close(): no further attempts
 
   constructor(private readonly options: RelayTransportClientOptions) {}
 
@@ -109,7 +116,15 @@ export class RelayTransportClient implements SessionTransport {
       void this.fetchGrants();
     });
 
-    if (this.options.peerFactory) await this.startDataPath(socket);
+    if (this.options.peerFactory) {
+      await this.startDataPath(socket);
+      // A relay reconnect lands on a fresh connection: retry immediately if the path is
+      // down. An OPEN channel is left alone — once established it does not depend on the
+      // relay socket, so a relay blip must not kill a healthy P2P session.
+      socket.on("connect", () => {
+        if (!this.dataPath?.isOpen) this.restartDataPath(socket, 0);
+      });
+    }
   }
 
   send(command: ClientCommandMsg): void {
@@ -134,6 +149,9 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   async close(): Promise<void> {
+    this.dataPathClosed = true;
+    if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
+    this.dataPathTimer = undefined;
     this.dataPath?.close();
     this.dataPath = undefined;
     this.socket?.disconnect();
@@ -203,12 +221,46 @@ export class RelayTransportClient implements SessionTransport {
     path.onFrame((data) => {
       try { this.onFrame(JSON.parse(data)); } catch { /* malformed channel payload: drop */ }
     });
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    path.onStateChange((state) => {
+      if (state === "open") {
+        this.dataPathAttempts = 0;
+        const pair = path.selectedCandidatePair();
+        log(`[cadre:webrtc] data path open path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
+      } else if (state === "closed") {
+        const delay = this.nextRetryDelay();
+        log(`[cadre:webrtc] data path closed, on relay-socket floor (retry in ${delay}ms)`);
+        this.restartDataPath(socket, delay);
+      }
+    });
     try {
       await path.start();
       this.dataPath = path;
     } catch {
       path.close(); // peer backend unavailable: stay on the floor
+      this.restartDataPath(socket, this.nextRetryDelay());
     }
+  }
+
+  private nextRetryDelay(): number {
+    const base = this.options.dataPathRetry?.baseMs ?? 1000;
+    const max = this.options.dataPathRetry?.maxMs ?? 30000;
+    const delay = Math.min(base * 2 ** this.dataPathAttempts, max);
+    this.dataPathAttempts += 1;
+    return delay;
+  }
+
+  /** Schedule a single fresh establish attempt (new peerId - paths are single-use). */
+  private restartDataPath(socket: Socket, delayMs: number): void {
+    if (this.dataPathClosed) return;
+    if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
+    this.dataPathTimer = setTimeout(() => {
+      this.dataPathTimer = undefined;
+      if (this.dataPathClosed) return;
+      this.dataPath?.close();
+      this.dataPath = undefined;
+      void this.startDataPath(socket);
+    }, delayMs);
   }
 
   private onFrame(raw: unknown): void {
