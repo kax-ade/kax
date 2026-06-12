@@ -60,6 +60,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
           machineId,
           identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
           peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
+          relayOnly: relayUser.relayOnly,
         }));
         store.getState().setConnection("connected");
         engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
