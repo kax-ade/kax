@@ -133,8 +133,10 @@ substitute identities or keys — accepted and documented, consistent with the e
   cannot un-leak already-granted ones; honest revocation therefore waits for per-user
   keys. Until then a share is irrevocable (role can be adjusted via re-share, §4 — note a
   downgrade to observer is enforcement-only; the sharee still holds decryption keys).
-- **Owner-side GUI sharing** (machine picker affordance) and sharee-facing share
-  visibility polish.
+- ~~**Owner-side GUI sharing** (machine picker affordance) and sharee-facing share
+  visibility polish.~~ **Done (2026-06-12):** per-machine share panel in the desktop
+  machine picker (owners list/upsert shares; non-owners get the uniform not-owner
+  message) — see `2026-06-12-phase3r-gui-design.md`.
 - **Registry visibility filtering** (`GET /machines` lists all machines to any enrolled
   user today; tightening to owned+shared is privacy polish).
 
