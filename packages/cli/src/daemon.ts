@@ -56,6 +56,7 @@ export async function startDaemon(
       emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
       setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
       peerFactory: await loadNodePeerFactory(),
+      relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
     });
     forwarder.start().catch((err) => {
       console.error(`[cadred] relay forwarder failed: ${err instanceof Error ? err.message : String(err)}`);

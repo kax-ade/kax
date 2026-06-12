@@ -20,7 +20,7 @@ export type ParsedCommand =
   | { cmd: "up"; port: number }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
-  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean }
   | { cmd: "users" }
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
   | { cmd: "error"; message: string };
@@ -32,7 +32,7 @@ const USAGE = [
   "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre users",
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
-  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
 export function parseCliArgs(argv: string[]): ParsedCommand {
@@ -71,6 +71,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
           permissions: { type: "string" },
           name: { type: "string" },
           lock: { type: "boolean" },
+          "relay-only": { type: "boolean" },
         },
         allowPositionals: false,
       });
@@ -90,6 +91,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         permissions,
         name: values.name,
         lock: values.lock ?? false,
+        relayOnly: values["relay-only"] ?? false,
         ...(values.machine ? { machine: values.machine } : {}),
       };
     }
@@ -210,6 +212,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       machineId: parsed.machine,
       identity: { userId: user.userId, publicKey: user.publicKey, secretKey: user.secretKey },
       peerFactory: await loadNodePeerFactory(),
+      relayOnly: parsed.relayOnly,
     });
   } else {
     client = new TransportClient(parsed.url);

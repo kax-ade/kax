@@ -34,6 +34,11 @@ export interface RelayForwarderOptions {
   /** 4b: WebRTC answerer backend (the daemon composition root passes createNodePeer).
    *  Omitted -> socket.io frames only. */
   peerFactory?: PeerFactory;
+  /** 4c: force iceTransportPolicy "relay" on every answerer peer regardless of the offer
+   *  (machine-wide IP privacy; CADRE_RELAY_ONLY in the daemon composition root). */
+  relayOnly?: boolean;
+  /** 4c: structured telemetry sink. Default: console.error. */
+  log?: (line: string) => void;
 }
 
 /** Buffers signals until the data path subscribes (the answerer is created asynchronously). */
@@ -327,7 +332,7 @@ export class RelayForwarder {
       machineId: this.options.machineId,
       peerId: msg.peerId,
       iceServers,
-      relayOnly: msg.relayOnly, // policy enforcement lands in 4c; pass-through is harmless
+      relayOnly: msg.relayOnly || this.options.relayOnly,
       peerFactory,
       userId: sender,
       signaling: {
@@ -337,6 +342,15 @@ export class RelayForwarder {
     });
     this.dataPaths.set(sender, path);
     path.onFrame((data) => this.onChannelFrame(sender, data));
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    path.onStateChange((state) => {
+      if (state === "open") {
+        const pair = path.selectedCandidatePair();
+        log(`[cadred:webrtc] data path open user=${sender} path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
+      } else if (state === "closed") {
+        log(`[cadred:webrtc] data path closed user=${sender}, replies fall back to the relay socket`);
+      }
+    });
     await path.start();
   }
 
