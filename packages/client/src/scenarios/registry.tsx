@@ -1,0 +1,348 @@
+import { Suspense, lazy, useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
+import type { StoreApi } from "zustand/vanilla";
+import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
+import type { Controller } from "../store/controller.js";
+import { RelayControls } from "../components/RelayControls.js";
+import { SessionPanel } from "../components/SessionPanel.js";
+import { SessionSidebar } from "../components/SessionSidebar.js";
+import { SharePanel } from "../components/SharePanel.js";
+import { AppProvider } from "../react/context.js";
+import { createEngine } from "../engine/engine.js";
+import { createController } from "../store/controller.js";
+import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
+import { startThemeBootstrap } from "../theme/bootstrap.js";
+import { BUILTIN_THEMES } from "../theme/builtins/index.js";
+import { MockSessionTransport } from "./mock-transport.js";
+import {
+  claudeSession,
+  machine,
+  mirrorSession,
+  permissionRequestEvent,
+  seedMachines,
+  seedPresence,
+  seedSession,
+  seedTranscript,
+  seedTurn,
+  transcriptSample,
+} from "./seed.js";
+
+export interface Scenario {
+  id: string;
+  title: string;
+  description: string;
+  render(): ReactElement;
+}
+
+interface ScenarioContext {
+  store: StoreApi<SessionState>;
+  controller: Controller;
+  mock: MockSessionTransport;
+}
+
+interface ScenarioOptions {
+  connection?: ConnectionState;
+  themeId?: string;
+  themeMode?: "light" | "dark" | "system";
+}
+
+const RELAY_USER: RelayUser = {
+  relayUrl: "http://relay.test",
+  userId: "gui-scenario",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Scenario User",
+  relayOnly: true,
+};
+
+const App = lazy(async () => {
+  const module = await import("../App.js");
+  return { default: module.App };
+});
+
+const MACHINES = [
+  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"]),
+  machine("machine-laptop", "Travel Laptop", true, ["codex"]),
+  machine("machine-lab", "Offline Lab Box", false, ["claude"]),
+];
+
+function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
+  const store = createSessionStore();
+  const mock = new MockSessionTransport();
+  const engine = createEngine();
+  void engine.connectWith(mock);
+  const controller = createController(store, engine);
+  const state = store.getState();
+
+  state.setRelayUser(undefined);
+  state.setDaemonUrl("ws://127.0.0.1:7878");
+  state.setUserId("gui-scenario");
+  state.setName("Scenario User");
+  state.setConnection(options.connection ?? "connected");
+  state.setActiveSession(undefined);
+  state.setActiveWorkspace(undefined);
+  state.setDockLayout(undefined);
+  state.setKeybindings(DEFAULT_KEYBINDINGS);
+  for (const workspace of store.getState().workspaces) {
+    store.getState().deleteWorkspace(workspace.id);
+  }
+  state.setAvailableThemes(BUILTIN_THEMES);
+  state.setThemeId(options.themeId ?? "technical-precision");
+  state.setThemeMode(options.themeMode ?? "dark");
+
+  if (typeof window !== "undefined") {
+    window.__cadreScenario = mock.handle();
+    startThemeBootstrap(store);
+  }
+
+  return { store, controller, mock };
+}
+
+export function renderApp(store: StoreApi<SessionState>, controller: Controller): ReactElement {
+  return (
+    <AppProvider value={{ store, controller }}>
+      <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
+        <App />
+      </Suspense>
+    </AppProvider>
+  );
+}
+
+export function renderComponent(
+  store: StoreApi<SessionState>,
+  controller: Controller,
+  node: ReactNode,
+): ReactElement {
+  return (
+    <AppProvider value={{ store, controller }}>
+      <div className="h-screen overflow-hidden bg-background text-foreground">{node}</div>
+    </AppProvider>
+  );
+}
+
+function seedActiveTranscript(store: StoreApi<SessionState>, sessionId = "session-claude"): string {
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(
+    store,
+    claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 5 }),
+    { active: true },
+  );
+  seedTranscript(store, sessionId, transcriptSample());
+  return sessionId;
+}
+
+function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    host.current?.querySelector("button")?.click();
+  }, []);
+
+  return (
+    <div ref={host} className="relative flex justify-end">
+      <RelayControls fetchImpl={fetchImpl} />
+    </div>
+  );
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const shareFetch: typeof fetch = async (input, init) => {
+  const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+  const url = new URL(rawUrl);
+  const method = init?.method?.toUpperCase() ?? "GET";
+
+  if (url.pathname === "/auth/challenge") {
+    return jsonResponse({ challengeId: "challenge-scenario", nonce: "Y2hhbGxlbmdl" });
+  }
+  if (url.pathname === "/auth/verify") {
+    return jsonResponse({ token: "scenario-token" });
+  }
+  if (url.pathname === "/users") {
+    return jsonResponse([
+      { userId: "gui-scenario", displayName: "Scenario User", online: true },
+      { userId: "user-bea", displayName: "Bea", online: true },
+      { userId: "user-cal", displayName: "Cal", online: false },
+    ]);
+  }
+  if (url.pathname === "/machines/machine-studio/shares" && method === "GET") {
+    return jsonResponse([
+      { machineId: "machine-studio", userId: "user-bea", role: "observer", displayName: "Bea" },
+    ]);
+  }
+  if (url.pathname === "/machines/machine-studio/shares" && method === "POST") {
+    return jsonResponse({});
+  }
+  return jsonResponse({ error: "not found" }, 404);
+};
+
+export const SCENARIOS: Scenario[] = [
+  {
+    id: "disconnected",
+    title: "Disconnected",
+    description: "Initial app shell with no daemon connection.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "disconnected", themeMode: "light" });
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "connected-empty",
+    title: "Connected Empty",
+    description: "Connected app shell before any sessions exist.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "session-transcript",
+    title: "Session Transcript",
+    description: "A running Claude session with transcript and composer.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "permission-prompt",
+    title: "Permission Prompt",
+    description: "Running session with a pending permission request.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-permission";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, [...transcriptSample(), permissionRequestEvent("request-1", "Bash")]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "multi-machine-roster",
+    title: "Multi-Machine Roster",
+    description: "Sessions spread across online machines with relay spawn controls.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setRelayUser(RELAY_USER);
+      seedMachines(store, MACHINES);
+      seedSession(store, claudeSession("session-studio", "C:/work/cadre", { machineId: "machine-studio", lastSeq: 2 }), {
+        active: true,
+      });
+      seedSession(store, claudeSession("session-laptop", "D:/clients/api", { machineId: "machine-laptop", vendor: "codex" }));
+      seedSession(store, mirrorSession("session-human"));
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex h-full">
+          <SessionSidebar />
+          <div className="min-w-0 flex-1 p-4">
+            <OpenRelayControls />
+          </div>
+        </div>,
+      );
+    },
+  },
+  {
+    id: "relay-picker",
+    title: "Relay Picker",
+    description: "Relay machine picker open with online status and capability chips.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setRelayUser(RELAY_USER);
+      seedMachines(store, MACHINES);
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full p-4">
+          <OpenRelayControls />
+        </div>,
+      );
+    },
+  },
+  {
+    id: "multi-human-presence",
+    title: "Multi-Human Presence",
+    description: "Presence viewers, role controls, and turn-lock state.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-presence");
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
+        { userId: "user-bea", name: "Bea", role: "collaborator", verified: true },
+        { userId: "user-cal", name: "Cal", role: "observer", verified: true },
+      ]);
+      seedTurn(store, sessionId, { userId: "user-bea", name: "Bea" }, "2026-06-15T09:35:00.000Z");
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "read-only-mirror",
+    title: "Read-Only Mirror",
+    description: "Human-started session with read-only roster badge and takeover control.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = mirrorSession("session-mirror");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex h-full">
+          <SessionSidebar />
+          <div className="min-w-0 flex-1">
+            <SessionPanel sessionId={session.sessionId} />
+          </div>
+        </div>,
+      );
+    },
+  },
+  {
+    id: "share-panel",
+    title: "Share Panel",
+    description: "Owner-side machine share panel with current shares and users.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setRelayUser(RELAY_USER);
+      seedMachines(store, MACHINES);
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full max-w-xl p-4">
+          <SharePanel machineId="machine-studio" fetchImpl={shareFetch} />
+        </div>,
+      );
+    },
+  },
+  {
+    id: "theme-light",
+    title: "Theme Light",
+    description: "Transcript scenario under the light theme tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = seedActiveTranscript(store, "session-theme-light");
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "theme-dark",
+    title: "Theme Dark",
+    description: "Transcript scenario under the dark theme tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-theme-dark");
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+];
+
+export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);

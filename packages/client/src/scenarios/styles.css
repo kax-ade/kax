@@ -1,0 +1,6 @@
+.scenario-index {
+  min-height: 100vh;
+  overflow: auto;
+  background: var(--background);
+  color: var(--foreground);
+}

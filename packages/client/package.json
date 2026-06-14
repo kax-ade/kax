@@ -10,6 +10,9 @@
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "screenshots": "playwright test e2e/screenshots.spec.ts",
+    "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts",
+    "scenarios": "vite --port 3100 --strictPort",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -37,6 +40,7 @@
   },
   "devDependencies": {
     "@cadre/adapter": "workspace:*",
+    "@playwright/test": "^1.60.0",
     "@tauri-apps/cli": "^2.0.0",
     "@testing-library/dom": "^10.0.0",
     "@testing-library/react": "^16.0.0",
