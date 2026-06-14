@@ -15,8 +15,8 @@ const summary: SessionSummary = {
   class: "app-managed",
 };
 
-function ev(seq: number, text: string): DaemonEventMsg {
-  return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text } } };
+function ev(seq: number, text: string, sessionId = "s-1"): DaemonEventMsg {
+  return { type: "session.event", sessionId, seq, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text } } };
 }
 
 describe("session store", () => {
@@ -38,6 +38,44 @@ describe("session store", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
     expect(store.getState().sessions.size).toBe(1);
+  });
+
+  it("merges session.list.result across machines", () => {
+    const store = createSessionStore();
+    const other: SessionSummary = { ...summary, sessionId: "s-2", machineId: "m-2", vendor: "codex" };
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
+    store.getState().applyEvent({ type: "session.list.result", sessions: [other] });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [{ ...summary, status: "ended", lastSeq: 3 }],
+    });
+
+    expect([...store.getState().sessions.keys()].sort()).toEqual(["s-1", "s-2"]);
+    expect(store.getState().sessions.get("s-1")?.status).toBe("ended");
+    expect(store.getState().sessions.get("s-2")?.machineId).toBe("m-2");
+  });
+
+  it("removeMachineSessions prunes only the target machine's session data", () => {
+    const store = createSessionStore();
+    const other: SessionSummary = { ...summary, sessionId: "s-2", machineId: "m-2", vendor: "codex" };
+    store.getState().applyEvent({ type: "session.list.result", sessions: [summary, other] });
+    store.getState().applyEvent(ev(0, "a", "s-1"));
+    store.getState().applyEvent(ev(0, "b", "s-2"));
+    store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers: [{ userId: "u-1", name: "Alice" }] });
+    store.getState().applyEvent({ type: "presence", sessionId: "s-2", viewers: [{ userId: "u-2", name: "Bob" }] });
+    store.getState().applyEvent({ type: "turn", sessionId: "s-1", holder: { userId: "u-1", name: "Alice" }, expiresAt: "2026-06-09T00:01:00.000Z" });
+    store.getState().applyEvent({ type: "turn", sessionId: "s-2", holder: { userId: "u-2", name: "Bob" }, expiresAt: "2026-06-09T00:01:00.000Z" });
+
+    store.getState().removeMachineSessions("m-1");
+
+    expect(store.getState().sessions.has("s-1")).toBe(false);
+    expect(store.getState().sessions.has("s-2")).toBe(true);
+    expect(store.getState().transcripts.has("s-1")).toBe(false);
+    expect(store.getState().transcripts.has("s-2")).toBe(true);
+    expect(store.getState().presence.has("s-1")).toBe(false);
+    expect(store.getState().presence.has("s-2")).toBe(true);
+    expect(store.getState().turns.has("s-1")).toBe(false);
+    expect(store.getState().turns.has("s-2")).toBe(true);
   });
 
   it("appends transcript events ordered and deduped by seq", () => {

@@ -1,14 +1,17 @@
 import { useShallow } from "zustand/react/shallow";
+import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
-import type { SessionSummary } from "@cadre/protocol";
+import { SessionSpawnControls } from "./SessionSpawnControls.js";
 
-const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-foreground", error: "text-destructive" };
+const STATUS: Record<string, string> = { running: "bg-ok", ended: "bg-muted-foreground", error: "bg-destructive" };
 const UNGROUPED = "__ungrouped__";
 
 export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
   const controller = useController();
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
+  const machines = useSessionState((s) => s.machines);
+  const relayUser = useSessionState((s) => s.relayUser);
   const workspaces = useSessionState(useShallow((s) => s.workspaces));
   const active = useSessionState((s) => s.activeSessionId);
   const createWorkspace = useSessionState((s) => s.createWorkspace);
@@ -26,10 +29,7 @@ export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId:
 
   return (
     <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
-      <div className="flex gap-2 px-1 pb-2">
-        <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("claude", ".")}>+ claude</button>
-        <button className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent" onClick={() => controller.spawn("codex", ".")}>+ codex</button>
-      </div>
+      <SessionSpawnControls controller={controller} relayUser={relayUser} machines={machines} />
       <div className="flex items-center justify-between px-1 pb-2">
         <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Workspaces</span>
         <button aria-label="new workspace" className="rounded border border-border px-1 text-xs hover:bg-accent" onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}>+</button>
@@ -47,28 +47,31 @@ export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId:
                   defaultValue={g.name}
                   onBlur={(e) => renameWorkspace(g.id, e.target.value.trim() || g.name)}
                 />
-                <button aria-label={`delete ${g.id}`} className="text-muted-foreground hover:text-destructive" onClick={() => deleteWorkspace(g.id)}>×</button>
+                <button aria-label={`delete ${g.id}`} className="text-muted-foreground hover:text-destructive" onClick={() => deleteWorkspace(g.id)}>x</button>
               </>
             )}
           </div>
           <ul className="mt-1">
-            {g.sessions.map((s) => (
-              <li key={s.sessionId} className={cn("flex items-center gap-2 rounded px-2 py-1", s.sessionId === active && "bg-accent")}>
-                <span className={cn("text-[8px]", STATUS[s.status] ?? "text-muted-foreground")}>●</span>
-                <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(s.sessionId)}>
-                  {s.vendor} · ~{s.cwd}
-                </button>
-                <select
-                  aria-label={`assign ${s.sessionId}`}
-                  className="rounded border border-border bg-background text-[10px]"
-                  value={groupOf.get(s.sessionId) ?? UNGROUPED}
-                  onChange={(e) => assignSession(s.sessionId, e.target.value === UNGROUPED ? null : e.target.value)}
-                >
-                  <option value={UNGROUPED}>—</option>
-                  {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-                </select>
-              </li>
-            ))}
+            {g.sessions.map((s) => {
+              const machineName = machines.get(s.machineId)?.name ?? s.machineId;
+              return (
+                <li key={s.sessionId} className={cn("flex items-center gap-2 rounded px-2 py-1", s.sessionId === active && "bg-accent")}>
+                  <span className={cn("h-1.5 w-1.5 rounded-full", STATUS[s.status] ?? "bg-muted-foreground")} />
+                  <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(s.sessionId)}>
+                    {s.vendor} - {machineName} - ~{s.cwd}
+                  </button>
+                  <select
+                    aria-label={`assign ${s.sessionId}`}
+                    className="rounded border border-border bg-background text-[10px]"
+                    value={groupOf.get(s.sessionId) ?? UNGROUPED}
+                    onChange={(e) => assignSession(s.sessionId, e.target.value === UNGROUPED ? null : e.target.value)}
+                  >
+                    <option value={UNGROUPED}>-</option>
+                    {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </select>
+                </li>
+              );
+            })}
           </ul>
         </div>
       ))}

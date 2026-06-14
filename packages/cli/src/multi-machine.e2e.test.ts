@@ -1,0 +1,211 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Server } from "socket.io";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { FakeAdapter } from "@cadre/adapter";
+import { generateSigningKeyPair } from "@cadre/crypto";
+import type { DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
+import { MultiMachineTransport, relayAuthenticate } from "@cadre/transport";
+import { AdapterRegistry, RelayForwarder, SessionManager } from "cadred";
+import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { runPair } from "./pair.js";
+
+const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
+
+interface MachineHarness {
+  machineId: string;
+  manager: SessionManager;
+  forwarder: RelayForwarder;
+  fake: FakeAdapter;
+}
+
+describe("multi-machine relay e2e (5b fan-out)", () => {
+  const adminKp = generateSigningKeyPair();
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let io: Server;
+  let relayUrl: string;
+  let store: InMemoryRelayStore;
+  let online: Set<string>;
+  let adminToken: string;
+  let adminUserId: string;
+  let transport: MultiMachineTransport;
+  const machines: MachineHarness[] = [];
+
+  const inviteMachine = async (): Promise<string> => {
+    const res = await fetch(`${relayUrl}/invites`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ kind: "machine" }),
+    });
+    return ((await res.json()) as { code: string }).code;
+  };
+
+  const fetchGrants = async (machineId: string): Promise<Array<{ scope: string; sessionId?: string }>> => {
+    const res = await fetch(`${relayUrl}/machines/${machineId}/keys`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as Array<{ scope: string; sessionId?: string }>;
+  };
+
+  const makeMachine = async (name: string): Promise<MachineHarness> => {
+    const dir = mkdtempSync(join(tmpdir(), `cadre-5b-${name}-`));
+    const paired = await runPair({ relayUrl, code: await inviteMachine(), name, configDir: dir });
+    const relayConfig = JSON.parse(readFileSync(join(dir, "relay.json"), "utf8")) as {
+      publicKey: string;
+      secretKey: string;
+    };
+
+    const fake = new FakeAdapter({ scripted: [] });
+    const registry = new AdapterRegistry();
+    registry.register(fake);
+    const manager = new SessionManager({ registry });
+    const forwarder = new RelayForwarder({
+      relayUrl,
+      machineId: paired.machineId,
+      publicKey: relayConfig.publicKey,
+      secretKey: relayConfig.secretKey,
+      listSessions: () => manager.listSessionSummaries(),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+      setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
+      capabilities: (): Vendor[] => ["claude"],
+    });
+    await forwarder.start();
+    await vi.waitFor(() => expect(online.has(paired.machineId)).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(async () => {
+      expect((await fetchGrants(paired.machineId)).some((grant) => grant.scope === "machine")).toBe(true);
+    }, { timeout: 5_000 });
+    return { machineId: paired.machineId, manager, forwarder, fake };
+  };
+
+  beforeAll(async () => {
+    store = new InMemoryRelayStore();
+    const auth = new RelayAuth(SECRET);
+    online = new Set();
+    const capabilities = new Map<string, Vendor[]>();
+    const presence = new InMemoryPresenceTracker();
+    app = await buildApp({
+      store,
+      auth,
+      online,
+      capabilities,
+      presence,
+      bootstrapAdminPublicKey: adminKp.publicKey,
+      inviteTtlMs: 900_000,
+    });
+    await app.ready();
+    io = new Server(app.server);
+    attachLive(io, { store, auth, online, capabilities, presence });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+    adminToken = await relayAuthenticate(relayUrl, adminKp.publicKey, adminKp.secretKey);
+    adminUserId = (await store.findUserByPublicKey(adminKp.publicKey))!.id;
+    machines.push(await makeMachine("alpha"));
+    machines.push(await makeMachine("beta"));
+
+    transport = new MultiMachineTransport({
+      relayUrl,
+      identity: { userId: adminUserId, publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+      clientHello: { userId: adminUserId, name: "Admin" },
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await transport?.close();
+    for (const machine of machines) {
+      machine.forwarder.stop();
+      await machine.manager.stopAll();
+    }
+    io?.close();
+    await app?.close();
+  });
+
+  it("merges rosters, routes commands to the owning machine, and prunes removed machines", async () => {
+    const [machineA, machineB] = machines;
+    const events: DaemonEventMsg[] = [];
+    const unsubscribe = transport.onEvent((event) => events.push(event));
+    try {
+      await transport.addMachine(machineA!.machineId);
+      await transport.addMachine(machineB!.machineId);
+      expect(new Set(transport.connectedMachines())).toEqual(new Set([machineA!.machineId, machineB!.machineId]));
+
+      transport.send({ type: "session.spawn", machineId: machineA!.machineId, vendor: "claude", cwd: "C:/alpha", args: { adapterId: "fake" } });
+      transport.send({ type: "session.spawn", machineId: machineB!.machineId, vendor: "claude", cwd: "C:/beta", args: { adapterId: "fake" } });
+      await vi.waitFor(() => expect(machineA!.manager.listSessionSummaries()).toHaveLength(1), { timeout: 10_000 });
+      await vi.waitFor(() => expect(machineB!.manager.listSessionSummaries()).toHaveLength(1), { timeout: 10_000 });
+
+      const sessionA = machineA!.manager.listSessionSummaries()[0]!;
+      const sessionB = machineB!.manager.listSessionSummaries()[0]!;
+      await vi.waitFor(async () => {
+        expect((await fetchGrants(machineA!.machineId)).some((grant) => grant.scope === "session" && grant.sessionId === sessionA.sessionId)).toBe(true);
+        expect((await fetchGrants(machineB!.machineId)).some((grant) => grant.scope === "session" && grant.sessionId === sessionB.sessionId)).toBe(true);
+      }, { timeout: 10_000 });
+
+      transport.send({ type: "session.list" });
+      await vi.waitFor(() => {
+        const union = listedSessions(events);
+        expect(union.get(sessionA.sessionId)?.machineId).toBe(machineA!.machineId);
+        expect(union.get(sessionB.sessionId)?.machineId).toBe(machineB!.machineId);
+      }, { timeout: 10_000 });
+
+      await vi.waitFor(() => {
+        transport.send({ type: "session.attach", sessionId: sessionB.sessionId, fromSeq: 0 });
+        transport.send({
+          type: "session.input",
+          sessionId: sessionB.sessionId,
+          userId: adminUserId,
+          text: "hello beta",
+          clientMsgId: "msg-beta",
+        });
+        expect(machineB!.fake.sent).toContain("hello beta");
+      }, { timeout: 10_000 });
+      expect(machineA!.fake.sent).not.toContain("hello beta");
+      await vi.waitFor(() => {
+        expect(events.some((event) =>
+          event.type === "session.event" &&
+          event.sessionId === sessionB.sessionId &&
+          event.event.kind === "user_message" &&
+          (event.event.data as { text?: string }).text === "hello beta",
+        )).toBe(true);
+      }, { timeout: 10_000 });
+
+      transport.removeMachine(machineA!.machineId);
+      expect(transport.connectedMachines()).toEqual([machineB!.machineId]);
+      transport.send({
+        type: "session.input",
+        sessionId: sessionA.sessionId,
+        userId: adminUserId,
+        text: "dropped alpha route",
+        clientMsgId: "msg-alpha-dropped",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(machineA!.fake.sent).not.toContain("dropped alpha route");
+
+      const before = events.length;
+      machineA!.manager.handle({
+        type: "session.input",
+        sessionId: sessionA.sessionId,
+        userId: adminUserId,
+        text: "direct alpha after remove",
+        clientMsgId: "msg-alpha-direct",
+      }, { connectionId: "direct-alpha", identity: { userId: adminUserId, name: "Admin" }, reply: () => {} });
+      await vi.waitFor(() => expect(machineA!.fake.sent).toContain("direct alpha after remove"), { timeout: 5_000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(events.slice(before).some((event) => "sessionId" in event && event.sessionId === sessionA.sessionId)).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  }, 40_000);
+});
+
+function listedSessions(events: DaemonEventMsg[]): Map<string, SessionSummary> {
+  const sessions = new Map<string, SessionSummary>();
+  for (const event of events) {
+    if (event.type !== "session.list.result") continue;
+    for (const session of event.sessions) sessions.set(session.sessionId, session);
+  }
+  return sessions;
+}
