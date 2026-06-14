@@ -36,6 +36,31 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["share", "m-1"])).toMatchObject({ cmd: "error" });
     expect(parseCliArgs(["share", "m-1", "u-2", "--role", "owner"])).toMatchObject({ cmd: "error" });
   });
+
+  it("parses ps with optional relay url", () => {
+    expect(parseCliArgs(["ps"])).toEqual({ cmd: "ps" });
+    expect(parseCliArgs(["ps", "--url", "http://relay.test"])).toEqual({ cmd: "ps", url: "http://relay.test" });
+  });
+
+  it("parses attach with options and errors without a session id", () => {
+    expect(parseCliArgs([
+      "attach", "s-1",
+      "--url", "http://relay.test",
+      "--permissions", "deny",
+      "--relay-only",
+      "--name", "Alice",
+    ])).toEqual({
+      cmd: "attach",
+      sessionId: "s-1",
+      url: "http://relay.test",
+      permissions: "deny",
+      relayOnly: true,
+      name: "Alice",
+    });
+    expect(parseCliArgs(["attach", "s-1"])).toEqual({ cmd: "attach", sessionId: "s-1", permissions: "prompt", relayOnly: false });
+    expect(parseCliArgs(["attach"])).toMatchObject({ cmd: "error" });
+    expect(parseCliArgs(["attach", "s-1", "--permissions", "maybe"])).toMatchObject({ cmd: "error" });
+  });
 });
 
 describe("main", () => {

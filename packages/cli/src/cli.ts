@@ -1,9 +1,10 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
-import type { Vendor } from "@cadre/protocol";
+import type { DaemonEventMsg, MachineInfo, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory } from "@cadre/transport";
-import { RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
+import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
+import { fetchMachines, resolveSessionMachine } from "./fanout.js";
 import { defaultConfigDir, readUserConfig, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
@@ -21,6 +22,8 @@ export type ParsedCommand =
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean }
+  | { cmd: "ps"; url?: string }
+  | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
   | { cmd: "users" }
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
   | { cmd: "error"; message: string };
@@ -32,6 +35,8 @@ const USAGE = [
   "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre users",
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
+  "  cadre ps [--url <relay-url>]",
+  "  cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]",
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
@@ -58,6 +63,42 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         return { cmd: "error", message: "--role must be collaborator or observer" };
       }
       return { cmd: "share", machineId, userId, role };
+    }
+    if (sub === "ps") {
+      const { values } = parseArgs({
+        args: rest,
+        options: { url: { type: "string" } },
+        allowPositionals: false,
+      });
+      return { cmd: "ps", ...(values.url ? { url: values.url } : {}) };
+    }
+    if (sub === "attach") {
+      const { values, positionals } = parseArgs({
+        args: rest,
+        options: {
+          url: { type: "string" },
+          permissions: { type: "string" },
+          name: { type: "string" },
+          "relay-only": { type: "boolean" },
+        },
+        allowPositionals: true,
+      });
+      const [sessionId, extra] = positionals;
+      if (!sessionId || extra) {
+        return { cmd: "error", message: "usage: cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]" };
+      }
+      const permissions = values.permissions ?? "prompt";
+      if (permissions !== "allow" && permissions !== "deny" && permissions !== "prompt") {
+        return { cmd: "error", message: "--permissions must be allow, deny, or prompt" };
+      }
+      return {
+        cmd: "attach",
+        sessionId,
+        permissions,
+        relayOnly: values["relay-only"] ?? false,
+        ...(values.url ? { url: values.url } : {}),
+        ...(values.name ? { name: values.name } : {}),
+      };
     }
     if (sub === "spawn") {
       const { values } = parseArgs({
@@ -128,6 +169,38 @@ export interface CliIo {
   waitForShutdown(): Promise<void>;
 }
 
+const PS_GRACE_MS = 1500;
+
+function addPsSummary(sessions: Map<string, Map<string, SessionSummary>>, summary: SessionSummary): void {
+  const machineSessions = sessions.get(summary.machineId) ?? new Map<string, SessionSummary>();
+  machineSessions.set(summary.sessionId, summary);
+  sessions.set(summary.machineId, machineSessions);
+}
+
+function printPsRoster(
+  machines: MachineInfo[],
+  sessions: Map<string, Map<string, SessionSummary>>,
+  stdout: (line: string) => void,
+): void {
+  for (const machine of machines) {
+    const state = machine.online ? "●online" : "○offline";
+    const caps = machine.online ? `  caps=${machine.capabilities.join(",")}` : "";
+    stdout(`${machine.name}  ${machine.machineId}  ${state}${caps}`);
+    if (!machine.online) continue;
+
+    const machineSessions = [...(sessions.get(machine.machineId)?.values() ?? [])];
+    if (machineSessions.length === 0) {
+      stdout("  (no sessions)");
+      continue;
+    }
+
+    for (const session of machineSessions) {
+      const readOnly = session.class === "human-started" ? "  [read-only]" : "";
+      stdout(`  ${session.sessionId}  ${session.vendor}  ${session.status}  ${session.cwd}${readOnly}`);
+    }
+  }
+}
+
 export async function main(argv: string[], io: CliIo): Promise<number> {
   const parsed = parseCliArgs(argv);
 
@@ -164,6 +237,83 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         relayUrl: parsed.url, code: parsed.code, displayName: parsed.name, configDir: defaultConfigDir(),
       });
       io.stdout(`logged in as user ${userId}; config written to ${configPath}`);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  if (parsed.cmd === "ps") {
+    const user = readUserConfig(defaultConfigDir());
+    if (!user) {
+      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      return 1;
+    }
+    try {
+      const relayUrl = parsed.url ?? user.relayUrl;
+      const token = await relayAuthenticate(relayUrl, user.publicKey, user.secretKey);
+      const machines = await fetchMachines(relayUrl, token);
+      const transport = new MultiMachineTransport({
+        relayUrl,
+        identity: { userId: user.userId, publicKey: user.publicKey, secretKey: user.secretKey },
+        clientHello: { userId: user.userId, name: user.displayName },
+      });
+      const sessions = new Map<string, Map<string, SessionSummary>>();
+      const unsubscribe = transport.onEvent((event: DaemonEventMsg) => {
+        if (event.type !== "session.list.result") return;
+        for (const session of event.sessions) addPsSummary(sessions, session);
+      });
+      try {
+        await transport.connect();
+        for (const machine of machines) {
+          if (machine.online) await transport.addMachine(machine.machineId);
+        }
+        await new Promise((resolve) => setTimeout(resolve, PS_GRACE_MS));
+        printPsRoster(machines, sessions, io.stdout);
+      } finally {
+        unsubscribe();
+        await transport.close();
+      }
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  if (parsed.cmd === "attach") {
+    const user = readUserConfig(defaultConfigDir());
+    if (!user) {
+      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      return 1;
+    }
+    try {
+      const relayUrl = parsed.url ?? user.relayUrl;
+      const token = await relayAuthenticate(relayUrl, user.publicKey, user.secretKey);
+      const machineId = await resolveSessionMachine(relayUrl, token, parsed.sessionId);
+      if (machineId === null) {
+        io.stderr(`session ${parsed.sessionId} not found on any accessible machine`);
+        return 1;
+      }
+      const client = new RelayTransportClient({
+        relayUrl,
+        machineId,
+        identity: { userId: user.userId, publicKey: user.publicKey, secretKey: user.secretKey },
+        peerFactory: await loadNodePeerFactory(),
+        relayOnly: parsed.relayOnly,
+      });
+      await runSession({
+        client,
+        start: { mode: "attach", sessionId: parsed.sessionId },
+        permissions: parsed.permissions,
+        userId: io.userId,
+        name: parsed.name ?? io.name,
+        lock: false,
+        stdout: io.stdout,
+        stderr: io.stderr,
+        input: io.input,
+      });
       return 0;
     } catch (err) {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
@@ -220,7 +370,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   try {
     await runSession({
       client,
-      spawn: { vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId },
+      start: { mode: "spawn", vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId },
       permissions: parsed.permissions,
       userId: io.userId,
       name: parsed.name ?? io.name,
