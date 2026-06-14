@@ -33,7 +33,9 @@ describe("relay schemas", () => {
 
   it("accepts registry shapes and events", () => {
     const m = { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-10T12:00:00.000+00:00" };
-    expect(MachineInfo.parse(m)).toEqual(m);
+    expect(MachineInfo.parse(m)).toEqual({ ...m, capabilities: [] });
+    const capable = { ...m, capabilities: ["claude", "codex"] };
+    expect(MachineInfo.parse(capable)).toEqual(capable);
     const s = {
       sessionId: "s-1", machineId: "m-1", class: "app-managed",
       status: "running", encryptedMeta: "blob", updatedAt: "2026-06-10T12:00:00.000+00:00",
@@ -52,7 +54,9 @@ describe("relay schemas", () => {
         status: "running", encryptedMeta: "blob", updatedAt: "2026-06-10T12:00:00.000+00:00",
       }],
     };
-    expect(UplinkHello.parse(hello)).toEqual(hello);
+    expect(UplinkHello.parse(hello)).toEqual({ ...hello, capabilities: [] });
+    const capableHello = { ...hello, capabilities: ["claude", "codex"] };
+    expect(UplinkHello.parse(capableHello)).toEqual(capableHello);
     const up = { type: "uplink.session.upsert", session: hello.sessions[0] };
     expect(UplinkSessionUpsert.parse(up)).toEqual(up);
     const rm = { type: "uplink.session.removed", sessionId: "s-1" };

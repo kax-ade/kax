@@ -1,13 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { FakeAdapter } from "@cadre/adapter";
 import type { AgentAdapter } from "@cadre/adapter";
+import type { Vendor } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 
 // Minimal adapter with a chosen id, for testing resolution without a real vendor.
-function stubAdapter(id: string): AgentAdapter {
+function stubAdapter(id: string, vendor: Vendor = id.startsWith("codex") ? "codex" : "claude"): AgentAdapter {
   return {
     id,
-    vendor: id.startsWith("codex") ? "codex" : "claude",
+    vendor,
     capabilities: { interactiveApprovals: true },
     async start() {
       throw new Error("not used in registry tests");
@@ -37,5 +38,23 @@ describe("AdapterRegistry", () => {
     const registry = new AdapterRegistry();
     expect(registry.resolve("codex")).toBeUndefined();
     expect(registry.resolve("claude", "nope")).toBeUndefined();
+  });
+
+  it("reports sorted distinct available vendors", () => {
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("claude"));
+    registry.register(stubAdapter("codex-app-server"));
+    expect(registry.availableVendors()).toEqual(["claude", "codex"]);
+  });
+
+  it("reports no available vendors for an empty registry", () => {
+    expect(new AdapterRegistry().availableVendors()).toEqual([]);
+  });
+
+  it("deduplicates adapters with the same vendor", () => {
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("codex-app-server", "codex"));
+    registry.register(stubAdapter("codex-sdk", "codex"));
+    expect(registry.availableVendors()).toEqual(["codex"]);
   });
 });

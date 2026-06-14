@@ -27,6 +27,7 @@ describe("relay app", () => {
   let presence: InMemoryPresenceTracker;
   let auth: RelayAuth;
   let online: Set<string>;
+  let capabilities: Map<string, import("@cadre/protocol").Vendor[]>;
   const adminKp = nacl.sign.keyPair();
 
   beforeEach(async () => {
@@ -35,11 +36,13 @@ describe("relay app", () => {
     presence = new InMemoryPresenceTracker();
     auth = new RelayAuth(SECRET);
     online = new Set();
+    capabilities = new Map();
     app = await buildApp({
       store,
       shareEvents,
       auth,
       online,
+      capabilities,
       presence,
       bootstrapAdminPublicKey: b64(adminKp.publicKey),
       inviteTtlMs: 900_000,
@@ -129,7 +132,7 @@ describe("relay app", () => {
     const list = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${adminToken}` } });
     expect(list.statusCode).toBe(200);
     expect(list.json()).toEqual([
-      { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String) },
+      { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String), capabilities: [] },
     ]);
     const sessions = await app.inject({
       method: "GET", url: `/machines/${machineId}/sessions`,
@@ -137,6 +140,19 @@ describe("relay app", () => {
     });
     expect(sessions.statusCode).toBe(200);
     expect(sessions.json()).toEqual([]);
+  });
+
+  it("lists machine capabilities from the in-memory map", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machine = await store.createMachine("pk-cap", "cap-box", admin.id);
+    online.add(machine.id);
+    capabilities.set(machine.id, ["codex"]);
+    const list = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${adminToken}` } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([
+      { machineId: machine.id, name: "cap-box", online: true, lastSeenAt: expect.any(String), capabilities: ["codex"] },
+    ]);
   });
 
   it("rejects registry reads without a token", async () => {
@@ -221,7 +237,7 @@ describe("relay app", () => {
 
   it("serves STUN-only ICE servers when TURN is unconfigured", async () => {
     const stunApp = await buildApp({
-      store, auth, online, presence, shareEvents, inviteTtlMs: 900_000,
+      store, auth, online, capabilities, presence, shareEvents, inviteTtlMs: 900_000,
       iceConfig: { stunUrl: "stun:relay:3478" },
     });
     const token = await authenticate(stunApp, adminKp);
@@ -232,7 +248,7 @@ describe("relay app", () => {
 
   it("issues ephemeral TURN credentials when configured", async () => {
     const turnApp = await buildApp({
-      store, auth, online, presence, shareEvents, inviteTtlMs: 900_000,
+      store, auth, online, capabilities, presence, shareEvents, inviteTtlMs: 900_000,
       iceConfig: { stunUrl: "stun:relay:3478", turnUrl: "turn:relay:3478", turnTlsUrl: "turns:relay:5349", turnSecret: "sek", turnTtlSeconds: 600 },
     });
     const token = await authenticate(turnApp, adminKp);

@@ -40,7 +40,7 @@ describe.skipIf(!RUN)("relay presence live (Redis)", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set(), presence: new RedisPresenceTracker(redis, 5) });
+    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence: new RedisPresenceTracker(redis, 5) });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });

@@ -2,7 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
-  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary,
+  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
 import { RelayFrame, Presence, MachineShareInfo, SignalMessage } from "@cadre/protocol";
 import {
@@ -24,6 +24,8 @@ export interface RelayForwarderOptions {
   handle: (command: ClientCommandMsg, ctx: ReplyContext) => void;
   /** 0c: local 3a presence snapshot, uplinked on every connect (manager.listLocalPresence). */
   listLocalPresence?: () => PresenceMsg[];
+  /** 5a: machine capability advertisement, evaluated on every connect. */
+  capabilities?: () => Vendor[];
   /** 0c: inject relay-merged presence into the local broadcast (manager.emitExternalPresence). */
   emitExternalPresence?: (msg: PresenceMsg) => void;
   /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
@@ -136,7 +138,7 @@ export class RelayForwarder {
       this.publishGrant("machine", undefined, this.machineKey);
       for (const [sessionId, key] of this.sessionKeys) this.publishGrant("session", sessionId, key);
       const sessions = this.options.listSessions().map((summary) => this.toRegistrySession(summary));
-      socket.emit("uplink", { type: "uplink.hello", sessions });
+      socket.emit("uplink", { type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [] });
       for (const presence of this.options.listLocalPresence?.() ?? []) {
         socket.emit("uplink", { type: "uplink.presence", sessionId: presence.sessionId, viewers: presence.viewers });
       }

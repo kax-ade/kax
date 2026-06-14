@@ -15,6 +15,7 @@ describe("relay live layer", () => {
   let store: InMemoryRelayStore;
   let auth: RelayAuth;
   let online: Set<string>;
+  let capabilities: Map<string, import("@cadre/protocol").Vendor[]>;
   let port: number;
   let adminId: string;
   let machineId: string;
@@ -27,17 +28,27 @@ describe("relay live layer", () => {
   };
   const once = <T>(sock: Socket, event: string): Promise<T> =>
     new Promise((resolve) => sock.once(event, resolve));
+  const registryEvent = <T>(sock: Socket, predicate: (event: T) => boolean): Promise<T> =>
+    new Promise((resolve) => {
+      const handler = (event: T) => {
+        if (!predicate(event)) return;
+        sock.off("registry", handler);
+        resolve(event);
+      };
+      sock.on("registry", handler);
+    });
 
   beforeEach(async () => {
     store = new InMemoryRelayStore();
     auth = new RelayAuth(SECRET);
     online = new Set();
+    capabilities = new Map();
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");
     adminId = admin!.id;
     machineId = (await store.createMachine("pk-m", "dev-box", admin!.id)).id;
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online, presence: new InMemoryPresenceTracker() });
+    attachLive(io, { store, auth, online, capabilities, presence: new InMemoryPresenceTracker() });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
@@ -66,7 +77,7 @@ describe("relay live layer", () => {
     await once(machine, "connect");
     expect(await onlineEvent).toEqual({
       type: "registry.machine.online",
-      machine: { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String) },
+      machine: { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String), capabilities: [] },
     });
     const upsertEvent = once<{ type: string; session: { sessionId: string } }>(client, "registry");
     machine.emit("uplink", {
@@ -81,6 +92,53 @@ describe("relay live layer", () => {
     expect(upsert.session.sessionId).toBe("s-1");
     expect(online.has(machineId)).toBe(true);
     expect(await store.listSessions(machineId)).toHaveLength(1);
+  });
+
+  it("stores hello capabilities and re-broadcasts machine online with them", async () => {
+    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
+    const client = connect(userToken);
+    await once(client, "connect");
+    const initialOnline = registryEvent<{ type: string; machine: { machineId: string; capabilities: string[] } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    const machine = connect(machineToken);
+    await once(machine, "connect");
+    expect((await initialOnline).machine.capabilities).toEqual([]);
+
+    const refreshedOnline = registryEvent<{ type: string; machine: { machineId: string; capabilities: string[] } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    machine.emit("uplink", { type: "uplink.hello", sessions: [], capabilities: ["claude", "codex"] });
+    expect(await refreshedOnline).toEqual({
+      type: "registry.machine.online",
+      machine: { machineId, name: "dev-box", online: true, lastSeenAt: expect.any(String), capabilities: ["claude", "codex"] },
+    });
+    expect(capabilities.get(machineId)).toEqual(["claude", "codex"]);
+  });
+
+  it("defaults missing hello capabilities to an empty list", async () => {
+    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
+    const client = connect(userToken);
+    await once(client, "connect");
+    const initialOnline = registryEvent<{ type: string; machine: { machineId: string } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    const machine = connect(machineToken);
+    await once(machine, "connect");
+    await initialOnline;
+
+    const refreshedOnline = registryEvent<{ type: string; machine: { machineId: string; capabilities: string[] } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    machine.emit("uplink", { type: "uplink.hello", sessions: [] });
+    expect((await refreshedOnline).machine.capabilities).toEqual([]);
+    expect(capabilities.get(machineId)).toEqual([]);
   });
 
   it("ignores cross-machine advertisements", async () => {

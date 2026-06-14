@@ -25,6 +25,8 @@ export interface AppDeps {
   auth: RelayAuth;
   /** machineIds currently connected via the live layer (Task 5 maintains it). */
   online: Set<string>;
+  /** machineId -> online-advertised agent vendors, maintained by the live layer. */
+  capabilities: Map<string, import("@cadre/protocol").Vendor[]>;
   bootstrapAdminPublicKey?: string;
   inviteTtlMs: number;
   /** 4a: ICE/TURN config for GET /ice-servers. Absent or partial -> STUN-only / empty. */
@@ -180,6 +182,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       name: machine.name,
       online: deps.online.has(machine.id),
       lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
+      capabilities: deps.capabilities.get(machine.id) ?? [],
     }));
   });
 

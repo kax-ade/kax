@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AdapterRegistry, SessionManager, MirrorDiscovery } from "cadred";
 import { ClaudeAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
+import type { Vendor } from "@cadre/protocol";
 
 /** Registry with the three real adapters. Constructing them has no side effects (no session is started). */
 export function createAdapterRegistry(): AdapterRegistry {
@@ -29,6 +30,7 @@ export interface SessionHostOptions {
 
 export interface SessionHostHandle {
   manager: SessionManager;
+  availableVendors: () => Vendor[];
   discovery?: MirrorDiscovery;
 }
 
@@ -37,8 +39,10 @@ export function createSessionHost(options: SessionHostOptions = {}): SessionMana
 }
 
 export function createSessionHostHandle(options: SessionHostOptions = {}): SessionHostHandle {
-  const manager = new SessionManager({ registry: createAdapterRegistry() });
-  if (!options.mirror) return { manager };
+  const registry = createAdapterRegistry();
+  const manager = new SessionManager({ registry });
+  const availableVendors = () => registry.availableVendors();
+  if (!options.mirror) return { manager, availableVendors };
   const discovery = new MirrorDiscovery({
     manager,
     machineId: options.machineId ?? "local",
@@ -47,5 +51,5 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
       { vendor: "codex", roots: [codexSessionsRoot()], locate: locateCodex, adapter: new CodexTailAdapter() },
     ],
   });
-  return { manager, discovery };
+  return { manager, availableVendors, discovery };
 }

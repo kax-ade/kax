@@ -60,8 +60,8 @@ describe("RelayControls", () => {
     const store = createSessionStore();
     store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
     store.getState().setMachines([
-      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString() },
-      { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString() },
+      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] },
+      { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString(), capabilities: [] },
     ]);
     const connectRelay = vi.fn(async () => {});
     renderWith(store, { connectRelay });
@@ -74,7 +74,7 @@ describe("RelayControls", () => {
     const kp = generateSigningKeyPair();
     const store = createSessionStore();
     store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y" });
-    store.getState().setMachines([{ machineId: "m-1", name: "box", online: true, lastSeenAt: new Date().toISOString() }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith("/auth/challenge")) return { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: b64(new Uint8Array(32)) }) };
       if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "t" }) };

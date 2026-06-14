@@ -1,8 +1,12 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RelayForwarderOptions } from "cadred";
+import { RelayForwarder } from "cadred";
 import { startDaemon } from "./daemon.js";
+
+vi.mock("@cadre/transport/webrtc-node", () => ({ createNodePeer: undefined }));
 
 describe("cadre up --relay", () => {
   const prev = process.env.CADRE_CONFIG_DIR;
@@ -16,5 +20,27 @@ describe("cadre up --relay", () => {
     const handle = await startDaemon({ port: 0, relay: true });
     expect(handle.forwarder).toBeUndefined();
     await handle.stop();
+  });
+
+  it("constructs the relay forwarder with advertised registry vendors", async () => {
+    const configDir = mkdtempSync(join(tmpdir(), "cadre-up-"));
+    process.env.CADRE_CONFIG_DIR = configDir;
+    writeFileSync(join(configDir, "relay.json"), JSON.stringify({
+      relayUrl: "http://relay.test",
+      machineId: "m-1",
+      publicKey: "pk",
+      secretKey: "sk",
+    }));
+    const start = vi.spyOn(RelayForwarder.prototype, "start").mockResolvedValue(undefined);
+    const handle = await startDaemon({ port: 0, relay: true });
+    try {
+      expect(handle.forwarder).toBeDefined();
+      const options = (handle.forwarder as unknown as { options: RelayForwarderOptions }).options;
+      expect(options.capabilities?.()).toEqual(["claude", "codex"]);
+      expect(start).toHaveBeenCalledOnce();
+    } finally {
+      start.mockRestore();
+      await handle.stop();
+    }
   });
 });
