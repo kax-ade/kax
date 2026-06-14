@@ -34,7 +34,7 @@ describe("cadre end-to-end", () => {
     const input = new AsyncEventQueue<string>();
     const run = runSession({
       client,
-      spawn: { vendor: "claude", cwd: ".", adapterId: "fake" },
+      start: { mode: "spawn", vendor: "claude", cwd: ".", adapterId: "fake" },
       permissions: "allow",
       userId: "tester",
       name: "cli",

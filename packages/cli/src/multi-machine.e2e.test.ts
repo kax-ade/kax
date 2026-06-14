@@ -3,13 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Server } from "socket.io";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { FakeAdapter } from "@cadre/adapter";
+import { AsyncEventQueue, FakeAdapter } from "@cadre/adapter";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
-import { MultiMachineTransport, relayAuthenticate } from "@cadre/transport";
+import { MultiMachineTransport, RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import { AdapterRegistry, RelayForwarder, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { resolveSessionMachine } from "./fanout.js";
 import { runPair } from "./pair.js";
+import { runSession } from "./session-client.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
 
@@ -143,6 +145,62 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
         expect((await fetchGrants(machineA!.machineId)).some((grant) => grant.scope === "session" && grant.sessionId === sessionA.sessionId)).toBe(true);
         expect((await fetchGrants(machineB!.machineId)).some((grant) => grant.scope === "session" && grant.sessionId === sessionB.sessionId)).toBe(true);
       }, { timeout: 10_000 });
+
+      const psTransport = new MultiMachineTransport({
+        relayUrl,
+        identity: { userId: adminUserId, publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+        clientHello: { userId: adminUserId, name: "Admin" },
+      });
+      const psEvents: DaemonEventMsg[] = [];
+      const unsubscribePs = psTransport.onEvent((event) => psEvents.push(event));
+      try {
+        await psTransport.connect();
+        await psTransport.addMachine(machineA!.machineId);
+        await psTransport.addMachine(machineB!.machineId);
+        await vi.waitFor(() => {
+          const union = listedSessions(psEvents);
+          expect(union.get(sessionA.sessionId)?.machineId).toBe(machineA!.machineId);
+          expect(union.get(sessionB.sessionId)?.machineId).toBe(machineB!.machineId);
+        }, { timeout: 10_000 });
+      } finally {
+        unsubscribePs();
+        await psTransport.close();
+      }
+
+      let resolvedMachine: string | null = null;
+      await vi.waitFor(async () => {
+        resolvedMachine = await resolveSessionMachine(relayUrl, adminToken, sessionB.sessionId);
+        expect(resolvedMachine).toBe(machineB!.machineId);
+      }, { timeout: 10_000 });
+
+      const attachInput = new AsyncEventQueue<string>();
+      const attachClient = new RelayTransportClient({
+        relayUrl,
+        machineId: resolvedMachine!,
+        identity: { userId: adminUserId, publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+      });
+      const attachText = "hello beta via runSession attach";
+      const attachRun = runSession({
+        client: attachClient,
+        start: { mode: "attach", sessionId: sessionB.sessionId },
+        permissions: "deny",
+        userId: adminUserId,
+        name: "Admin",
+        lock: false,
+        stdout: () => {},
+        stderr: () => {},
+        input: attachInput,
+      });
+      try {
+        await vi.waitFor(() => {
+          if (!machineB!.fake.sent.includes(attachText)) attachInput.push(attachText);
+          expect(machineB!.fake.sent).toContain(attachText);
+        }, { timeout: 10_000 });
+        expect(machineA!.fake.sent).not.toContain(attachText);
+      } finally {
+        attachInput.close();
+        await attachRun;
+      }
 
       transport.send({ type: "session.list" });
       await vi.waitFor(() => {

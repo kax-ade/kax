@@ -4,9 +4,13 @@ import { formatEvent } from "./format.js";
 
 export type PermissionPolicy = "allow" | "deny" | "prompt";
 
+export type RunSessionStart =
+  | { mode: "spawn"; vendor: Vendor; cwd: string; adapterId?: string }
+  | { mode: "attach"; sessionId: string };
+
 export interface RunSessionOptions {
   client: SessionTransport;
-  spawn: { vendor: Vendor; cwd: string; adapterId?: string };
+  start: RunSessionStart;
   permissions: PermissionPolicy;
   userId: string;
   name: string;
@@ -17,12 +21,19 @@ export interface RunSessionOptions {
 }
 
 export async function runSession(options: RunSessionOptions): Promise<void> {
-  const { client, spawn, permissions, userId, name, lock, stdout, stderr, input } = options;
+  const { client, start, permissions, userId, name, lock, stdout, stderr, input } = options;
 
-  let sessionId: string | undefined;
+  let sessionId: string | undefined = start.mode === "attach" ? start.sessionId : undefined;
   let counter = 0;
   const buffered: string[] = [];
   let awaitingPromptAnswer: ((line: string) => void) | undefined;
+  let turnAcquired = false;
+
+  const acquireTurn = (): void => {
+    if (!lock || !sessionId || turnAcquired) return;
+    client.send({ type: "turn.acquire", sessionId });
+    turnAcquired = true;
+  };
 
   const sendInput = (text: string): void => {
     if (!sessionId) return;
@@ -58,9 +69,9 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
     const { kind, data } = event.event;
     const d = (data ?? {}) as Record<string, unknown>;
 
-    if (kind === "status" && d.phase === "spawned") {
+    if (start.mode === "spawn" && kind === "status" && d.phase === "spawned") {
       sessionId = event.sessionId;
-      if (lock) client.send({ type: "turn.acquire", sessionId });
+      acquireTurn();
       for (const line of buffered) sendInput(line);
       buffered.length = 0;
       return;
@@ -82,18 +93,21 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
     else stdout(formatEvent(event));
   });
 
-  const spawnCommand: ClientCommandMsg = {
-    type: "session.spawn",
-    machineId: "cli",
-    vendor: spawn.vendor,
-    cwd: spawn.cwd,
-    args: spawn.adapterId ? { adapterId: spawn.adapterId } : {},
-  };
-
   try {
     await client.connect();
     client.send({ type: "client.hello", userId, name });
-    client.send(spawnCommand);
+    if (start.mode === "spawn") {
+      client.send({
+        type: "session.spawn",
+        machineId: "cli",
+        vendor: start.vendor,
+        cwd: start.cwd,
+        args: start.adapterId ? { adapterId: start.adapterId } : {},
+      });
+    } else {
+      client.send({ type: "session.attach", sessionId: start.sessionId, fromSeq: 0 });
+      acquireTurn();
+    }
     for await (const line of input) {
       if (awaitingPromptAnswer) {
         const answer = awaitingPromptAnswer;
@@ -108,7 +122,7 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       sendInput(line);
     }
   } finally {
-    if (lock && sessionId) client.send({ type: "turn.release", sessionId });
+    if (turnAcquired && sessionId) client.send({ type: "turn.release", sessionId });
     unsubscribe();
     await client.close();
   }
