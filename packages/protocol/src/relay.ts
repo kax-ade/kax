@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { PresenceViewer } from "./events.js";
-import { MachineId, SessionId, Timestamp, UserId } from "./primitives.js";
+import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
 
 // ---- auth (REST) ----
 export const PrincipalKind = z.enum(["user", "machine"]);
@@ -56,6 +56,7 @@ export const MachineInfo = z.object({
   name: z.string(),
   online: z.boolean(),
   lastSeenAt: Timestamp,
+  capabilities: z.array(Vendor).default([]),
 });
 export type MachineInfo = z.infer<typeof MachineInfo>;
 
@@ -99,6 +100,7 @@ export type RegistryEvent = z.infer<typeof RegistryEvent>;
 export const UplinkHello = z.object({
   type: z.literal("uplink.hello"),
   sessions: z.array(RegistrySession),
+  capabilities: z.array(Vendor).default([]),
 });
 export type UplinkHello = z.infer<typeof UplinkHello>;
 

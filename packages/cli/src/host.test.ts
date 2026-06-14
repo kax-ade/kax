@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { createAdapterRegistry, claudeProjectsRoot, codexSessionsRoot } from "./host.js";
+import { createAdapterRegistry, createSessionHostHandle, claudeProjectsRoot, codexSessionsRoot } from "./host.js";
 
 describe("createAdapterRegistry", () => {
   it("registers the three real adapters with correct ids and capabilities", () => {
@@ -14,6 +14,16 @@ describe("createAdapterRegistry", () => {
     // explicit id selects the sdk adapter (no interactive approvals)
     expect(registry.resolve("codex", "codex-sdk")?.id).toBe("codex-sdk");
     expect(registry.resolve("codex", "codex-sdk")?.capabilities.interactiveApprovals).toBe(false);
+    expect(registry.availableVendors()).toEqual(["claude", "codex"]);
+  });
+
+  it("exposes available vendors through the session host handle", async () => {
+    const handle = createSessionHostHandle();
+    try {
+      expect(handle.availableVendors()).toEqual(["claude", "codex"]);
+    } finally {
+      await handle.manager.stopAll();
+    }
   });
 });
 

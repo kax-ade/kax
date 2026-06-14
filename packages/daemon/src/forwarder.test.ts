@@ -4,7 +4,7 @@ import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { RelayForwarder } from "./forwarder.js";
 
@@ -71,7 +71,7 @@ function makeFakePeer() {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; log?: (line: string) => void } = {}) {
+function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; log?: (line: string) => void; capabilities?: () => Vendor[] } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
   const shareeKp = generateSigningKeyPair();
@@ -108,6 +108,7 @@ function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; lo
     onEvent: (cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); },
     handle: (command, ctx) => handled.push({ command, ctx }),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
+    capabilities: extra.capabilities,
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
     fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -143,6 +144,14 @@ describe("RelayForwarder", () => {
     expect(hello.sessions).toHaveLength(1);
     const meta = secretboxOpen(JSON.parse(hello.sessions[0]!.encryptedMeta), sessionKey!);
     expect(JSON.parse(meta!)).toEqual({ vendor: "claude", cwd: "C:/work" });
+  });
+
+  it("includes capability vendors in the hello snapshot", async () => {
+    const h = makeHarness({ capabilities: () => ["claude", "codex"] });
+    await h.forwarder.start();
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(["claude", "codex"]);
   });
 
   it("encrypts outbound session events; plaintext never appears in the envelope", async () => {

@@ -13,6 +13,10 @@ export class AdapterRegistry {
     this.byId.set(adapter.id, adapter);
   }
 
+  availableVendors(): Vendor[] {
+    return [...new Set([...this.byId.values()].map((a) => a.vendor))].sort();
+  }
+
   resolve(vendor: Vendor, adapterId?: string): AgentAdapter | undefined {
     const id = adapterId ?? DEFAULT_ADAPTER_BY_VENDOR[vendor];
     return this.byId.get(id);

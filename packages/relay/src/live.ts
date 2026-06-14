@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import type { PresenceTracker } from "./presence.js";
@@ -9,6 +9,7 @@ export type LiveDeps = {
   store: RelayStore;
   auth: RelayAuth;
   online: Set<string>;
+  capabilities: Map<string, Vendor[]>;
   presence: PresenceTracker;
   /** 3R: REST share creations arrive here; forwarded to the owning machine's uplink room. */
   shareEvents?: EventEmitter;
@@ -17,11 +18,12 @@ export type LiveDeps = {
 
 type MachineRow = Awaited<ReturnType<RelayStore["listMachines"]>>[number];
 
-const toMachineInfo = (machine: MachineRow) => ({
+const toMachineInfo = (machine: MachineRow, capabilities: Map<string, Vendor[]>) => ({
   machineId: machine.id,
   name: machine.name,
   online: true,
   lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
+  capabilities: capabilities.get(machine.id) ?? [],
 });
 
 const sessionBelongsToMachine = (session: RegistrySession, machineId: string): boolean =>
@@ -183,7 +185,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         .then((machines) => {
           const machine = machines.find((candidate) => candidate.id === machineId);
           if (!machine) return;
-          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine) });
+          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.capabilities) });
         })
         .catch(() => undefined);
     } else {
@@ -224,8 +226,13 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
 
         switch (parsed.data.type) {
           case "uplink.hello":
+            deps.capabilities.set(machineId, parsed.data.capabilities);
             for (const session of parsed.data.sessions) {
               await upsertSession(machineId, session);
+            }
+            {
+              const machine = await deps.store.findMachine(machineId);
+              if (machine) broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.capabilities) });
             }
             break;
           case "uplink.session.upsert":

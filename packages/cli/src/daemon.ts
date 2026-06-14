@@ -1,4 +1,5 @@
 import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
+import type { Vendor } from "@cadre/protocol";
 import { createSessionHostHandle } from "./host.js";
 import { RelayForwarder, type MirrorDiscovery, type SessionManager } from "cadred";
 import { defaultConfigDir, readRelayConfig } from "./pair.js";
@@ -25,6 +26,7 @@ export async function startDaemon(
   let manager: SessionManager | undefined;
   let forwarder: RelayForwarder | undefined;
   let host: SessionHost;
+  let availableVendors: () => Vendor[] = () => [];
   if (options.host) {
     host = options.host;
   } else {
@@ -32,6 +34,7 @@ export async function startDaemon(
     host = handle.manager;
     manager = handle.manager;
     discovery = handle.discovery;
+    availableVendors = handle.availableVendors;
   }
   const server = new TransportServer(host, { port: options.port ?? 7878 });
   await server.start();
@@ -50,6 +53,7 @@ export async function startDaemon(
       publicKey: config.publicKey,
       secretKey: config.secretKey,
       listSessions: () => relayManager.listSessionSummaries(),
+      capabilities: availableVendors,
       onEvent: (cb) => relayManager.onEvent(cb),
       handle: (command, ctx) => relayManager.handle(command, ctx),
       listLocalPresence: () => relayManager.listLocalPresence(),

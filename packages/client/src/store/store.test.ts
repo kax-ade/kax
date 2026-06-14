@@ -112,12 +112,12 @@ describe("relay state", () => {
     expect(store.getState().relayUser?.userId).toBe("u-1");
     expect(createSessionStore().getState().relayUser?.userId).toBe("u-1");
 
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString() }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     store.getState().applyRegistryEvent({ type: "registry.machine.offline", machineId: "m-1" });
     expect(store.getState().machines.get("m-1")?.online).toBe(false);
     store.getState().applyRegistryEvent({
       type: "registry.machine.online",
-      machine: { machineId: "m-2", name: "laptop", online: true, lastSeenAt: new Date().toISOString() },
+      machine: { machineId: "m-2", name: "laptop", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] },
     });
     expect(store.getState().machines.get("m-2")?.online).toBe(true);
   });

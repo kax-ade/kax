@@ -49,7 +49,7 @@ describe("relay forwarding", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set(), presence: new InMemoryPresenceTracker() });
+    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence: new InMemoryPresenceTracker() });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
