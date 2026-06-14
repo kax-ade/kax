@@ -2,6 +2,15 @@
 
 A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session), Phase 0a (relay core), Phase 0b (E2E relay forwarding + relay-mode clients), Phase 0c (relay-wide presence — relay-authenticated `verified` viewers, user online/offline, Redis-backed multi-node), Phase 3R (machine sharing — multi-human over relay: relay-stamped sender identity, multi-grantee key grants, targeted replies, enforceable share roles), Phase 4 (P2P transport — WebRTC data channels established via relay signaling with ephemeral TURN credentials, channel-bound identity, automatic re-establish, relay-only IP-privacy mode, socket.io frame forwarding retained as the reliability floor), and Phase 5 (multi-machine fan-out — machine capability advertisement, a `MultiMachineTransport` pooling one relay client per machine so one client drives sessions across many machines, capability-filtered spawn targeting, and `cadre ps`/`cadre attach`; daemon↔daemon links deferred) are built and tested end-to-end; Phase 6 (hardening / SaaS prep) onward remains at the design stage.
 
+## Working on the GUI (view + test it)
+
+The desktop GUI (`@cadre/client`) renders in a Tauri webview you can't see directly. To
+**view** it, run `pnpm --filter @cadre/client screenshots` and Read the PNGs in
+`packages/client/screenshots/`; to **test** it, run `pnpm --filter @cadre/client test:e2e`
+(headless Playwright). Scenarios live in `packages/client/src/scenarios/registry.tsx`. Full
+guide: [docs/gui-dev-framework.md](./docs/gui-dev-framework.md). Use this whenever you change
+the GUI — see a change render before claiming it works.
+
 ## First-time setup
 
 This repo ships Claude Code plugins in `.claude/settings.json`. On first launch:
