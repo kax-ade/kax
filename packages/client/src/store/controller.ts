@@ -1,14 +1,15 @@
 import type { StoreApi } from "zustand/vanilla";
 import type { Role, Vendor } from "@cadre/protocol";
-import { RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
 
 export interface Controller {
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
+  connectRelayFanout(): Promise<void>;
   disconnect(): Promise<void>;
-  spawn(vendor: Vendor, cwd: string): void;
+  spawn(machineId: string, vendor: Vendor, cwd: string): void;
   openSession(sessionId: string): void;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
@@ -23,10 +24,38 @@ export interface Controller {
 export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
   let msgCounter = 0;
   let selectOnNextCreate = false;
+  let fanoutTransport: MultiMachineTransport | undefined;
+  let fanoutUnsubscribe: (() => void) | undefined;
+  const pendingFanoutAdds = new Set<string>();
 
   function openSession(sessionId: string) {
     store.getState().setActiveSession(sessionId);
     engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
+  }
+
+  function disposeFanoutReconciler() {
+    fanoutUnsubscribe?.();
+    fanoutUnsubscribe = undefined;
+    pendingFanoutAdds.clear();
+  }
+
+  function reconcileFanout() {
+    const transport = fanoutTransport;
+    if (!transport) return;
+    const state = store.getState();
+    const connected = new Set(transport.connectedMachines());
+    for (const machine of state.machines.values()) {
+      if (!machine.online || connected.has(machine.machineId) || pendingFanoutAdds.has(machine.machineId)) continue;
+      pendingFanoutAdds.add(machine.machineId);
+      void transport.addMachine(machine.machineId).finally(() => pendingFanoutAdds.delete(machine.machineId));
+    }
+    for (const machineId of connected) {
+      const machine = state.machines.get(machineId);
+      if (machine?.online) continue;
+      pendingFanoutAdds.delete(machineId);
+      transport.removeMachine(machineId);
+      store.getState().removeMachineSessions(machineId);
+    }
   }
 
   engine.onEvent((event) => {
@@ -69,13 +98,38 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
         store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
       }
     },
+    async connectRelayFanout() {
+      const { relayUser } = store.getState();
+      if (!relayUser) throw new Error("no relay user configured");
+      store.getState().setConnection("connecting");
+      try {
+        disposeFanoutReconciler();
+        fanoutTransport = new MultiMachineTransport({
+          relayUrl: relayUser.relayUrl,
+          identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
+          clientHello: { userId: relayUser.userId, name: relayUser.displayName },
+          peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
+          relayOnly: relayUser.relayOnly,
+        });
+        await engine.connectWith(fanoutTransport);
+        store.getState().setConnection("connected");
+        fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
+        reconcileFanout();
+      } catch (err) {
+        fanoutTransport = undefined;
+        disposeFanoutReconciler();
+        store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
+      }
+    },
     async disconnect() {
+      disposeFanoutReconciler();
+      fanoutTransport = undefined;
       await engine.disconnect();
       store.getState().setConnection("disconnected");
     },
-    spawn(vendor, cwd) {
+    spawn(machineId, vendor, cwd) {
       selectOnNextCreate = true;
-      engine.send({ type: "session.spawn", machineId: "gui", vendor, cwd, args: {} });
+      engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {} });
     },
     openSession,
     attach(sessionId) {

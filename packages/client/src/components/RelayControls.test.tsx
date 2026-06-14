@@ -10,6 +10,7 @@ function noopController(overrides: Partial<Controller> = {}): Controller {
   return {
     connect: vi.fn(async () => {}),
     connectRelay: vi.fn(async () => {}),
+    connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
     openSession: vi.fn(),
@@ -56,18 +57,22 @@ describe("RelayControls", () => {
     );
   });
 
-  it("shows the machine picker when configured and connects on pick", async () => {
+  it("shows the machine roster, capability chips, and connects fanout", async () => {
     const store = createSessionStore();
     store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
     store.getState().setMachines([
-      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] },
-      { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString(), capabilities: [] },
+      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: ["claude"] },
+      { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString(), capabilities: ["codex"] },
     ]);
-    const connectRelay = vi.fn(async () => {});
-    renderWith(store, { connectRelay });
+    const connectRelayFanout = vi.fn(async () => {});
+    renderWith(store, { connectRelayFanout });
     fireEvent.click(screen.getByText(/relay/i));
-    fireEvent.click(screen.getByText(/dev-box/));
-    expect(connectRelay).toHaveBeenCalledWith("m-1");
+    expect(screen.getByText(/dev-box/)).toBeDefined();
+    expect(screen.getByText(/laptop/)).toBeDefined();
+    expect(screen.getByText("claude")).toBeDefined();
+    expect(screen.getByText("codex")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(connectRelayFanout).toHaveBeenCalled();
   });
 
   it("toggles the share panel for a machine", async () => {

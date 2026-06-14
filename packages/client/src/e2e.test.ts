@@ -32,7 +32,7 @@ describe("GUI end-to-end through a real daemon", () => {
       ],
     });
     // FakeAdapter has id "fake"; wrap it so the registry resolves it via the
-    // default "claude" vendor id used by controller.spawn("claude", …).
+    // default "claude" vendor id used by controller.spawn("gui", "claude", ...).
     const asClaudeAdapter: AgentAdapter = {
       id: "claude",
       vendor: fake.vendor,
@@ -51,7 +51,7 @@ describe("GUI end-to-end through a real daemon", () => {
     const controller = createController(store, engine);
 
     await controller.connect();
-    controller.spawn("claude", ".");
+    controller.spawn("gui", "claude", ".");
 
     // lifecycle created → exactly one session appears
     await waitFor(() => store.getState().sessions.size === 1);

@@ -3,7 +3,7 @@ import { generateSigningKeyPair } from "@cadre/crypto";
 import { useController, useSessionState } from "../react/context.js";
 import { SharePanel } from "./SharePanel.js";
 
-/** Relay onboarding + machine picker. fetchImpl is a test seam. */
+/** Relay onboarding + machine roster. fetchImpl is a test seam. */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const relayUser = useSessionState((s) => s.relayUser);
   const machines = useSessionState((s) => s.machines);
@@ -56,18 +56,24 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 />
                 relay-only (hide IP from peers)
               </label>
-              <ul>
+              <button
+                type="button"
+                className="mt-2 w-full rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90"
+                onClick={() => void controller.connectRelayFanout()}
+              >
+                Connect
+              </button>
+              <ul className="mt-2">
                 {[...machines.values()].map((machine) => (
                   <li key={machine.machineId}>
                     <div className="flex items-center">
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent"
-                        onClick={() => void controller.connectRelay(machine.machineId)}
-                      >
-                        <span className={machine.online ? "text-ok" : "text-muted-foreground"}>●</span>
+                      <div className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm">
+                        <span
+                          aria-label={machine.online ? "online" : "offline"}
+                          className={`h-2 w-2 rounded-full ${machine.online ? "bg-ok" : "bg-muted-foreground"}`}
+                        />
                         <span>{machine.name}</span>
-                      </button>
+                      </div>
                       <button
                         type="button"
                         title={`share ${machine.name}`}
@@ -77,6 +83,15 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                         share
                       </button>
                     </div>
+                    {machine.capabilities.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 px-6 pb-1">
+                        {machine.capabilities.map((capability) => (
+                          <span key={capability} className="rounded border border-border px-1 text-[10px] text-muted-foreground">
+                            {capability}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {sharingMachineId === machine.machineId ? (
                       <SharePanel machineId={machine.machineId} fetchImpl={fetchImpl} />
                     ) : null}

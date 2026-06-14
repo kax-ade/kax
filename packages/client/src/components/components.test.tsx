@@ -92,6 +92,7 @@ function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
     connectRelay: vi.fn(async () => {}),
+    connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
     openSession: vi.fn(),
@@ -120,6 +121,30 @@ describe("SessionSidebar", () => {
     );
     expect(screen.getByLabelText(/read-only/i)).toBeDefined();
     expect(screen.getAllByLabelText(/read-only/i)).toHaveLength(1);
+  });
+
+  it("shows machine names and filters relay spawn vendors by selected machine capabilities", () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
+    store.getState().setMachines([
+      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: ["codex"] },
+      { machineId: "m-2", name: "laptop", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: ["claude"] },
+    ]);
+    store.getState().applyEvent({ type: "session.list.result", sessions: [{ ...summary("s-1", "app-managed"), machineId: "m-1" }] });
+    const controller = noopController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SessionSidebar />
+      </AppProvider>,
+    );
+
+    expect(screen.getAllByText(/dev-box/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("+ claude")).toBeNull();
+    fireEvent.click(screen.getByText("+ codex"));
+    expect(controller.spawn).toHaveBeenCalledWith("m-1", "codex", ".");
+
+    fireEvent.change(screen.getByLabelText("spawn machine"), { target: { value: "m-2" } });
+    expect(screen.getByText("+ claude")).toBeDefined();
   });
 });
 

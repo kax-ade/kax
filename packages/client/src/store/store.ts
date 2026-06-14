@@ -50,6 +50,7 @@ export interface SessionState {
   setRelayUser(user: RelayUser | undefined): void;
   setMachines(machines: MachineInfo[]): void;
   applyRegistryEvent(event: RegistryEvent): void;
+  removeMachineSessions(machineId: string): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
@@ -177,6 +178,24 @@ export function createSessionStore(): StoreApi<SessionState> {
             return {};
         }
       }),
+    removeMachineSessions: (machineId) =>
+      set((prev) => {
+        const droppedSessionIds = [...prev.sessions.values()]
+          .filter((session) => session.machineId === machineId)
+          .map((session) => session.sessionId);
+        if (droppedSessionIds.length === 0) return {};
+        const sessions = new Map(prev.sessions);
+        const transcripts = new Map(prev.transcripts);
+        const presence = new Map(prev.presence);
+        const turns = new Map(prev.turns);
+        for (const sessionId of droppedSessionIds) {
+          sessions.delete(sessionId);
+          transcripts.delete(sessionId);
+          presence.delete(sessionId);
+          turns.delete(sessionId);
+        }
+        return { sessions, transcripts, presence, turns };
+      }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
@@ -213,7 +232,7 @@ export function createSessionStore(): StoreApi<SessionState> {
       set((prev) => {
         switch (event.type) {
           case "session.list.result": {
-            const sessions = new Map<string, SessionSummary>();
+            const sessions = new Map(prev.sessions);
             for (const s of event.sessions) sessions.set(s.sessionId, s);
             return { sessions };
           }

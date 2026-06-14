@@ -10,6 +10,7 @@ function noopController(): Controller {
   return {
     connect: vi.fn(async () => {}),
     connectRelay: vi.fn(async () => {}),
+    connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
     openSession: vi.fn(),

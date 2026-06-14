@@ -7,7 +7,7 @@ import type { Controller } from "../store/controller.js";
 import type { SessionSummary } from "@cadre/protocol";
 
 function noop(): Controller {
-  return { connect: vi.fn(async () => {}), connectRelay: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), spawn: vi.fn(), openSession: vi.fn(), attach: vi.fn(), detach: vi.fn(), sendInput: vi.fn(), decide: vi.fn(), takeover: vi.fn(), grantRole: vi.fn(), acquireTurn: vi.fn(), releaseTurn: vi.fn() };
+  return { connect: vi.fn(async () => {}), connectRelay: vi.fn(async () => {}), connectRelayFanout: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), spawn: vi.fn(), openSession: vi.fn(), attach: vi.fn(), detach: vi.fn(), sendInput: vi.fn(), decide: vi.fn(), takeover: vi.fn(), grantRole: vi.fn(), acquireTurn: vi.fn(), releaseTurn: vi.fn() };
 }
 function seed(store: ReturnType<typeof createSessionStore>) {
   const s: SessionSummary = { sessionId: "s-1", machineId: "gui", vendor: "claude", cwd: "/proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" };
@@ -39,6 +39,6 @@ describe("WorkspaceSidebar", () => {
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
     fireEvent.click(screen.getByText("+ claude"));
-    expect(controller.spawn).toHaveBeenCalledWith("claude", ".");
+    expect(controller.spawn).toHaveBeenCalledWith("gui", "claude", ".");
   });
 });

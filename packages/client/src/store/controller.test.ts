@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
@@ -61,14 +61,78 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "session.list" });
   });
 
-  it("spawn sends session.spawn with machineId 'gui'", () => {
+  it("connectRelayFanout reconciles online/offline machines and prunes removed sessions", async () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser({
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connectRelayFanout();
+    expect(engine.connectWithCalls).toHaveLength(1);
+    expect(store.getState().connection).toBe("connected");
+    expect(engine.sent).toEqual([]);
+
+    const connected = new Set<string>();
+    const transport = engine.connectWithCalls[0]! as SessionTransport & {
+      addMachine: (machineId: string) => Promise<void>;
+      removeMachine: (machineId: string) => void;
+      connectedMachines: () => string[];
+    };
+    const addMachine = vi.fn(async (machineId: string) => { connected.add(machineId); });
+    const removeMachine = vi.fn((machineId: string) => { connected.delete(machineId); });
+    transport.addMachine = addMachine;
+    transport.removeMachine = removeMachine;
+    transport.connectedMachines = () => [...connected];
+
+    store.getState().setMachines([
+      { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: [] },
+    ]);
+    await vi.waitFor(() => expect(addMachine).toHaveBeenCalledWith("m-1"));
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [{
+        sessionId: "s-1",
+        machineId: "m-1",
+        vendor: "claude",
+        cwd: "/x",
+        status: "running",
+        startedAt: "2026-06-14T00:00:00.000Z",
+        lastSeq: -1,
+        class: "app-managed",
+      }],
+    });
+    store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-14T00:00:00.000Z", event: { kind: "assistant_text", data: { text: "hi" } } });
+
+    store.getState().setMachines([
+      { machineId: "m-1", name: "dev-box", online: false, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: [] },
+    ]);
+    await vi.waitFor(() => expect(removeMachine).toHaveBeenCalledWith("m-1"));
+    expect(store.getState().sessions.has("s-1")).toBe(false);
+    expect(store.getState().transcripts.has("s-1")).toBe(false);
+
+    await controller.disconnect();
+    addMachine.mockClear();
+    store.getState().setMachines([
+      { machineId: "m-2", name: "laptop", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: [] },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(addMachine).not.toHaveBeenCalled();
+  });
+
+  it("spawn sends session.spawn with the target machineId", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
-    controller.spawn("claude", "/work");
+    controller.spawn("m-9", "claude", "/work");
     expect(engine.sent).toContainEqual({
       type: "session.spawn",
-      machineId: "gui",
+      machineId: "m-9",
       vendor: "claude",
       cwd: "/work",
       args: {},
@@ -116,7 +180,7 @@ describe("controller", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
 
-    controller.spawn("claude", ".");
+    controller.spawn("m-1", "claude", ".");
     engine.fire({
       type: "session.lifecycle",
       sessionId: "s-7",

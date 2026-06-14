@@ -56,7 +56,7 @@ describe("turn-lock end-to-end", () => {
     await alice.controller.connect();
     await bob.controller.connect();
 
-    alice.controller.spawn("claude", ".");
+    alice.controller.spawn("gui", "claude", ".");
     await waitFor(() => alice.store.getState().sessions.size === 1);
     const sessionId = [...alice.store.getState().sessions.keys()][0];
     await waitFor(() => bob.store.getState().sessions.has(sessionId));
