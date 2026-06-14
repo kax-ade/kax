@@ -416,7 +416,10 @@ Intentional scope owned by a later phase or by an explicit spec out-of-scope —
   PTY scope (readonly-mirror spec).
 - **Take-over attribution/audit** — `userId`/`clientMsgId` ride the `session.takeover` command but
   are not recorded; lands with the audit log (DESIGN.md §10, Phase 6).
-- **Sidebar grouping by `machineId`**, multi-machine discovery — Phase 5.
+- ~~**Sidebar grouping by `machineId`**, multi-machine discovery — Phase 5.~~ **Done (Phase 5b):**
+  the GUI fans out across machines (`MultiMachineTransport`) and labels each session row with its
+  owning machine; spawn is a capability-filtered machine+vendor picker. (Explicit visual *grouping*
+  of the sidebar by machine, beyond per-row labels, remains a minor UX nicety.)
 - **Persisting the session registry across daemon restarts** — out of scope (readonly-mirror spec);
   sessions are in-memory by design today.
 - **Coordinating/killing the original terminal process during take-over** — user convention + UI

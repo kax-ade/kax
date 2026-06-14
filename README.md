@@ -4,7 +4,7 @@
 
 Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
 
-> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), 0a/0b/0c (the relay: core, E2E forwarding, relay-wide presence), and 3R (machine sharing — multi-human over relay) are built and tested end-to-end. The remaining phases — P2P transport, multi-machine fan-out, hardening — are still to come. See [DESIGN.md](./DESIGN.md).
+> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), 0a/0b/0c (the relay: core, E2E forwarding, relay-wide presence), 3R (machine sharing — multi-human over relay), 4 (P2P transport — WebRTC data channels + relay signaling/TURN, socket.io floor retained), and 5 (multi-machine fan-out — one client driving sessions across many machines, `cadre ps`/`attach`) are built and tested end-to-end. The remaining phase — hardening / SaaS prep — is still to come. See [DESIGN.md](./DESIGN.md).
 
 ## What it does
 
@@ -55,13 +55,13 @@ A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
 | `@cadre/protocol` | Vendor-agnostic wire schema — Zod schemas + inferred types for commands (spawn, input, permission decision, session list/attach) and events (session event, list result, lifecycle) (DESIGN.md §8). |
 | `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. |
 | `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. |
-| `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, and `RelayTransportClient` — the E2E-encrypted relay mode (swappable for P2P in Phase 4). |
-| `cadre` | The CLI: `cadre up` (daemon), `cadre pair` / `cadre login` (relay enrollment), `cadre users` / `cadre share` (machine sharing), and `cadre spawn` (client, local WebSocket or `--machine` relay mode). |
-| `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker, over the same protocol/transport. |
+| `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
+| `cadre` | The CLI: `cadre up` (daemon), `cadre pair` / `cadre login` (relay enrollment), `cadre users` / `cadre share` (machine sharing), `cadre spawn` (client, local WebSocket or `--machine` relay mode), and `cadre ps` / `cadre attach` (multi-machine roster + attach, Phase 5). |
+| `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
 | `cadre-relay` | The relay (Phases 0a + 0b + 0c + 3R): keypair challenge/response auth, invite/pairing enrollment, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, and relay-authenticated presence (Redis-backed behind `REDIS_URL`) over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
 | `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the relay, daemon, transport, CLI, and GUI. |
 
-Not yet built: the P2P (WebRTC) transport (Phase 4). (The read-only mirror landed in Phase 2; relay-wide presence in Phase 0c; machine sharing — multi-human over relay — in Phase 3R.)
+Next up: hardening / SaaS prep (Phase 6). (The read-only mirror landed in Phase 2; relay-wide presence in Phase 0c; machine sharing in Phase 3R; the P2P WebRTC transport in Phase 4; multi-machine fan-out in Phase 5.)
 
 ## Getting started
 
@@ -94,7 +94,7 @@ Spawning a real session needs the corresponding agent CLI/SDK and credentials in
 
 ## Status & roadmap
 
-**Phases 1a, 1b, 2, 0 (0a + 0b + 0c), and 3R (machine sharing over relay) are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues through P2P transport (4), multi-machine fan-out (5), and SaaS hardening (6).
+**Phases 1a, 1b, 2, 0 (0a + 0b + 0c), 3R (machine sharing over relay), 4 (P2P transport), and 5 (multi-machine fan-out) are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues with SaaS hardening (6).
 
 ## Contributing
 
