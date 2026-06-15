@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
+import { formatLease } from "./turn.js";
 import { useController, useSessionState } from "../react/context.js";
 
 export function SessionPanel({ sessionId }: { sessionId: string }) {
@@ -18,6 +19,8 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
+  const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
+  const leaseSuffix = holder && turn?.expiresAt ? ` \u00b7 lease until ${formatLease(turn.expiresAt)}` : "";
 
   const resolvedIds = new Set(
     events
@@ -64,6 +67,11 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
                   {v.name.slice(0, 2).toUpperCase()}
                 </span>
                 <span>{role === "owner" ? "★" : role === "observer" ? "👁" : ""}</span>
+                {v.verified === true ? (
+                  <span aria-label="verified" title="relay-verified" className="text-[10px] text-ok">
+                    {"\u2713"}
+                  </span>
+                ) : null}
                 {amOwner && v.userId !== myUserId ? (
                   <select
                     aria-label={`role for ${v.name}`}
@@ -86,7 +94,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
       {!readOnly && status === "running" ? (
         <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           {holder ? (
-            <span>🔑 {iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`}</span>
+            <span>🔑 {holderText}{leaseSuffix}</span>
           ) : (
             <span>🔑 Keyboard free</span>
           )}
