@@ -201,6 +201,17 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "transport-p2p",
+    title: "Transport P2P",
+    description: "Connected app shell with P2P transport privacy indicator.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected" });
+      store.getState().setRelayUser(RELAY_USER);
+      store.getState().setTransportMode({ mode: "p2p", relayOnly: true });
+      return renderApp(store, controller);
+    },
+  },
+  {
     id: "session-transcript",
     title: "Session Transcript",
     description: "A running Claude session with transcript and composer.",

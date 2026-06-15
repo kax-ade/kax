@@ -7,7 +7,7 @@ import {
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
 import { decodeDaemonFrame } from "./frame.js";
-import type { SessionTransport } from "./session-transport.js";
+import type { SessionTransport, TransportInfo } from "./session-transport.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
 
@@ -72,6 +72,13 @@ export class RelayTransportClient implements SessionTransport {
   /** 4b: true while frames ride the WebRTC data channel (4c surfaces this as telemetry). */
   get dataPathOpen(): boolean {
     return this.dataPath?.isOpen ?? false;
+  }
+
+  transportInfo(): TransportInfo {
+    return {
+      mode: this.dataPathOpen ? "p2p" : "relay",
+      relayOnly: this.options.relayOnly ? true : undefined,
+    };
   }
 
   async connect(): Promise<void> {

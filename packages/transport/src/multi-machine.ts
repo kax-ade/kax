@@ -1,6 +1,6 @@
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import { RelayTransportClient, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
-import type { SessionTransport } from "./session-transport.js";
+import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
 export interface MultiMachineTransportOptions {
   relayUrl: string;
@@ -66,6 +66,18 @@ export class MultiMachineTransport implements SessionTransport {
 
   connectedMachines(): string[] {
     return [...this.clients.keys()];
+  }
+
+  transportInfo(): TransportInfo {
+    const relayOnly = this.options.relayOnly ? true : undefined;
+    const infos = [...this.clients.values()]
+      .map((client) => client.transportInfo?.())
+      .filter((info): info is TransportInfo => info !== undefined);
+
+    return {
+      mode: infos.length > 0 && infos.every((info) => info.mode === "p2p") ? "p2p" : "relay",
+      relayOnly,
+    };
   }
 
   send(command: ClientCommandMsg): void {

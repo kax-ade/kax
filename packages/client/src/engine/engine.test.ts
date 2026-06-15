@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { ClientSocket } from "@cadre/transport/client";
+import type { ClientSocket, SessionTransport, TransportInfo } from "@cadre/transport/client";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import { createEngine } from "./engine.js";
 
@@ -19,6 +19,29 @@ function makeFakeSocket() {
     for (const l of listeners[type] ?? []) l(ev);
   }
   return { socket, sent, fire };
+}
+
+class FakeTransport implements SessionTransport {
+  constructor(private readonly info: TransportInfo) {}
+
+  async connect(): Promise<void> {}
+  send(): void {}
+  onEvent(): () => void {
+    return () => {};
+  }
+  async close(): Promise<void> {}
+  transportInfo(): TransportInfo {
+    return this.info;
+  }
+}
+
+class LegacyTransport implements SessionTransport {
+  async connect(): Promise<void> {}
+  send(): void {}
+  onEvent(): () => void {
+    return () => {};
+  }
+  async close(): Promise<void> {}
 }
 
 describe("createEngine", () => {
@@ -46,6 +69,7 @@ describe("createEngine", () => {
     const fake = makeFakeSocket();
     const engine = createEngine({ socketFactory: () => fake.socket });
     expect(engine.status()).toBe("disconnected");
+    expect(engine.transportInfo()).toBeUndefined();
   });
 
   it("rolls back to disconnected and rethrows when connect errors", async () => {
@@ -65,5 +89,20 @@ describe("createEngine", () => {
     await connecting;
     await engine.disconnect();
     expect(engine.status()).toBe("disconnected");
+    expect(engine.transportInfo()).toBeUndefined();
+  });
+
+  it("passes through transport info from the active transport", async () => {
+    const engine = createEngine();
+    await engine.connectWith(new FakeTransport({ mode: "p2p", relayOnly: true }));
+
+    expect(engine.transportInfo()).toEqual({ mode: "p2p", relayOnly: true });
+  });
+
+  it("returns undefined when the active transport does not expose transport info", async () => {
+    const engine = createEngine();
+    await engine.connectWith(new LegacyTransport());
+
+    expect(engine.transportInfo()).toBeUndefined();
   });
 });

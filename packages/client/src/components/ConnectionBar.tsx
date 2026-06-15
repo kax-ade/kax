@@ -15,12 +15,20 @@ export function ConnectionBar() {
   const connection = useSessionState((s) => s.connection);
   const error = useSessionState((s) => s.connectionError);
   const url = useSessionState((s) => s.daemonUrl);
+  const transportMode = useSessionState((s) => s.transportMode);
+  const transportLabel = transportMode?.mode === "p2p" ? "P2P" : transportMode?.mode === "relay" ? "Relay" : "Direct";
 
   return (
     <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
       <span className="font-display text-base font-semibold tracking-tight">CADRE</span>
       <span className={`text-[10px] ${DOT[connection] ?? "text-muted-foreground"}`}>●</span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
+      {connection === "connected" && transportMode ? (
+        <span aria-label="transport" className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+          <span>{transportLabel}</span>
+          {transportMode.relayOnly === true ? <span className="text-[10px]">relay-only</span> : null}
+        </span>
+      ) : null}
       <div className="ml-auto flex items-center gap-2">
         <RelayControls />
         <ThemeControls />
