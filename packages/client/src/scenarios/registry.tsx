@@ -3,6 +3,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { RelayControls } from "../components/RelayControls.js";
+import { MachineOverview } from "../components/MachineOverview.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
@@ -309,6 +310,30 @@ export const SCENARIOS: Scenario[] = [
           </div>
         </div>,
       );
+    },
+  },
+  {
+    id: "machine-overview",
+    title: "Machine Overview",
+    description: "Machine-grouped session overview with idle and read-only states.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, MACHINES);
+      seedSession(
+        store,
+        claudeSession("session-overview-studio", "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
+        { active: true },
+      );
+      seedSession(store, mirrorSession("session-overview-human"));
+      seedSession(
+        store,
+        claudeSession("session-overview-laptop", "D:/clients/api", {
+          machineId: "machine-laptop",
+          vendor: "codex",
+          lastSeq: 1,
+        }),
+      );
+      return renderComponent(store, controller, <MachineOverview />);
     },
   },
   {
