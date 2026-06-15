@@ -210,6 +210,66 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "tool-calls",
+    title: "Tool Calls",
+    description: "A running Claude session with rich tool call and result payloads.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = "session-tool-calls";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 5 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, [
+        { kind: "status", data: { phase: "session started" } },
+        { kind: "assistant_text", data: { text: "I will inspect the transcript rendering path and summarize the output." } },
+        {
+          kind: "tool_call",
+          data: {
+            id: "tool-read-transcript",
+            name: "Read",
+            input: {
+              file_path: "packages/client/src/components/TranscriptView.tsx",
+              start_line: 1,
+              end_line: 240,
+              include_line_numbers: true,
+              reason:
+                "Inspect the full transcript component so tool call and tool result events can render their payloads without changing non-tool transcript output.",
+            },
+          },
+        },
+        {
+          kind: "tool_result",
+          data: {
+            toolCallId: "tool-read-transcript",
+            content:
+              "TranscriptView.tsx currently routes every event through lineFor.\n" +
+              "The tool_call branch only prints the tool name, and the tool_result branch only prints the tool call id.\n" +
+              "Both event payloads already include structured data that can be shown in a details block while preserving the existing transcript container and color classes.",
+          },
+        },
+        {
+          kind: "tool_call",
+          data: { id: "tool-summary", name: "Summarize", input: { target: "TranscriptView", format: "json" } },
+        },
+        {
+          kind: "tool_result",
+          data: {
+            toolCallId: "tool-summary",
+            content: {
+              files: ["packages/client/src/components/TranscriptView.tsx"],
+              changes: ["render tool input JSON", "render result content", "preserve non-tool output"],
+              complete: true,
+            },
+          },
+        },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "permission-prompt",
     title: "Permission Prompt",
     description: "Running session with a pending permission request.",

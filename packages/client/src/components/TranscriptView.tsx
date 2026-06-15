@@ -1,5 +1,7 @@
 import type { SessionEventMsg } from "@cadre/protocol";
 
+const DETAIL_THRESHOLD = 200;
+
 function lineFor(event: SessionEventMsg): string {
   const { kind, data } = event.event;
   const d = (data ?? {}) as Record<string, unknown>;
@@ -34,12 +36,68 @@ const KIND: Record<string, string> = {
   approval_resolved: "text-ok",
 };
 
+function isEmptyValue(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value === "string") return value.length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value).length === 0;
+  return false;
+}
+
+function prettyJson(value: unknown): string | undefined {
+  if (isEmptyValue(value)) return undefined;
+  const json = JSON.stringify(value, null, 2);
+  return typeof json === "string" ? json : undefined;
+}
+
+function ToolDetails({ summary, body, open }: { summary: string; body: string; open: boolean }) {
+  return (
+    <details open={open}>
+      <summary className="cursor-pointer break-words">{summary}</summary>
+      <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
+        {body}
+      </pre>
+    </details>
+  );
+}
+
+function ToolEventView({ event }: { event: SessionEventMsg }) {
+  const { kind, data } = event.event;
+  const d = (data ?? {}) as Record<string, unknown>;
+
+  if (kind === "tool_call") {
+    const name = String(d.name ?? "tool");
+    const summary = `⚙ ${name}`;
+    const input = prettyJson(d.input);
+    if (!input) return summary;
+    return <ToolDetails summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
+  }
+
+  if (kind === "tool_result") {
+    const toolCallId = String(d.toolCallId ?? "result");
+    const summary = `✓ ${toolCallId}`;
+    const content = d.content;
+
+    if (typeof content === "string") {
+      if (content.length === 0) return summary;
+      if (content.length <= DETAIL_THRESHOLD) return `✓ ${content}`;
+      return <ToolDetails summary={summary} body={content} open={false} />;
+    }
+
+    const json = prettyJson(content);
+    if (!json) return summary;
+    return <ToolDetails summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
+  }
+
+  return lineFor(event);
+}
+
 export function TranscriptView({ events }: { events: SessionEventMsg[] }) {
   return (
     <div className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words p-3 font-mono text-sm leading-relaxed">
       {events.map((e) => (
         <div key={e.seq} className={KIND[e.event.kind] ?? "text-foreground"}>
-          {lineFor(e)}
+          {e.event.kind === "tool_call" || e.event.kind === "tool_result" ? <ToolEventView event={e} /> : lineFor(e)}
         </div>
       ))}
     </div>
