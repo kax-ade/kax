@@ -21,6 +21,11 @@ function fakeSocket() {
 const EVENT: DaemonEventMsg = { type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-08T10:00:00Z", event: { kind: "assistant_text", data: { text: "hi" } } };
 
 describe("TransportClient", () => {
+  it("reports direct transport info", () => {
+    const client = new TransportClient("ws://x", { socketFactory: () => fakeSocket().socket });
+    expect(client.transportInfo()).toEqual({ mode: "direct" });
+  });
+
   it("resolves connect() on open and encodes sent commands", async () => {
     const fake = fakeSocket();
     const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });

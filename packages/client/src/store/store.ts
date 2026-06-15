@@ -1,4 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { TransportInfo } from "@cadre/transport/client";
 import type { DaemonEventMsg, MachineInfo, PresenceViewer, RegistryEvent, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
@@ -27,6 +28,7 @@ export interface SessionState {
   relayUser?: RelayUser;
   connection: ConnectionState;
   connectionError?: string;
+  transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
   machines: Map<string, MachineInfo>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -43,6 +45,7 @@ export interface SessionState {
   keybindings: KeyBindings;
 
   setConnection(state: ConnectionState, error?: string): void;
+  setTransportMode(info?: TransportInfo): void;
   setActiveSession(sessionId: string | undefined): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
@@ -142,6 +145,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     activeWorkspaceId: undefined,
     availableThemes: [],
     connection: "disconnected",
+    transportMode: undefined,
     sessions: new Map(),
     transcripts: new Map(),
     machines: new Map(),
@@ -150,6 +154,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     activeSessionId: undefined,
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
+    setTransportMode: (transportMode) => set({ transportMode }),
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },

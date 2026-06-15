@@ -1,5 +1,6 @@
 import { decodeDaemonFrame, encodeFrame } from "./frame.js";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { TransportInfo } from "./session-transport.js";
 
 type EventHandler = (event: DaemonEventMsg) => void;
 
@@ -58,6 +59,10 @@ export class TransportClient {
 
   send(command: ClientCommandMsg): void {
     this.socket?.send(encodeFrame(command));
+  }
+
+  transportInfo(): TransportInfo {
+    return { mode: "direct" };
   }
 
   onEvent(handler: EventHandler): () => void {

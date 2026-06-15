@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { MultiMachineTransport } from "./multi-machine.js";
-import type { SessionTransport } from "./session-transport.js";
+import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
 class FakeRelayClient implements SessionTransport {
   readonly sent: ClientCommandMsg[] = [];
@@ -12,6 +12,7 @@ class FakeRelayClient implements SessionTransport {
   constructor(
     readonly machineId: string,
     private readonly connectError?: Error,
+    private readonly info?: TransportInfo,
   ) {}
 
   async connect(): Promise<void> {
@@ -30,6 +31,10 @@ class FakeRelayClient implements SessionTransport {
 
   async close(): Promise<void> {
     this.closeCalls += 1;
+  }
+
+  transportInfo(): TransportInfo {
+    return this.info ?? { mode: "relay" };
   }
 
   emit(event: DaemonEventMsg): void {
@@ -59,6 +64,21 @@ function makeTransport(failures = new Set<string>()) {
         machineId,
         failures.has(machineId) ? new Error("machine.join denied") : undefined,
       );
+      clients.set(machineId, client);
+      return client;
+    },
+  });
+  return { transport, clients };
+}
+
+function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = false) {
+  const clients = new Map<string, FakeRelayClient>();
+  const transport = new MultiMachineTransport({
+    relayUrl: "http://relay.test",
+    identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+    relayOnly,
+    clientFactory: (machineId) => {
+      const client = new FakeRelayClient(machineId, undefined, infos[machineId]);
       clients.set(machineId, client);
       return client;
     },
@@ -168,5 +188,31 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-a")!.closeCalls).toBe(1);
     expect(clients.get("m-b")!.closeCalls).toBe(1);
     expect(events).toEqual([{ type: "session.list.result", sessions: [summary("s-a", "m-a")] }]);
+  });
+
+  it("reports p2p only when every reporting client is p2p", async () => {
+    const { transport } = makeInfoTransport({ "m-a": { mode: "p2p" }, "m-b": { mode: "p2p" } });
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+
+    expect(transport.transportInfo()).toEqual({ mode: "p2p" });
+  });
+
+  it("reports relay for mixed paths and when idle", async () => {
+    const { transport } = makeInfoTransport({ "m-a": { mode: "p2p" }, "m-b": { mode: "relay" } });
+    const idleRelayOnly = makeInfoTransport({}, true).transport;
+
+    expect(transport.transportInfo()).toEqual({ mode: "relay" });
+    expect(idleRelayOnly.transportInfo()).toEqual({ mode: "relay", relayOnly: true });
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    expect(transport.transportInfo()).toEqual({ mode: "relay" });
+  });
+
+  it("reflects relay-only mode in aggregated transport info", async () => {
+    const { transport } = makeInfoTransport({ "m-a": { mode: "p2p" } }, true);
+    await transport.addMachine("m-a");
+
+    expect(transport.transportInfo()).toEqual({ mode: "p2p", relayOnly: true });
   });
 });

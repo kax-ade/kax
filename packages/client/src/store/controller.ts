@@ -60,6 +60,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
 
   engine.onEvent((event) => {
     store.getState().applyEvent(event);
+    store.getState().setTransportMode(engine.transportInfo());
     if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
       selectOnNextCreate = false;
       openSession(event.sessionId);
@@ -73,6 +74,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       try {
         await engine.connect(daemonUrl);
         setConnection("connected");
+        store.getState().setTransportMode(engine.transportInfo());
         engine.send({ type: "client.hello", userId, name });
         engine.send({ type: "session.list" });
       } catch (err) {
@@ -92,6 +94,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
           relayOnly: relayUser.relayOnly,
         }));
         store.getState().setConnection("connected");
+        store.getState().setTransportMode(engine.transportInfo());
         engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
         engine.send({ type: "session.list" });
       } catch (err) {
@@ -113,6 +116,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
         });
         await engine.connectWith(fanoutTransport);
         store.getState().setConnection("connected");
+        store.getState().setTransportMode(engine.transportInfo());
         fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
         reconcileFanout();
       } catch (err) {
@@ -126,6 +130,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       fanoutTransport = undefined;
       await engine.disconnect();
       store.getState().setConnection("disconnected");
+      store.getState().setTransportMode(undefined);
     },
     spawn(machineId, vendor, cwd) {
       selectOnNextCreate = true;

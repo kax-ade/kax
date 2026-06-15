@@ -132,6 +132,13 @@ describe("settings persistence", () => {
     localStorage.setItem("cadre.settings", "{not valid json");
     expect(createSessionStore().getState().daemonUrl).toBe("ws://127.0.0.1:7878");
   });
+
+  it("does not persist transport mode", () => {
+    const store = createSessionStore();
+    store.getState().setTransportMode({ mode: "p2p", relayOnly: true });
+    expect(store.getState().transportMode).toEqual({ mode: "p2p", relayOnly: true });
+    expect(createSessionStore().getState().transportMode).toBeUndefined();
+  });
 });
 
 describe("relay state", () => {

@@ -1,4 +1,4 @@
-import { TransportClient, type SessionTransport, type SocketFactory } from "@cadre/transport/client";
+import { TransportClient, type SessionTransport, type SocketFactory, type TransportInfo } from "@cadre/transport/client";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 
 export type EngineStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
@@ -10,6 +10,7 @@ export interface Engine {
   send(command: ClientCommandMsg): void;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;
   status(): EngineStatus;
+  transportInfo(): TransportInfo | undefined;
 }
 
 export interface EngineOptions {
@@ -58,6 +59,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
     },
     status() {
       return state;
+    },
+    transportInfo() {
+      return client?.transportInfo?.();
     },
   };
 }

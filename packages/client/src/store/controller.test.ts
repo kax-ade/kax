@@ -21,6 +21,7 @@ function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandM
     send: (c) => sent.push(c),
     onEvent: (h) => { handlers.add(h); return () => handlers.delete(h); },
     status: () => "connected",
+    transportInfo: () => undefined,
     fire: (e) => { for (const h of handlers) h(e); },
   };
 }

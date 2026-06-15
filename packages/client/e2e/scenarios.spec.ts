@@ -32,6 +32,12 @@ test("machine overview groups machines and selects sessions", async ({ page }) =
   await expect(laptopRow).toHaveClass(/bg-accent/);
 });
 
+test("transport p2p scenario shows privacy indicator", async ({ page }) => {
+  await gotoScenario(page, "transport-p2p");
+  await expect(page.getByLabel("transport")).toContainText("P2P");
+  await expect(page.getByText("relay-only")).toBeVisible();
+});
+
 test("read-only mirror shows badge and takeover control", async ({ page }) => {
   await gotoScenario(page, "read-only-mirror");
   await expect(page.getByLabel(/read-only/i)).toBeVisible();

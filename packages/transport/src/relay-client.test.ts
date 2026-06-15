@@ -108,6 +108,33 @@ describe("RelayTransportClient", () => {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   });
 
+  it("reports relay transport info while the data path is closed and reflects relay-only mode", () => {
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      relayOnly: true,
+    });
+
+    expect(client.transportInfo()).toEqual({ mode: "relay", relayOnly: true });
+  });
+
+  it("reports p2p transport info when the data path is open", async () => {
+    const peer = makeControllablePeer();
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => peer as unknown as RtcDataPeer,
+      relayOnly: true,
+    });
+    await client.connect();
+    peer.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+
+    expect(client.transportInfo()).toEqual({ mode: "p2p", relayOnly: true });
+  });
+
   it("connects: auth, machine.join, grant fetch + unbox; sends encrypted machine-scope commands", async () => {
     await client.connect();
     expect(uplink.joins[0]).toEqual({ type: "machine.join", machineId: MACHINE_ID });
