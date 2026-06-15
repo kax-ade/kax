@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
+import { MachineOverview } from "./MachineOverview.js";
 import { FileTree } from "./FileTree.js";
 import { DockArea } from "./DockArea.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
@@ -49,7 +50,9 @@ export function AppShell() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
-        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)} />
+        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)}>
+          {relayUser ? <MachineOverview /> : null}
+        </WorkspaceSidebar>
         {session && fs ? (
           <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
             <div className="flex items-baseline gap-2 px-2 py-1" title={session.cwd}>

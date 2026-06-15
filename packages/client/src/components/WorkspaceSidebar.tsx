@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
@@ -7,7 +8,7 @@ import { SessionSpawnControls } from "./SessionSpawnControls.js";
 const STATUS: Record<string, string> = { running: "bg-ok", ended: "bg-muted-foreground", error: "bg-destructive" };
 const UNGROUPED = "__ungrouped__";
 
-export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
+export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (sessionId: string) => void; children?: ReactNode }) {
   const controller = useController();
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const machines = useSessionState((s) => s.machines);
@@ -75,6 +76,7 @@ export function WorkspaceSidebar({ onOpenSession }: { onOpenSession: (sessionId:
           </ul>
         </div>
       ))}
+      {children}
     </div>
   );
 }

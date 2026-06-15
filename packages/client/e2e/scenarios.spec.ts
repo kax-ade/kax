@@ -19,6 +19,19 @@ test("multi-machine roster shows both seeded machines", async ({ page }) => {
   await expect(page.locator("li").filter({ hasText: "Travel Laptop" }).first()).toBeVisible();
 });
 
+test("machine overview groups machines and selects sessions", async ({ page }) => {
+  await gotoScenario(page, "machine-overview");
+  await expect(page.getByLabel("machine overview")).toBeVisible();
+  await expect(page.getByText("Offline Lab Box")).toBeVisible();
+  await expect(page.getByText("no sessions")).toBeVisible();
+  await expect(page.getByLabel("read-only")).toBeVisible();
+
+  const laptopRow = page.getByRole("button", { name: /open codex session api on Travel Laptop/i });
+  await expect(laptopRow).toBeVisible();
+  await laptopRow.click();
+  await expect(laptopRow).toHaveClass(/bg-accent/);
+});
+
 test("read-only mirror shows badge and takeover control", async ({ page }) => {
   await gotoScenario(page, "read-only-mirror");
   await expect(page.getByLabel(/read-only/i)).toBeVisible();
