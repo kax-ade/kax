@@ -35,6 +35,8 @@ test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await expect(page.getByText("Viewing:")).toBeVisible();
   await expect(page.getByLabel("role for Bea")).toBeVisible();
   await expect(page.getByText(/Bea holds the keyboard/)).toBeVisible();
+  await expect(page.getByText(/lease until 09:35/)).toBeVisible();
+  await expect(page.getByLabel("verified").first()).toBeVisible();
 });
 
 test("tool-calls scenario exposes tool inputs and results", async ({ page }) => {
