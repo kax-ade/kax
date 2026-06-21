@@ -1,28 +1,30 @@
-# Git Worktrees & Workspace/Project GUI Redesign — Design
+# Universal VCS Worktrees & Workspace/Project GUI Redesign — Design
 
 > Status: Draft · Date: 2026-06-21 · Component: `protocol` / `cadred` / `client` (DESIGN.md §4.1, §4.4) · Post-Phase-3R feature
 
 ## Purpose
 
 Give CADRE a real **Workspace → Project → Worktree → Session** model and integrate
-**git worktrees** as the isolation unit for agents, then redesign the desktop GUI
-around it.
+**version-control worktrees** as the isolation unit for agents — through a
+**VCS-agnostic provider interface**, not git-specific code — then redesign the
+desktop GUI around it.
 
 Today the model is thin: a *workspace* is a GUI-only, localStorage-only bucket of
 sessions (`{ id, name, sessionIds[] }`, see `2026-06-09-workspace-design.md`), a
-*session* carries an opaque `cwd` string, and there is **no project, no git
+*session* carries an opaque `cwd` string, and there is **no project, no VCS
 awareness** anywhere in the engine (`packages/protocol`, `cadred`). Running two
-agents against the same repo means they fight over one working tree.
+agents against the same checkout means they fight over one working tree.
 
 This feature introduces **daemon-owned Projects and Worktrees** (the daemon owns
-the filesystem and git, so it owns these), makes spawning an agent on a git
-project **auto-create an isolated worktree** by default while keeping worktrees
-visible and manually manageable, surfaces git **status + one-click Merge/Discard**
-inline, and reorganizes the GUI into a Claude/Codex-desktop-style **named-session**
-sidebar grouped by project. Plain (non-git) directories remain first-class: they
-simply skip the worktree level. The whole thing carries the existing multi-human
-(presence, roles, attribution, approvals — Phases 3a–3e, 3R) and multi-machine
-(machine-owned projects) layers as an annotation layer, not a rewrite.
+the filesystem and VCS, so it owns these), makes spawning an agent on a
+version-controlled project **auto-create an isolated worktree** by default while
+keeping worktrees visible and manually manageable, surfaces **status + one-click
+Merge/Discard** inline, and reorganizes the GUI into a Claude/Codex-desktop-style
+**named-session** sidebar grouped by project. Crucially, all VCS behavior sits
+behind a **`VcsProvider`** driver — **git** and **Perforce** ship in this build;
+Jujutsu/Mercurial/Subversion slot in later with no changes above the interface.
+Plain (non-VCS) directories are simply the `none` provider with every capability
+off.
 
 **Scope posture: local-first, machine-aware.** Project and Worktree are modeled as
 machine-owned entities addressed by `machineId`, so remote operation works later,
@@ -33,343 +35,395 @@ follow-up (DESIGN.md §5 multi-machine).
 ## Locked decisions (from brainstorming, 2026-06-21)
 
 1. **Hybrid worktrees.** Worktrees are real, visible, first-class objects. Spawning
-   an agent on a git project auto-creates an isolated worktree+branch by default;
-   the user may also create worktrees by hand, and a worktree is **1-to-many** with
-   sessions (several agents can run in one worktree over its life).
+   an agent on a VCS project auto-creates an isolated worktree by default; the user
+   may also create worktrees by hand, and a worktree is **1-to-many** with sessions.
 2. **Local-first, machine-aware.** Project/Worktree are `cadred`-owned, persisted
-   per machine, addressed by `machineId`. Remote project/worktree management over
-   the relay is deferred (designed-for).
-3. **Phased lifecycle.** Now: worktree **status** (branch, ahead/behind, dirty,
-   changed-file count) + one-click **Merge ▸ parent**, **Discard**, and a thin
-   **Open PR**. Deferred: a rich in-app side-by-side **diff viewer** and
-   conflict-resolution UI (reviewed/merged in the user's own tool until then).
-4. **Git/plain split.** A Project has a `vcs` kind (`git` | `none`). Git projects
-   get a worktree level; **plain projects skip it entirely** — sessions attach
-   directly to the folder, exactly as today. No greyed-out git controls, no empty
-   "branch: —" placeholders.
-5. **GUI spine = "A composite".** A left sidebar (Project → Worktree[recent] →
-   named Sessions) · a per-worktree git-decorated **file explorer** · a session
-   center whose header carries the session name + Merge/Discard. Sessions are
-   **named conversations** (auto-titled from the first turn, editable), grouped by
+   per machine, addressed by `machineId`. Remote management over the relay is
+   deferred (designed-for).
+3. **Phased lifecycle.** Now: worktree **status** (ref, ahead/behind where the
+   provider supports it, dirty, changed-file count) + one-click **Merge ▸ base**,
+   **Discard**, thin **Open PR/Review**. Deferred: a rich in-app side-by-side
+   **diff viewer** and conflict-resolution UI.
+4. **VCS/plain split via capabilities.** A Project's provider advertises
+   capabilities; git machinery (worktree lane, Merge/Discard, ahead/behind, file
+   decorations) renders **iff** advertised. A plain directory is the `none` provider
+   — no controls, sessions attach to the folder, exactly as today. No greyed-out
+   controls, no empty placeholders.
+5. **GUI spine = "A composite".** Left sidebar (Project → Worktree[recent] → named
+   Sessions) · per-worktree file explorer with status decorations · session center
+   whose header carries the session name + Merge/Discard. Sessions are **named
+   conversations** (auto-titled from the first turn, editable), grouped by
    **project**, with worktrees **sorted by most-recent activity**.
+6. **Universal VCS provider model.** All VCS operations go through one
+   `VcsProvider` interface + `VcsRegistry`, mirroring the existing
+   `AgentAdapter`/`AdapterRegistry` pattern (Claude/Codex behind one interface).
+   **Implemented now: `git` + `perforce` + `none`.** Designed-for drop-ins:
+   `jujutsu`, `mercurial`, `subversion`.
+
+### Terminology
+
+"Worktree" is CADRE's universal term for *an isolated working copy bound to a
+ref/line of development*. Each provider maps it to its native concept (git
+worktree · Perforce task-stream/client-workspace · jj workspace · hg share · svn
+checkout). The UI shows the provider's native **`refKind`** label literally
+("branch" for git, "stream" for Perforce) so it reads correctly to each VCS's users.
 
 ### Deferred / open (explicitly parked by the user)
 
-- **Worktree storage location.** One `worktreeRoot` setting drives it; the
-  recommended default is **centralized** at `~/.cadre/worktrees/<project>/<branch-slug>/`
-  (keeps the repo and its parent pristine, trivial to enumerate and clean up).
-  Sibling-of-repo and in-repo (gitignored) are the alternatives; the final default
-  is **deferred** and overridable per machine / per project. Until decided,
-  implementation uses the centralized default behind the setting.
+- **Worktree storage location.** One `worktreeRoot` setting drives where new
+  worktree/working-copy roots are created; recommended default is **centralized** at
+  `~/.cadre/worktrees/<project>/<slug>/`. Sibling-of-repo and in-repo are
+  alternatives; final default is **deferred** and overridable per machine/project.
 
 ## Relationship to prior specs
 
 This **extends and partially supersedes** `2026-06-09-workspace-design.md`:
 
 - *Workspace* is redefined from "a bucket of sessions" to **a client-side grouping
-  of projects** (a personal view that may span machines). Still GUI-local/persisted
-  for now; shared/daemon-owned workspaces remain a later multi-human concern.
-- The **file tree gains git decorations** — explicitly listed as deferred in that
-  spec; this feature delivers them, fed by the daemon (not computed client-side).
+  of projects** (a personal view spanning machines). Still GUI-local for now;
+  shared/daemon-owned workspaces remain a later multi-human concern.
+- The **file tree gains status decorations** (deferred in that spec), fed by the
+  daemon's provider, not computed client-side.
 - The **one-session-tab-at-a-time** rule is relaxed: parallel agents are the point,
-  so the dock may hold multiple `session` tabs (the controller already supports
-  add/focus; we drop the forced single-session replacement).
+  so the dock may hold multiple `session` tabs.
 - The `FileSystem` seam, `dockview` model, Monaco editor, and dock navigation
   (`2026-06-09-dock-file-placement-and-navigation-design.md`) are **reused as-is**.
 
-It builds on Phases 3a–3e and 3R for presence/roles/attribution/approvals and
-machine sharing, and on Phase 2 for human-started mirror sessions (which appear as
-read-only sessions in the same tree).
+Builds on Phases 3a–3e/3R (presence, roles, attribution, approvals, machine
+sharing) and Phase 2 (human-started mirror sessions appear as read-only sessions in
+the same tree).
 
 ## Model
 
 ```
 Workspace            client-side grouping of projects (spans machines)   [GUI-local]
-  └─ Project         a directory on a machine; vcs: git | none           [cadred-owned]
-       └─ Worktree   git only: a branch checkout (primary = repo root)    [cadred-owned]
+  └─ Project         a directory on a machine; vcs provider (git|perforce|…|none)  [cadred-owned]
+       └─ Worktree   provider-isolated working copy on a ref (primary = the original checkout)  [cadred-owned]
             └─ Session   a running/known agent (Claude or Codex), or a Phase-2 mirror
 ```
 
-- A **plain** Project has no Worktree level; its Sessions attach to the project
-  directory directly.
-- A git Project always has a **primary** Worktree = the repo root on its default
-  branch (non-removable; "Merge ▸ main" targets it). Additional worktrees are
-  CADRE-managed.
+- A `none` (plain) Project has no Worktree level; Sessions attach to the project dir.
+- A VCS Project has a **primary** Worktree = the original checkout on its default ref
+  (non-removable; "Merge ▸ base" targets it). Additional worktrees are CADRE-managed.
 - A **Session** runs with `cwd` = its worktree (or plain-project) directory.
 
-### On-disk reality (local machine)
+### The `VcsProvider` interface (the heart of universality)
+
+```ts
+interface VcsCapabilities {
+  isolation: "worktree" | "workspace" | "checkout" | "clone" | "none";
+  branches: boolean;       // named lines of development (git branch / p4 stream)
+  aheadBehind: boolean;    // can compute divergence vs a base ref
+  merge: boolean;
+  fileStatus: boolean;     // per-file decorations
+  stage: boolean;          // a staging area (git yes; p4 = pending changelist; many no)
+  needsConnection: boolean;// server-backed (Perforce true; git false)
+}
+
+interface VcsProvider {
+  kind: string;                                   // "git" | "perforce" | "none" | …
+  capabilities: VcsCapabilities;
+  refKind: string;                                // UI label: "branch" | "stream"
+  detectRoot(path): { root: string; config?: unknown } | null;
+  defaultRef(project): Promise<string>;
+  health(project): Promise<"ok" | "unreachable" | "unauthenticated">;
+  listWorktrees(project): Promise<WorktreeInfo[]>;
+  addWorktree(project, ref, base, dest): Promise<WorktreeInfo>;
+  removeWorktree(worktree, opts): Promise<void>;
+  status(worktreePath): Promise<WorktreeStatus>;
+  fileStatuses(worktreePath): Promise<FileEntry[]>;
+  merge(worktree, intoRef): Promise<MergeResult>;
+  currentRef(worktreePath): Promise<string>;
+  watch(worktreePath, onChange): () => void;      // emits worktree.status (fs-watch or poll)
+}
+```
+
+A `VcsRegistry` resolves a provider by `kind` (and `detectRoot` is tried across
+registered providers when a project is added) — the same shape as `AdapterRegistry`
+resolving Claude/Codex. Nothing in `cadred`/protocol/GUI above the interface
+references a concrete VCS.
+
+### On-disk reality
+
+- **git** (local): the repo root is the primary worktree; CADRE-managed worktrees
+  live under `worktreeRoot` and share the repo's one `.git`.
+- **perforce** (server): a Project is a client-workspace root bound to a
+  `P4PORT/P4USER/client/stream`; a "worktree" is a **task stream + a new stream
+  workspace** (or a separate client) whose root lives under `worktreeRoot` and is
+  **synced from the server** — heavier than a git worktree, same lifecycle.
+- **none**: the folder itself; nothing added.
 
 ```
-~/code/api-server/            PROJECT (git) — the primary worktree (branch main); .git lives here
-~/code/design-docs/           PROJECT (plain) — no .git
 ~/.cadre/
-  config.toml                 daemon config (relay url, identity keypair)   [existing]
-  state.db                    NEW: Project / Worktree registry (+ session name/links)
-  worktrees/api-server/<slug>/ NEW: CADRE-managed worktrees (default worktreeRoot)
-~/.claude/projects/<enc cwd>/ vendor transcript, keyed by cwd (unchanged; lines up with Phase 2 mirror)
+  config.toml                  daemon config (relay url, identity keypair)   [existing]
+  state.db                     NEW: Project / Worktree registry (+ provider config, session name/links)
+  worktrees/<project>/<slug>/  NEW: worktree (git) / synced workspace (p4) roots — default worktreeRoot
 ```
-
-CADRE never moves the user's folders. A linked worktree's `.git` is a *file*
-pointing back into the repo's `.git/worktrees/<name>/`; all worktrees share one
-real `.git`.
 
 ## `@cadre/protocol` additions
 
-New entity schemas (Zod, with `decode*` coverage mirroring existing validation):
+VCS-neutral entity schemas (Zod, with `decode*` coverage):
 
 ```ts
+VcsDescriptor = {
+  kind: string,                 // "git" | "perforce" | "none" | …
+  capabilities: VcsCapabilities,
+  refKind: string,              // "branch" | "stream"
+  config?: unknown,             // provider-defined; e.g. p4 { port, user, client, stream }
+}
+
 ProjectInfo = {
   projectId, machineId, name,
   path: string,                 // absolute, on the owning machine
-  vcs: "git" | "none",
-  defaultBranch?: string,       // git only
+  vcs: VcsDescriptor,
+  defaultRef?: string,          // branch/stream
+  health: "ok" | "unreachable" | "unauthenticated",   // always "ok" for local git
 }
 
 WorktreeStatus = {
   state: "clean" | "dirty" | "conflict",
-  ahead: number, behind: number,
-  changedFiles: number,         // count for the sidebar/explorer badge
+  changedFiles: number,         // universal: modified/open count for the badge
+  ahead?: number, behind?: number,  // present only when capabilities.aheadBehind
+  summary?: string,             // provider-supplied human label (e.g. p4 "2 shelved, needs sync")
 }
 
 WorktreeInfo = {
   worktreeId, projectId,
-  branch: string,
+  ref: string,                  // branch (git) / stream (p4)
   path: string,                 // cwd of sessions in this worktree
-  isPrimary: boolean,           // the repo root
+  isPrimary: boolean,
   status: WorktreeStatus,
   lastActivityAt: Timestamp,    // drives the sidebar "recent" sort
 }
 
-FileEntryStatus = "modified" | "added" | "untracked" | "deleted" | "renamed" | "clean"
-// per-file decoration for the explorer (git projects only)
+FileEntryStatus = "modified" | "added" | "untracked" | "deleted" | "renamed" | "conflicted" | "clean"
 ```
 
-`SessionSummary` gains three fields (additive, backward-compatible):
+`SessionSummary` gains three additive fields:
 
 ```ts
-SessionSummary += {
-  name: string,                 // session title; auto-generated, editable; default derives from cwd/first turn
-  projectId?: ProjectId,        // for sidebar grouping
-  worktreeId?: WorktreeId,      // present for git-project sessions
-}
+SessionSummary += { name: string, projectId?: ProjectId, worktreeId?: WorktreeId }
 ```
 
-New **commands** (added to `ClientCommandMsg`):
+New **commands** (added to `ClientCommandMsg`) — all provider-dispatched:
 
 ```ts
 { type: "project.list" }
-{ type: "project.add", machineId, path }                 // daemon detects vcs
-{ type: "project.remove", projectId }                    // unregister; does not delete files
+{ type: "project.add", machineId, path }                 // registry tries detectRoot across providers
+{ type: "project.remove", projectId }                    // unregister; never deletes files
+{ type: "project.reconnect", projectId }                 // re-run health (p4 login / server retry)
 { type: "worktree.list", projectId }
-{ type: "worktree.create", projectId, branch, base? }    // git worktree add
-{ type: "worktree.remove", worktreeId, deleteBranch? }   // git worktree remove (+ optional branch delete)
-{ type: "worktree.merge", worktreeId, into? }            // merge branch into parent (default = defaultBranch)
-{ type: "worktree.openPr", worktreeId }                  // thin: push + return a compare URL (host-aware)
+{ type: "worktree.create", projectId, ref, base? }
+{ type: "worktree.remove", worktreeId, deleteRef? }
+{ type: "worktree.merge", worktreeId, into? }            // default = project.defaultRef
+{ type: "worktree.openReview", worktreeId }              // thin: push/shelve + return a review/compare URL
 { type: "session.rename", sessionId, name }
 ```
 
-`session.spawn` is **extended** to take a target intent; the daemon resolves it to
-a `cwd` (creating a worktree if asked). The legacy `{ cwd }` form still works:
+`session.spawn` extended with a target intent (legacy `{ cwd }` still valid):
 
 ```ts
 SessionSpawn += {
-  // one of:
   target?:
-    | { kind: "worktree.new", projectId, branch?, base? }   // hybrid default for git projects
+    | { kind: "worktree.new", projectId, ref?, base? }    // hybrid default for VCS projects
     | { kind: "worktree.existing", worktreeId }
-    | { kind: "project", projectId }                        // plain project, or the primary worktree
-  // `cwd` remains accepted for un-projected spawns (back-compat / ad-hoc)
+    | { kind: "project", projectId }                      // plain project / primary worktree
 }
 ```
 
-New **events** (added to `DaemonEventMsg`):
+New **events** (added to `DaemonEventMsg`) — plaintext routing metadata (like
+`session.lifecycle`/`presence`; never session content — DESIGN.md §8, Phase 0b):
 
 ```ts
 { type: "project.list.result", projects: ProjectInfo[] }
-{ type: "project.lifecycle", change: "added" | "removed", project: ProjectInfo }
+{ type: "project.lifecycle", change: "added" | "removed" | "health", project: ProjectInfo }
 { type: "worktree.list.result", projectId, worktrees: WorktreeInfo[] }
 { type: "worktree.lifecycle", change: "created" | "removed" | "merged", worktree: WorktreeInfo }
 { type: "worktree.status", worktreeId, status: WorktreeStatus, files?: { path, status: FileEntryStatus }[] }
 ```
 
-`worktree.status` is the live channel: as the agent edits or git state changes, the
-daemon pushes updated status (and, on demand for the open explorer, per-file
-decorations). It is **plaintext routing/metadata** (like `session.lifecycle` and
-`presence`), not session content — consistent with the relay's ciphertext boundary
-(DESIGN.md §8, Phase 0b).
-
 ## `cadred` (daemon)
-
-New seams, each focused and independently testable; the existing `SessionManager`
-is extended, not rewritten.
 
 ```
 packages/daemon/src/
-  git/
-    git-service.ts     # GitService — git CLI wrapper (one process per machine)
-    git-service.test.ts
+  vcs/
+    provider.ts        # VcsProvider + VcsCapabilities interfaces, normalized status/file types
+    registry.ts        # VcsRegistry (resolve by kind; detectRoot across providers)
+    git-provider.ts    # GitProvider — git CLI, capabilities: worktree/branches/aheadBehind/merge/fileStatus/stage
+    perforce-provider.ts # PerforceProvider — p4 CLI: task streams / client workspaces / changelists / health
+    none-provider.ts   # plain directory — all capabilities off
+    *.test.ts
   projects/
-    project-registry.ts# ProjectInfo CRUD, vcs detection, persistence
-    worktree-manager.ts# WorktreeInfo lifecycle, create-on-spawn, worktreeRoot, slug/branch naming
+    project-registry.ts# ProjectInfo CRUD, provider detection, persistence, health polling
+    worktree-manager.ts# WorktreeInfo lifecycle, create-on-spawn, worktreeRoot, ref/slug naming
     store.ts           # daemon-local persistence (~/.cadre/state.db)
   manager.ts           # spawn resolves target -> cwd; tracks projectId/worktreeId + name; rename
 ```
 
-- **`GitService`** wraps the git CLI on the owning machine:
-  - `detectVcs(path)` → `git | none`; `listWorktrees(repo)`; `addWorktree(repo, branch, base, dest)`;
-    `removeWorktree(path, deleteBranch?)`; `status(path)` → `WorktreeStatus` (`git status --porcelain`,
-    ahead/behind via `rev-list --left-right`); `fileStatuses(path)` for explorer decorations;
-    `merge(worktreePath, into)`; `currentBranch(path)`.
-  - A **watcher** (chokidar over the worktree + its `.git/index`/HEAD) debounces and emits
-    `worktree.status` so the GUI updates live as the agent works. Reuses the Phase 2 `FileTailer`
-    watching discipline where practical.
+- **`GitProvider`** wraps the git CLI: `git worktree add/list/remove`,
+  `status --porcelain`, ahead/behind via `rev-list --left-right`, `merge`; fs-watch
+  (chokidar over the worktree + `.git/index`/HEAD) → `worktree.status`. `health`
+  always `ok` (local).
+- **`PerforceProvider`** wraps the `p4` CLI on the owning machine: a worktree =
+  task stream + stream/client workspace (`p4 stream`/`p4 client`/`p4 switch`),
+  status via `p4 opened`/`p4 status`, divergence from open/shelved vs `p4 sync -n`,
+  merge via `p4 integrate`/`merge` + `resolve` + `submit`, discard via `p4 revert`
+  + delete client. `needsConnection: true`; `health` reports `unreachable`/
+  `unauthenticated` (server down / `p4 login` needed); watch **polls** `p4 opened`
+  (no local fs signal for server state). Isolation = `workspace`.
+- **`NoneProvider`** — `detectRoot` always matches as a fallback; every capability
+  off; sessions attach to the directory.
 - **`WorktreeManager`** owns the hybrid create-on-spawn logic, the `worktreeRoot`
-  setting (default centralized `~/.cadre/worktrees/<project>/<slug>`), and branch
-  naming (default `cadre/<slug>` from the session name/first prompt; user may name).
-  It records `lastActivityAt` for the recent-sort.
-- **`ProjectRegistry`** persists `ProjectInfo` in `~/.cadre/state.db` and detects
-  `vcs` on add. Session `name`/`projectId`/`worktreeId` persist alongside.
-- **`SessionManager`** (extended): `spawn` resolves `target` → (worktree, cwd),
-  creating the worktree via `WorktreeManager` when `kind: "worktree.new"`; stamps
-  `projectId`/`worktreeId`/`name` onto the `SessionSummary`; honors `session.rename`.
-  Existing spawn/attach/input/permission/role/turn paths are otherwise unchanged.
+  setting + default, ref naming (`cadre/<slug>` for git; a task-stream name for p4),
+  and `lastActivityAt`.
+- **`SessionManager`** (extended): `spawn` resolves `target` → (worktree, cwd) via
+  the provider, stamps `name`/`projectId`/`worktreeId` onto `SessionSummary`, honors
+  `session.rename`. Existing spawn/attach/input/permission/role/turn paths unchanged.
 
-Git operations always run on the machine that owns the project (the daemon with the
-files). This keeps the thin-client thesis: the GUI sends intents, never shells out.
+The GUI sends intents; the daemon's provider does the work on the owning machine —
+the thin-client thesis holds across every VCS.
 
 ## GUI (`@cadre/client`)
 
-Reuses the `engine/`, `store/`, `fs/`, `dock/`, `theme/` seams; adds project/worktree
-state and reworks the sidebar + explorer + session header.
+Reuses `engine/`, `store/`, `fs/`, `dock/`, `theme/`; adds project/worktree state
+and reworks the sidebar + explorer + session header. **All VCS-specific rendering is
+capability-gated** — the client reads `ProjectInfo.vcs.capabilities`/`refKind` and
+never branches on a concrete `kind`.
 
 - **`store/`** — add `Map<projectId, ProjectInfo>` and `Map<projectId, WorktreeInfo[]>`,
-  fed by `project.*`/`worktree.*` events; `SessionSummary` now carries `name` +
-  `projectId` + `worktreeId`. **Workspace** redefined to group *projects*
+  fed by `project.*`/`worktree.*`; `SessionSummary` carries `name`/`projectId`/
+  `worktreeId`. **Workspace** redefined to group projects
   (`{ id, name, projectRefs: { machineId, projectId }[] }`), still localStorage-persisted.
-- **`WorkspaceSidebar`** (reworked) — group by **project**; under each git project,
-  list **worktrees sorted by `lastActivityAt`** (recent first), each a selectable
-  sub-row with a status pill (`running` / `review · +N −M` / `clean`) and hover
-  actions (Merge / Discard / ⋯); under each worktree, **named session** rows (vendor
-  glyph + status dot + presence avatars). A clean primary worktree with no sessions
-  stays visible but quiet. Plain projects list named sessions directly (no worktree
-  level). Top: search, **＋ New**, workspace switcher; project header shows the
-  machine badge (💻 local / 🖥 remote) and ⋯ (add/share/settings).
-- **`FileTree`** (extended) — git **decorations** (M/A/U/D + changed-count header)
-  from `worktree.status`/file statuses; header pins the worktree context; the
-  existing missing-directory empty state ("worktree merged & removed → Recreate /
-  Remove") is wired to `worktree.lifecycle`. Plain projects render files with no
-  status column. `FileSystem` seam unchanged.
-- **Session center** — header leads with the **session name** (rename inline), with
-  agent · worktree · status as a subline; **Merge / Discard / Open PR** for git
-  worktrees (absent for plain). `Chat | Editor | Diff` segments (Diff = a status/
-  file-list summary now; rich side-by-side diff deferred). Composer disabled for
-  observers and read-only mirrors.
-- **Spawn flow** — Vendor (Claude/Codex) · Permissions (Prompt/Auto) · **Run in: ＋
-  new worktree from `<base>`** (hybrid default) *or* an existing worktree; for a
-  plain project, "Run in" is the folder.
-- **Dock** — multiple `session` tabs allowed (relaxing the v1 single-session rule).
-
-### Multi-machine & multi-human (annotation layer)
-
-- **Machine**: each Project carries `machineId`; the sidebar shows a machine badge;
-  **Add project** picks a machine; an offline machine dims its projects with a
-  reconnect affordance. Local machine is built/polished now; remote project listing
-  + git ops over the relay are deferred (the protocol is already machine-addressed).
-- **Human**: presence avatars at workspace/worktree/session levels; role badges
-  (owner/collaborator/**observer ⇒ locked composer**, enforced server-side per
-  Phase 3d/3R); per-message attribution; the soft turn pill (Phase 3b); approvals
-  routed to all collaborators (Phase 3c). **Share** reuses Phase 3R machine sharing.
-  Most of this already exists and is simply re-surfaced around the new structure.
+- **`WorkspaceSidebar`** — group by **project**; under each VCS project, worktrees
+  **sorted by `lastActivityAt`**, each a selectable sub-row with a status pill and
+  hover actions (Merge / Discard / ⋯), labeled with the provider's `refKind`; under
+  each worktree, **named session** rows (vendor glyph + status dot + presence). A
+  clean primary worktree with no sessions stays visible but quiet. Plain projects
+  list named sessions directly. Project header shows machine badge + provider kind +
+  a **health affordance** (e.g. "Reconnect" / "p4 login" when not `ok`). Top: search,
+  ＋ New, workspace switcher.
+- **`FileTree`** — status **decorations** (M/A/U/D/conflict + changed-count header)
+  from `worktree.status`/file statuses, shown only when `capabilities.fileStatus`;
+  worktree-context header; the existing missing-directory empty state wired to
+  `worktree.lifecycle`. Plain projects render files with no status column.
+- **Session center** — header leads with the **session name** (rename inline), agent
+  · worktree(`refKind` label) · status subline; **Merge / Discard / Open Review**
+  gated by capabilities. `Chat | Editor | Diff` segments (Diff = status/file-list
+  summary now). Composer disabled for observers and read-only mirrors.
+- **Spawn flow** — Vendor · Permissions · **Run in: ＋ new worktree from `<base>`**
+  (labeled per `isolation`: "worktree" for git, "synced workspace" for p4) or an
+  existing worktree; plain project → the folder.
+- **Dock** — multiple `session` tabs allowed.
+- **Multi-machine / multi-human** — machine badges on projects; add-project picks a
+  machine; offline/unauthenticated dims with reconnect/login; **Share** reuses
+  Phase 3R. Presence avatars (workspace/worktree/session), role badges (observer ⇒
+  locked composer, enforced server-side), attribution, turn pill, approval routing —
+  re-surfaced around the new structure (mostly existing).
 
 ## Data flow
 
 ```
-connect:     project.list -> sidebar projects; worktree.list(project) -> worktree sub-rows; session.list -> named sessions
-add project: project.add{machineId,path} -> daemon detects vcs -> project.lifecycle:added
-spawn:       "＋ New" (worktree.new) -> session.spawn{target} -> WorktreeManager.create -> worktree.lifecycle:created
+connect:     project.list -> sidebar; worktree.list(project) -> sub-rows; session.list -> named sessions
+add project: project.add{machineId,path} -> registry detectRoot picks provider -> project.lifecycle:added
+spawn:       worktree.new -> session.spawn{target} -> provider.addWorktree -> worktree.lifecycle:created
              -> SessionManager start (cwd=worktree) -> session.lifecycle:created -> appears under the worktree
-agent edits: GitService watcher -> worktree.status (+ file statuses) -> explorer decorations + sidebar status pill
-open file:   FileTree -> controller.openFile(sessionId, path) -> Monaco (FileSystem seam, unchanged)
-merge:       "Merge" -> worktree.merge{worktreeId,into} -> GitService.merge -> worktree.lifecycle:merged|removed
-discard:     "Discard" -> worktree.remove{worktreeId} -> git worktree remove -> worktree.lifecycle:removed
+agent edits: provider.watch -> worktree.status (+ file statuses) -> explorer decorations + sidebar status
+merge:       Merge -> worktree.merge -> provider.merge -> worktree.lifecycle:merged|removed
+discard:     Discard -> worktree.remove -> provider.removeWorktree -> worktree.lifecycle:removed
+health:      p4 server down/login -> project.lifecycle:health -> sidebar Reconnect/login; project.reconnect retries
 rename:      edit title -> session.rename -> SessionSummary.name updated (broadcast)
 ```
 
 ## Error handling
 
-- **Git failures** (merge conflict, remove a dirty worktree, branch already exists,
-  detached HEAD) → the daemon returns an actionable error event; the GUI surfaces it
-  inline on the worktree/session, never fatal. A merge conflict leaves the worktree
-  in `conflict` state with guidance ("resolve in your tool, then retry" until the
-  in-app diff/resolve UI lands).
-- **Worktree dir gone** (merged & removed out-of-band) → `worktree.status`/lifecycle
-  drives the explorer's existing "Recreate / Remove from list" empty state.
-- **Plain project** → no git commands attempted; no status/diff UI.
-- **Offline machine** → its projects render read-only with reconnect; spawn/worktree
-  commands to it are rejected with a clear message.
-- **`worktreeRoot` unwritable / disk full** → worktree.create fails with the OS error
+- **Provider operation failures** (merge conflict, remove a dirty worktree, ref
+  exists, p4 submit rejected) → actionable error event surfaced inline on the
+  worktree/session, never fatal. A conflict leaves the worktree `conflict` with
+  guidance ("resolve in your tool, then retry" until the in-app diff/resolve lands).
+- **Server-backed health** (Perforce) → `unreachable`/`unauthenticated` render a
+  Reconnect / `p4 login` affordance; spawn/worktree commands to an unhealthy project
+  are rejected with a clear message. Local git is always `ok`.
+- **Worktree dir gone** → `worktree.lifecycle:removed`/status drives the explorer's
+  "Recreate / Remove from list" empty state.
+- **Plain project** (`none`) → no VCS commands attempted; no status/diff UI.
+- **Offline machine** → projects read-only with reconnect; commands rejected clearly.
+- **`worktreeRoot` unwritable / sync failure** → create fails with the OS/p4 error
   surfaced; no partial registry entry persisted.
-- Malformed frames remain dropped by the transport Zod codec (unchanged).
+- Malformed frames remain dropped by the transport Zod codec.
 
 ## Testing
 
-Headless-first, mirroring the engine/store discipline:
+Headless-first:
 
-- **`GitService`** against a temp repo fixture: detect vcs; add/list/remove worktree;
-  status (clean/dirty/ahead/behind); file statuses; merge (clean + conflict);
-  remove-with-dirty rejection.
-- **`WorktreeManager`**: create-on-spawn picks `worktreeRoot`, slug/branch naming,
-  records `lastActivityAt`; primary-worktree non-removal.
-- **`ProjectRegistry` + store**: add/remove + vcs detection + persistence across
-  daemon restarts.
-- **Protocol**: round-trip + `decode*` for every new command/event; `SessionSummary`
-  additive fields; legacy `{ cwd }` spawn still valid.
-- **GUI data layer** (fake socket via `socketFactory`): project/worktree events build
-  the sidebar; recent-sort; spawn(worktree.new) → worktree+session appear; status
-  event decorates the explorer; merge removes the worktree.
-- **Components**: sidebar grouping/sort + plain-vs-git rendering; `FileTree`
-  decorations from fake status + missing-dir state; session header rename + Merge/
-  Discard wiring; observer locked composer.
+- **`VcsProvider` contract**: a shared provider conformance test run against each
+  implementation — `detectRoot`, capabilities honored, status/file normalization,
+  add/list/remove worktree, merge (clean + conflict), `health`.
+- **`GitProvider`** against a temp repo fixture (worktree add/list/remove; clean/
+  dirty/ahead/behind; merge clean+conflict; remove-with-dirty rejection).
+- **`PerforceProvider`** against a disposable p4 fixture (p4d test server or a faked
+  `p4` CLI seam): task-stream/workspace create, `opened`/`status` mapping, integrate+
+  resolve+submit, revert+delete-client discard, and `health` (`unreachable`/
+  `unauthenticated`) — gated behind an opt-in env (`CADRE_LIVE_P4=1`) like the
+  existing live-vendor/relay tests; a faked-CLI unit path runs in CI offline.
+- **`WorktreeManager`**: create-on-spawn picks `worktreeRoot`, ref/slug naming,
+  `lastActivityAt`; primary-worktree non-removal.
+- **`ProjectRegistry` + store**: add/remove + provider detection + persistence across
+  restarts; health polling.
+- **Protocol**: round-trip + `decode*` for every new command/event; additive
+  `SessionSummary` fields; legacy `{ cwd }` spawn still valid; capability-shaped
+  `VcsDescriptor`.
+- **GUI data layer** (fake socket): events build the sidebar; recent-sort; spawn
+  (worktree.new) → worktree+session appear; status decorates the explorer;
+  capability gating (a `none` and a `perforce` descriptor render correctly); health
+  affordance shows on `unauthenticated`.
+- **Components**: sidebar grouping/sort + capability-gated rendering; `FileTree`
+  decorations + missing-dir state; session-header rename + Merge/Discard wiring;
+  observer locked composer.
 - **End-to-end** (in-process `cadred`, temp git repo, stub adapter): add project →
-  spawn (auto-worktree) → edit (status updates) → merge → worktree removed — the
-  worktree analogue of the existing GUI e2e.
-- **Manual** (`pnpm tauri dev` against `cadre up`): add a real repo, spawn an agent
-  into an auto-worktree, watch decorations update, merge/discard, confirm a plain
-  folder skips all git chrome. Reported with observations; no UI success claimed
+  spawn (auto-worktree) → edit (status) → merge → worktree removed.
+- **Manual** (`pnpm tauri dev` against `cadre up`): a real git repo and (if
+  available) a real p4 depot — add project, spawn into an auto-worktree, watch
+  decorations, merge/discard, confirm a plain folder skips all VCS chrome and a p4
+  project surfaces login/health. Reported with observations; no UI success claimed
   without running it.
 
 ## Phasing (separate implementation plans)
 
-Built as independently-testable plans, each leaving the app working and tested:
-
-1. **Core git + entities.** `GitService`, `ProjectRegistry`, `WorktreeManager`,
-   `~/.cadre/state.db` persistence, and the `project.*` / `worktree.*` protocol
-   commands+events. CLI-drivable and fully unit-tested; **no GUI yet**.
-2. **Spawn integration + session naming.** `session.spawn` `target` resolution +
+1. **VCS core + git.** `VcsProvider`/`VcsCapabilities` interfaces, `VcsRegistry`,
+   `GitProvider`, `NoneProvider`, `~/.cadre/state.db` persistence, `ProjectRegistry`,
+   `WorktreeManager`, and the `project.*`/`worktree.*` protocol commands+events.
+   CLI-drivable, fully unit-tested via the provider conformance suite; **no GUI yet**.
+2. **Perforce provider.** `PerforceProvider` (p4 CLI: task streams / client
+   workspaces / changelists / shelves / health), passing the same conformance suite;
+   live test behind `CADRE_LIVE_P4=1`. Validates the abstraction against a
+   server-backed, non-worktree VCS.
+3. **Spawn integration + session naming.** `session.spawn` `target` resolution +
    auto-worktree-per-agent, `SessionSummary` `name`/`projectId`/`worktreeId`,
-   `session.rename`, `worktree.status` watcher. Engine e2e through the loop.
-3. **Sidebar redesign.** Project → Worktree(recent) → named-session
-   `WorkspaceSidebar`; Workspace redefined to group projects; spawn flow UI;
-   multiple session tabs.
-4. **Explorer git decorations + session header lifecycle.** `FileTree` decorations
-   from `worktree.status`, worktree-context header, missing-dir state; session-header
-   Merge / Discard / Open PR; Diff segment (status summary).
-5. **Multi-machine + multi-human surfacing.** Machine badges, add-project-on-machine,
-   offline dimming, Share (Phase 3R) entry points, and presence/role/attribution/
-   approval re-surfacing around the new structure. (Mostly wiring existing pieces.)
+   `session.rename`, `worktree.status` watching. Engine e2e through the loop.
+4. **Sidebar redesign.** Project → Worktree(recent) → named-session sidebar;
+   Workspace redefined to group projects; spawn flow UI; multiple session tabs;
+   capability-gated rendering + health affordance.
+5. **Explorer decorations + session-header lifecycle.** `FileTree` decorations from
+   `worktree.status`, worktree-context header, missing-dir state; session-header
+   Merge / Discard / Open Review; Diff segment (status summary). All capability-gated.
+6. **Multi-machine + multi-human surfacing.** Machine badges, add-project-on-machine,
+   offline/health dimming, Share (Phase 3R) entry points, presence/role/attribution/
+   approval re-surfacing. (Mostly wiring existing pieces.)
 
-Plans 2–5 depend on Plan 1; 4 depends on 3's sidebar; 5 layers onto 3–4.
+Plans 2 and 3+ depend on Plan 1; 4 depends on 3; 5 depends on 4; 2 is independent of
+3–6 (a second provider behind the same interface) and can land in parallel.
 
 ## Deferred / out of scope
 
+- **Additional VCS providers** — `jujutsu`, `mercurial`, `subversion` are
+  **designed-for drop-ins** behind `VcsProvider`; not implemented this build.
+- **Provider-specific deep features** — e.g. Perforce shelving-as-first-class,
+  per-changelist review, stream-spec editing; reachable later via provider
+  extensions, not forced into the universal verbs now.
 - **Rich in-app diff viewer + conflict-resolution UI** — Diff is a status/file-list
-  summary this iteration; side-by-side review and in-app conflict resolution come later.
+  summary this iteration.
 - **Final worktree-storage-location decision** — defaulted centralized behind
-  `worktreeRoot`, parked per the user.
+  `worktreeRoot`, parked.
 - **Remote project/worktree management over the relay** — model is machine-aware;
-  the multi-machine UX/protocol path (listing + git ops on other machines) is
-  designed-for, not built (DESIGN.md §5).
+  the multi-machine UX/protocol path is designed-for, not built (DESIGN.md §5).
 - **Shared / daemon-owned workspaces** — workspace stays GUI-local.
-- **Rich PR/host integration** — `worktree.openPr` is a thin push + compare-URL;
-  deeper GitHub/host integration is later.
-- **Non-git VCS** (hg/svn) — `vcs` enum leaves room; only `git` is implemented.
