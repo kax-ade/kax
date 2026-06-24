@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { MachineBadge } from "./MachineBadge.js";
+import { PresenceAvatars } from "./PresenceAvatars.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
@@ -283,6 +284,7 @@ function SessionRow({
       <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(session.sessionId)}>
         {session.name || session.cwd}
       </button>
+      <PresenceAvatars sessionId={session.sessionId} />
       <span className="shrink-0 text-[10px] text-muted-foreground">{session.vendor}</span>
     </li>
   );
