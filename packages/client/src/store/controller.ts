@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
-import type { Role, SpawnTargetMsg, Vendor } from "@cadre/protocol";
+import type { ProjectInfo, Role, SpawnTargetMsg, Vendor } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
@@ -69,9 +69,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     }
   }
 
+  function requestWorktrees(project: ProjectInfo) {
+    if (project.vcs.capabilities.isolation !== "none") {
+      engine.send({ type: "worktree.list", projectId: project.projectId });
+    }
+  }
+
   engine.onEvent((event) => {
     store.getState().applyEvent(event);
     store.getState().setTransportMode(engine.transportInfo());
+    if (event.type === "project.list.result") {
+      for (const p of event.projects) requestWorktrees(p);
+    }
+    if (event.type === "project.lifecycle" && event.change === "added") {
+      requestWorktrees(event.project);
+    }
     if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
       selectOnNextCreate = false;
       openSession(event.sessionId);
