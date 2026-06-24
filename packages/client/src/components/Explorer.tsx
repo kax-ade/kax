@@ -5,10 +5,7 @@ import type { DockController } from "../dock/controller.js";
 import { createLocalFileSystem } from "../fs/local.js";
 import { useSessionState } from "../react/context.js";
 import { FileTree } from "./FileTree.js";
-
-function folderName(p: string): string {
-  return p.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || p;
-}
+import { WorktreeHeader } from "./WorktreeHeader.js";
 
 export function Explorer({ session, dock }: { session: SessionSummary; dock: DockController | null }) {
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
@@ -25,10 +22,7 @@ export function Explorer({ session, dock }: { session: SessionSummary; dock: Doc
 
   return (
     <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card">
-      <div className="flex items-baseline gap-2 px-2 py-1" title={session.cwd}>
-        <span className="shrink-0 text-xs font-medium text-foreground">{folderName(session.cwd)}</span>
-        <span className="truncate text-[10px] text-muted-foreground">{session.cwd}</span>
-      </div>
+      <WorktreeHeader session={session} />
       <FileTree
         fs={fs}
         root={session.cwd}

@@ -1,0 +1,119 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore } from "../store/store.js";
+import { WorktreeHeader } from "./WorktreeHeader.js";
+
+function noopController(): Controller {
+  return {
+    connect: vi.fn(async () => {}),
+    connectRelay: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    spawnTo: vi.fn(),
+    openSession: vi.fn(),
+    renameSession: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+    takeover: vi.fn(),
+    grantRole: vi.fn(),
+    acquireTurn: vi.fn(),
+    releaseTurn: vi.fn(),
+    addProject: vi.fn(),
+    removeProject: vi.fn(),
+    reconnectProject: vi.fn(),
+    listProjects: vi.fn(),
+    listWorktrees: vi.fn(),
+    createWorktree: vi.fn(),
+    removeWorktree: vi.fn(),
+    mergeWorktree: vi.fn(),
+    openReview: vi.fn(),
+  };
+}
+
+const gitProject: ProjectInfo = {
+  projectId: "p-1",
+  machineId: "local",
+  name: "cadre",
+  path: "/repo",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: {
+      isolation: "worktree",
+      branches: true,
+      aheadBehind: true,
+      merge: true,
+      fileStatus: true,
+      stage: true,
+      needsConnection: false,
+    },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const wt: WorktreeInfo = {
+  worktreeId: "w-1",
+  projectId: "p-1",
+  ref: "feat/x",
+  path: "/wt/feat-x",
+  isPrimary: false,
+  status: { state: "clean", changedFiles: 0 },
+  lastActivityAt: "2026-06-09T10:00:00Z",
+};
+
+describe("WorktreeHeader", () => {
+  it("shows refKind label + ref + dirty count for a VCS session", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt] });
+    store.getState().applyEvent({
+      type: "worktree.status",
+      worktreeId: "w-1",
+      status: { state: "dirty", changedFiles: 5 },
+    });
+    const session: SessionSummary = {
+      sessionId: "s-1",
+      machineId: "local",
+      vendor: "claude",
+      cwd: "/wt/feat-x",
+      name: "feat/x",
+      status: "running",
+      startedAt: "2026-06-09T10:00:00Z",
+      lastSeq: 0,
+      class: "app-managed",
+      projectId: "p-1",
+      worktreeId: "w-1",
+    };
+    render(<AppProvider value={{ store, controller: noopController() }}><WorktreeHeader session={session} /></AppProvider>);
+
+    expect(screen.getByText("feat/x")).toBeDefined();
+    expect(screen.getByText(/branch/i)).toBeDefined();
+    expect(screen.getByText(/cadre/)).toBeDefined();
+    expect(screen.getByText(/5/)).toBeDefined();
+  });
+
+  it("falls back to folder/path display when there is no worktree", () => {
+    const session: SessionSummary = {
+      sessionId: "s-2",
+      machineId: "local",
+      vendor: "claude",
+      cwd: "/notes",
+      name: "notes",
+      status: "running",
+      startedAt: "2026-06-09T10:00:00Z",
+      lastSeq: 0,
+      class: "app-managed",
+    };
+    render(<AppProvider value={{ store: createSessionStore(), controller: noopController() }}><WorktreeHeader session={session} /></AppProvider>);
+
+    expect(screen.getByText("notes")).toBeDefined();
+    expect(screen.getByText("/notes")).toBeDefined();
+    expect(screen.queryByText(/branch/i)).toBeNull();
+  });
+});
