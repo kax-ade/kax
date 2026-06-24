@@ -97,6 +97,7 @@ export function claudeSession(
     machineId: "machine-local",
     vendor: "claude",
     cwd,
+    name: id,
     status: "running",
     startedAt: FIXED_NOW,
     lastSeq: -1,

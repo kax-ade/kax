@@ -7,7 +7,7 @@ import { createSessionStore } from "../store/store.js";
 import { ShareDialog } from "./ShareDialog.js";
 
 function noop(): Controller {
-  return {} as Controller;
+  return {} as unknown as Controller;
 }
 
 type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];

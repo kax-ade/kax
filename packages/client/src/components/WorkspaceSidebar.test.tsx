@@ -10,6 +10,7 @@ function noop(): Controller {
   return {
     connect: vi.fn(async () => {}),
     connectRelay: vi.fn(async () => {}),
+    connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
@@ -214,7 +215,7 @@ describe("WorkspaceSidebar", () => {
   it("shows a machine badge on each project header", () => {
     const store = createSessionStore();
     seed(store);
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     expect(screen.getAllByText("dev-box")).toHaveLength(2);
@@ -223,7 +224,7 @@ describe("WorkspaceSidebar", () => {
   it("dims a project block when its machine is offline", () => {
     const store = createSessionStore();
     seed(store);
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     const projectName = screen.getByText("cadre");
@@ -233,7 +234,7 @@ describe("WorkspaceSidebar", () => {
 
   it("AddProjectRow picks a machine from the machines map (defaults to 'local')", () => {
     const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
@@ -260,7 +261,7 @@ describe("WorkspaceSidebar", () => {
   it("shows a Share button on a project hosted on a known relay machine", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 

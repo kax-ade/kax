@@ -18,6 +18,7 @@ function session(sessionId: string, machineId: string): SessionSummary {
     machineId,
     vendor: "claude",
     cwd: `/work/${sessionId}`,
+    name: sessionId,
     status: "running",
     startedAt: "2026-06-15T09:30:00.000Z",
     lastSeq: 0,

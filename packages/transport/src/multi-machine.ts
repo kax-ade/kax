@@ -89,6 +89,19 @@ export class MultiMachineTransport implements SessionTransport {
       case "session.list":
         for (const client of this.clients.values()) client.send(command);
         return;
+      case "project.add":
+        this.clients.get(command.machineId)?.send(command);
+        return;
+      case "project.list":
+      case "project.remove":
+      case "project.reconnect":
+      case "worktree.list":
+      case "worktree.create":
+      case "worktree.remove":
+      case "worktree.merge":
+      case "worktree.openReview":
+        for (const client of this.clients.values()) client.send(command);
+        return;
       default: {
         const machineId = this.sessionMachine.get(command.sessionId);
         if (!machineId) return;
@@ -128,7 +141,7 @@ export class MultiMachineTransport implements SessionTransport {
   private forward(machineId: string, event: DaemonEventMsg): void {
     if (event.type === "session.list.result") {
       for (const session of event.sessions) this.sessionMachine.set(session.sessionId, machineId);
-    } else {
+    } else if ("sessionId" in event && typeof event.sessionId === "string") {
       this.sessionMachine.set(event.sessionId, machineId);
     }
     for (const handler of this.handlers) handler(event);
