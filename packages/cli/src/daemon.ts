@@ -1,7 +1,8 @@
 import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
 import type { Vendor } from "@cadre/protocol";
 import { createSessionHostHandle } from "./host.js";
-import { RelayForwarder, type MirrorDiscovery, type SessionManager } from "cadred";
+import type { ClientCommandMsg } from "@cadre/protocol";
+import { RelayForwarder, type AdapterRegistry, type MirrorDiscovery, type ProjectManager, type SessionManager } from "cadred";
 import { defaultConfigDir, readRelayConfig } from "./pair.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
@@ -19,24 +20,64 @@ export interface DaemonHandle {
   stop(): Promise<void>;
 }
 
+type VcsCommand = Extract<ClientCommandMsg, {
+  type:
+    | "project.list"
+    | "project.add"
+    | "project.remove"
+    | "project.reconnect"
+    | "worktree.list"
+    | "worktree.create"
+    | "worktree.remove"
+    | "worktree.merge"
+    | "worktree.openReview";
+}>;
+
+const VCS_COMMAND_TYPES = new Set<string>([
+  "project.list",
+  "project.add",
+  "project.remove",
+  "project.reconnect",
+  "worktree.list",
+  "worktree.create",
+  "worktree.remove",
+  "worktree.merge",
+  "worktree.openReview",
+]);
+
 export async function startDaemon(
-  options: { port?: number; host?: SessionHost; mirror?: boolean; relay?: boolean } = {},
+  options: {
+    port?: number;
+    host?: SessionHost;
+    mirror?: boolean;
+    relay?: boolean;
+    stateDir?: string;
+    worktreeRoot?: string;
+    adapterRegistry?: AdapterRegistry;
+  } = {},
 ): Promise<DaemonHandle> {
   let discovery: MirrorDiscovery | undefined;
   let manager: SessionManager | undefined;
+  let projectManager: ProjectManager | undefined;
   let forwarder: RelayForwarder | undefined;
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
   if (options.host) {
     host = options.host;
   } else {
-    const handle = createSessionHostHandle({ mirror: options.mirror });
+    const handle = createSessionHostHandle({
+      mirror: options.mirror,
+      stateDir: options.stateDir,
+      worktreeRoot: options.worktreeRoot,
+      adapterRegistry: options.adapterRegistry,
+    });
     host = handle.manager;
     manager = handle.manager;
     discovery = handle.discovery;
     availableVendors = handle.availableVendors;
+    projectManager = handle.projectManager;
   }
-  const server = new TransportServer(host, { port: options.port ?? 7878 });
+  const server = new TransportServer(projectManager ? compositeHost(host, projectManager) : host, { port: options.port ?? 7878 });
   await server.start();
   try {
     await discovery?.start();
@@ -72,8 +113,36 @@ export async function startDaemon(
     stop: async () => {
       forwarder?.stop();
       await discovery?.stop();
+      await projectManager?.stopAll();
       await manager?.stopAll();
       await server.stop();
     },
   };
+}
+
+function compositeHost(host: SessionHost, projectManager: ProjectManager): SessionHost {
+  return {
+    handle(command, ctx) {
+      if (isVcsCommand(command)) {
+        void projectManager.handle(command, ctx);
+        return;
+      }
+      host.handle(command, ctx);
+    },
+    onEvent(handler) {
+      const unsubscribeHost = host.onEvent(handler);
+      const unsubscribeProjectManager = projectManager.onEvent(handler);
+      return () => {
+        unsubscribeHost();
+        unsubscribeProjectManager();
+      };
+    },
+    onDisconnect(connectionId) {
+      host.onDisconnect?.(connectionId);
+    },
+  };
+}
+
+function isVcsCommand(command: ClientCommandMsg): command is VcsCommand {
+  return VCS_COMMAND_TYPES.has(command.type);
 }

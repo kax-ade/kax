@@ -1,8 +1,19 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AdapterRegistry, SessionManager, MirrorDiscovery } from "cadred";
+import {
+  AdapterRegistry,
+  GitProvider,
+  JsonProjectStore,
+  MirrorDiscovery,
+  NoneProvider,
+  PerforceProvider,
+  ProjectManager,
+  SessionManager,
+  VcsRegistry,
+} from "cadred";
 import { ClaudeAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
 import type { Vendor } from "@cadre/protocol";
+import { defaultConfigDir } from "./pair.js";
 
 /** Registry with the three real adapters. Constructing them has no side effects (no session is started). */
 export function createAdapterRegistry(): AdapterRegistry {
@@ -10,6 +21,14 @@ export function createAdapterRegistry(): AdapterRegistry {
   registry.register(new ClaudeAdapter());
   registry.register(new CodexSdkAdapter());
   registry.register(new CodexAppServerAdapter());
+  return registry;
+}
+
+export function createVcsRegistry(): VcsRegistry {
+  const registry = new VcsRegistry();
+  registry.register(new GitProvider());
+  registry.register(new PerforceProvider());
+  registry.register(new NoneProvider());
   return registry;
 }
 
@@ -26,12 +45,16 @@ export interface SessionHostOptions {
    * tests do not scan the real home directory. */
   mirror?: boolean;
   machineId?: string;
+  stateDir?: string;
+  worktreeRoot?: string;
+  adapterRegistry?: AdapterRegistry;
 }
 
 export interface SessionHostHandle {
   manager: SessionManager;
   availableVendors: () => Vendor[];
   discovery?: MirrorDiscovery;
+  projectManager: ProjectManager;
 }
 
 export function createSessionHost(options: SessionHostOptions = {}): SessionManager {
@@ -39,10 +62,19 @@ export function createSessionHost(options: SessionHostOptions = {}): SessionMana
 }
 
 export function createSessionHostHandle(options: SessionHostOptions = {}): SessionHostHandle {
-  const registry = createAdapterRegistry();
-  const manager = new SessionManager({ registry });
+  const stateDir = options.stateDir ?? defaultConfigDir();
+  const worktreeRoot = options.worktreeRoot ?? join(stateDir, "worktrees");
+  const statePath = join(stateDir, "state.json");
+  const vcs = createVcsRegistry();
+  const store = new JsonProjectStore(statePath);
+  const projectManager = new ProjectManager({ vcs, store, worktreeRoot });
+  const registry = options.adapterRegistry ?? createAdapterRegistry();
+  const manager = new SessionManager({
+    registry,
+    resolveTarget: (target) => projectManager.resolveSpawnTarget(target),
+  });
   const availableVendors = () => registry.availableVendors();
-  if (!options.mirror) return { manager, availableVendors };
+  if (!options.mirror) return { manager, availableVendors, projectManager };
   const discovery = new MirrorDiscovery({
     manager,
     machineId: options.machineId ?? "local",
@@ -51,5 +83,5 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
       { vendor: "codex", roots: [codexSessionsRoot()], locate: locateCodex, adapter: new CodexTailAdapter() },
     ],
   });
-  return { manager, availableVendors, discovery };
+  return { manager, availableVendors, discovery, projectManager };
 }
