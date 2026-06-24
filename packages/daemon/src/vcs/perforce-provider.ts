@@ -8,7 +8,7 @@ import type {
   RemoveWorktreeParams,
   VcsProvider,
 } from "./provider.js";
-import { realP4Runner, type P4Runner } from "./p4-run.js";
+import { realP4Runner, type P4Runner, type P4RunResult } from "./p4-run.js";
 
 export interface PerforceProviderOptions {
   runner?: P4Runner;
@@ -54,8 +54,12 @@ export class PerforceProvider implements VcsProvider {
     };
   }
 
-  async defaultRef(_projectPath: string, _config?: unknown): Promise<string> {
-    throw new Error("not implemented");
+  async defaultRef(projectPath: string, config?: unknown): Promise<string> {
+    const stream = configStream(config);
+    if (stream) return stream;
+    const info = await this.info(projectPath);
+    if (info?.clientStream) return info.clientStream;
+    throw new Error("perforce client stream is unknown");
   }
 
   async health(projectPath: string, _config?: unknown): Promise<VcsHealth> {
@@ -72,12 +76,26 @@ export class PerforceProvider implements VcsProvider {
     return [{ ref: info.clientStream, path: info.clientRoot, isPrimary: true }];
   }
 
-  async addWorktree(_p: CreateWorktreeParams): Promise<ProviderWorktree> {
-    throw new Error("not implemented");
+  async addWorktree(p: CreateWorktreeParams): Promise<ProviderWorktree> {
+    const base = p.base ?? configStream(p.config) ?? await this.defaultRef(p.projectPath, p.config);
+    const client = clientName(p.ref);
+    assertP4Ok(await this.runner.run(["stream", "-t", "task", "-P", base, p.ref], { cwd: p.projectPath }), "p4 stream");
+
+    const spec = await this.runner.run(["client", "-S", p.ref, "-o"], { cwd: p.projectPath });
+    assertP4Ok(spec, "p4 client -o");
+    const updatedSpec = clientSpec(spec.stdout, client, p.dest, p.ref);
+    assertP4Ok(await this.runner.run(["client", "-i"], { cwd: p.projectPath, input: updatedSpec }), "p4 client -i");
+    assertP4Ok(await this.runner.run(["-c", client, "sync"], { cwd: p.dest }), "p4 sync");
+    return { ref: p.ref, path: p.dest, isPrimary: false };
   }
 
-  async removeWorktree(_p: RemoveWorktreeParams): Promise<void> {
-    throw new Error("not implemented");
+  async removeWorktree(p: RemoveWorktreeParams): Promise<void> {
+    const client = clientName(p.ref);
+    assertP4Ok(await this.runner.run(["-c", client, "revert", "//..."], { cwd: p.worktreePath }), "p4 revert");
+    assertP4Ok(await this.runner.run(["client", "-d", client], { cwd: p.projectPath }), "p4 client -d");
+    if (p.deleteRef) {
+      assertP4Ok(await this.runner.run(["stream", "-d", p.ref], { cwd: p.projectPath }), "p4 stream -d");
+    }
   }
 
   async status(worktreePath: string, _base?: string, _config?: unknown): Promise<WorktreeStatus> {
@@ -116,12 +134,24 @@ export class PerforceProvider implements VcsProvider {
     ];
   }
 
-  async merge(_p: MergeParams): Promise<MergeResult> {
-    throw new Error("not implemented");
+  async merge(p: MergeParams): Promise<MergeResult> {
+    const client = clientName(p.into);
+    assertP4Ok(await this.runner.run(["-c", client, "merge", "-S", p.ref, "-P", p.into], { cwd: p.worktreePath }), "p4 merge");
+    assertP4Ok(await this.runner.run(["-c", client, "resolve", "-am"], { cwd: p.worktreePath }), "p4 resolve");
+
+    const unresolved = await this.runner.run(["-c", client, "-ztag", "resolve", "-n"], { cwd: p.worktreePath });
+    const unresolvedRows = unresolved.code === 0 ? parseZtag(unresolved.stdout) : [];
+    if (unresolvedRows.length > 0) {
+      await this.runner.run(["-c", client, "revert", "//..."], { cwd: p.worktreePath });
+      return { ok: false, conflict: true };
+    }
+
+    const submit = await this.runner.run(["-c", client, "submit", "-d", `merge ${p.ref}`], { cwd: p.worktreePath });
+    return submit.code === 0 ? { ok: true } : { ok: false, message: p4Message(submit) };
   }
 
-  async currentRef(_worktreePath: string, _config?: unknown): Promise<string> {
-    throw new Error("not implemented");
+  async currentRef(worktreePath: string, config?: unknown): Promise<string> {
+    return this.defaultRef(worktreePath, config);
   }
 
   private async info(cwd: string): Promise<Record<string, string> | null> {
@@ -158,6 +188,14 @@ function configFromInfo(info: Record<string, string>): PerforceConfig {
     client: info.clientName,
     stream: info.clientStream,
   };
+}
+
+function configStream(config: unknown): string | undefined {
+  return isRecord(config) && typeof config.stream === "string" ? config.stream : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 function isInside(path: string, root: string): boolean {
@@ -198,4 +236,35 @@ function relativeClientPath(path: string, root: string): string {
   if (normalizedPath === normalizedRoot) return "";
   if (normalizedPath.startsWith(`${normalizedRoot}/`)) return normalizedPath.slice(normalizedRoot.length + 1);
   return normalizedPath;
+}
+
+function clientName(ref: string): string {
+  return `cadre-${slug(ref)}`;
+}
+
+function slug(ref: string): string {
+  return ref.replace(/^\/+/, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "stream";
+}
+
+function clientSpec(spec: string, client: string, root: string, stream: string): string {
+  let next = spec.trimEnd();
+  next = setSpecField(next, "Client", client);
+  next = setSpecField(next, "Root", root);
+  next = setSpecField(next, "Stream", stream);
+  return `${next}\n`;
+}
+
+function setSpecField(spec: string, field: string, value: string): string {
+  const line = `${field}: ${value}`;
+  const pattern = new RegExp(`^${field}:.*$`, "m");
+  return pattern.test(spec) ? spec.replace(pattern, line) : `${line}\n${spec}`;
+}
+
+function assertP4Ok(result: P4RunResult, command: string): void {
+  if (result.code === 0) return;
+  throw new Error(`${command} failed: ${p4Message(result)}`);
+}
+
+function p4Message(result: P4RunResult): string {
+  return [result.stderr, result.stdout].map((part) => part.trim()).filter(Boolean).join("\n");
 }
