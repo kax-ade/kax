@@ -18,14 +18,10 @@ export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (
   const createWorkspace = useSessionState((s) => s.createWorkspace);
   const renameWorkspace = useSessionState((s) => s.renameWorkspace);
   const deleteWorkspace = useSessionState((s) => s.deleteWorkspace);
-  const assignSession = useSessionState((s) => s.assignSession);
-
-  const groupOf = new Map<string, string>();
-  for (const w of workspaces) for (const id of w.sessionIds) groupOf.set(id, w.id);
 
   const groups: { id: string; name: string; sessions: SessionSummary[] }[] = [
-    ...workspaces.map((w) => ({ id: w.id, name: w.name, sessions: sessions.filter((s) => groupOf.get(s.sessionId) === w.id) })),
-    { id: UNGROUPED, name: "Ungrouped", sessions: sessions.filter((s) => !groupOf.has(s.sessionId)) },
+    ...workspaces.map((w) => ({ id: w.id, name: w.name, sessions: [] })),
+    { id: UNGROUPED, name: "Ungrouped", sessions },
   ];
 
   return (
@@ -61,19 +57,9 @@ export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (
                   <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(s.sessionId)}>
                     {s.vendor} - {machineName} - ~{s.cwd}
                   </button>
-                  <select
-                    aria-label={`assign ${s.sessionId}`}
-                    className="rounded border border-border bg-background text-[10px]"
-                    value={groupOf.get(s.sessionId) ?? UNGROUPED}
-                    onChange={(e) => assignSession(s.sessionId, e.target.value === UNGROUPED ? null : e.target.value)}
-                  >
-                    <option value={UNGROUPED}>-</option>
-                    {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-                  </select>
                 </li>
               );
             })}
-          </ul>
         </div>
       ))}
       {children}

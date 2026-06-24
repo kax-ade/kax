@@ -345,32 +345,39 @@ describe("workspaces slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("creates, renames, assigns, unassigns, deletes, and persists", () => {
+  it("creates, renames, assigns projects, unassigns, deletes, and persists", () => {
     const store = createSessionStore();
     expect(store.getState().workspaces).toEqual([]);
 
     const id = store.getState().createWorkspace("Backend");
-    expect(store.getState().workspaces).toHaveLength(1);
-    expect(store.getState().workspaces[0]).toMatchObject({ id, name: "Backend", sessionIds: [] });
+    expect(store.getState().workspaces[0]).toMatchObject({ id, name: "Backend", projectRefs: [] });
 
     store.getState().renameWorkspace(id, "API");
     expect(store.getState().workspaces[0].name).toBe("API");
 
-    store.getState().assignSession("s-1", id);
-    expect(store.getState().workspaces[0].sessionIds).toEqual(["s-1"]);
+    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, id);
+    expect(store.getState().workspaces[0].projectRefs).toEqual([{ machineId: "m-1", projectId: "p-1" }]);
 
     const id2 = store.getState().createWorkspace("Scratch");
-    store.getState().assignSession("s-1", id2);
-    expect(store.getState().workspaces.find((w) => w.id === id)?.sessionIds).toEqual([]);
-    expect(store.getState().workspaces.find((w) => w.id === id2)?.sessionIds).toEqual(["s-1"]);
+    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, id2);
+    expect(store.getState().workspaces.find((w) => w.id === id)?.projectRefs).toEqual([]);
+    expect(store.getState().workspaces.find((w) => w.id === id2)?.projectRefs).toEqual([{ machineId: "m-1", projectId: "p-1" }]);
 
-    store.getState().assignSession("s-1", null);
-    expect(store.getState().workspaces.every((w) => !w.sessionIds.includes("s-1"))).toBe(true);
+    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, null);
+    expect(store.getState().workspaces.every((w) => w.projectRefs.length === 0)).toBe(true);
 
     expect(createSessionStore().getState().workspaces.map((w) => w.name)).toEqual(["API", "Scratch"]);
 
     store.getState().deleteWorkspace(id);
     expect(store.getState().workspaces.map((w) => w.name)).toEqual(["Scratch"]);
+  });
+
+  it("migrates legacy persisted workspaces (drops sessionIds, ensures projectRefs)", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      workspaces: [{ id: "old", name: "Legacy", sessionIds: ["s-1", "s-2"] }],
+    }));
+    const ws = createSessionStore().getState().workspaces;
+    expect(ws).toEqual([{ id: "old", name: "Legacy", projectRefs: [] }]);
   });
 });
 
