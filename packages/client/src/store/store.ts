@@ -1,6 +1,18 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { TransportInfo } from "@cadre/transport/client";
-import type { DaemonEventMsg, MachineInfo, PresenceViewer, RegistryEvent, SessionEventMsg, SessionSummary, Viewer } from "@cadre/protocol";
+import type {
+  DaemonEventMsg,
+  FileStatusEntry,
+  MachineInfo,
+  PresenceViewer,
+  ProjectInfo,
+  RegistryEvent,
+  SessionEventMsg,
+  SessionSummary,
+  Viewer,
+  WorktreeInfo,
+  WorktreeStatus,
+} from "@cadre/protocol";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
@@ -30,6 +42,10 @@ export interface SessionState {
   connectionError?: string;
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
+  projects: Map<string, ProjectInfo>;
+  worktrees: Map<string, WorktreeInfo[]>;
+  worktreeStatuses: Map<string, WorktreeStatus>;
+  worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineInfo>;
   transcripts: Map<string, SessionEventMsg[]>;
   presence: Map<string, PresenceViewer[]>;
@@ -147,6 +163,10 @@ export function createSessionStore(): StoreApi<SessionState> {
     connection: "disconnected",
     transportMode: undefined,
     sessions: new Map(),
+    projects: new Map(),
+    worktrees: new Map(),
+    worktreeStatuses: new Map(),
+    worktreeFiles: new Map(),
     transcripts: new Map(),
     machines: new Map(),
     presence: new Map(),
@@ -245,6 +265,56 @@ export function createSessionStore(): StoreApi<SessionState> {
             const sessions = new Map(prev.sessions);
             sessions.set(event.sessionId, event.summary);
             return { sessions };
+          }
+          case "project.list.result": {
+            const projects = new Map<string, ProjectInfo>();
+            for (const p of event.projects) projects.set(p.projectId, p);
+            return { projects };
+          }
+          case "project.lifecycle": {
+            const projects = new Map(prev.projects);
+            if (event.change === "removed") {
+              projects.delete(event.project.projectId);
+              const worktrees = new Map(prev.worktrees);
+              worktrees.delete(event.project.projectId);
+              return { projects, worktrees };
+            }
+            if (event.change === "health") {
+              const current = projects.get(event.project.projectId);
+              projects.set(event.project.projectId, current ? { ...current, health: event.project.health } : event.project);
+              return { projects };
+            }
+            projects.set(event.project.projectId, event.project);
+            return { projects };
+          }
+          case "worktree.list.result": {
+            const worktrees = new Map(prev.worktrees);
+            worktrees.set(event.projectId, [...event.worktrees]);
+            return { worktrees };
+          }
+          case "worktree.lifecycle": {
+            const worktrees = new Map(prev.worktrees);
+            const list = [...(worktrees.get(event.worktree.projectId) ?? [])];
+            const idx = list.findIndex((w) => w.worktreeId === event.worktree.worktreeId);
+            if (event.change === "removed") {
+              if (idx >= 0) list.splice(idx, 1);
+            } else if (idx >= 0) {
+              list[idx] = event.worktree;
+            } else {
+              list.push(event.worktree);
+            }
+            worktrees.set(event.worktree.projectId, list);
+            return { worktrees };
+          }
+          case "worktree.status": {
+            const worktreeStatuses = new Map(prev.worktreeStatuses);
+            worktreeStatuses.set(event.worktreeId, event.status);
+            if (event.files) {
+              const worktreeFiles = new Map(prev.worktreeFiles);
+              worktreeFiles.set(event.worktreeId, event.files);
+              return { worktreeStatuses, worktreeFiles };
+            }
+            return { worktreeStatuses };
           }
           case "session.event": {
             const transcripts = new Map(prev.transcripts);
