@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { MachineBadge } from "./MachineBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
+import { ShareDialog } from "./ShareDialog.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
@@ -172,8 +173,12 @@ function ProjectBlock({
   const sortedWorktrees = [...worktrees].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
   const projectKind = hasIsolation ? `${project.vcs.kind} - ${project.vcs.refKind}` : "folder";
   const machine = useSessionState((s) => s.machines.get(project.machineId));
+  const machineKnown = useSessionState((s) => s.machines.has(project.machineId));
+  const relayUser = useSessionState((s) => s.relayUser);
+  const canShare = !!relayUser && project.machineId !== "local" && machineKnown;
   const machineOffline = !!machine && !machine.online;
   const [flowOpen, setFlowOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   return (
     <div className={cn("mb-2", machineOffline && "opacity-60")}>
@@ -182,6 +187,15 @@ function ProjectBlock({
         <div className="flex shrink-0 items-center gap-2">
           <MachineBadge machineId={project.machineId} />
           <span className="text-[10px] text-muted-foreground">{projectKind}</span>
+          {canShare ? (
+            <button
+              aria-label={`share ${project.name}`}
+              className="rounded border border-border px-1 text-[10px] hover:bg-accent"
+              onClick={() => setShareOpen(true)}
+            >
+              Share
+            </button>
+          ) : null}
           <button
             aria-label={`spawn in ${project.name}`}
             className="rounded border border-border px-1 text-[10px] hover:bg-accent"
@@ -191,6 +205,7 @@ function ProjectBlock({
           </button>
         </div>
       </div>
+      {shareOpen ? <ShareDialog machineId={project.machineId} onClose={() => setShareOpen(false)} /> : null}
       {flowOpen ? <SpawnFlow project={project} onClose={() => setFlowOpen(false)} /> : null}
       {project.health !== "ok" ? (
         <button
