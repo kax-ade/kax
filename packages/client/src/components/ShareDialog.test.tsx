@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -25,6 +26,7 @@ function seedRelayUser(store: ReturnType<typeof createSessionStore>) {
 
 describe("ShareDialog", () => {
   it("calls relay /shares with the entered userId + selected role", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seedRelayUser(store);
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async (input) => {
@@ -37,7 +39,8 @@ describe("ShareDialog", () => {
 
     render(<AppProvider value={{ store, controller: noop() }}><ShareDialog machineId="m-1" onClose={vi.fn()} fetchImpl={fetchMock} /></AppProvider>);
     fireEvent.change(screen.getByLabelText(/share with user/i), { target: { value: "u-collaborator" } });
-    fireEvent.change(screen.getByLabelText(/share role/i), { target: { value: "observer" } });
+    await user.click(screen.getByLabelText(/share role/i));
+    await user.click(await screen.findByText("observer"));
     fireEvent.click(screen.getByRole("button", { name: /^Share$/i }));
 
     await waitFor(() => {
@@ -49,6 +52,7 @@ describe("ShareDialog", () => {
   });
 
   it("renders an error when the share POST returns non-2xx", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seedRelayUser(store);
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async (input) => {

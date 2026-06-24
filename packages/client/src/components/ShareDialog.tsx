@@ -2,16 +2,13 @@ import { useState } from "react";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { ShareRole } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
+import { Button } from "./ui/button.js";
+import { Input } from "./ui/input.js";
+import { Label } from "./ui/label.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
-export function ShareDialog({
-  machineId,
-  onClose,
-  fetchImpl,
-}: {
-  machineId: string;
-  onClose: () => void;
-  fetchImpl?: typeof fetch;
-}) {
+export function ShareDialog({ machineId, onClose, fetchImpl }: { machineId: string; onClose: () => void; fetchImpl?: typeof fetch }) {
   const relayUser = useSessionState((s) => s.relayUser);
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState<ShareRole>("collaborator");
@@ -23,7 +20,6 @@ export function ShareDialog({
     setError(undefined);
     setBusy(true);
     const doFetch = fetchImpl ?? fetch;
-
     try {
       const token = await relayAuthenticate(relayUser.relayUrl, relayUser.publicKey, relayUser.secretKey, doFetch);
       const res = await doFetch(`${relayUser.relayUrl}/machines/${machineId}/shares`, {
@@ -41,46 +37,29 @@ export function ShareDialog({
   }
 
   return (
-    <div className="rounded border border-border bg-background p-3 text-sm shadow-lg">
-      <div className="mb-2 flex items-center gap-2">
-        <span className="text-xs font-medium">Share machine {machineId}</span>
-        <button aria-label="close share" className="ml-auto text-xs text-muted-foreground" onClick={onClose} type="button">
-          x
-        </button>
-      </div>
-      <label className="mb-1 block text-xs" htmlFor={`share-user-${machineId}`}>
-        Share with user
-      </label>
-      <input
-        id={`share-user-${machineId}`}
-        aria-label="share with user"
-        className="mb-2 w-full rounded border border-border bg-background px-1 text-xs"
-        placeholder="userId"
-        value={userId}
-        onChange={(e) => setUserId(e.target.value)}
-      />
-      <label className="mb-1 block text-xs" htmlFor={`share-role-${machineId}`}>
-        Role
-      </label>
-      <select
-        id={`share-role-${machineId}`}
-        aria-label="share role"
-        className="mb-2 w-full rounded border border-border bg-background px-1 text-xs"
-        value={role}
-        onChange={(e) => setRole(e.target.value as ShareRole)}
-      >
-        <option value="collaborator">collaborator</option>
-        <option value="observer">observer</option>
-      </select>
-      <button
-        className="w-full rounded bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50"
-        disabled={busy || !userId.trim() || !relayUser}
-        onClick={() => void submit()}
-        type="button"
-      >
-        Share
-      </button>
-      {error ? <p className="mt-1 text-[10px] text-destructive">{error}</p> : null}
-    </div>
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent showCloseButton={false} className="max-w-sm">
+        <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
+          <DialogTitle className="text-sm">Share machine {machineId}</DialogTitle>
+          <Button variant="ghost" size="icon" aria-label="close share" onClick={onClose}>
+            <span aria-hidden>x</span>
+          </Button>
+        </DialogHeader>
+        <div className="flex flex-col gap-2 text-sm">
+          <Label htmlFor={`share-user-${machineId}`} className="text-xs">Share with user</Label>
+          <Input id={`share-user-${machineId}`} aria-label="share with user" placeholder="userId" value={userId} onChange={(e) => setUserId(e.target.value)} />
+          <Label htmlFor={`share-role-${machineId}`} className="text-xs">Role</Label>
+          <Select value={role} onValueChange={(v) => setRole(v as ShareRole)}>
+            <SelectTrigger id={`share-role-${machineId}`} aria-label="share role"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="collaborator">collaborator</SelectItem>
+              <SelectItem value="observer">observer</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button disabled={busy || !userId.trim() || !relayUser} onClick={() => void submit()}>Share</Button>
+          {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
