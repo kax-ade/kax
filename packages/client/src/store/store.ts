@@ -18,7 +18,8 @@ import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 
-export interface Workspace { id: string; name: string; sessionIds: string[] }
+export interface ProjectRef { machineId: string; projectId: string }
+export interface Workspace { id: string; name: string; projectRefs: ProjectRef[] }
 
 export interface KeyBindings { navBack: string; navForward: string }
 
@@ -80,7 +81,7 @@ export interface SessionState {
   createWorkspace(name: string): string;
   renameWorkspace(id: string, name: string): void;
   deleteWorkspace(id: string): void;
-  assignSession(sessionId: string, workspaceId: string | null): void;
+  assignProject(ref: ProjectRef, workspaceId: string | null): void;
   setActiveWorkspace(id: string | undefined): void;
   setKeybindings(bindings: KeyBindings): void;
 }
@@ -100,6 +101,24 @@ interface PersistedSettings {
   keybindings: KeyBindings;
 }
 
+function isProjectRef(value: unknown): value is ProjectRef {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.machineId === "string" && typeof candidate.projectId === "string";
+}
+
+function migrateWorkspaces(value: unknown): Workspace[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => {
+    const workspace = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+    return {
+      id: typeof workspace.id === "string" ? workspace.id : "",
+      name: typeof workspace.name === "string" ? workspace.name : "",
+      projectRefs: Array.isArray(workspace.projectRefs) ? workspace.projectRefs.filter(isProjectRef) : [],
+    };
+  });
+}
+
 function loadSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   const fallback: PersistedSettings = {
@@ -116,7 +135,8 @@ function loadSettings(): PersistedSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as Partial<PersistedSettings>) };
+    const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "workspaces">> & { workspaces?: unknown };
+    return { ...fallback, ...parsed, workspaces: migrateWorkspaces(parsed.workspaces) };
   } catch {
     return fallback;
   }
@@ -229,7 +249,7 @@ export function createSessionStore(): StoreApi<SessionState> {
 
     createWorkspace: (name) => {
       const id = `ws-${Math.random().toString(36).slice(2, 9)}`;
-      set((s) => ({ workspaces: [...s.workspaces, { id, name, sessionIds: [] }] }));
+      set((s) => ({ workspaces: [...s.workspaces, { id, name, projectRefs: [] }] }));
       saveSettings(currentSettings(get));
       return id;
     },
@@ -241,11 +261,11 @@ export function createSessionStore(): StoreApi<SessionState> {
       set((s) => ({ workspaces: s.workspaces.filter((w) => w.id !== id) }));
       saveSettings(currentSettings(get));
     },
-    assignSession: (sessionId, workspaceId) => {
+    assignProject: (ref, workspaceId) => {
       set((s) => ({
         workspaces: s.workspaces.map((w) => {
-          const without = w.sessionIds.filter((x) => x !== sessionId);
-          return w.id === workspaceId ? { ...w, sessionIds: [...without, sessionId] } : { ...w, sessionIds: without };
+          const without = w.projectRefs.filter((r) => !(r.machineId === ref.machineId && r.projectId === ref.projectId));
+          return w.id === workspaceId ? { ...w, projectRefs: [...without, ref] } : { ...w, projectRefs: without };
         }),
       }));
       saveSettings(currentSettings(get));
