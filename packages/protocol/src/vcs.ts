@@ -1,0 +1,72 @@
+import { z } from "zod";
+import { ProjectId, WorktreeId, MachineId, Timestamp } from "./primitives.js";
+
+export const VcsIsolation = z.enum(["worktree", "workspace", "checkout", "clone", "none"]);
+export type VcsIsolation = z.infer<typeof VcsIsolation>;
+
+export const VcsCapabilities = z.object({
+  isolation: VcsIsolation,
+  branches: z.boolean(),
+  aheadBehind: z.boolean(),
+  merge: z.boolean(),
+  fileStatus: z.boolean(),
+  stage: z.boolean(),
+  needsConnection: z.boolean(),
+});
+export type VcsCapabilities = z.infer<typeof VcsCapabilities>;
+
+export const VcsDescriptor = z.object({
+  kind: z.string(),                 // "git" | "perforce" | "none" | ...
+  capabilities: VcsCapabilities,
+  refKind: z.string(),              // UI label: "branch" | "stream"
+  config: z.unknown().optional(),   // provider-defined (e.g. p4 connection)
+});
+export type VcsDescriptor = z.infer<typeof VcsDescriptor>;
+
+export const VcsHealth = z.enum(["ok", "unreachable", "unauthenticated"]);
+export type VcsHealth = z.infer<typeof VcsHealth>;
+
+export const ProjectInfo = z.object({
+  projectId: ProjectId,
+  machineId: MachineId,
+  name: z.string().min(1),
+  path: z.string().min(1),
+  vcs: VcsDescriptor,
+  defaultRef: z.string().optional(),
+  health: VcsHealth.default("ok"),
+});
+export type ProjectInfo = z.infer<typeof ProjectInfo>;
+
+export const WorktreeState = z.enum(["clean", "dirty", "conflict"]);
+export type WorktreeState = z.infer<typeof WorktreeState>;
+
+export const WorktreeStatus = z.object({
+  state: WorktreeState,
+  changedFiles: z.number().int().nonnegative(),
+  ahead: z.number().int().nonnegative().optional(),
+  behind: z.number().int().nonnegative().optional(),
+  summary: z.string().optional(),
+});
+export type WorktreeStatus = z.infer<typeof WorktreeStatus>;
+
+export const WorktreeInfo = z.object({
+  worktreeId: WorktreeId,
+  projectId: ProjectId,
+  ref: z.string().min(1),
+  path: z.string().min(1),
+  isPrimary: z.boolean(),
+  status: WorktreeStatus,
+  lastActivityAt: Timestamp,
+});
+export type WorktreeInfo = z.infer<typeof WorktreeInfo>;
+
+export const FileEntryStatus = z.enum([
+  "modified", "added", "untracked", "deleted", "renamed", "conflicted", "clean",
+]);
+export type FileEntryStatus = z.infer<typeof FileEntryStatus>;
+
+export const FileStatusEntry = z.object({
+  path: z.string(),
+  status: FileEntryStatus,
+});
+export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
