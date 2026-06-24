@@ -8,6 +8,7 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
+import { WorkspaceSidebar } from "../components/WorkspaceSidebar.js";
 import { AppProvider } from "../react/context.js";
 import { createEngine } from "../engine/engine.js";
 import { createController } from "../store/controller.js";
@@ -476,6 +477,42 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "worktree-actions",
+    title: "Worktree Actions",
+    description: "Sidebar git project with a non-primary worktree exposing the ⋯ actions menu.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [
+          {
+            projectId: "p-1",
+            machineId: "machine-studio",
+            name: "cadre",
+            path: "/repo",
+            vcs: {
+              kind: "git",
+              refKind: "branch",
+              capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+            },
+            defaultRef: "main",
+            health: "ok",
+          },
+        ],
+      });
+      store.getState().applyEvent({
+        type: "worktree.list.result",
+        projectId: "p-1",
+        worktrees: [
+          { worktreeId: "w-1", projectId: "p-1", ref: "main", path: "/repo", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-24T08:00:00Z" },
+          { worktreeId: "w-2", projectId: "p-1", ref: "feat/x", path: "/wt/feat-x", isPrimary: false, status: { state: "dirty", changedFiles: 3 }, lastActivityAt: "2026-06-24T10:00:00Z" },
+        ],
+      });
+      return renderComponent(store, controller, <WorkspaceSidebar onOpenSession={() => {}} />);
     },
   },
 ];

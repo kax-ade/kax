@@ -42,7 +42,7 @@ export function ConnectionSettings() {
       ) : null}
 
       <div className="text-xs text-muted-foreground">
-        Status: <span className="text-foreground">{connection}</span> 路 Transport: <span className="text-foreground">{transportLabel}</span>
+        Status: <span className="text-foreground">{connection}</span> · Transport: <span className="text-foreground">{transportLabel}</span>
       </div>
     </div>
   );

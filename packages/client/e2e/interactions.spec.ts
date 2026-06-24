@@ -53,13 +53,11 @@ test("opens settings from the sidebar footer and changes theme mode", async ({ p
 });
 
 test("worktree overflow menu triggers merge", async ({ page }) => {
-  await gotoScenario(page, "multi-machine-roster");
-  const trigger = page.getByRole("button", { name: /worktree actions/i }).first();
-  await trigger.click();
-  const merge = page.getByRole("menuitem", { name: /merge/i });
-  if (await merge.count()) {
-    await merge.first().click();
-    // merge dispatches through the controller; assert the menu closed without error
-    await expect(page.getByRole("menuitem", { name: /merge/i })).toHaveCount(0);
-  }
+  await gotoScenario(page, "worktree-actions");
+  await page.getByRole("button", { name: "worktree actions feat/x" }).click();
+  const merge = page.getByRole("menuitem", { name: "merge feat/x" });
+  await expect(merge).toBeVisible();
+  await merge.click();
+  // selecting the item dispatches through the controller and closes the menu
+  await expect(page.getByRole("menuitem", { name: "merge feat/x" })).toHaveCount(0);
 });
