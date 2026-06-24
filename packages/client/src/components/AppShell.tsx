@@ -29,7 +29,7 @@ export function AppShell() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session?.cwd]);
 
-  // Open/refresh the dock's single session tab whenever the active session changes.
+  // Open or focus the active session's dock tab whenever the active session changes.
   useEffect(() => {
     if (dock && activeId) dock.openSession(activeId);
   }, [dock, activeId]);

@@ -33,15 +33,25 @@ function fakeHost() {
 }
 
 describe("DockController", () => {
-  it("opens a single session panel and reuses it (one session at a time)", () => {
+  it("opens one session panel per sessionId and reuses on reopen", () => {
     const { host, panels, calls } = fakeHost();
     const c = createDockController(host);
     c.openSession("s-1");
-    expect(panels.get("session")?.params.sessionId).toBe("s-1");
     c.openSession("s-2");
-    expect([...panels.keys()].filter((k) => k === "session")).toHaveLength(1);
-    expect(panels.get("session")?.params.sessionId).toBe("s-2");
-    expect(calls).toContain("update:session");
+    c.openSession("s-1");
+    expect([...panels.keys()].sort()).toEqual(["session:s-1", "session:s-2"]);
+    expect(calls.filter((x) => x.startsWith("add:session:s-1"))).toHaveLength(1);
+    expect(calls.filter((x) => x.startsWith("add:session:s-2"))).toHaveLength(1);
+  });
+
+  it("closeSession removes the matching session tab only", () => {
+    const { host, panels } = fakeHost();
+    const c = createDockController(host);
+    c.openSession("s-1");
+    c.openSession("s-2");
+    c.closeSession("s-1");
+    expect(panels.has("session:s-1")).toBe(false);
+    expect(panels.has("session:s-2")).toBe(true);
   });
 
   it("opens one file panel per path and focuses existing on reopen", () => {
@@ -73,16 +83,16 @@ describe("DockController file placement", () => {
     const { host, groupOf } = fakeHost();
     const c = createDockController(host);
     c.openSession("s-1");
-    c.recordActivation("session");
+    c.recordActivation("session:s-1");
     c.openFile("s-1", "/p/a.ts");
-    expect(groupOf.get("file:/p/a.ts")).not.toBe(groupOf.get("session"));
+    expect(groupOf.get("file:/p/a.ts")).not.toBe(groupOf.get("session:s-1"));
   });
 
   it("reuses the MRU non-session dock for later files", () => {
     const { host, groupOf } = fakeHost();
     const c = createDockController(host);
     c.openSession("s-1");
-    c.recordActivation("session");
+    c.recordActivation("session:s-1");
     c.openFile("s-1", "/p/a.ts");
     c.recordActivation("file:/p/a.ts");
     c.openFile("s-1", "/p/b.ts");
@@ -95,7 +105,7 @@ describe("DockController file placement", () => {
     c.openSession("s-1");
     c.openFile("s-1", "/p/a.ts");
     c.recordActivation("file:/p/a.ts");
-    c.recordActivation("session"); // session is now MRU
+    c.recordActivation("session:s-1"); // session is now MRU
     c.openFile("s-1", "/p/c.ts");
     expect(groupOf.get("file:/p/c.ts")).toBe(groupOf.get("file:/p/a.ts"));
   });
@@ -105,7 +115,7 @@ describe("DockController navigation history", () => {
   function setup() {
     const { host, calls } = fakeHost();
     const c = createDockController(host);
-    c.openSession("s-1"); c.recordActivation("session");
+    c.openSession("s-1"); c.recordActivation("session:s-1");
     c.openFile("s-1", "/a"); c.recordActivation("file:/a");
     c.openFile("s-1", "/b"); c.recordActivation("file:/b");
     return { c, calls };
@@ -118,7 +128,7 @@ describe("DockController navigation history", () => {
     c.back();
     expect(calls).toContain("active:file:/a");
     c.back();
-    expect(calls).toContain("active:session");
+    expect(calls).toContain("active:session:s-1");
     expect(c.canGoBack()).toBe(false);
     c.forward();
     expect(calls.at(-1)).toBe("active:file:/a"); // forward re-activated /a, not a no-op

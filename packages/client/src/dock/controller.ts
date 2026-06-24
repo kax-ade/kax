@@ -1,11 +1,13 @@
 import type { DockHost } from "./host.js";
 import { fileTabLabels } from "./labels.js";
 
-export const SESSION_PANEL_ID = "session";
+export const SESSION_PANEL_PREFIX = "session:";
+export const sessionPanelId = (sessionId: string): string => `${SESSION_PANEL_PREFIX}${sessionId}`;
 export const filePanelId = (path: string): string => `file:${path}`;
 
 export interface DockController {
   openSession(sessionId: string): void;
+  closeSession(sessionId: string): void;
   openFile(sessionId: string, path: string): void;
   closeTab(id: string): void;
   /** Recompute file-tab titles (basename when unique, disambiguated on clash). */
@@ -78,22 +80,29 @@ export function createDockController(host: DockHost): DockController {
   return {
     host,
     openSession(sessionId) {
-      const existing = host.getPanel(SESSION_PANEL_ID);
-      if (existing) {
-        if (existing.params.sessionId !== sessionId) existing.update({ sessionId });
-        existing.setActive();
-      } else {
-        host.addPanel({ id: SESSION_PANEL_ID, component: "session", params: { sessionId }, title: "Session" }).setActive();
-      }
+      const id = sessionPanelId(sessionId);
+      const existing = host.getPanel(id);
+      if (existing) { existing.setActive(); return; }
+      host.addPanel({ id, component: "session", params: { sessionId }, title: "Session" }).setActive();
+    },
+    closeSession(sessionId) {
+      const id = sessionPanelId(sessionId);
+      host.removePanel(id);
+      recordRemoval(id);
     },
     openFile(sessionId, path) {
       const id = filePanelId(path);
       const existing = host.getPanel(id);
       if (existing) { existing.setActive(); return; }
       const title = path.split("/").pop() ?? path;
-      const sessionGroup = host.groupIdOf(SESSION_PANEL_ID);
+      const sessionGroups = new Set(
+        host.panels()
+          .filter((p) => p.id.startsWith(SESSION_PANEL_PREFIX))
+          .map((p) => host.groupIdOf(p.id))
+          .filter((g): g is string => !!g),
+      );
       const live = new Set(host.groupIds());
-      const target = mruGroups.find((g) => g !== sessionGroup && live.has(g));
+      const target = mruGroups.find((g) => !sessionGroups.has(g) && live.has(g));
       const position = target
         ? ({ referenceGroup: target, direction: "within" } as const)
         : ({ direction: "right" } as const);
