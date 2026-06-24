@@ -1,0 +1,49 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { ConnectionSettings } from "./ConnectionSettings.js";
+import { AppProvider } from "../../react/context.js";
+import { createSessionStore } from "../../store/store.js";
+import type { Controller } from "../../store/controller.js";
+
+const noop = () => ({}) as unknown as Controller;
+
+describe("ConnectionSettings", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("edits daemon URL and display name through the store", () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <ConnectionSettings />
+      </AppProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("daemon url"), { target: { value: "ws://10.0.0.2:7878" } });
+    expect(store.getState().daemonUrl).toBe("ws://10.0.0.2:7878");
+
+    fireEvent.change(screen.getByLabelText("display name"), { target: { value: "Ada" } });
+    expect(store.getState().name).toBe("Ada");
+  });
+
+  it("shows relay-only toggle only when enrolled and writes through the store", () => {
+    const store = createSessionStore();
+    const { rerender } = render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <ConnectionSettings />
+      </AppProvider>,
+    );
+    expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
+
+    store.getState().setRelayUser({
+      relayUrl: "http://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U",
+    });
+    rerender(
+      <AppProvider value={{ store, controller: noop() }}>
+        <ConnectionSettings />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByLabelText(/relay-only/i));
+    expect(store.getState().relayUser?.relayOnly).toBe(true);
+  });
+});
