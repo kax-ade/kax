@@ -10,7 +10,7 @@ import { RelayForwarder } from "./forwarder.js";
 
 const SUMMARY: SessionSummary = {
   sessionId: "s-1", machineId: "m-local", vendor: "claude", cwd: "C:/work",
-  status: "running", startedAt: new Date().toISOString(), lastSeq: 4, class: "app-managed",
+  name: "work", status: "running", startedAt: new Date().toISOString(), lastSeq: 4, class: "app-managed",
 };
 
 interface FakeSocket extends EventEmitter {
