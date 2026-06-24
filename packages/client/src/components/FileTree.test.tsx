@@ -32,4 +32,29 @@ describe("FileTree", () => {
     fireEvent.click(screen.getByText("readme.md"));
     expect(onOpen).toHaveBeenCalledWith("/proj/readme.md");
   });
+
+  it("renders status decorations from a fileStatuses map", async () => {
+    const fs = fakeFs({
+      "/repo": [
+        { name: "src", path: "/repo/src", isDir: true },
+        { name: "README.md", path: "/repo/README.md", isDir: false },
+        { name: "new.ts", path: "/repo/new.ts", isDir: false },
+      ],
+    });
+    const statuses = new Map<string, "modified" | "added" | "untracked" | "deleted" | "conflicted">([
+      ["/repo/README.md", "modified"],
+      ["/repo/new.ts", "added"],
+    ]);
+    render(<FileTree fs={fs} root="/repo" onOpenFile={vi.fn()} fileStatuses={statuses} />);
+    expect(await screen.findByText("README.md")).toBeDefined();
+    expect(screen.getByLabelText(/modified.*README\.md/i)).toBeDefined();
+    expect(screen.getByLabelText(/added.*new\.ts/i)).toBeDefined();
+  });
+
+  it("renders nothing extra when fileStatuses is undefined (capability OFF)", async () => {
+    const fs = fakeFs({ "/repo": [{ name: "x.ts", path: "/repo/x.ts", isDir: false }] });
+    render(<FileTree fs={fs} root="/repo" onOpenFile={vi.fn()} />);
+    expect(await screen.findByText("x.ts")).toBeDefined();
+    expect(screen.queryByLabelText(/modified/i)).toBeNull();
+  });
 });
