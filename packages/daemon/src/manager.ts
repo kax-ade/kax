@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, Vendor, Viewer } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
 
 export type DaemonEventHandler = (event: DaemonEventMsg) => void;
+export type ResolveSpawnTargetResult = { cwd: string; projectId: string; worktreeId?: string; ref?: string };
 
 export interface SessionManagerDeps {
   registry: AdapterRegistry;
@@ -16,6 +18,7 @@ export interface SessionManagerDeps {
   scheduleTimeout?: (cb: () => void, ms: number) => () => void;
   contactChannel?: ContactChannel;
   escalationGraceMs?: number;
+  resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
 }
 
 export class SessionManager {
@@ -41,6 +44,7 @@ export class SessionManager {
   private readonly resolved = new Map<string, Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>>();
   private readonly contactChannel?: ContactChannel;
   private readonly escalationGraceMs: number;
+  private readonly resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
   // requestId -> pending escalation. Cleared on resolution (cancelEscalation) or session stop.
   private readonly escalations = new Map<string, { sessionId: string; cancelTimer: () => void }>();
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
@@ -68,6 +72,7 @@ export class SessionManager {
       });
     this.contactChannel = deps.contactChannel;
     this.escalationGraceMs = deps.escalationGraceMs ?? 30_000;
+    this.resolveTarget = deps.resolveTarget;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -96,6 +101,9 @@ export class SessionManager {
         return;
       case "session.detach":
         this.detach(command, ctx);
+        return;
+      case "session.rename":
+        this.rename(command, ctx);
         return;
       case "session.takeover":
         void this.takeover(command, ctx);
@@ -178,19 +186,54 @@ export class SessionManager {
       return;
     }
     const sessionId = this.newId();
-    this.setRole(sessionId, identityOf(ctx).userId, "owner");
     // Pass our own id to the Claude SDK so the persisted transcript stem is a known id
     // (lets discovery skip cadred's own sessions via isClaimed). See spec §5.
     const args = command.vendor === "claude" ? { ...command.args, sessionId } : command.args;
-    void this.startManaged(sessionId, adapter, {
-      machineId: command.machineId, vendor: command.vendor, cwd: command.cwd, args,
-    });
+    void this.resolveAndStart(sessionId, command, ctx, adapter, args);
+  }
+
+  private async resolveAndStart(
+    sessionId: string,
+    command: Extract<ClientCommandMsg, { type: "session.spawn" }>,
+    ctx: ReplyContext,
+    adapter: AgentAdapter,
+    args: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      let cwd = command.cwd;
+      let projectId: string | undefined;
+      let worktreeId: string | undefined;
+      let ref: string | undefined;
+      if (command.target && this.resolveTarget) {
+        const resolved = await this.resolveTarget(command.target);
+        cwd = resolved.cwd;
+        projectId = resolved.projectId;
+        worktreeId = resolved.worktreeId;
+        ref = resolved.ref;
+      }
+      if (!cwd) {
+        this.emitError(sessionId, "spawn requires cwd or target");
+        return;
+      }
+      this.setRole(sessionId, identityOf(ctx).userId, "owner");
+      await this.startManaged(sessionId, adapter, {
+        machineId: command.machineId,
+        vendor: command.vendor,
+        cwd,
+        args,
+        projectId,
+        worktreeId,
+        name: ref ?? basename(cwd),
+      });
+    } catch (err) {
+      this.emitError(sessionId, err instanceof Error ? err.message : String(err));
+    }
   }
 
   private async startManaged(
     sessionId: string,
     adapter: AgentAdapter,
-    p: { machineId: string; vendor: Vendor; cwd: string; args?: Record<string, unknown> },
+    p: { machineId: string; vendor: Vendor; cwd: string; args?: Record<string, unknown>; projectId?: string; worktreeId?: string; name?: string },
   ): Promise<void> {
     try {
       const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
@@ -210,6 +253,9 @@ export class SessionManager {
       const summary: SessionSummary = {
         sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
         status: "running", startedAt: this.now(), lastSeq: -1, class: "app-managed",
+        name: p.name ?? basename(p.cwd),
+        projectId: p.projectId,
+        worktreeId: p.worktreeId,
       };
       this.register(sessionId, summary, agentSession);
     } catch (err) {
@@ -239,6 +285,7 @@ export class SessionManager {
       startedAt: this.now(),
       lastSeq: -1,
       class: params.sessionClass ?? "human-started",
+      name: basename(params.cwd),
     };
     this.register(params.sessionId, summary, params.agent);
   }
@@ -251,6 +298,16 @@ export class SessionManager {
     s.status = status;
     const change = status === "running" ? "created" : status;
     this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
+  }
+
+  private rename(command: Extract<ClientCommandMsg, { type: "session.rename" }>, ctx: ReplyContext): void {
+    const summary = this.summaries.get(command.sessionId);
+    if (!summary) {
+      this.replyError(ctx, command.sessionId, `unknown session ${command.sessionId}`);
+      return;
+    }
+    summary.name = command.name;
+    this.emit({ type: "session.lifecycle", sessionId: command.sessionId, change: "created", summary: { ...summary } });
   }
 
   /** True if a transcript with this id should NOT be mirrored: it belongs to an
