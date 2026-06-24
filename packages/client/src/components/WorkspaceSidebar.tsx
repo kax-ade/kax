@@ -185,12 +185,32 @@ function ProjectBlock({
             const sessions = sessionsByWorktree.get(worktree.worktreeId) ?? [];
             return (
               <li key={worktree.worktreeId} role="treeitem" aria-label={worktree.ref} className="ml-2">
-                <div className="flex items-center gap-2 px-1 py-0.5">
+                <div className="group flex items-center gap-2 px-1 py-0.5">
                   <StatusDot status={status} />
                   <span className="min-w-0 flex-1 truncate text-xs">{worktree.ref}</span>
                   {project.vcs.capabilities.fileStatus && status.state === "dirty" && status.changedFiles > 0 ? (
                     <span className="rounded bg-muted px-1 text-[10px]">{status.changedFiles}</span>
                   ) : null}
+                  <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100">
+                    {project.vcs.capabilities.merge ? (
+                      <button
+                        aria-label={`merge ${worktree.ref}`}
+                        className="rounded px-1 text-[10px] hover:bg-accent"
+                        onClick={() => controller.mergeWorktree(worktree.worktreeId)}
+                      >
+                        Merge
+                      </button>
+                    ) : null}
+                    {!worktree.isPrimary ? (
+                      <button
+                        aria-label={`discard ${worktree.ref}`}
+                        className="rounded px-1 text-[10px] hover:bg-accent"
+                        onClick={() => controller.removeWorktree(worktree.worktreeId)}
+                      >
+                        Discard
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 <ul className="ml-3">
                   {sessions.map((session) => (
