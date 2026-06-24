@@ -38,6 +38,9 @@ export const SessionSummary = z.object({
   machineId: MachineId,
   vendor: Vendor,
   cwd: z.string(),
+  name: z.string().default(""),
+  projectId: ProjectId.optional(),
+  worktreeId: WorktreeId.optional(),
   status: SessionStatus,
   startedAt: Timestamp,
   lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
