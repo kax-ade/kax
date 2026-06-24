@@ -1,14 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
 import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
+import { DiffSummary } from "./DiffSummary.js";
+import { cn } from "../lib/utils.js";
 import { useController, useSessionState } from "../react/context.js";
 
 export function SessionPanel({ sessionId }: { sessionId: string }) {
   const controller = useController();
   const session = useSessionState((s) => s.sessions.get(sessionId));
+  const project = useSessionState((s) => (session?.projectId ? s.projects.get(session.projectId) : undefined));
   const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? [];
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
@@ -23,6 +26,8 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const iHoldIt = holder?.userId === userId;
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
   const leaseSuffix = holder && turn?.expiresAt ? ` \u00b7 lease until ${formatLease(turn.expiresAt)}` : "";
+  const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
+  const [mode, setMode] = useState<"chat" | "diff">("chat");
 
   const resolvedIds = new Set(
     events
@@ -53,9 +58,23 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
     return () => controller.detach(sessionId);
   }, [controller, sessionId]);
 
+  useEffect(() => {
+    if (!canDiff && mode !== "chat") setMode("chat");
+  }, [canDiff, mode]);
+
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
       {session ? <SessionHeader session={session} /> : null}
+      {canDiff ? (
+        <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
+          <button className={cn("rounded px-2", mode === "chat" && "bg-accent")} onClick={() => setMode("chat")}>
+            Chat
+          </button>
+          <button className={cn("rounded px-2", mode === "diff" && "bg-accent")} onClick={() => setMode("diff")}>
+            Diff
+          </button>
+        </div>
+      ) : null}
       {viewers.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           <span>Viewing:</span>
@@ -120,7 +139,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
           )}
         </div>
       ) : null}
-      <TranscriptView events={events} />
+      {mode === "diff" && session?.worktreeId ? <DiffSummary worktreeId={session.worktreeId} /> : <TranscriptView events={events} />}
       {pending?.event.kind === "permission_request" ? (
         resolution ? (
           <PermissionPrompt
