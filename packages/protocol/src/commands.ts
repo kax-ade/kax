@@ -12,11 +12,19 @@ import {
   WorktreeId,
 } from "./primitives.js";
 
+export const SpawnTarget = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("worktree.new"), projectId: ProjectId, ref: z.string().optional(), base: z.string().optional() }),
+  z.object({ kind: z.literal("worktree.existing"), worktreeId: WorktreeId }),
+  z.object({ kind: z.literal("project"), projectId: ProjectId }),
+]);
+export type SpawnTargetMsg = z.infer<typeof SpawnTarget>;
+
 export const SessionSpawn = z.object({
   type: z.literal("session.spawn"),
   machineId: MachineId,
   vendor: Vendor,
-  cwd: z.string().min(1),
+  cwd: z.string().min(1).optional(),
+  target: SpawnTarget.optional(),
   args: z.record(z.unknown()).default({}),
 });
 export type SessionSpawnMsg = z.infer<typeof SessionSpawn>;

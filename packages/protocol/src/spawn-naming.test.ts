@@ -15,4 +15,11 @@ describe("session naming", () => {
   it("session.rename parses via the ClientCommand union", () => {
     expect(ClientCommand.parse({ type: "session.rename", sessionId: "s1", name: "My task" }).type).toBe("session.rename");
   });
+  it("session.spawn accepts a worktree target and still accepts legacy cwd", () => {
+    expect(ClientCommand.parse({ type: "session.spawn", machineId: "m1", vendor: "claude", cwd: "/p" }).type).toBe("session.spawn"); // legacy
+    const t = ClientCommand.parse({ type: "session.spawn", machineId: "m1", vendor: "claude", target: { kind: "worktree.new", projectId: "prj-1", ref: "feat/x" } });
+    expect((t as any).target.kind).toBe("worktree.new");
+    expect(ClientCommand.parse({ type: "session.spawn", machineId: "m1", vendor: "claude", target: { kind: "project", projectId: "prj-1" } }).type).toBe("session.spawn");
+    expect(ClientCommand.parse({ type: "session.spawn", machineId: "m1", vendor: "claude", target: { kind: "worktree.existing", worktreeId: "wt-1" } }).type).toBe("session.spawn");
+  });
 });
