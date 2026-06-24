@@ -7,7 +7,15 @@
     "config": "tailwind.config.js",
     "css": "src/styles.css",
     "baseColor": "neutral",
-    "cssVariables": true
+    "cssVariables": true,
+    "prefix": ""
   },
-  "aliases": { "components": "@/components", "utils": "@/lib/utils" }
+  "aliases": {
+    "components": "@/components",
+    "ui": "@/components/ui",
+    "utils": "@/lib/utils",
+    "hooks": "@/hooks",
+    "lib": "@/lib"
+  },
+  "iconLibrary": "lucide"
 }

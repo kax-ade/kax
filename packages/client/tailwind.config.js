@@ -25,5 +25,5 @@ export default {
       height: { control: "var(--control-h)" },
     },
   },
-  plugins: [],
+  plugins: [require("tailwindcss-animate")],
 };
