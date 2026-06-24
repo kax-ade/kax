@@ -2,6 +2,10 @@ import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import type { ProjectInfo, SpawnTargetMsg, Vendor } from "@cadre/protocol";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
+import { Button } from "./ui/button.js";
+import { Label } from "./ui/label.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 type PermissionMode = "prompt" | "allow";
 
@@ -25,63 +29,45 @@ export function SpawnFlow({ project, onClose }: { project: ProjectInfo; onClose:
   }
 
   return (
-    <div className="rounded border border-border bg-background p-3 text-sm shadow-lg">
-      <div className="mb-2 flex items-center gap-2">
-        <span className="text-xs font-medium">Spawn in {project.name}</span>
-        <button aria-label="close flow" className="ml-auto text-xs text-muted-foreground" onClick={onClose}>
-          x
-        </button>
-      </div>
-      <label className="mb-1 block text-xs" htmlFor={`spawn-vendor-${project.projectId}`}>Vendor</label>
-      <select
-        id={`spawn-vendor-${project.projectId}`}
-        aria-label="vendor"
-        className="mb-2 w-full rounded border border-border bg-background px-1 text-xs"
-        value={vendor}
-        onChange={(e) => setVendor(e.target.value as Vendor)}
-      >
-        <option value="claude">claude</option>
-        <option value="codex">codex</option>
-      </select>
-      <label className="mb-1 block text-xs" htmlFor={`spawn-permissions-${project.projectId}`}>Permissions</label>
-      <select
-        id={`spawn-permissions-${project.projectId}`}
-        aria-label="permissions"
-        className="mb-2 w-full rounded border border-border bg-background px-1 text-xs"
-        value={permissionMode}
-        onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-      >
-        <option value="prompt">prompt</option>
-        <option value="allow">allow</option>
-      </select>
-      {hasIsolation ? (
-        <>
-          <label className="mb-1 block text-xs" htmlFor={`spawn-run-in-${project.projectId}`}>Run in</label>
-          <select
-            id={`spawn-run-in-${project.projectId}`}
-            aria-label="run in"
-            className="mb-2 w-full rounded border border-border bg-background px-1 text-xs"
-            value={runIn}
-            onChange={(e) => setRunIn(e.target.value)}
-          >
-            <option value="worktree.new">new {project.vcs.refKind} from {project.defaultRef ?? "default"}</option>
-            {worktrees.map((worktree) => (
-              <option key={worktree.worktreeId} value={`worktree.existing:${worktree.worktreeId}`}>
-                {worktree.ref}{worktree.isPrimary ? " (primary)" : ""}
-              </option>
-            ))}
-          </select>
-        </>
-      ) : null}
-      <button
-        className="w-full rounded bg-primary px-2 py-1 text-xs text-primary-foreground"
-        onClick={() => {
-          controller.spawnTo(buildTarget(), vendor, {});
-          onClose();
-        }}
-      >
-        Spawn
-      </button>
-    </div>
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent showCloseButton={false} className="max-w-sm">
+        <DialogHeader><DialogTitle className="text-sm">Spawn in {project.name}</DialogTitle></DialogHeader>
+        <div className="flex flex-col gap-2 text-sm">
+          <Label className="text-xs">Vendor</Label>
+          <Select value={vendor} onValueChange={(v) => setVendor(v as Vendor)}>
+            <SelectTrigger aria-label="vendor"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="claude">claude</SelectItem>
+              <SelectItem value="codex">codex</SelectItem>
+            </SelectContent>
+          </Select>
+          <Label className="text-xs">Permissions</Label>
+          <Select value={permissionMode} onValueChange={(v) => setPermissionMode(v as PermissionMode)}>
+            <SelectTrigger aria-label="permissions"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="prompt">prompt</SelectItem>
+              <SelectItem value="allow">allow</SelectItem>
+            </SelectContent>
+          </Select>
+          {hasIsolation ? (
+            <>
+              <Label className="text-xs">Run in</Label>
+              <Select value={runIn} onValueChange={setRunIn}>
+                <SelectTrigger aria-label="run in"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="worktree.new">new {project.vcs.refKind} from {project.defaultRef ?? "default"}</SelectItem>
+                  {worktrees.map((w) => (
+                    <SelectItem key={w.worktreeId} value={`worktree.existing:${w.worktreeId}`}>
+                      {w.ref}{w.isPrimary ? " (primary)" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </>
+          ) : null}
+          <Button onClick={() => { controller.spawnTo(buildTarget(), vendor, {}); onClose(); }}>Spawn</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
