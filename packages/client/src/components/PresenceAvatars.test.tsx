@@ -6,7 +6,7 @@ import { createSessionStore } from "../store/store.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 
 function noop(): Controller {
-  return {} as Controller;
+  return {} as unknown as Controller;
 }
 
 describe("PresenceAvatars", () => {

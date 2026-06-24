@@ -6,13 +6,13 @@ import { createSessionStore } from "../store/store.js";
 import { MachineBadge } from "./MachineBadge.js";
 
 function noop(): Controller {
-  return {} as Controller;
+  return {} as unknown as Controller;
 }
 
 describe("MachineBadge", () => {
   it("shows the machine name + an online dot when present in the store", () => {
     const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     render(<AppProvider value={{ store, controller: noop() }}><MachineBadge machineId="m-1" /></AppProvider>);
 
     expect(screen.getByText("dev-box")).toBeDefined();
@@ -21,7 +21,7 @@ describe("MachineBadge", () => {
 
   it("shows the offline indicator when machine is offline", () => {
     const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     render(<AppProvider value={{ store, controller: noop() }}><MachineBadge machineId="m-1" /></AppProvider>);
 
     expect(screen.getByLabelText(/offline/i)).toBeDefined();

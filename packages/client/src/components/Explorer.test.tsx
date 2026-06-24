@@ -43,7 +43,7 @@ function noopController(): Controller {
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
   };
-  return fns as Controller;
+  return fns as unknown as Controller;
 }
 
 const gitProject: ProjectInfo = {

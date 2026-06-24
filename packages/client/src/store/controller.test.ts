@@ -102,6 +102,7 @@ describe("controller", () => {
         machineId: "m-1",
         vendor: "claude",
         cwd: "/x",
+        name: "s-1",
         status: "running",
         startedAt: "2026-06-14T00:00:00.000Z",
         lastSeq: -1,

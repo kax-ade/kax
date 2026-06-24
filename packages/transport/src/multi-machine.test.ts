@@ -47,6 +47,7 @@ const summary = (sessionId: string, machineId: string): SessionSummary => ({
   machineId,
   vendor: "claude",
   cwd: "/work",
+  name: sessionId,
   status: "running",
   startedAt: "2026-06-14T00:00:00.000Z",
   lastSeq: -1,
