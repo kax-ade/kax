@@ -1,5 +1,6 @@
 import { useController, useSessionState } from "../react/context.js";
 import { RelayControls } from "./RelayControls.js";
+import { Button } from "./ui/button.js";
 
 const DOT: Record<string, string> = {
   connected: "text-ok",
@@ -31,19 +32,13 @@ export function ConnectionBar() {
       <div className="ml-auto flex items-center gap-2">
         <RelayControls />
         {connection === "connected" ? (
-          <button
-            className="rounded-md border border-border px-3 py-1 text-sm hover:bg-accent"
-            onClick={() => void controller.disconnect()}
-          >
+          <Button variant="outline" size="sm" onClick={() => void controller.disconnect()}>
             Disconnect
-          </button>
+          </Button>
         ) : (
-          <button
-            className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground hover:opacity-90"
-            onClick={() => void controller.connect()}
-          >
+          <Button size="sm" onClick={() => void controller.connect()}>
             Connect
-          </button>
+          </Button>
         )}
         {error ? <span className="text-xs text-destructive">{error}</span> : null}
       </div>
