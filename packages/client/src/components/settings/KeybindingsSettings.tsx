@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useSessionState } from "../../react/context.js";
 import { eventToCombo } from "../../hooks/useKeybindings.js";
 import { DEFAULT_KEYBINDINGS, type KeyBindings } from "../../store/store.js";
+import { Button } from "../ui/button.js";
 
 const ROWS: { key: keyof KeyBindings; label: string }[] = [
   { key: "navBack", label: "Navigate back" },
@@ -32,24 +33,21 @@ export function KeybindingsSettings() {
         {ROWS.map(({ key, label }) => (
           <div key={key} className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">{label}</span>
-            <button
+            <Button
+              variant="outline"
+              size="sm"
               aria-label={`rebind ${label}`}
-              className="min-w-[120px] rounded-md border border-border px-2 py-1 font-mono text-xs hover:bg-accent"
+              className="min-w-[120px] font-mono"
               onClick={() => setListening(key)}
               onKeyDown={(e) => { if (listening === key) capture(e, key); }}
             >
               {listening === key ? "Press keys…" : keybindings[key]}
-            </button>
+            </Button>
           </div>
         ))}
       </div>
       <div>
-        <button
-          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
-          onClick={() => setKeybindings(DEFAULT_KEYBINDINGS)}
-        >
-          Reset to defaults
-        </button>
+        <Button variant="outline" size="sm" onClick={() => setKeybindings(DEFAULT_KEYBINDINGS)}>Reset to defaults</Button>
       </div>
     </div>
   );
