@@ -9,6 +9,7 @@ const summary: SessionSummary = {
   machineId: "m-1",
   vendor: "claude",
   cwd: "/x",
+  name: "x",
   status: "running",
   startedAt: "2026-06-08T10:00:00Z",
   lastSeq: -1,

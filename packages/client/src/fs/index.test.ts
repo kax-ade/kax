@@ -3,7 +3,7 @@ import { createFileSystem, RemoteUnsupportedError } from "./index.js";
 import type { SessionSummary } from "@cadre/protocol";
 
 function session(machineId: string): SessionSummary {
-  return { sessionId: "s-1", machineId, vendor: "claude", cwd: "/home/u/proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" };
+  return { sessionId: "s-1", machineId, vendor: "claude", cwd: "/home/u/proj", name: "proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" };
 }
 
 describe("createFileSystem", () => {
