@@ -172,4 +172,42 @@ describe("WorkspaceSidebar", () => {
 
     expect(screen.getByText(/branch/i)).toBeDefined();
   });
+
+  it("merge button on a worktree calls mergeWorktree when capabilities.merge", () => {
+    const store = createSessionStore();
+    seed(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    fireEvent.click(screen.getByLabelText(/merge feat\/x/i));
+    expect(controller.mergeWorktree).toHaveBeenCalledWith("w-2");
+  });
+
+  it("merge button is absent when capabilities.merge is false", () => {
+    const noMerge: ProjectInfo = {
+      ...gitProject,
+      projectId: "p-3",
+      name: "no-merge",
+      vcs: { ...gitProject.vcs, capabilities: { ...gitProject.vcs.capabilities, merge: false } },
+    };
+    const wt3: WorktreeInfo = { ...wt2, projectId: "p-3", worktreeId: "w-3" };
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [noMerge] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-3", worktrees: [wt3] });
+
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByLabelText(/merge feat\/x/i)).toBeNull();
+  });
+
+  it("non-primary worktree shows Discard; primary worktree does not", () => {
+    const store = createSessionStore();
+    seed(store);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    fireEvent.click(screen.getByLabelText(/discard feat\/x/i));
+    expect(controller.removeWorktree).toHaveBeenCalledWith("w-2");
+    expect(screen.queryByLabelText(/discard main/i)).toBeNull();
+  });
 });
