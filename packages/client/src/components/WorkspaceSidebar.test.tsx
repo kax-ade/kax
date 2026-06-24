@@ -256,4 +256,24 @@ describe("WorkspaceSidebar", () => {
 
     expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
   });
+
+  it("shows a Share button on a project hosted on a known relay machine", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByLabelText(/share cadre/i)).toBeDefined();
+  });
+
+  it("hides the Share button on a local project", () => {
+    const store = createSessionStore();
+    const localProject: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", name: "local" };
+    store.getState().applyEvent({ type: "project.list.result", projects: [localProject] });
+    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByLabelText(/share .*local/i)).toBeNull();
+  });
 });
