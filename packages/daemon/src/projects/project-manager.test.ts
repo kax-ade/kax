@@ -1,0 +1,50 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { ProjectManager } from "./project-manager.js";
+import { VcsRegistry } from "../vcs/registry.js";
+import { GitProvider } from "../vcs/git-provider.js";
+import { NoneProvider } from "../vcs/none-provider.js";
+
+const exec = promisify(execFile);
+async function git(cwd: string, ...args: string[]) { await exec("git", args, { cwd }); }
+const memStore = () => { let s: any[] = []; return { async load() { return s; }, async save(p: any[]) { s = p; } }; };
+const counter = () => { let n = 1; return () => `id-${n++}`; };
+
+let repo: string; let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "cadre-pm-"));
+  repo = root;
+  await git(repo, "init", "-b", "main");
+  await git(repo, "config", "user.email", "t@t.t");
+  await git(repo, "config", "user.name", "t");
+  await writeFile(join(repo, "a.txt"), "1\n");
+  await git(repo, "add", "."); await git(repo, "commit", "-m", "init");
+});
+afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+describe("ProjectManager", () => {
+  it("add project -> list -> create worktree -> list worktrees -> merge", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t" });
+    const events: any[] = []; pm.onEvent((e) => events.push(e));
+    const replies: any[] = []; const ctx = { connectionId: "c1", reply: (e: any) => replies.push(e) };
+    await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
+    expect(events.some(e => e.type === "project.lifecycle" && e.change === "added")).toBe(true);
+    const projectId = events.find(e => e.type === "project.lifecycle").project.projectId;
+    await pm.handle({ type: "project.list" }, ctx);
+    expect(replies.find(r => r.type === "project.list.result").projects.length).toBe(1);
+    await pm.handle({ type: "worktree.create", projectId, ref: "feat/x", base: "main" }, ctx);
+    expect(events.some(e => e.type === "worktree.lifecycle" && e.change === "created")).toBe(true);
+    await pm.handle({ type: "worktree.list", projectId }, ctx);
+    const worktrees = replies.find(r => r.type === "worktree.list.result").worktrees;
+    expect(worktrees.length).toBe(2);
+    const created = worktrees.find((w: any) => !w.isPrimary);
+    await pm.handle({ type: "worktree.merge", worktreeId: created.worktreeId }, ctx);
+    expect(events.some(e => e.type === "worktree.lifecycle" && e.change === "merged")).toBe(true);
+  });
+});
