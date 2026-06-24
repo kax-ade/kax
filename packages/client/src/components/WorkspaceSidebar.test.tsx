@@ -175,17 +175,20 @@ describe("WorkspaceSidebar", () => {
     expect(screen.getByText(/branch/i)).toBeDefined();
   });
 
-  it("merge button on a worktree calls mergeWorktree when capabilities.merge", () => {
+  it("merge button on a worktree calls mergeWorktree when capabilities.merge", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
-    fireEvent.click(screen.getByLabelText(/merge feat\/x/i));
+    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
+    await user.click(screen.getByLabelText(/merge feat\/x/i));
     expect(controller.mergeWorktree).toHaveBeenCalledWith("w-2");
   });
 
-  it("merge button is absent when capabilities.merge is false", () => {
+  it("merge button is absent when capabilities.merge is false", async () => {
+    const user = userEvent.setup();
     const noMerge: ProjectInfo = {
       ...gitProject,
       projectId: "p-3",
@@ -199,17 +202,21 @@ describe("WorkspaceSidebar", () => {
 
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
+    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
     expect(screen.queryByLabelText(/merge feat\/x/i)).toBeNull();
   });
 
-  it("non-primary worktree shows Discard; primary worktree does not", () => {
+  it("non-primary worktree shows Discard; primary worktree does not", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
-    fireEvent.click(screen.getByLabelText(/discard feat\/x/i));
+    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
+    await user.click(screen.getByLabelText(/discard feat\/x/i));
     expect(controller.removeWorktree).toHaveBeenCalledWith("w-2");
+    await user.click(screen.getByLabelText(/worktree actions main/i));
     expect(screen.queryByLabelText(/discard main/i)).toBeNull();
   });
 
