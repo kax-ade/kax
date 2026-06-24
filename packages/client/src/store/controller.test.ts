@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
@@ -257,5 +257,87 @@ describe("controller", () => {
     });
 
     expect(store.getState().activeSessionId).toBeUndefined();
+  });
+
+  it("addProject / removeProject / reconnectProject send the right commands", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.addProject("m-1", "/repo");
+    controller.removeProject("p-1");
+    controller.reconnectProject("p-1");
+    expect(engine.sent).toContainEqual({ type: "project.add", machineId: "m-1", path: "/repo" });
+    expect(engine.sent).toContainEqual({ type: "project.remove", projectId: "p-1" });
+    expect(engine.sent).toContainEqual({ type: "project.reconnect", projectId: "p-1" });
+  });
+
+  it("listWorktrees / createWorktree / removeWorktree / mergeWorktree / openReview send the right commands", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.listWorktrees("p-1");
+    controller.createWorktree("p-1", "feat/x", "main");
+    controller.removeWorktree("w-1");
+    controller.mergeWorktree("w-1");
+    controller.openReview("w-1");
+    expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
+    expect(engine.sent).toContainEqual({ type: "worktree.create", projectId: "p-1", ref: "feat/x", base: "main" });
+    expect(engine.sent).toContainEqual({ type: "worktree.remove", worktreeId: "w-1" });
+    expect(engine.sent).toContainEqual({ type: "worktree.merge", worktreeId: "w-1" });
+    expect(engine.sent).toContainEqual({ type: "worktree.openReview", worktreeId: "w-1" });
+  });
+
+  it("renameSession sends session.rename", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.renameSession("s-1", "My task");
+    expect(engine.sent).toContainEqual({ type: "session.rename", sessionId: "s-1", name: "My task" });
+  });
+
+  it("spawnTo sends session.spawn with a worktree target", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "worktree.new", projectId: "p-1", ref: "feat/x", base: "main" }, "claude", {});
+    expect(engine.sent).toContainEqual({
+      type: "session.spawn",
+      machineId: "gui",
+      vendor: "claude",
+      target: { kind: "worktree.new", projectId: "p-1", ref: "feat/x", base: "main" },
+      args: {},
+    });
+  });
+
+  it("connect emits project.list + worktree.list per project when projects are already known", async () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "project.list.result",
+      projects: [{
+        projectId: "p-1",
+        machineId: "m-1",
+        name: "x",
+        path: "/x",
+        vcs: {
+          kind: "git",
+          refKind: "branch",
+          capabilities: {
+            isolation: "worktree",
+            branches: true,
+            aheadBehind: true,
+            merge: true,
+            fileStatus: true,
+            stage: true,
+            needsConnection: false,
+          },
+        },
+        defaultRef: "main",
+        health: "ok",
+      } satisfies ProjectInfo],
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    await controller.connect();
+    expect(engine.sent).toContainEqual({ type: "project.list" });
   });
 });

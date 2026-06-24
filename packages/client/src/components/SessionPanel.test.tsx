@@ -6,7 +6,33 @@ import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 
 function noop(): Controller {
-  return { connect: vi.fn(async () => {}), connectRelay: vi.fn(async () => {}), connectRelayFanout: vi.fn(async () => {}), disconnect: vi.fn(async () => {}), spawn: vi.fn(), openSession: vi.fn(), attach: vi.fn(), detach: vi.fn(), sendInput: vi.fn(), decide: vi.fn(), takeover: vi.fn(), grantRole: vi.fn(), acquireTurn: vi.fn(), releaseTurn: vi.fn() };
+  return {
+    connect: vi.fn(async () => {}),
+    connectRelay: vi.fn(async () => {}),
+    connectRelayFanout: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    spawnTo: vi.fn(),
+    openSession: vi.fn(),
+    renameSession: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+    takeover: vi.fn(),
+    grantRole: vi.fn(),
+    acquireTurn: vi.fn(),
+    releaseTurn: vi.fn(),
+    addProject: vi.fn(),
+    removeProject: vi.fn(),
+    reconnectProject: vi.fn(),
+    listProjects: vi.fn(),
+    listWorktrees: vi.fn(),
+    createWorktree: vi.fn(),
+    removeWorktree: vi.fn(),
+    mergeWorktree: vi.fn(),
+    openReview: vi.fn(),
+  };
 }
 
 function seed(store: ReturnType<typeof createSessionStore>, cls: "app-managed" | "human-started") {
