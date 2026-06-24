@@ -5,6 +5,7 @@ import { AppearanceSettings } from "./settings/AppearanceSettings.js";
 import { ConnectionSettings } from "./settings/ConnectionSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
+import { Button } from "./ui/button.js";
 
 export type SettingsSection = "appearance" | "connection" | "keybindings" | "about";
 
@@ -50,9 +51,9 @@ export function SettingsModal({
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between border-b border-border px-4 py-2">
             <span className="text-sm font-medium">{current.label}</span>
-            <button aria-label="close settings" className="text-muted-foreground hover:text-foreground" onClick={onClose}>
-              &times;
-            </button>
+            <Button variant="ghost" size="icon" aria-label="close settings" onClick={onClose}>
+              <span aria-hidden>&times;</span>
+            </Button>
           </div>
           <div className="flex-1 overflow-y-auto p-4">
             {section === "appearance" ? <AppearanceSettings /> : null}

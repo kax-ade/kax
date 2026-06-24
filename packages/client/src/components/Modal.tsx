@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode } from "react";
+import { Dialog, DialogContent, DialogTitle } from "./ui/dialog.js";
 
 export function Modal({
   open,
@@ -12,37 +12,14 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    cardRef.current?.focus();
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open || typeof document === "undefined") return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div
-        ref={cardRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        tabIndex={-1}
-        className="max-h-[80vh] overflow-hidden rounded-lg border border-border bg-card shadow-xl outline-none"
-        onClick={(e) => e.stopPropagation()}
-      >
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent showCloseButton={false} className="max-h-[80vh] overflow-hidden p-0">
+        {/* The hosted content provides its own visible header; expose an accessible
+            name for the dialog without rendering a duplicate heading. */}
+        <DialogTitle className="sr-only">{title}</DialogTitle>
         {children}
-      </div>
-    </div>,
-    document.body,
+      </DialogContent>
+    </Dialog>
   );
 }
