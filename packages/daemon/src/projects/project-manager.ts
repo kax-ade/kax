@@ -1,0 +1,182 @@
+import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
+import type { ReplyContext } from "@cadre/transport";
+import type { VcsRegistry } from "../vcs/registry.js";
+import { ProjectRegistry } from "./project-registry.js";
+import type { ProjectStore } from "./store.js";
+import { WorktreeManager } from "./worktree-manager.js";
+
+export type ProjectEventHandler = (event: DaemonEventMsg) => void;
+
+export interface ProjectManagerDeps {
+  vcs: VcsRegistry;
+  store: ProjectStore;
+  worktreeRoot?: string;
+  newId?: () => string;
+  now?: () => string;
+}
+
+type VcsCommand = Extract<ClientCommandMsg, {
+  type:
+    | "project.list"
+    | "project.add"
+    | "project.remove"
+    | "project.reconnect"
+    | "worktree.list"
+    | "worktree.create"
+    | "worktree.remove"
+    | "worktree.merge"
+    | "worktree.openReview";
+}>;
+
+export class ProjectManager {
+  private readonly vcs: VcsRegistry;
+  private readonly registry: ProjectRegistry;
+  private readonly worktreeRoot?: string;
+  private readonly newId?: () => string;
+  private readonly now: () => string;
+  private readonly handlers = new Set<ProjectEventHandler>();
+  private readonly worktreeManagers = new Map<string, WorktreeManager>();
+  private readonly projectByWorktreeId = new Map<string, string>();
+  private hydratePromise?: Promise<void>;
+
+  constructor(deps: ProjectManagerDeps) {
+    this.vcs = deps.vcs;
+    this.registry = new ProjectRegistry({ vcs: deps.vcs, store: deps.store, newId: deps.newId, now: deps.now });
+    this.worktreeRoot = deps.worktreeRoot;
+    this.newId = deps.newId;
+    this.now = deps.now ?? (() => new Date().toISOString());
+  }
+
+  onEvent(handler: ProjectEventHandler): () => void {
+    this.handlers.add(handler);
+    return () => {
+      this.handlers.delete(handler);
+    };
+  }
+
+  async handle(command: VcsCommand, ctx: ReplyContext = { connectionId: "direct", reply: () => {} }): Promise<void> {
+    try {
+      await this.ensureHydrated();
+      switch (command.type) {
+        case "project.list":
+          ctx.reply({ type: "project.list.result", projects: this.registry.list() });
+          return;
+        case "project.add": {
+          const project = await this.registry.add(command.machineId, command.path);
+          this.emit({ type: "project.lifecycle", change: "added", project });
+          return;
+        }
+        case "project.remove": {
+          const project = this.requireProject(command.projectId);
+          await this.registry.remove(command.projectId);
+          this.worktreeManagers.delete(command.projectId);
+          this.emit({ type: "project.lifecycle", change: "removed", project });
+          return;
+        }
+        case "project.reconnect": {
+          const project = this.requireProject(command.projectId);
+          const provider = this.requireProvider(project);
+          const health = await provider.health(project.path, project.vcs.config);
+          this.emit({ type: "project.lifecycle", change: "health", project: { ...project, health } });
+          return;
+        }
+        case "worktree.list": {
+          const project = this.requireProject(command.projectId);
+          const worktrees = await this.managerFor(project).list(project);
+          for (const worktree of worktrees) this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+          ctx.reply({ type: "worktree.list.result", projectId: command.projectId, worktrees });
+          return;
+        }
+        case "worktree.create": {
+          const project = this.requireProject(command.projectId);
+          const worktree = await this.managerFor(project).create(project, command.ref, command.base);
+          this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+          this.emit({ type: "worktree.lifecycle", change: "created", worktree });
+          return;
+        }
+        case "worktree.remove": {
+          const { project, manager } = await this.findWorktree(command.worktreeId);
+          const worktree = await manager.remove(project, command.worktreeId, command.deleteRef);
+          this.projectByWorktreeId.delete(command.worktreeId);
+          this.emit({ type: "worktree.lifecycle", change: "removed", worktree });
+          return;
+        }
+        case "worktree.merge": {
+          const { project, manager } = await this.findWorktree(command.worktreeId);
+          const { worktree, result } = await manager.merge(project, command.worktreeId, command.into);
+          if (!result.ok) throw new Error(result.message ?? "worktree merge failed");
+          this.emit({ type: "worktree.lifecycle", change: "merged", worktree });
+          return;
+        }
+        case "worktree.openReview":
+          await this.findWorktree(command.worktreeId);
+          return;
+      }
+    } catch (error) {
+      this.replyError(ctx, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async ensureHydrated(): Promise<void> {
+    this.hydratePromise ??= this.registry.hydrate();
+    await this.hydratePromise;
+  }
+
+  private emit(event: DaemonEventMsg): void {
+    for (const handler of this.handlers) handler(event);
+  }
+
+  private replyError(ctx: ReplyContext, message: string): void {
+    ctx.reply({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: this.now(),
+      event: { kind: "error", data: { message } },
+    });
+  }
+
+  private requireProject(projectId: string): ProjectInfo {
+    const project = this.registry.get(projectId);
+    if (!project) throw new Error(`unknown project ${projectId}`);
+    return project;
+  }
+
+  private requireProvider(project: ProjectInfo) {
+    const provider = this.vcs.resolve(project.vcs.kind);
+    if (!provider) throw new Error(`unknown VCS provider ${project.vcs.kind}`);
+    return provider;
+  }
+
+  private managerFor(project: ProjectInfo): WorktreeManager {
+    const existing = this.worktreeManagers.get(project.projectId);
+    if (existing) return existing;
+    const manager = new WorktreeManager({
+      provider: this.requireProvider(project),
+      worktreeRoot: this.worktreeRoot,
+      newId: this.newId,
+      now: this.now,
+    });
+    this.worktreeManagers.set(project.projectId, manager);
+    return manager;
+  }
+
+  private async findWorktree(worktreeId: string): Promise<{ project: ProjectInfo; manager: WorktreeManager }> {
+    const projectId = this.projectByWorktreeId.get(worktreeId);
+    if (projectId) {
+      const project = this.requireProject(projectId);
+      return { project, manager: this.managerFor(project) };
+    }
+
+    for (const project of this.registry.list()) {
+      const manager = this.managerFor(project);
+      const worktrees = await manager.list(project);
+      const found = worktrees.find((worktree) => worktree.worktreeId === worktreeId);
+      if (found) {
+        this.projectByWorktreeId.set(worktreeId, project.projectId);
+        return { project, manager };
+      }
+    }
+    throw new Error(`unknown worktree ${worktreeId}`);
+  }
+}
