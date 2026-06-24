@@ -8,6 +8,11 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  // Emit an ASCII-only bundle: non-ASCII glyphs (●, —, →, …, ·, ⚙) become \uXXXX
+  // escapes instead of raw multibyte UTF-8. The Tauri webview otherwise decodes the
+  // built bundle with the system codepage (GBK on zh-CN Windows), turning · into 路
+  // and … into 鈥?. ASCII output renders correctly regardless of the webview's charset.
+  esbuild: { charset: "ascii" },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: {
     port: 3000,
