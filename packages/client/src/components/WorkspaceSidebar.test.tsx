@@ -1,6 +1,175 @@
-import { describe, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore } from "../store/store.js";
+import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
+
+function noop(): Controller {
+  return {
+    connect: vi.fn(async () => {}),
+    connectRelay: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    spawn: vi.fn(),
+    spawnTo: vi.fn(),
+    openSession: vi.fn(),
+    renameSession: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+    sendInput: vi.fn(),
+    decide: vi.fn(),
+    takeover: vi.fn(),
+    grantRole: vi.fn(),
+    acquireTurn: vi.fn(),
+    releaseTurn: vi.fn(),
+    addProject: vi.fn(),
+    removeProject: vi.fn(),
+    reconnectProject: vi.fn(),
+    listProjects: vi.fn(),
+    listWorktrees: vi.fn(),
+    createWorktree: vi.fn(),
+    removeWorktree: vi.fn(),
+    mergeWorktree: vi.fn(),
+    openReview: vi.fn(),
+  };
+}
+
+const gitProject: ProjectInfo = {
+  projectId: "p-1",
+  machineId: "m-1",
+  name: "cadre",
+  path: "/repo",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: {
+      isolation: "worktree",
+      branches: true,
+      aheadBehind: true,
+      merge: true,
+      fileStatus: true,
+      stage: true,
+      needsConnection: false,
+    },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const plainProject: ProjectInfo = {
+  projectId: "p-2",
+  machineId: "m-1",
+  name: "notes",
+  path: "/notes",
+  vcs: {
+    kind: "none",
+    refKind: "none",
+    capabilities: {
+      isolation: "none",
+      branches: false,
+      aheadBehind: false,
+      merge: false,
+      fileStatus: false,
+      stage: false,
+      needsConnection: false,
+    },
+  },
+  health: "ok",
+};
+
+const wt1: WorktreeInfo = {
+  worktreeId: "w-1",
+  projectId: "p-1",
+  ref: "main",
+  path: "/repo",
+  isPrimary: true,
+  status: { state: "clean", changedFiles: 0 },
+  lastActivityAt: "2026-06-24T08:00:00Z",
+};
+
+const wt2: WorktreeInfo = {
+  worktreeId: "w-2",
+  projectId: "p-1",
+  ref: "feat/x",
+  path: "/wt/feat-x",
+  isPrimary: false,
+  status: { state: "dirty", changedFiles: 3 },
+  lastActivityAt: "2026-06-24T10:00:00Z",
+};
+
+function seed(store: ReturnType<typeof createSessionStore>) {
+  store.getState().applyEvent({ type: "project.list.result", projects: [gitProject, plainProject] });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt1, wt2] });
+  store.getState().applyEvent({
+    type: "session.list.result",
+    sessions: [
+      {
+        sessionId: "s-1",
+        machineId: "m-1",
+        vendor: "claude",
+        cwd: "/wt/feat-x",
+        name: "Refactor scheduler",
+        projectId: "p-1",
+        worktreeId: "w-2",
+        status: "running",
+        startedAt: "2026-06-24T10:00:00Z",
+        lastSeq: 0,
+        class: "app-managed",
+      },
+      {
+        sessionId: "s-2",
+        machineId: "m-1",
+        vendor: "codex",
+        cwd: "/notes",
+        name: "Triage",
+        projectId: "p-2",
+        status: "ended",
+        startedAt: "2026-06-24T09:00:00Z",
+        lastSeq: 0,
+        class: "app-managed",
+      },
+    ],
+  });
+}
 
 describe("WorkspaceSidebar", () => {
-  it.todo("shows project-grouped workspaces and opens sessions");
-  it.todo("spawns sessions through the project spawn flow");
+  it("groups VCS project sessions by worktree sorted by lastActivityAt desc", () => {
+    const store = createSessionStore();
+    seed(store);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByText("cadre")).toBeDefined();
+    const worktrees = screen.getAllByRole("treeitem", { name: /^(feat\/x|main)$/ });
+    expect(worktrees.map((node) => node.getAttribute("aria-label"))).toEqual(["feat/x", "main"]);
+    expect(screen.getByText("Refactor scheduler")).toBeDefined();
+    expect(screen.getByText(/3$/)).toBeDefined();
+  });
+
+  it("plain project lists named sessions directly", () => {
+    const store = createSessionStore();
+    seed(store);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByText("notes")).toBeDefined();
+    expect(screen.getByText("Triage")).toBeDefined();
+  });
+
+  it("opens a clicked session", () => {
+    const store = createSessionStore();
+    seed(store);
+    const onOpenSession = vi.fn();
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={onOpenSession} /></AppProvider>);
+
+    fireEvent.click(screen.getByText("Refactor scheduler"));
+    expect(onOpenSession).toHaveBeenCalledWith("s-1");
+  });
+
+  it("uses provider refKind label literally", () => {
+    const store = createSessionStore();
+    seed(store);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByText(/branch/i)).toBeDefined();
+  });
 });
