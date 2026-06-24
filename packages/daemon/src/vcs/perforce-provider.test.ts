@@ -27,3 +27,43 @@ describe("PerforceProvider basics", () => {
     expect(await down.health("/ws")).toBe("unreachable");
   });
 });
+
+describe("PerforceProvider parsing", () => {
+  it("detectRoot reads clientRoot + config from p4 info", async () => {
+    const info = "... clientRoot /ws\n... serverAddress ssl:host:1666\n... userName alice\n... clientName ws1\n... clientStream //depot/dev\n";
+    const calls: string[][] = [];
+    const p = new PerforceProvider({ runner: fakeRunner((a) => {
+      calls.push(a);
+      return a[0] === "-ztag" && a[1] === "info" ? ok(info) : ok();
+    }) });
+    const d = await p.detectRoot("/ws/sub/dir");
+    expect(calls[0]).toEqual(["-ztag", "info"]);
+    expect(d?.root).toBe("/ws");
+    expect((d?.config as any).stream).toBe("//depot/dev");
+  });
+
+  it("listWorktrees returns the current client stream as the primary worktree", async () => {
+    const info = "... clientRoot /ws\n... clientStream //depot/dev\n";
+    const p = new PerforceProvider({ runner: fakeRunner((a) => (a[0] === "-ztag" && a[1] === "info" ? ok(info) : ok(""))) });
+    expect(await p.listWorktrees("/ws")).toEqual([{ ref: "//depot/dev", path: "/ws", isPrimary: true }]);
+  });
+
+  it("status reports dirty with an open-file count", async () => {
+    const opened = "... depotFile //depot/dev/a.txt\n... action edit\n... clientFile /ws/a.txt\n";
+    const p = new PerforceProvider({ runner: fakeRunner((a) => {
+      if (a[0] === "-ztag" && a[1] === "opened") return ok(opened);
+      return ok("");
+    }) });
+    const s = await p.status("/ws");
+    expect(s.state).toBe("dirty");
+    expect(s.changedFiles).toBe(1);
+  });
+
+  it("fileStatuses maps p4 actions to normalized statuses", async () => {
+    const opened = "... clientFile /ws/a.txt\n... action edit\n\n... clientFile /ws/b.txt\n... action add\n";
+    const p = new PerforceProvider({ runner: fakeRunner((a) => (a[0] === "-ztag" && a[1] === "opened" ? ok(opened) : ok(""))), clientRoot: "/ws" });
+    const files = await p.fileStatuses("/ws");
+    expect(files.find(f => f.path.endsWith("a.txt"))?.status).toBe("modified");
+    expect(files.find(f => f.path.endsWith("b.txt"))?.status).toBe("added");
+  });
+});
