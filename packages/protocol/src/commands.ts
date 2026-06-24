@@ -8,6 +8,8 @@ import {
   ClientMsgId,
   DisplayName,
   Role,
+  ProjectId,
+  WorktreeId,
 } from "./primitives.js";
 
 export const SessionSpawn = z.object({
@@ -91,6 +93,16 @@ export const RoleGrant = z.object({
 });
 export type RoleGrantMsg = z.infer<typeof RoleGrant>;
 
+export const ProjectListCmd = z.object({ type: z.literal("project.list") });
+export const ProjectAddCmd = z.object({ type: z.literal("project.add"), machineId: MachineId, path: z.string().min(1) });
+export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
+export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
+export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
+export const WorktreeCreateCmd = z.object({ type: z.literal("worktree.create"), projectId: ProjectId, ref: z.string().min(1), base: z.string().optional() });
+export const WorktreeRemoveCmd = z.object({ type: z.literal("worktree.remove"), worktreeId: WorktreeId, deleteRef: z.boolean().optional() });
+export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });
+export const WorktreeOpenReviewCmd = z.object({ type: z.literal("worktree.openReview"), worktreeId: WorktreeId });
+
 export const ClientCommand = z.discriminatedUnion("type", [
   SessionSpawn,
   SessionInput,
@@ -103,5 +115,14 @@ export const ClientCommand = z.discriminatedUnion("type", [
   TurnAcquire,
   TurnRelease,
   RoleGrant,
+  ProjectListCmd,
+  ProjectAddCmd,
+  ProjectRemoveCmd,
+  ProjectReconnectCmd,
+  WorktreeListCmd,
+  WorktreeCreateCmd,
+  WorktreeRemoveCmd,
+  WorktreeMergeCmd,
+  WorktreeOpenReviewCmd,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
