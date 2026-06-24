@@ -7,4 +7,13 @@ describe("public API", () => {
     expect(cadred.Session).toBeTypeOf("function");
     expect(cadred.SessionManager).toBeTypeOf("function");
   });
+
+  it("exports VCS core", () => {
+    expect(typeof cadred.GitProvider).toBe("function");
+    expect(typeof cadred.NoneProvider).toBe("function");
+    expect(typeof cadred.VcsRegistry).toBe("function");
+    expect(typeof cadred.ProjectRegistry).toBe("function");
+    expect(typeof cadred.WorktreeManager).toBe("function");
+    expect(typeof cadred.ProjectManager).toBe("function");
+  });
 });
