@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { SpawnFlow } from "./SpawnFlow.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
 
@@ -151,13 +152,24 @@ function ProjectBlock({
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
   const sortedWorktrees = [...worktrees].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
   const projectKind = hasIsolation ? `${project.vcs.kind} - ${project.vcs.refKind}` : "folder";
+  const [flowOpen, setFlowOpen] = useState(false);
 
   return (
     <div className="mb-2">
       <div className="flex items-center justify-between gap-2 px-1 py-1">
         <span className="truncate text-xs font-medium">{project.name}</span>
-        <span className="shrink-0 text-[10px] text-muted-foreground">{projectKind}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="text-[10px] text-muted-foreground">{projectKind}</span>
+          <button
+            aria-label={`spawn in ${project.name}`}
+            className="rounded border border-border px-1 text-[10px] hover:bg-accent"
+            onClick={() => setFlowOpen(true)}
+          >
+            +
+          </button>
+        </div>
       </div>
+      {flowOpen ? <SpawnFlow project={project} onClose={() => setFlowOpen(false)} /> : null}
       {project.health !== "ok" ? (
         <button
           className="mb-1 ml-2 rounded bg-destructive/10 px-2 py-0.5 text-[10px] text-destructive hover:opacity-90"
