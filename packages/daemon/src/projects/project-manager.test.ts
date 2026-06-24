@@ -30,7 +30,7 @@ afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 describe("ProjectManager", () => {
   it("add project -> list -> create worktree -> list worktrees -> merge", async () => {
     const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
-    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t" });
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });
     const events: any[] = []; pm.onEvent((e) => events.push(e));
     const replies: any[] = []; const ctx = { connectionId: "c1", reply: (e: any) => replies.push(e) };
     await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
@@ -50,7 +50,7 @@ describe("ProjectManager", () => {
 
   it("resolves spawn targets through projects and worktrees", async () => {
     const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
-    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t" });
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });
     const events: any[] = []; pm.onEvent((e) => events.push(e));
     const ctx = { connectionId: "c1", reply: (_e: any) => {} };
     await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
@@ -68,4 +68,34 @@ describe("ProjectManager", () => {
     expect(primary.cwd).toBe(project.path);
     expect(primary.projectId).toBe(project.projectId);
   });
+
+  it("starts and stops worktree watchers for worktree lifecycle", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    const starts: string[] = [];
+    const stops: string[] = [];
+    const pm = new ProjectManager({
+      vcs,
+      store: memStore(),
+      worktreeRoot: join(root, "wts"),
+      newId: counter(),
+      now: () => "t",
+      createWatcher: ({ worktree }) => ({
+        start: () => { starts.push(worktree.worktreeId); },
+        stop: () => { stops.push(worktree.worktreeId); },
+      }),
+    });
+    const events: any[] = []; pm.onEvent((e) => events.push(e));
+    const ctx = { connectionId: "c1", reply: (_e: any) => {} };
+    await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
+    const projectId = events.find(e => e.type === "project.lifecycle" && e.change === "added").project.projectId;
+
+    await pm.handle({ type: "worktree.create", projectId, ref: "feat/watch", base: "main" }, ctx);
+    const created = events.find(e => e.type === "worktree.lifecycle" && e.change === "created").worktree;
+    expect(starts).toEqual([created.worktreeId]);
+
+    await pm.handle({ type: "worktree.remove", worktreeId: created.worktreeId }, ctx);
+    expect(stops).toEqual([created.worktreeId]);
+  });
 });
+
+const inertWatcher = () => ({ start() {}, stop() {} });

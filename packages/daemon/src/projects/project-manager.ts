@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
-import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo, SpawnTargetMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo, SpawnTargetMsg, WorktreeInfo } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import type { VcsRegistry } from "../vcs/registry.js";
 import { ProjectRegistry } from "./project-registry.js";
 import type { ProjectStore } from "./store.js";
 import { WorktreeManager } from "./worktree-manager.js";
+import { WorktreeWatcher, type WorktreeWatcherOptions } from "./worktree-watcher.js";
 
 export type ProjectEventHandler = (event: DaemonEventMsg) => void;
+export interface ProjectWorktreeWatcher {
+  start(): void | Promise<void>;
+  stop(): void | Promise<void>;
+}
+export type CreateWorktreeWatcher = (options: WorktreeWatcherOptions) => ProjectWorktreeWatcher;
 
 export interface ProjectManagerDeps {
   vcs: VcsRegistry;
@@ -14,6 +20,7 @@ export interface ProjectManagerDeps {
   worktreeRoot?: string;
   newId?: () => string;
   now?: () => string;
+  createWatcher?: CreateWorktreeWatcher;
 }
 
 type VcsCommand = Extract<ClientCommandMsg, {
@@ -38,6 +45,8 @@ export class ProjectManager {
   private readonly handlers = new Set<ProjectEventHandler>();
   private readonly worktreeManagers = new Map<string, WorktreeManager>();
   private readonly projectByWorktreeId = new Map<string, string>();
+  private readonly watchers = new Map<string, ProjectWorktreeWatcher>();
+  private readonly createWatcher: CreateWorktreeWatcher;
   private hydratePromise?: Promise<void>;
 
   constructor(deps: ProjectManagerDeps) {
@@ -46,6 +55,7 @@ export class ProjectManager {
     this.registry = new ProjectRegistry({ vcs: deps.vcs, store: deps.store, newId: this.newId, now: deps.now });
     this.worktreeRoot = deps.worktreeRoot;
     this.now = deps.now ?? (() => new Date().toISOString());
+    this.createWatcher = deps.createWatcher ?? ((options) => new WorktreeWatcher(options));
   }
 
   onEvent(handler: ProjectEventHandler): () => void {
@@ -69,6 +79,7 @@ export class ProjectManager {
         }
         case "project.remove": {
           const project = this.requireProject(command.projectId);
+          await this.stopProjectWatchers(command.projectId);
           await this.registry.remove(command.projectId);
           this.worktreeManagers.delete(command.projectId);
           this.emit({ type: "project.lifecycle", change: "removed", project });
@@ -84,7 +95,10 @@ export class ProjectManager {
         case "worktree.list": {
           const project = this.requireProject(command.projectId);
           const worktrees = await this.managerFor(project).list(project);
-          for (const worktree of worktrees) this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+          for (const worktree of worktrees) {
+            this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+            await this.startWatcher(project, worktree);
+          }
           ctx.reply({ type: "worktree.list.result", projectId: command.projectId, worktrees });
           return;
         }
@@ -92,12 +106,14 @@ export class ProjectManager {
           const project = this.requireProject(command.projectId);
           const worktree = await this.managerFor(project).create(project, command.ref, command.base);
           this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+          await this.startWatcher(project, worktree);
           this.emit({ type: "worktree.lifecycle", change: "created", worktree });
           return;
         }
         case "worktree.remove": {
           const { project, manager } = await this.findWorktree(command.worktreeId);
           const worktree = await manager.remove(project, command.worktreeId, command.deleteRef);
+          await this.stopWatcher(command.worktreeId);
           this.projectByWorktreeId.delete(command.worktreeId);
           this.emit({ type: "worktree.lifecycle", change: "removed", worktree });
           return;
@@ -145,8 +161,15 @@ export class ProjectManager {
     const ref = target.ref ?? this.autoRef();
     const worktree = await this.managerFor(project).create(project, ref, target.base);
     this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+    await this.startWatcher(project, worktree);
     this.emit({ type: "worktree.lifecycle", change: "created", worktree });
     return { cwd: worktree.path, projectId: project.projectId, worktreeId: worktree.worktreeId, ref: worktree.ref };
+  }
+
+  async stopAll(): Promise<void> {
+    const watchers = [...this.watchers.values()];
+    this.watchers.clear();
+    await Promise.all(watchers.map((watcher) => Promise.resolve(watcher.stop())));
   }
 
   private async ensureHydrated(): Promise<void> {
@@ -210,6 +233,38 @@ export class ProjectManager {
       }
     }
     throw new Error(`unknown worktree ${worktreeId}`);
+  }
+
+  private async startWatcher(project: ProjectInfo, worktree: WorktreeInfo): Promise<void> {
+    if (this.watchers.has(worktree.worktreeId)) return;
+    const watcher = this.createWatcher({
+      provider: this.requireProvider(project),
+      project,
+      worktree,
+      onStatus: (event) => this.emit(event),
+    });
+    this.watchers.set(worktree.worktreeId, watcher);
+    try {
+      await Promise.resolve(watcher.start());
+    } catch (error) {
+      this.watchers.delete(worktree.worktreeId);
+      throw error;
+    }
+  }
+
+  private async stopWatcher(worktreeId: string): Promise<void> {
+    const watcher = this.watchers.get(worktreeId);
+    if (!watcher) return;
+    this.watchers.delete(worktreeId);
+    await Promise.resolve(watcher.stop());
+  }
+
+  private async stopProjectWatchers(projectId: string): Promise<void> {
+    const worktreeIds = [...this.projectByWorktreeId.entries()]
+      .filter(([, candidateProjectId]) => candidateProjectId === projectId)
+      .map(([worktreeId]) => worktreeId);
+    await Promise.all(worktreeIds.map((worktreeId) => this.stopWatcher(worktreeId)));
+    for (const worktreeId of worktreeIds) this.projectByWorktreeId.delete(worktreeId);
   }
 
   private autoRef(): string {

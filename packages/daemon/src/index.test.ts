@@ -15,6 +15,7 @@ describe("public API", () => {
     expect(typeof cadred.VcsRegistry).toBe("function");
     expect(typeof cadred.ProjectRegistry).toBe("function");
     expect(typeof cadred.WorktreeManager).toBe("function");
+    expect(typeof cadred.WorktreeWatcher).toBe("function");
     expect(typeof cadred.ProjectManager).toBe("function");
   });
 });
