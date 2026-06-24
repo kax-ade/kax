@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId } from "./primitives.js";
+import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 export const EventKind = z.enum([
   "assistant_text",
@@ -102,11 +103,31 @@ export const Turn = z.object({
 });
 export type TurnMsg = z.infer<typeof Turn>;
 
+export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
+export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
+
+export const ProjectLifecycle = z.object({ type: z.literal("project.lifecycle"), change: z.enum(["added", "removed", "health"]), project: ProjectInfo });
+export type ProjectLifecycleMsg = z.infer<typeof ProjectLifecycle>;
+
+export const WorktreeListResult = z.object({ type: z.literal("worktree.list.result"), projectId: ProjectId, worktrees: z.array(WorktreeInfo) });
+export type WorktreeListResultMsg = z.infer<typeof WorktreeListResult>;
+
+export const WorktreeLifecycle = z.object({ type: z.literal("worktree.lifecycle"), change: z.enum(["created", "removed", "merged"]), worktree: WorktreeInfo });
+export type WorktreeLifecycleMsg = z.infer<typeof WorktreeLifecycle>;
+
+export const WorktreeStatusEvent = z.object({ type: z.literal("worktree.status"), worktreeId: WorktreeId, status: WorktreeStatus, files: z.array(FileStatusEntry).optional() });
+export type WorktreeStatusEventMsg = z.infer<typeof WorktreeStatusEvent>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   SessionEvent,
   SessionListResult,
   SessionLifecycle,
   Presence,
   Turn,
+  ProjectListResult,
+  ProjectLifecycle,
+  WorktreeListResult,
+  WorktreeLifecycle,
+  WorktreeStatusEvent,
 ]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;
