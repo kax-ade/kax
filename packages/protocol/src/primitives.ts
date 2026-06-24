@@ -14,3 +14,6 @@ export const Timestamp = z.string().datetime({ offset: true });
 
 export const Role = z.enum(["owner", "collaborator", "observer"]);
 export type Role = z.infer<typeof Role>;
+
+export const ProjectId = z.string().min(1);
+export const WorktreeId = z.string().min(1);
