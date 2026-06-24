@@ -53,6 +53,13 @@
     --scrollbar-slider-active: rgba(191, 191, 191, 0.4);
   }
 
+  /* shadcn primitives use the bare `border` utility (border-width only). Without a
+     default border color, Tailwind falls back to currentColor — which is the near-white
+     foreground in dark mode, producing stray white borders. Default every element's
+     border color to the themed token (this is what `shadcn init` adds; we skipped init).
+     Any explicit `border-*` color utility still wins via the utilities layer. */
+  * { border-color: var(--border); }
+
   html, body, #root { height: 100%; }
   /* The app shell is a fixed h-screen layout; only inner regions scroll. */
   html, body { overflow: hidden; }

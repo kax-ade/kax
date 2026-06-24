@@ -451,6 +451,15 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "settings-appearance-dark",
+    title: "Settings — Appearance (dark)",
+    description: "Settings modal under the dark theme — guards against stray non-themed borders.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
+    },
+  },
+  {
     id: "settings-connection",
     title: "Settings — Connection",
     description: "Settings modal open on Connection with relay-only toggle and transport.",
