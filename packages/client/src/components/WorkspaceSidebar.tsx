@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { MachineBadge } from "./MachineBadge.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
@@ -152,13 +153,16 @@ function ProjectBlock({
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
   const sortedWorktrees = [...worktrees].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
   const projectKind = hasIsolation ? `${project.vcs.kind} - ${project.vcs.refKind}` : "folder";
+  const machine = useSessionState((s) => s.machines.get(project.machineId));
+  const machineOffline = !!machine && !machine.online;
   const [flowOpen, setFlowOpen] = useState(false);
 
   return (
-    <div className="mb-2">
+    <div className={cn("mb-2", machineOffline && "opacity-60")}>
       <div className="flex items-center justify-between gap-2 px-1 py-1">
         <span className="truncate text-xs font-medium">{project.name}</span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-2">
+          <MachineBadge machineId={project.machineId} />
           <span className="text-[10px] text-muted-foreground">{projectKind}</span>
           <button
             aria-label={`spawn in ${project.name}`}
