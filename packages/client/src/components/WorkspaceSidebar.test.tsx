@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
@@ -232,14 +233,16 @@ describe("WorkspaceSidebar", () => {
     expect(block?.className).toMatch(/opacity-60/);
   });
 
-  it("AddProjectRow picks a machine from the machines map (defaults to 'local')", () => {
+  it("AddProjectRow picks a machine from the machines map (defaults to 'local')", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     fireEvent.click(screen.getByText(/^Add project/i));
-    fireEvent.change(screen.getByLabelText(/project machine/i), { target: { value: "m-1" } });
+    await user.click(screen.getByLabelText(/project machine/i));
+    await user.click(await screen.findByText(/m-1|dev-box/i));
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
