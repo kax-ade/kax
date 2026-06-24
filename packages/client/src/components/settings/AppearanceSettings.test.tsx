@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { AppearanceSettings } from "./AppearanceSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -12,7 +13,8 @@ describe("AppearanceSettings", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("switches theme, mode, and font through the store", () => {
+  it("switches theme, mode, and font through the store", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setAvailableThemes(BUILTIN_THEMES);
     render(
@@ -21,14 +23,15 @@ describe("AppearanceSettings", () => {
       </AppProvider>,
     );
 
-    expect(screen.getByText("Quiet Editorial")).toBeDefined();
-    fireEvent.change(screen.getByLabelText("theme"), { target: { value: "warm-refined" } });
+    await user.click(screen.getByLabelText("theme"));
+    await user.click(await screen.findByText("Warm Refined"));
     expect(store.getState().themeId).toBe("warm-refined");
 
-    fireEvent.click(screen.getByText("dark"));
+    await user.click(screen.getByRole("button", { name: "dark" }));
     expect(store.getState().themeMode).toBe("dark");
 
-    fireEvent.change(screen.getByLabelText("display font"), { target: { value: "Instrument Serif" } });
+    await user.click(screen.getByLabelText("display font"));
+    await user.click(await screen.findByText("Instrument Serif"));
     expect(store.getState().fonts.display).toBe("Instrument Serif");
 
     expect(screen.getByRole("button", { name: /export theme/i })).toBeDefined();
