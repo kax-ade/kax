@@ -11,6 +11,7 @@ describe("public API", () => {
   it("exports VCS core", () => {
     expect(typeof cadred.GitProvider).toBe("function");
     expect(typeof cadred.NoneProvider).toBe("function");
+    expect(typeof cadred.PerforceProvider).toBe("function");
     expect(typeof cadred.VcsRegistry).toBe("function");
     expect(typeof cadred.ProjectRegistry).toBe("function");
     expect(typeof cadred.WorktreeManager).toBe("function");
