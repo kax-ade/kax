@@ -137,4 +137,31 @@ describe("Explorer", () => {
     expect(await screen.findByText("README.md")).toBeDefined();
     expect(screen.queryByLabelText(/modified/i)).toBeNull();
   });
+
+  it("survives a worktree.lifecycle:removed event without crashing", async () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt] });
+    store.getState().applyEvent({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary: { ...session, sessionId: "s-1" },
+    });
+    const { rerender } = render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <Explorer session={session} dock={null} />
+      </AppProvider>,
+    );
+    expect(await screen.findByText("README.md")).toBeDefined();
+
+    store.getState().applyEvent({ type: "worktree.lifecycle", change: "removed", worktree: wt });
+
+    rerender(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <Explorer session={session} dock={null} />
+      </AppProvider>,
+    );
+    expect(screen.queryByText(/README\.md/)).toBeDefined();
+  });
 });
