@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Vendor, SessionId, Timestamp } from "./primitives.js";
+import { ProjectId, WorktreeId } from "./primitives.js";
 
 describe("Vendor", () => {
   it("accepts claude and codex", () => {
@@ -23,5 +24,14 @@ describe("Timestamp", () => {
   it("accepts ISO 8601 and rejects junk", () => {
     expect(Timestamp.safeParse("2026-06-07T10:00:00Z").success).toBe(true);
     expect(Timestamp.safeParse("not-a-date").success).toBe(false);
+  });
+});
+
+describe("vcs primitives", () => {
+  it("ProjectId and WorktreeId accept non-empty strings and reject empty", () => {
+    expect(ProjectId.parse("prj-1")).toBe("prj-1");
+    expect(WorktreeId.parse("wt-1")).toBe("wt-1");
+    expect(ProjectId.safeParse("").success).toBe(false);
+    expect(WorktreeId.safeParse("").success).toBe(false);
   });
 });
