@@ -1,68 +1,236 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
-import { SessionSpawnControls } from "./SessionSpawnControls.js";
+import type { Controller } from "../store/controller.js";
+import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
 
-const STATUS: Record<string, string> = { running: "bg-ok", ended: "bg-muted-foreground", error: "bg-destructive" };
-const UNGROUPED = "__ungrouped__";
+const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-foreground", error: "text-destructive" };
 
 export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (sessionId: string) => void; children?: ReactNode }) {
   const controller = useController();
+  const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  const worktrees = useSessionState(useShallow((s) => s.worktrees));
+  const worktreeStatuses = useSessionState(useShallow((s) => s.worktreeStatuses));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
-  const machines = useSessionState((s) => s.machines);
-  const relayUser = useSessionState((s) => s.relayUser);
-  const workspaces = useSessionState(useShallow((s) => s.workspaces));
   const active = useSessionState((s) => s.activeSessionId);
+  const workspaces = useSessionState(useShallow((s) => s.workspaces));
+  const activeWorkspaceId = useSessionState((s) => s.activeWorkspaceId);
+  const setActiveWorkspace = useSessionState((s) => s.setActiveWorkspace);
   const createWorkspace = useSessionState((s) => s.createWorkspace);
-  const renameWorkspace = useSessionState((s) => s.renameWorkspace);
-  const deleteWorkspace = useSessionState((s) => s.deleteWorkspace);
 
-  const groups: { id: string; name: string; sessions: SessionSummary[] }[] = [
-    ...workspaces.map((w) => ({ id: w.id, name: w.name, sessions: [] })),
-    { id: UNGROUPED, name: "Ungrouped", sessions },
-  ];
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const visibleProjects = activeWorkspace
+    ? projects.filter((p) => activeWorkspace.projectRefs.some((r) => r.projectId === p.projectId && r.machineId === p.machineId))
+    : projects;
+
+  const sessionsByWorktree = new Map<string, SessionSummary[]>();
+  const sessionsByProject = new Map<string, SessionSummary[]>();
+  for (const session of sessions) {
+    if (session.worktreeId) {
+      const list = sessionsByWorktree.get(session.worktreeId) ?? [];
+      list.push(session);
+      sessionsByWorktree.set(session.worktreeId, list);
+    } else if (session.projectId) {
+      const list = sessionsByProject.get(session.projectId) ?? [];
+      list.push(session);
+      sessionsByProject.set(session.projectId, list);
+    }
+  }
 
   return (
-    <div className="scrollbar-monaco w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
-      <SessionSpawnControls controller={controller} relayUser={relayUser} machines={machines} />
-      <div className="flex items-center justify-between px-1 pb-2">
-        <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Workspaces</span>
-        <button aria-label="new workspace" className="rounded border border-border px-1 text-xs hover:bg-accent" onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}>+</button>
+    <div className="scrollbar-monaco w-72 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
+      <div className="flex items-center gap-2 px-1 pb-2">
+        <select
+          aria-label="active workspace"
+          className="flex-1 rounded border border-border bg-background px-1 text-xs"
+          value={activeWorkspaceId ?? ""}
+          onChange={(e) => setActiveWorkspace(e.target.value || undefined)}
+        >
+          <option value="">All projects</option>
+          {workspaces.map((w) => (
+            <option key={w.id} value={w.id}>{w.name}</option>
+          ))}
+        </select>
+        <button
+          aria-label="new workspace"
+          className="rounded border border-border px-1 text-xs hover:bg-accent"
+          onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}
+        >
+          +
+        </button>
       </div>
-      {groups.map((g) => (
-        <div key={g.id} className="mb-2">
-          <div className="flex items-center gap-1 px-1">
-            {g.id === UNGROUPED ? (
-              <span className="text-xs font-medium text-muted-foreground">{g.name}</span>
-            ) : (
-              <>
-                <input
-                  aria-label={`rename ${g.id}`}
-                  className="w-full bg-transparent text-xs font-medium outline-none focus:underline"
-                  defaultValue={g.name}
-                  onBlur={(e) => renameWorkspace(g.id, e.target.value.trim() || g.name)}
-                />
-                <button aria-label={`delete ${g.id}`} className="text-muted-foreground hover:text-destructive" onClick={() => deleteWorkspace(g.id)}>x</button>
-              </>
-            )}
-          </div>
-          <ul className="mt-1">
-            {g.sessions.map((s) => {
-              const machineName = machines.get(s.machineId)?.name ?? s.machineId;
-              return (
-                <li key={s.sessionId} className={cn("flex items-center gap-2 rounded px-2 py-1", s.sessionId === active && "bg-accent")}>
-                  <span className={cn("h-1.5 w-1.5 rounded-full", STATUS[s.status] ?? "bg-muted-foreground")} />
-                  <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(s.sessionId)}>
-                    {s.vendor} - {machineName} - ~{s.cwd}
-                  </button>
-                </li>
-              );
-            })}
-        </div>
+      <AddProjectRow />
+      {visibleProjects.map((project) => (
+        <ProjectBlock
+          key={`${project.machineId}:${project.projectId}`}
+          project={project}
+          worktrees={worktrees.get(project.projectId) ?? []}
+          worktreeStatuses={worktreeStatuses}
+          sessionsByWorktree={sessionsByWorktree}
+          sessionsByProject={sessionsByProject}
+          active={active}
+          onOpenSession={onOpenSession}
+          controller={controller}
+        />
       ))}
       {children}
     </div>
+  );
+}
+
+function AddProjectRow() {
+  const controller = useController();
+  const [open, setOpen] = useState(false);
+  const [path, setPath] = useState("");
+
+  if (!open) {
+    return (
+      <button
+        className="mb-2 w-full rounded border border-dashed border-border px-2 py-1 text-left text-xs text-muted-foreground hover:bg-accent"
+        onClick={() => setOpen(true)}
+      >
+        Add project...
+      </button>
+    );
+  }
+
+  return (
+    <div className="mb-2 rounded border border-border p-2">
+      <input
+        aria-label="project path"
+        className="w-full bg-background text-xs outline-none"
+        placeholder="/absolute/path"
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+      />
+      <div className="mt-1 flex justify-end gap-1">
+        <button
+          className="text-xs text-muted-foreground"
+          onClick={() => {
+            setOpen(false);
+            setPath("");
+          }}
+        >
+          Cancel
+        </button>
+        <button
+          className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground"
+          onClick={() => {
+            controller.addProject("local", path);
+            setOpen(false);
+            setPath("");
+          }}
+        >
+          Add
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ProjectBlock({
+  project,
+  worktrees,
+  worktreeStatuses,
+  sessionsByWorktree,
+  sessionsByProject,
+  active,
+  onOpenSession,
+  controller,
+}: {
+  project: ProjectInfo;
+  worktrees: WorktreeInfo[];
+  worktreeStatuses: Map<string, WorktreeStatus>;
+  sessionsByWorktree: Map<string, SessionSummary[]>;
+  sessionsByProject: Map<string, SessionSummary[]>;
+  active?: string;
+  onOpenSession: (sessionId: string) => void;
+  controller: Controller;
+}) {
+  const hasIsolation = project.vcs.capabilities.isolation !== "none";
+  const sortedWorktrees = [...worktrees].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+  const projectKind = hasIsolation ? `${project.vcs.kind} - ${project.vcs.refKind}` : "folder";
+
+  return (
+    <div className="mb-2">
+      <div className="flex items-center justify-between gap-2 px-1 py-1">
+        <span className="truncate text-xs font-medium">{project.name}</span>
+        <span className="shrink-0 text-[10px] text-muted-foreground">{projectKind}</span>
+      </div>
+      {project.health !== "ok" ? (
+        <button
+          className="mb-1 ml-2 rounded bg-destructive/10 px-2 py-0.5 text-[10px] text-destructive hover:opacity-90"
+          onClick={() => controller.reconnectProject(project.projectId)}
+        >
+          {project.health === "unauthenticated" ? "Sign in" : "Reconnect"}
+        </button>
+      ) : null}
+      {hasIsolation ? (
+        <ul role="tree">
+          {sortedWorktrees.map((worktree) => {
+            const status = worktreeStatuses.get(worktree.worktreeId) ?? worktree.status;
+            const sessions = sessionsByWorktree.get(worktree.worktreeId) ?? [];
+            return (
+              <li key={worktree.worktreeId} role="treeitem" aria-label={worktree.ref} className="ml-2">
+                <div className="flex items-center gap-2 px-1 py-0.5">
+                  <StatusDot status={status} />
+                  <span className="min-w-0 flex-1 truncate text-xs">{worktree.ref}</span>
+                  {project.vcs.capabilities.fileStatus && status.state === "dirty" && status.changedFiles > 0 ? (
+                    <span className="rounded bg-muted px-1 text-[10px]">{status.changedFiles}</span>
+                  ) : null}
+                </div>
+                <ul className="ml-3">
+                  {sessions.map((session) => (
+                    <SessionRow key={session.sessionId} session={session} active={active} onOpenSession={onOpenSession} />
+                  ))}
+                </ul>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <ul className="ml-2">
+          {(sessionsByProject.get(project.projectId) ?? []).map((session) => (
+            <SessionRow key={session.sessionId} session={session} active={active} onOpenSession={onOpenSession} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function StatusDot({ status }: { status: WorktreeStatus }) {
+  return (
+    <span
+      className={cn(
+        "text-[10px]",
+        status.state === "dirty" && "text-amber-600",
+        status.state === "conflict" && "text-destructive",
+        status.state === "clean" && "text-muted-foreground",
+      )}
+    >
+      *
+    </span>
+  );
+}
+
+function SessionRow({
+  session,
+  active,
+  onOpenSession,
+}: {
+  session: SessionSummary;
+  active?: string;
+  onOpenSession: (sessionId: string) => void;
+}) {
+  return (
+    <li className={cn("flex items-center gap-2 rounded px-2 py-1", session.sessionId === active && "bg-accent")}>
+      <span className={cn("text-[8px]", STATUS[session.status] ?? "text-muted-foreground")}>*</span>
+      <button className="min-w-0 flex-1 truncate text-left" onClick={() => onOpenSession(session.sessionId)}>
+        {session.name || session.cwd}
+      </button>
+      <span className="shrink-0 text-[10px] text-muted-foreground">{session.vendor}</span>
+    </li>
   );
 }
