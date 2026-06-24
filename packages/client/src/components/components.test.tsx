@@ -96,7 +96,9 @@ function noopController(): Controller {
     connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     spawn: vi.fn(),
+    spawnTo: vi.fn(),
     openSession: vi.fn(),
+    renameSession: vi.fn(),
     sendInput: vi.fn(),
     decide: vi.fn(),
     attach: vi.fn(),
@@ -105,6 +107,15 @@ function noopController(): Controller {
     grantRole: vi.fn(),
     acquireTurn: vi.fn(),
     releaseTurn: vi.fn(),
+    addProject: vi.fn(),
+    removeProject: vi.fn(),
+    reconnectProject: vi.fn(),
+    listProjects: vi.fn(),
+    listWorktrees: vi.fn(),
+    createWorktree: vi.fn(),
+    removeWorktree: vi.fn(),
+    mergeWorktree: vi.fn(),
+    openReview: vi.fn(),
   };
 }
 

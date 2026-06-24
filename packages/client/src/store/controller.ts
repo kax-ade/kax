@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
-import type { Role, Vendor } from "@cadre/protocol";
+import type { Role, SpawnTargetMsg, Vendor } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
@@ -10,7 +10,9 @@ export interface Controller {
   connectRelayFanout(): Promise<void>;
   disconnect(): Promise<void>;
   spawn(machineId: string, vendor: Vendor, cwd: string): void;
+  spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>): void;
   openSession(sessionId: string): void;
+  renameSession(sessionId: string, name: string): void;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, text: string): void;
@@ -19,6 +21,15 @@ export interface Controller {
   grantRole(sessionId: string, userId: string, role: Role): void;
   acquireTurn(sessionId: string): void;
   releaseTurn(sessionId: string): void;
+  addProject(machineId: string, path: string): void;
+  removeProject(projectId: string): void;
+  reconnectProject(projectId: string): void;
+  listProjects(): void;
+  listWorktrees(projectId: string): void;
+  createWorktree(projectId: string, ref: string, base?: string): void;
+  removeWorktree(worktreeId: string, deleteRef?: boolean): void;
+  mergeWorktree(worktreeId: string, into?: string): void;
+  openReview(worktreeId: string): void;
 }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
@@ -77,6 +88,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
         store.getState().setTransportMode(engine.transportInfo());
         engine.send({ type: "client.hello", userId, name });
         engine.send({ type: "session.list" });
+        engine.send({ type: "project.list" });
       } catch (err) {
         setConnection("error", err instanceof Error ? err.message : String(err));
       }
@@ -97,6 +109,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
         store.getState().setTransportMode(engine.transportInfo());
         engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
         engine.send({ type: "session.list" });
+        engine.send({ type: "project.list" });
       } catch (err) {
         store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
       }
@@ -136,7 +149,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
       selectOnNextCreate = true;
       engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {} });
     },
+    spawnTo(target, vendor, args) {
+      selectOnNextCreate = true;
+      engine.send({ type: "session.spawn", machineId: "gui", vendor, target, args });
+    },
     openSession,
+    renameSession(sessionId, name) {
+      engine.send({ type: "session.rename", sessionId, name });
+    },
     attach(sessionId) {
       engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
     },
@@ -166,6 +186,33 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     },
     releaseTurn(sessionId) {
       engine.send({ type: "turn.release", sessionId });
+    },
+    addProject(machineId, path) {
+      engine.send({ type: "project.add", machineId, path });
+    },
+    removeProject(projectId) {
+      engine.send({ type: "project.remove", projectId });
+    },
+    reconnectProject(projectId) {
+      engine.send({ type: "project.reconnect", projectId });
+    },
+    listProjects() {
+      engine.send({ type: "project.list" });
+    },
+    listWorktrees(projectId) {
+      engine.send({ type: "worktree.list", projectId });
+    },
+    createWorktree(projectId, ref, base) {
+      engine.send(base ? { type: "worktree.create", projectId, ref, base } : { type: "worktree.create", projectId, ref });
+    },
+    removeWorktree(worktreeId, deleteRef) {
+      engine.send(deleteRef !== undefined ? { type: "worktree.remove", worktreeId, deleteRef } : { type: "worktree.remove", worktreeId });
+    },
+    mergeWorktree(worktreeId, into) {
+      engine.send(into ? { type: "worktree.merge", worktreeId, into } : { type: "worktree.merge", worktreeId });
+    },
+    openReview(worktreeId) {
+      engine.send({ type: "worktree.openReview", worktreeId });
     },
   };
 }
