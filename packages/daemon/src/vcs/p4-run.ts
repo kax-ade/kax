@@ -29,6 +29,6 @@ export const realP4Runner: P4Runner = {
   },
 };
 
-function numericCode(code: string | number | undefined): number {
+function numericCode(code: string | number | null | undefined): number {
   return typeof code === "number" ? code : 1;
 }

@@ -10,6 +10,7 @@ export { InMemoryContactChannel } from "./contact-channel.js";
 export type { ContactChannel, ApprovalContext, ChannelDecision } from "./contact-channel.js";
 export { GitProvider } from "./vcs/git-provider.js";
 export { NoneProvider } from "./vcs/none-provider.js";
+export { PerforceProvider } from "./vcs/perforce-provider.js";
 export { VcsRegistry } from "./vcs/registry.js";
 export type { VcsProvider } from "./vcs/provider.js";
 export { JsonProjectStore } from "./projects/store.js";
