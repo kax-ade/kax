@@ -7,6 +7,7 @@ import { PresenceAvatars } from "./PresenceAvatars.js";
 import { ShareDialog } from "./ShareDialog.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import { Button } from "./ui/button.js";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
@@ -248,26 +249,21 @@ function ProjectBlock({
                   {project.vcs.capabilities.fileStatus && status.state === "dirty" && status.changedFiles > 0 ? (
                     <span className="rounded bg-muted px-1 text-[10px]">{status.changedFiles}</span>
                   ) : null}
-                  <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100">
-                    {project.vcs.capabilities.merge ? (
-                      <button
-                        aria-label={`merge ${worktree.ref}`}
-                        className="rounded px-1 text-[10px] hover:bg-accent"
-                        onClick={() => controller.mergeWorktree(worktree.worktreeId)}
-                      >
-                        Merge
-                      </button>
-                    ) : null}
-                    {!worktree.isPrimary ? (
-                      <button
-                        aria-label={`discard ${worktree.ref}`}
-                        className="rounded px-1 text-[10px] hover:bg-accent"
-                        onClick={() => controller.removeWorktree(worktree.worktreeId)}
-                      >
-                        Discard
-                      </button>
-                    ) : null}
-                  </div>
+                  {(project.vcs.capabilities.merge || !worktree.isPrimary) ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" aria-label={`worktree actions ${worktree.ref}`} className="ml-auto h-5 w-5 opacity-0 group-hover:opacity-100">⋯</Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {project.vcs.capabilities.merge ? (
+                          <DropdownMenuItem aria-label={`merge ${worktree.ref}`} onSelect={() => controller.mergeWorktree(worktree.worktreeId)}>Merge</DropdownMenuItem>
+                        ) : null}
+                        {!worktree.isPrimary ? (
+                          <DropdownMenuItem aria-label={`discard ${worktree.ref}`} onSelect={() => controller.removeWorktree(worktree.worktreeId)}>Discard</DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : null}
                 </div>
                 <ul className="ml-3">
                   {sessions.map((session) => (

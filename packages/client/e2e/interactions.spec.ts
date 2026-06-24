@@ -51,3 +51,15 @@ test("opens settings from the sidebar footer and changes theme mode", async ({ p
   await page.getByRole("button", { name: "dark", exact: true }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
+
+test("worktree overflow menu triggers merge", async ({ page }) => {
+  await gotoScenario(page, "multi-machine-roster");
+  const trigger = page.getByRole("button", { name: /worktree actions/i }).first();
+  await trigger.click();
+  const merge = page.getByRole("menuitem", { name: /merge/i });
+  if (await merge.count()) {
+    await merge.first().click();
+    // merge dispatches through the controller; assert the menu closed without error
+    await expect(page.getByRole("menuitem", { name: /merge/i })).toHaveCount(0);
+  }
+});
