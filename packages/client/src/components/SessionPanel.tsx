@@ -3,10 +3,12 @@ import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
 import { formatLease } from "./turn.js";
+import { SessionHeader } from "./SessionHeader.js";
 import { useController, useSessionState } from "../react/context.js";
 
 export function SessionPanel({ sessionId }: { sessionId: string }) {
   const controller = useController();
+  const session = useSessionState((s) => s.sessions.get(sessionId));
   const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? [];
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
@@ -53,6 +55,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
+      {session ? <SessionHeader session={session} /> : null}
       {viewers.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           <span>Viewing:</span>
