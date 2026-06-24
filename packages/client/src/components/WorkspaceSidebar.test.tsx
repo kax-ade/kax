@@ -210,4 +210,24 @@ describe("WorkspaceSidebar", () => {
     expect(controller.removeWorktree).toHaveBeenCalledWith("w-2");
     expect(screen.queryByLabelText(/discard main/i)).toBeNull();
   });
+
+  it("shows a machine badge on each project header", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getAllByText("dev-box")).toHaveLength(2);
+  });
+
+  it("dims a project block when its machine is offline", () => {
+    const store = createSessionStore();
+    seed(store);
+    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    const projectName = screen.getByText("cadre");
+    const block = projectName.closest("div.mb-2");
+    expect(block?.className).toMatch(/opacity-60/);
+  });
 });
