@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import type { DaemonEventMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { createSessionStore } from "./store.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { DEFAULT_FONTS } from "../theme/fonts.js";
@@ -14,6 +14,38 @@ const summary: SessionSummary = {
   startedAt: "2026-06-08T10:00:00Z",
   lastSeq: -1,
   class: "app-managed",
+};
+
+const project: ProjectInfo = {
+  projectId: "p-1",
+  machineId: "m-1",
+  name: "cadre",
+  path: "/repo",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: {
+      isolation: "worktree",
+      branches: true,
+      aheadBehind: true,
+      merge: true,
+      fileStatus: true,
+      stage: true,
+      needsConnection: false,
+    },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const worktree: WorktreeInfo = {
+  worktreeId: "w-1",
+  projectId: "p-1",
+  ref: "feat/x",
+  path: "/wt/feat-x",
+  isPrimary: false,
+  status: { state: "clean", changedFiles: 0 },
+  lastActivityAt: "2026-06-24T10:00:00Z",
 };
 
 function ev(seq: number, text: string, sessionId = "s-1"): DaemonEventMsg {
@@ -270,6 +302,42 @@ describe("phase 3d presence roles", () => {
       { userId: "u-1", name: "Alice", role: "owner" },
       { userId: "u-2", name: "Bob", role: "observer" },
     ]);
+  });
+});
+
+describe("project + worktree slice", () => {
+  it("project.list.result + project.lifecycle populate the projects map", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [project] });
+    expect(store.getState().projects.get("p-1")?.name).toBe("cadre");
+    const removed = { ...project, name: "removed-not-shown" };
+    store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project: removed });
+    expect(store.getState().projects.has("p-1")).toBe(false);
+  });
+
+  it("project.lifecycle:health updates only the health field", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [project] });
+    store.getState().applyEvent({ type: "project.lifecycle", change: "health", project: { ...project, health: "unauthenticated" } });
+    expect(store.getState().projects.get("p-1")?.health).toBe("unauthenticated");
+  });
+
+  it("worktree.list.result + worktree.lifecycle keep worktrees per project", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [worktree] });
+    expect(store.getState().worktrees.get("p-1")?.[0].ref).toBe("feat/x");
+    const w2 = { ...worktree, worktreeId: "w-2", ref: "feat/y" };
+    store.getState().applyEvent({ type: "worktree.lifecycle", change: "created", worktree: w2 });
+    expect(store.getState().worktrees.get("p-1")?.map((w) => w.worktreeId).sort()).toEqual(["w-1", "w-2"]);
+    store.getState().applyEvent({ type: "worktree.lifecycle", change: "removed", worktree: w2 });
+    expect(store.getState().worktrees.get("p-1")?.map((w) => w.worktreeId)).toEqual(["w-1"]);
+  });
+
+  it("worktree.status updates the worktreeStatuses map", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [worktree] });
+    store.getState().applyEvent({ type: "worktree.status", worktreeId: "w-1", status: { state: "dirty", changedFiles: 3 } });
+    expect(store.getState().worktreeStatuses.get("w-1")?.changedFiles).toBe(3);
   });
 });
 
