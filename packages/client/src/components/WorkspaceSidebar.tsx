@@ -6,6 +6,8 @@ import { MachineBadge } from "./MachineBadge.js";
 import { PresenceAvatars } from "./PresenceAvatars.js";
 import { ShareDialog } from "./ShareDialog.js";
 import { SpawnFlow } from "./SpawnFlow.js";
+import { Button } from "./ui/button.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import type { Controller } from "../store/controller.js";
 import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
 
@@ -54,24 +56,22 @@ export function WorkspaceSidebar({
     <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
       <div className="scrollbar-monaco flex-1 overflow-y-auto p-2">
         <div className="flex items-center gap-2 px-1 pb-2">
-          <select
-            aria-label="active workspace"
-            className="flex-1 rounded border border-border bg-background px-1 text-xs"
-            value={activeWorkspaceId ?? ""}
-            onChange={(e) => setActiveWorkspace(e.target.value || undefined)}
-          >
-            <option value="">All projects</option>
-            {workspaces.map((w) => (
-              <option key={w.id} value={w.id}>{w.name}</option>
-            ))}
-          </select>
-          <button
+          <Select value={activeWorkspaceId ?? "__all__"} onValueChange={(v) => setActiveWorkspace(v === "__all__" ? undefined : v)}>
+            <SelectTrigger aria-label="active workspace" className="h-7 flex-1 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">All projects</SelectItem>
+              {workspaces.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button
+            variant="outline"
+            size="icon"
             aria-label="new workspace"
-            className="rounded border border-border px-1 text-xs hover:bg-accent"
+            className="h-7 w-7"
             onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}
           >
             +
-          </button>
+          </Button>
         </div>
         <AddProjectRow />
         {visibleProjects.map((project) => (
@@ -89,14 +89,15 @@ export function WorkspaceSidebar({
         ))}
         {children}
       </div>
-      <button
+      <Button
         type="button"
+        variant="ghost"
         aria-label="open settings"
-        className="flex items-center gap-2 border-t border-border px-3 py-2 text-left text-xs hover:bg-accent"
+        className="justify-start gap-2 rounded-none border-t border-border"
         onClick={() => onOpenSettings?.()}
       >
         <span aria-hidden>⚙</span> Settings
-      </button>
+      </Button>
     </div>
   );
 }
@@ -110,30 +111,30 @@ function AddProjectRow() {
 
   if (!open) {
     return (
-      <button
-        className="mb-2 w-full rounded border border-dashed border-border px-2 py-1 text-left text-xs text-muted-foreground hover:bg-accent"
+      <Button
+        variant="outline"
+        size="sm"
+        className="mb-2 w-full justify-start border-dashed text-muted-foreground"
         onClick={() => setOpen(true)}
       >
         Add project...
-      </button>
+      </Button>
     );
   }
 
   return (
     <div className="mb-2 rounded border border-border p-2">
-      <select
-        aria-label="project machine"
-        className="mb-1 w-full rounded border border-border bg-background text-xs"
-        value={machineId}
-        onChange={(e) => setMachineId(e.target.value)}
-      >
-        <option value="local">this machine</option>
-        {machines.map((machine) => (
-          <option key={machine.machineId} value={machine.machineId}>
-            {machine.name}
-          </option>
-        ))}
-      </select>
+      <Select value={machineId} onValueChange={setMachineId}>
+        <SelectTrigger aria-label="project machine" className="mb-1 w-full text-xs"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="local">this machine</SelectItem>
+          {machines.map((machine) => (
+            <SelectItem key={machine.machineId} value={machine.machineId}>
+              {machine.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       <input
         aria-label="project path"
         className="w-full bg-background text-xs outline-none"
@@ -142,8 +143,9 @@ function AddProjectRow() {
         onChange={(e) => setPath(e.target.value)}
       />
       <div className="mt-1 flex justify-end gap-1">
-        <button
-          className="text-xs text-muted-foreground"
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => {
             setOpen(false);
             setPath("");
@@ -151,9 +153,9 @@ function AddProjectRow() {
           }}
         >
           Cancel
-        </button>
-        <button
-          className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground"
+        </Button>
+        <Button
+          size="sm"
           onClick={() => {
             controller.addProject(machineId, path);
             setOpen(false);
@@ -162,7 +164,7 @@ function AddProjectRow() {
           }}
         >
           Add
-        </button>
+        </Button>
       </div>
     </div>
   );
