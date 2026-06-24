@@ -1,4 +1,7 @@
 import { useSessionState } from "../../react/context.js";
+import { Input } from "../ui/input.js";
+import { Label } from "../ui/label.js";
+import { Switch } from "../ui/switch.js";
 
 const TRANSPORT_LABEL: Record<string, string> = { p2p: "P2P", relay: "Relay", direct: "Direct" };
 
@@ -11,48 +14,35 @@ export function ConnectionSettings() {
   const transportMode = useSessionState((s) => s.transportMode);
   const relayUser = useSessionState((s) => s.relayUser);
   const setRelayUser = useSessionState((s) => s.setRelayUser);
-
-  const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "—";
+  const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "鈥?";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <label className="flex flex-col gap-1">
-        <span className="text-xs font-medium text-muted-foreground">Daemon URL</span>
-        <input
-          aria-label="daemon url"
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs"
-          value={daemonUrl}
-          onChange={(e) => setDaemonUrl(e.target.value)}
-        />
-        {connection === "connected" ? (
-          <span className="text-[10px] text-muted-foreground">Changes apply on next connect.</span>
-        ) : null}
-      </label>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">Daemon URL</Label>
+        <Input id="settings-daemon-url" aria-label="daemon url" value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
+        {connection === "connected" ? <span className="text-[10px] text-muted-foreground">Changes apply on next connect.</span> : null}
+      </div>
 
-      <label className="flex flex-col gap-1">
-        <span className="text-xs font-medium text-muted-foreground">Display name</span>
-        <input
-          aria-label="display name"
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="settings-display-name" className="text-xs font-medium text-muted-foreground">Display name</Label>
+        <Input id="settings-display-name" aria-label="display name" value={name} onChange={(e) => setName(e.target.value)} />
+      </div>
 
       {relayUser ? (
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
+        <div className="flex items-center gap-2">
+          <Switch
+            id="settings-relay-only"
             checked={relayUser.relayOnly ?? false}
-            onChange={(e) => setRelayUser({ ...relayUser, relayOnly: e.target.checked })}
+            onCheckedChange={(checked) => setRelayUser({ ...relayUser, relayOnly: checked })}
+            aria-label="relay-only (hide IP from peers)"
           />
-          Relay-only (hide IP from peers)
-        </label>
+          <Label htmlFor="settings-relay-only" className="text-xs text-muted-foreground">Relay-only (hide IP from peers)</Label>
+        </div>
       ) : null}
 
       <div className="text-xs text-muted-foreground">
-        Status: <span className="text-foreground">{connection}</span> · Transport:{" "}
-        <span className="text-foreground">{transportLabel}</span>
+        Status: <span className="text-foreground">{connection}</span> 路 Transport: <span className="text-foreground">{transportLabel}</span>
       </div>
     </div>
   );
