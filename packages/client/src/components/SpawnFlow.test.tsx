@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
@@ -105,14 +106,16 @@ describe("SpawnFlow (VCS project)", () => {
     );
   });
 
-  it("spawns into an existing worktree when selected", () => {
+  it("spawns into an existing worktree when selected", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
     store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt] });
     const controller = makeController();
     render(<AppProvider value={{ store, controller }}><SpawnFlow project={gitProject} onClose={vi.fn()} /></AppProvider>);
 
-    fireEvent.change(screen.getByLabelText(/run in/i), { target: { value: "worktree.existing:w-1" } });
+    await user.click(screen.getByLabelText(/run in/i));
+    await user.click(await screen.findByText("main (primary)"));
     fireEvent.click(screen.getByRole("button", { name: /spawn/i }));
     expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "worktree.existing", worktreeId: "w-1" }, "claude", {});
   });
