@@ -340,4 +340,84 @@ describe("controller", () => {
     await controller.connect();
     expect(engine.sent).toContainEqual({ type: "project.list" });
   });
+
+  it("auto-emits worktree.list for VCS projects on project.list.result", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    createController(store, engine);
+    const vcsProject = {
+      projectId: "p-1",
+      machineId: "m-1",
+      name: "x",
+      path: "/x",
+      vcs: {
+        kind: "git",
+        refKind: "branch",
+        capabilities: {
+          isolation: "worktree",
+          branches: true,
+          aheadBehind: true,
+          merge: true,
+          fileStatus: true,
+          stage: true,
+          needsConnection: false,
+        },
+      },
+      defaultRef: "main",
+      health: "ok",
+    } satisfies ProjectInfo;
+    const plainProject = {
+      projectId: "p-2",
+      machineId: "m-1",
+      name: "y",
+      path: "/y",
+      vcs: {
+        kind: "none",
+        refKind: "none",
+        capabilities: {
+          isolation: "none",
+          branches: false,
+          aheadBehind: false,
+          merge: false,
+          fileStatus: false,
+          stage: false,
+          needsConnection: false,
+        },
+      },
+      defaultRef: undefined,
+      health: "ok",
+    } satisfies ProjectInfo;
+    engine.fire({ type: "project.list.result", projects: [vcsProject, plainProject] });
+    expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
+    expect(engine.sent.find((c) => c.type === "worktree.list" && c.projectId === "p-2")).toBeUndefined();
+  });
+
+  it("auto-emits worktree.list when a new VCS project is added", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    createController(store, engine);
+    const vcsProject = {
+      projectId: "p-1",
+      machineId: "m-1",
+      name: "x",
+      path: "/x",
+      vcs: {
+        kind: "git",
+        refKind: "branch",
+        capabilities: {
+          isolation: "worktree",
+          branches: true,
+          aheadBehind: true,
+          merge: true,
+          fileStatus: true,
+          stage: true,
+          needsConnection: false,
+        },
+      },
+      defaultRef: "main",
+      health: "ok",
+    } satisfies ProjectInfo;
+    engine.fire({ type: "project.lifecycle", change: "added", project: vcsProject });
+    expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
+  });
 });
