@@ -34,8 +34,8 @@ export function SettingsModal({
 
   return (
     <Modal open={open} title="Settings" onClose={onClose}>
-      <div className="flex h-[380px] w-[600px] max-w-[90vw]">
-        <nav aria-label="settings sections" className="w-40 shrink-0 border-r border-border bg-background/40 p-2">
+      <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
+        <nav aria-label="settings sections" className="scrollbar-monaco w-44 shrink-0 overflow-y-auto border-r border-border bg-background/40 p-2">
           <div className="px-2 pb-2 text-sm font-semibold">Settings</div>
           {SECTIONS.map((s) => (
             <button
@@ -55,7 +55,7 @@ export function SettingsModal({
               <span aria-hidden>&times;</span>
             </Button>
           </div>
-          <div className="flex-1 overflow-y-auto p-4">
+          <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
             {section === "appearance" ? <AppearanceSettings /> : null}
             {section === "connection" ? <ConnectionSettings /> : null}
             {section === "keybindings" ? <KeybindingsSettings /> : null}
