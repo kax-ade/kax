@@ -21,7 +21,7 @@ test("allowing a permission request records a permission decision", async ({ pag
 test("submitting composer text records session input", async ({ page }) => {
   const text = "Run the browser scenario gate";
   await gotoScenario(page, "session-transcript");
-  await page.getByRole("textbox").fill(text);
+  await page.getByPlaceholder(/Type a message/).fill(text);
   await page.keyboard.press("Enter");
 
   const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
@@ -44,7 +44,7 @@ test("opens settings from the sidebar footer and changes theme mode", async ({ p
 
   // switch to Connection and back to Appearance
   await page.getByRole("button", { name: "Connection" }).click();
-  await expect(page.getByLabelText("daemon url")).toBeVisible();
+  await expect(page.getByLabel("daemon url")).toBeVisible();
   await page.getByRole("button", { name: "Appearance" }).click();
 
   // selecting Dark applies the .dark class to <html> via theme bootstrap
