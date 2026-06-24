@@ -7,6 +7,7 @@ import { MachineOverview } from "../components/MachineOverview.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
+import { SettingsModal } from "../components/SettingsModal.js";
 import { AppProvider } from "../react/context.js";
 import { createEngine } from "../engine/engine.js";
 import { createController } from "../store/controller.js";
@@ -437,6 +438,44 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-theme-dark");
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "settings-appearance",
+    title: "Settings — Appearance",
+    description: "Settings modal open on Appearance (theme, mode, fonts, export).",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-connection",
+    title: "Settings — Connection",
+    description: "Settings modal open on Connection with relay-only toggle and transport.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      store.getState().setRelayUser(RELAY_USER);
+      store.getState().setTransportMode({ mode: "relay", relayOnly: true });
+      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-keybindings",
+    title: "Settings — Keybindings",
+    description: "Settings modal open on Keybindings with rebind rows.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="keybindings" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "settings-about",
+    title: "Settings — About",
+    description: "Settings modal open on About (app name, version, connection summary).",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="about" onClose={() => {}} />);
     },
   },
 ];
