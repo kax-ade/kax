@@ -12,7 +12,7 @@ function noop(): Controller {
 function seed(store: ReturnType<typeof createSessionStore>, cls: "app-managed" | "human-started") {
   store.getState().applyEvent({
     type: "session.lifecycle", sessionId: "s-1", change: "created",
-    summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: cls },
+    summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: cls },
   });
   store.getState().applyEvent({
     type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
@@ -64,7 +64,7 @@ describe("SessionPanel", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
     });
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",

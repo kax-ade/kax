@@ -81,6 +81,7 @@ function summary(sessionId: string, cls: SessionSummary["class"]): SessionSummar
     machineId: "m",
     vendor: "claude",
     cwd: "/x",
+    name: "x",
     status: "running",
     startedAt: "2026-06-08T10:00:00Z",
     lastSeq: 0,
