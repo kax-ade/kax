@@ -83,8 +83,10 @@ export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (
 
 function AddProjectRow() {
   const controller = useController();
+  const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState("");
+  const [machineId, setMachineId] = useState("local");
 
   if (!open) {
     return (
@@ -99,6 +101,19 @@ function AddProjectRow() {
 
   return (
     <div className="mb-2 rounded border border-border p-2">
+      <select
+        aria-label="project machine"
+        className="mb-1 w-full rounded border border-border bg-background text-xs"
+        value={machineId}
+        onChange={(e) => setMachineId(e.target.value)}
+      >
+        <option value="local">this machine</option>
+        {machines.map((machine) => (
+          <option key={machine.machineId} value={machine.machineId}>
+            {machine.name}
+          </option>
+        ))}
+      </select>
       <input
         aria-label="project path"
         className="w-full bg-background text-xs outline-none"
@@ -112,6 +127,7 @@ function AddProjectRow() {
           onClick={() => {
             setOpen(false);
             setPath("");
+            setMachineId("local");
           }}
         >
           Cancel
@@ -119,9 +135,10 @@ function AddProjectRow() {
         <button
           className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground"
           onClick={() => {
-            controller.addProject("local", path);
+            controller.addProject(machineId, path);
             setOpen(false);
             setPath("");
+            setMachineId("local");
           }}
         >
           Add
