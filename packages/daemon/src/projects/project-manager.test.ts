@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -46,5 +46,26 @@ describe("ProjectManager", () => {
     const created = worktrees.find((w: any) => !w.isPrimary);
     await pm.handle({ type: "worktree.merge", worktreeId: created.worktreeId }, ctx);
     expect(events.some(e => e.type === "worktree.lifecycle" && e.change === "merged")).toBe(true);
+  });
+
+  it("resolves spawn targets through projects and worktrees", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t" });
+    const events: any[] = []; pm.onEvent((e) => events.push(e));
+    const ctx = { connectionId: "c1", reply: (_e: any) => {} };
+    await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
+    const project = events.find(e => e.type === "project.lifecycle" && e.change === "added").project;
+
+    const created = await pm.resolveSpawnTarget({ kind: "worktree.new", projectId: project.projectId, ref: "feat/x", base: "main" });
+    expect(created.projectId).toBe(project.projectId);
+    expect(created.ref).toBe("feat/x");
+    expect(created.worktreeId).toBeTruthy();
+    expect(created.cwd).toContain(join(root, "wts"));
+    await expect(stat(created.cwd)).resolves.toBeTruthy();
+    expect(events.some(e => e.type === "worktree.lifecycle" && e.change === "created" && e.worktree.worktreeId === created.worktreeId)).toBe(true);
+
+    const primary = await pm.resolveSpawnTarget({ kind: "project", projectId: project.projectId });
+    expect(primary.cwd).toBe(project.path);
+    expect(primary.projectId).toBe(project.projectId);
   });
 });

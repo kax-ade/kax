@@ -1,4 +1,5 @@
-import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
+import { randomUUID } from "node:crypto";
+import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo, SpawnTargetMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import type { VcsRegistry } from "../vcs/registry.js";
 import { ProjectRegistry } from "./project-registry.js";
@@ -32,7 +33,7 @@ export class ProjectManager {
   private readonly vcs: VcsRegistry;
   private readonly registry: ProjectRegistry;
   private readonly worktreeRoot?: string;
-  private readonly newId?: () => string;
+  private readonly newId: () => string;
   private readonly now: () => string;
   private readonly handlers = new Set<ProjectEventHandler>();
   private readonly worktreeManagers = new Map<string, WorktreeManager>();
@@ -41,9 +42,9 @@ export class ProjectManager {
 
   constructor(deps: ProjectManagerDeps) {
     this.vcs = deps.vcs;
-    this.registry = new ProjectRegistry({ vcs: deps.vcs, store: deps.store, newId: deps.newId, now: deps.now });
+    this.newId = deps.newId ?? (() => randomUUID());
+    this.registry = new ProjectRegistry({ vcs: deps.vcs, store: deps.store, newId: this.newId, now: deps.now });
     this.worktreeRoot = deps.worktreeRoot;
-    this.newId = deps.newId;
     this.now = deps.now ?? (() => new Date().toISOString());
   }
 
@@ -117,6 +118,37 @@ export class ProjectManager {
     }
   }
 
+  async resolveSpawnTarget(target: SpawnTargetMsg): Promise<{ cwd: string; projectId: string; worktreeId?: string; ref?: string }> {
+    await this.ensureHydrated();
+    if (target.kind === "project") {
+      const project = this.requireProject(target.projectId);
+      const worktrees = await this.managerFor(project).list(project);
+      for (const worktree of worktrees) this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+      const primary = worktrees.find((worktree) => worktree.isPrimary);
+      return {
+        cwd: project.path,
+        projectId: project.projectId,
+        worktreeId: primary?.worktreeId,
+        ref: primary?.ref,
+      };
+    }
+
+    if (target.kind === "worktree.existing") {
+      const { project, manager } = await this.findWorktree(target.worktreeId);
+      const worktree = (await manager.list(project)).find((candidate) => candidate.worktreeId === target.worktreeId);
+      if (!worktree) throw new Error(`unknown worktree ${target.worktreeId}`);
+      this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+      return { cwd: worktree.path, projectId: project.projectId, worktreeId: worktree.worktreeId, ref: worktree.ref };
+    }
+
+    const project = this.requireProject(target.projectId);
+    const ref = target.ref ?? this.autoRef();
+    const worktree = await this.managerFor(project).create(project, ref, target.base);
+    this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+    this.emit({ type: "worktree.lifecycle", change: "created", worktree });
+    return { cwd: worktree.path, projectId: project.projectId, worktreeId: worktree.worktreeId, ref: worktree.ref };
+  }
+
   private async ensureHydrated(): Promise<void> {
     this.hydratePromise ??= this.registry.hydrate();
     await this.hydratePromise;
@@ -178,5 +210,9 @@ export class ProjectManager {
       }
     }
     throw new Error(`unknown worktree ${worktreeId}`);
+  }
+
+  private autoRef(): string {
+    return `cadre/${this.newId().slice(0, 8)}`;
   }
 }
