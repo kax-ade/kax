@@ -59,7 +59,7 @@ const summary = {
 describe("SessionListResult", () => {
   it("accepts session.list.result", () => {
     const parsed = DaemonEvent.parse({ type: "session.list.result", sessions: [summary] });
-    expect(parsed).toEqual({ type: "session.list.result", sessions: [summary] });
+    expect(parsed).toEqual({ type: "session.list.result", sessions: [{ ...summary, name: "" }] });
   });
 
   it("accepts an empty session list", () => {
