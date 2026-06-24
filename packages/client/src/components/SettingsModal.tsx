@@ -1,0 +1,67 @@
+import { useEffect, useState } from "react";
+import { Modal } from "./Modal.js";
+import { cn } from "../lib/utils.js";
+import { AppearanceSettings } from "./settings/AppearanceSettings.js";
+import { ConnectionSettings } from "./settings/ConnectionSettings.js";
+import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
+import { AboutSettings } from "./settings/AboutSettings.js";
+
+export type SettingsSection = "appearance" | "connection" | "keybindings" | "about";
+
+const SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "appearance", label: "Appearance" },
+  { id: "connection", label: "Connection" },
+  { id: "keybindings", label: "Keybindings" },
+  { id: "about", label: "About" },
+];
+
+export function SettingsModal({
+  open,
+  onClose,
+  initialSection = "appearance",
+}: {
+  open: boolean;
+  onClose: () => void;
+  initialSection?: SettingsSection;
+}) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  useEffect(() => {
+    if (open) setSection(initialSection);
+  }, [open, initialSection]);
+
+  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+
+  return (
+    <Modal open={open} title="Settings" onClose={onClose}>
+      <div className="flex h-[380px] w-[600px] max-w-[90vw]">
+        <nav aria-label="settings sections" className="w-40 shrink-0 border-r border-border bg-background/40 p-2">
+          <div className="px-2 pb-2 text-sm font-semibold">Settings</div>
+          {SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              aria-current={s.id === section ? "page" : undefined}
+              className={cn("w-full rounded-md px-2 py-1 text-left text-xs", s.id === section ? "bg-accent font-medium" : "hover:bg-accent")}
+              onClick={() => setSection(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </nav>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-border px-4 py-2">
+            <span className="text-sm font-medium">{current.label}</span>
+            <button aria-label="close settings" className="text-muted-foreground hover:text-foreground" onClick={onClose}>
+              &times;
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-4">
+            {section === "appearance" ? <AppearanceSettings /> : null}
+            {section === "connection" ? <ConnectionSettings /> : null}
+            {section === "keybindings" ? <KeybindingsSettings /> : null}
+            {section === "about" ? <AboutSettings /> : null}
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
