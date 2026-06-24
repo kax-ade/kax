@@ -11,7 +11,15 @@ import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "
 
 const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-foreground", error: "text-destructive" };
 
-export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (sessionId: string) => void; children?: ReactNode }) {
+export function WorkspaceSidebar({
+  onOpenSession,
+  onOpenSettings,
+  children,
+}: {
+  onOpenSession: (sessionId: string) => void;
+  onOpenSettings?: () => void;
+  children?: ReactNode;
+}) {
   const controller = useController();
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const worktrees = useSessionState(useShallow((s) => s.worktrees));
@@ -43,42 +51,52 @@ export function WorkspaceSidebar({ onOpenSession, children }: { onOpenSession: (
   }
 
   return (
-    <div className="scrollbar-monaco w-72 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-sm">
-      <div className="flex items-center gap-2 px-1 pb-2">
-        <select
-          aria-label="active workspace"
-          className="flex-1 rounded border border-border bg-background px-1 text-xs"
-          value={activeWorkspaceId ?? ""}
-          onChange={(e) => setActiveWorkspace(e.target.value || undefined)}
-        >
-          <option value="">All projects</option>
-          {workspaces.map((w) => (
-            <option key={w.id} value={w.id}>{w.name}</option>
-          ))}
-        </select>
-        <button
-          aria-label="new workspace"
-          className="rounded border border-border px-1 text-xs hover:bg-accent"
-          onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}
-        >
-          +
-        </button>
+    <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+      <div className="scrollbar-monaco flex-1 overflow-y-auto p-2">
+        <div className="flex items-center gap-2 px-1 pb-2">
+          <select
+            aria-label="active workspace"
+            className="flex-1 rounded border border-border bg-background px-1 text-xs"
+            value={activeWorkspaceId ?? ""}
+            onChange={(e) => setActiveWorkspace(e.target.value || undefined)}
+          >
+            <option value="">All projects</option>
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>{w.name}</option>
+            ))}
+          </select>
+          <button
+            aria-label="new workspace"
+            className="rounded border border-border px-1 text-xs hover:bg-accent"
+            onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}
+          >
+            +
+          </button>
+        </div>
+        <AddProjectRow />
+        {visibleProjects.map((project) => (
+          <ProjectBlock
+            key={`${project.machineId}:${project.projectId}`}
+            project={project}
+            worktrees={worktrees.get(project.projectId) ?? []}
+            worktreeStatuses={worktreeStatuses}
+            sessionsByWorktree={sessionsByWorktree}
+            sessionsByProject={sessionsByProject}
+            active={active}
+            onOpenSession={onOpenSession}
+            controller={controller}
+          />
+        ))}
+        {children}
       </div>
-      <AddProjectRow />
-      {visibleProjects.map((project) => (
-        <ProjectBlock
-          key={`${project.machineId}:${project.projectId}`}
-          project={project}
-          worktrees={worktrees.get(project.projectId) ?? []}
-          worktreeStatuses={worktreeStatuses}
-          sessionsByWorktree={sessionsByWorktree}
-          sessionsByProject={sessionsByProject}
-          active={active}
-          onOpenSession={onOpenSession}
-          controller={controller}
-        />
-      ))}
-      {children}
+      <button
+        type="button"
+        aria-label="open settings"
+        className="flex items-center gap-2 border-t border-border px-3 py-2 text-left text-xs hover:bg-accent"
+        onClick={() => onOpenSettings?.()}
+      >
+        <span aria-hidden>⚙</span> Settings
+      </button>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
+import { SettingsModal } from "./SettingsModal.js";
 import { MachineOverview } from "./MachineOverview.js";
 import { Explorer } from "./Explorer.js";
 import { DockArea } from "./DockArea.js";
@@ -12,6 +13,7 @@ import type { DockController } from "../dock/controller.js";
 export function AppShell() {
   const controller = useController();
   const [dock, setDock] = useState<DockController | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const activeId = useSessionState((s) => s.activeSessionId);
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
   const keybindings = useSessionState((s) => s.keybindings);
@@ -41,7 +43,10 @@ export function AppShell() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
-        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)}>
+        <WorkspaceSidebar
+          onOpenSession={(id) => controller.openSession(id)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        >
           {relayUser ? <MachineOverview /> : null}
         </WorkspaceSidebar>
         {session ? <Explorer session={session} dock={dock} /> : null}
@@ -49,6 +54,7 @@ export function AppShell() {
           <DockArea onReady={setDock} />
         </div>
       </div>
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

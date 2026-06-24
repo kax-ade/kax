@@ -1,6 +1,5 @@
 import { useController, useSessionState } from "../react/context.js";
 import { RelayControls } from "./RelayControls.js";
-import { ThemeControls } from "./ThemeControls.js";
 
 const DOT: Record<string, string> = {
   connected: "text-ok",
@@ -31,7 +30,6 @@ export function ConnectionBar() {
       ) : null}
       <div className="ml-auto flex items-center gap-2">
         <RelayControls />
-        <ThemeControls />
         {connection === "connected" ? (
           <button
             className="rounded-md border border-border px-3 py-1 text-sm hover:bg-accent"
