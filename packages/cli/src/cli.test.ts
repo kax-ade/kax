@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { hostname } from "node:os";
 import { parseCliArgs, main, type CliIo } from "./cli.js";
 import { AsyncEventQueue } from "@cadre/adapter";
 
@@ -60,6 +61,15 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["attach", "s-1"])).toEqual({ cmd: "attach", sessionId: "s-1", permissions: "prompt", relayOnly: false });
     expect(parseCliArgs(["attach"])).toMatchObject({ cmd: "error" });
     expect(parseCliArgs(["attach", "s-1", "--permissions", "maybe"])).toMatchObject({ cmd: "error" });
+  });
+
+  it("parses login with an auth key", () => {
+    expect(parseCliArgs(["login", "http://relay.test", "--key", "K1"])).toEqual({
+      cmd: "login-key",
+      url: "http://relay.test",
+      authKey: "K1",
+      name: hostname(),
+    });
   });
 });
 

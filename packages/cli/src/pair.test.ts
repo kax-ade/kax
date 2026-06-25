@@ -2,9 +2,32 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readRelayConfig, readUserConfig, runLogin, runPair } from "./pair.js";
+import { readRelayConfig, readUserConfig, runEnrollMachine, runLogin, runPair } from "./pair.js";
 
 describe("cadre pair", () => {
+  it("enrolls a machine with an auth key and persists relay.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-auth-key-"));
+    const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
+      expect(url).toBe("http://relay.test/enroll/machine");
+      const body = JSON.parse(init!.body!) as { authKey: string; publicKey: string; name: string };
+      expect(body.authKey).toBe("K1");
+      expect(body.name).toBe("dev-box");
+      expect(body.publicKey.length).toBeGreaterThan(20);
+      return { ok: true, json: async () => ({ machineId: "m-1", workspaceId: "w-1" }) };
+    });
+    const result = await runEnrollMachine({
+      relayUrl: "http://relay.test", authKey: "K1", name: "dev-box",
+      configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result).toMatchObject({ machineId: "m-1", workspaceId: "w-1" });
+    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
+    expect(config).toEqual({
+      relayUrl: "http://relay.test", machineId: "m-1",
+      publicKey: expect.any(String), secretKey: expect.any(String),
+    });
+    expect(readRelayConfig(dir)).toEqual(config);
+  });
+
   it("generates a keypair, enrolls, and persists relay.json", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-pair-"));
     const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {

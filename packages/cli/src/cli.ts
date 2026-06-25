@@ -5,7 +5,7 @@ import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
-import { defaultConfigDir, readUserConfig, runLogin, runPair } from "./pair.js";
+import { defaultConfigDir, readUserConfig, runEnrollMachine, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
@@ -21,6 +21,7 @@ export type ParsedCommand =
   | { cmd: "up"; port: number }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
+  | { cmd: "login-key"; url: string; authKey: string; name: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean }
   | { cmd: "ps"; url?: string }
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
@@ -32,6 +33,7 @@ const USAGE = [
   "usage:",
   "  cadre up [--port <n>]",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
+  "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre users",
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
@@ -148,10 +150,16 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
     if (sub === "login") {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { name: { type: "string" } },
+        options: { name: { type: "string" }, key: { type: "string" } },
       });
-      const [url, code] = positionals;
-      if (!url || !code) return { cmd: "error", message: "usage: cadre login <relay-url> <code> [--name <display-name>]" };
+      const [url, code, extra] = positionals;
+      if (values.key !== undefined) {
+        if (!url || code || extra) return { cmd: "error", message: "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>]" };
+        return { cmd: "login-key", url, authKey: values.key, name: values.name ?? hostname() };
+      }
+      if (!url) return { cmd: "error", message: "usage: cadre login <relay-url> <code> [--name <display-name>]" };
+      if (!code) return { cmd: "error", message: "error: cadre login requires --key (browser device flow is U4)" };
+      if (extra) return { cmd: "error", message: "usage: cadre login <relay-url> <code> [--name <display-name>]" };
       return { cmd: "login", url, code, name: values.name ?? hostname() };
     }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
@@ -237,6 +245,19 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         relayUrl: parsed.url, code: parsed.code, displayName: parsed.name, configDir: defaultConfigDir(),
       });
       io.stdout(`logged in as user ${userId}; config written to ${configPath}`);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  if (parsed.cmd === "login-key") {
+    try {
+      const { machineId, workspaceId, configPath } = await runEnrollMachine({
+        relayUrl: parsed.url, authKey: parsed.authKey, name: parsed.name, configDir: defaultConfigDir(),
+      });
+      io.stdout(`paired as machine ${machineId} in workspace ${workspaceId}; config written to ${configPath}`);
       return 0;
     } catch (err) {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
