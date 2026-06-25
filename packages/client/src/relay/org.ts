@@ -5,6 +5,7 @@ import type {
   OrgProjectNode,
   OrgTree,
   OrgWorkspaceNode,
+  WorkspaceInfo,
 } from "@cadre/protocol";
 import type { RelayUser } from "../store/store.js";
 
@@ -90,4 +91,18 @@ export async function createOrgProject(
     fetchImpl,
   );
   return { ...project, checkouts: [] };
+}
+
+export async function consumeWorkspaceInvite(
+  relayUser: RelayUser,
+  code: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInfo> {
+  return jsonRequest<WorkspaceInfo>(
+    relayUser,
+    "/invites/workspace/consume",
+    { method: "POST", body: JSON.stringify({ code }) },
+    "consume workspace invite",
+    fetchImpl,
+  );
 }

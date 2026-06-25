@@ -3,6 +3,7 @@ import { Monitor, Plus } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
+import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 
 export function WorkspaceRail() {
   const controller = useController();
@@ -45,7 +46,7 @@ export function WorkspaceRail() {
         >
           <Plus className="h-4 w-4" aria-hidden />
         </button>
-        {addOpen ? <div className="px-1 text-center text-[10px] text-muted-foreground">add workspace</div> : null}
+        {addOpen ? <AddWorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
       </div>
 
       <div className="mt-auto pt-2">

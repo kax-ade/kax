@@ -37,6 +37,7 @@ function noop(): Controller {
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
+    joinWorkspace: vi.fn(async () => {}),
     createOrgProject: vi.fn(async () => ({ projectId: "", workspaceId: "", name: "", createdAt: "", checkouts: [] })),
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),

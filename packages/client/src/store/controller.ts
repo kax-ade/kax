@@ -18,6 +18,7 @@ import {
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
   createOrgWorkspace as createRelayOrgWorkspace,
+  consumeWorkspaceInvite,
   deleteCheckout as deleteRelayCheckout,
   fetchOrgTree,
 } from "../relay/org.js";
@@ -53,6 +54,7 @@ export interface Controller {
   browseDir(machineId: string, path: string): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
+  joinWorkspace(code: string): Promise<void>;
   createOrgProject(workspaceId: string, name: string): Promise<OrgProjectNode>;
   createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
   deleteCheckout(checkoutId: string): Promise<void>;
@@ -358,6 +360,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const workspace = await createRelayOrgWorkspace(account, { name }, fetchImpl);
       await refreshOrgTree();
       return workspace;
+    },
+    async joinWorkspace(code) {
+      const account = requireActiveRelayAccount();
+      await consumeWorkspaceInvite(account, code, fetchImpl);
+      await refreshOrgTree();
     },
     async createOrgProject(workspaceId, name) {
       const account = requireActiveRelayAccount();
