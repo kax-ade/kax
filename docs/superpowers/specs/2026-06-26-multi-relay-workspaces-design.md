@@ -19,6 +19,7 @@
 | D6 | **"Local" context is desktop-only.** A browser served from a remote relay origin cannot reach `ws://127.0.0.1`, so the no-relay Local daemon context exists only in the Tauri target. |
 | D7 | **One active scope at a time** (Slack-like): `active = { contextId, workspaceId? }`. Switching is a rail click. |
 | D8 | **Secret keys stay in `localStorage`** (today's posture), now one device keypair per relay. OS-keychain via Tauri is a tracked future, out of scope here. |
+| D9 | **v1 liveness = active-context-live (single engine).** The client drives one engine/transport at a time; switching a rail icon reconnects the engine to that context (multi-machine fan-out within it). Other pinned workspaces are icons but not live until selected. The store is per-context (per-context slices + origin-context event routing), so **simultaneous all-relay liveness** (one engine per context, background presence/session updates everywhere) is a forward-compatible follow-on — recorded in §9, not built in v1. Discovered during W1: the controller drives a single `engine`. |
 
 ---
 
@@ -225,6 +226,7 @@ Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`,
 - Cross-relay machine sharing (machine `Share`s stay within a relay/workspace).
 - Single-socket multiplexing across machines (Phase 6 scaling item; `MultiMachineTransport` keeps one socket per machine).
 - A relay "admin sees every workspace" view — the web dashboard shows the **logged-in user's** workspaces (membership), matching the desktop rail.
+- **Simultaneous all-relay liveness** (D9) — v1 keeps one live engine (active context). One engine per context with background fan-in of every pinned relay's event stream is a deliberate follow-on; the per-context store from W1 already supports it without rework.
 
 ---
 
