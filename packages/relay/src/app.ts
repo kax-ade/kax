@@ -77,6 +77,7 @@ const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
+const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
@@ -969,12 +970,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(410).send(USER_INVITES_REPLACED);
     }
 
-    const invite = await deps.store.createInvite(parsed.data.kind, principal.id, Date.now() + deps.inviteTtlMs);
-    return {
-      code: invite.code,
-      kind: invite.kind,
-      expiresAt: new Date(invite.expiresAt).toISOString(),
-    };
+    return reply.code(410).send(MACHINE_INVITES_REPLACED);
   });
 
   app.post("/enroll/machine", async (request, reply) => {
