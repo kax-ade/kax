@@ -184,6 +184,64 @@ export const MachineShareInfo = z.object({
 });
 export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
 
+// ---- accounts (U1) ----
+export const DeviceKind = z.enum(["cli", "desktop", "web"]);
+export type DeviceKind = z.infer<typeof DeviceKind>;
+
+export const RegisterRequest = z.object({
+  email: z.string().email(),
+  password: z.string().min(8),
+  displayName: z.string().min(1),
+});
+export type RegisterRequest = z.infer<typeof RegisterRequest>;
+
+export const RegisterResponse = z.object({
+  userId: UserId,
+  emailVerificationRequired: z.boolean(),
+});
+export type RegisterResponse = z.infer<typeof RegisterResponse>;
+
+export const LoginRequest = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+export type LoginRequest = z.infer<typeof LoginRequest>;
+
+export const LoginResponse = z.object({
+  token: z.string(),
+  refreshToken: z.string(),
+  userId: UserId,
+  displayName: z.string(),
+});
+export type LoginResponse = z.infer<typeof LoginResponse>;
+
+export const RefreshRequest = z.object({ refreshToken: z.string().min(1) });
+export type RefreshRequest = z.infer<typeof RefreshRequest>;
+
+export const RefreshResponse = z.object({ token: z.string(), refreshToken: z.string() });
+export type RefreshResponse = z.infer<typeof RefreshResponse>;
+
+export const LogoutRequest = z.object({ refreshToken: z.string().min(1) });
+export type LogoutRequest = z.infer<typeof LogoutRequest>;
+
+export const DeviceRegisterRequest = z.object({
+  publicKey: z.string().min(1),
+  kind: DeviceKind,
+  name: z.string().min(1),
+});
+export type DeviceRegisterRequest = z.infer<typeof DeviceRegisterRequest>;
+
+export const DeviceInfo = z.object({
+  deviceId: z.string(),
+  publicKey: z.string(),
+  kind: DeviceKind,
+  name: z.string(),
+  createdAt: Timestamp,
+  lastSeenAt: Timestamp,
+  revokedAt: Timestamp.nullable(),
+});
+export type DeviceInfo = z.infer<typeof DeviceInfo>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
