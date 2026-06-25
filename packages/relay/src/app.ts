@@ -2,6 +2,7 @@ import rateLimit from "@fastify/rate-limit";
 import { createHash, randomBytes } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import {
+  AuthKeyCreateRequest,
   AuthChallengeRequest,
   AuthVerifyRequest,
   DeviceRegisterRequest,
@@ -21,6 +22,7 @@ import {
   WorkspaceUpdateRequest,
   type IceServer,
   type IceServersResponse,
+  type AuthKeyInfo,
   type MachineShareInfo,
   type OrgProjectInfo,
   type WorkspaceInfo,
@@ -29,10 +31,11 @@ import {
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
+import { generateAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { AuthKeyRow, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -135,6 +138,21 @@ function toWorkspaceInviteResponse(invite: WorkspaceInviteRow): WorkspaceInviteR
     workspaceId: invite.workspaceId,
     role: invite.role,
     expiresAt: new Date(invite.expiresAt).toISOString(),
+  };
+}
+
+function toAuthKeyInfo(authKey: AuthKeyRow): AuthKeyInfo {
+  return {
+    id: authKey.id,
+    workspaceId: authKey.workspaceId,
+    role: authKey.role,
+    name: authKey.name,
+    maxUses: authKey.maxUses,
+    uses: authKey.uses,
+    createdByUserId: authKey.createdByUserId,
+    expiresAt: new Date(authKey.expiresAt).toISOString(),
+    revokedAt: authKey.revokedAt !== undefined ? new Date(authKey.revokedAt).toISOString() : null,
+    createdAt: new Date(authKey.createdAt).toISOString(),
   };
 }
 
@@ -865,6 +883,74 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     return toWorkspaceInfo(workspace, invite.role);
+  });
+
+  app.post("/workspaces/:id/auth-keys", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = AuthKeyCreateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const { token, tokenHash } = generateAuthKey();
+    const now = Date.now();
+    const authKey = await deps.store.createAuthKey({
+      tokenHash,
+      workspaceId: id,
+      createdByUserId: principal.id,
+      role: parsed.data.role,
+      name: parsed.data.name,
+      maxUses: parsed.data.maxUses,
+      expiresAt: now + (parsed.data.ttlSeconds !== undefined ? parsed.data.ttlSeconds * 1000 : deps.inviteTtlMs),
+    });
+
+    return { authKey: token, info: toAuthKeyInfo(authKey) };
+  });
+
+  app.get("/workspaces/:id/auth-keys", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    return (await deps.store.listAuthKeys(id)).map(toAuthKeyInfo);
+  });
+
+  app.delete("/workspaces/:id/auth-keys/:keyId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id, keyId } = request.params as { id: string; keyId: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const authKey = (await deps.store.listAuthKeys(id)).find((row) => row.id === keyId);
+    if (authKey === undefined) {
+      return sendUnauthorized(reply);
+    }
+
+    await deps.store.revokeAuthKey(keyId, Date.now());
+    return { ok: true };
   });
 
   app.post("/invites", async (request, reply) => {
