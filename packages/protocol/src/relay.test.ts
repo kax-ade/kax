@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  AuthKeyCreateRequest,
+  AuthKeyCreateResponse,
+  AuthKeyInfo,
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   DeviceRegisterRequest, DeviceInfo,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
+  EnrollMachineWithKeyRequest,
+  EnrollMachineWithKeyResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
   LoginRequest, LoginResponse,
   OrgProjectInfo,
@@ -135,6 +140,43 @@ describe("U2 workspace schemas", () => {
 
   it("defaults workspace invites to member", () => {
     expect(WorkspaceInviteRequest.parse({})).toEqual({ role: "member" });
+  });
+});
+
+describe("U3 auth-key schemas", () => {
+  it("validates auth-key info and create responses", () => {
+    const info = {
+      id: "ak-1",
+      workspaceId: "w-1",
+      role: "member",
+      name: "Laptop setup",
+      maxUses: 1,
+      uses: 0,
+      createdByUserId: "u-1",
+      expiresAt: new Date().toISOString(),
+      revokedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    expect(AuthKeyInfo.parse(info)).toEqual(info);
+    expect(AuthKeyCreateResponse.parse({ authKey: "raw-token", info })).toEqual({ authKey: "raw-token", info });
+  });
+
+  it("defaults auth-key create requests", () => {
+    expect(AuthKeyCreateRequest.parse({ name: "One shot" })).toEqual({
+      name: "One shot",
+      role: "member",
+      maxUses: 1,
+    });
+    expect(AuthKeyCreateRequest.safeParse({ name: "", ttlSeconds: 0 }).success).toBe(false);
+  });
+
+  it("validates enroll-with-key requests and responses", () => {
+    const req = { authKey: "raw-token", publicKey: "machine-pk", name: "dev-box" };
+    expect(EnrollMachineWithKeyRequest.parse(req)).toEqual(req);
+    expect(EnrollMachineWithKeyRequest.safeParse({ ...req, authKey: "" }).success).toBe(false);
+
+    const res = { machineId: "m-1", workspaceId: "w-1", role: "member" };
+    expect(EnrollMachineWithKeyResponse.parse(res)).toEqual(res);
   });
 });
 

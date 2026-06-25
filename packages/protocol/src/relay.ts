@@ -307,6 +307,49 @@ export const OrgProjectMemberRequest = z.object({
 });
 export type OrgProjectMemberRequest = z.infer<typeof OrgProjectMemberRequest>;
 
+// ---- auth keys (U3) ----
+export const AuthKeyInfo = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  role: WorkspaceRole,
+  name: z.string(),
+  maxUses: z.number().int().nonnegative(),
+  uses: z.number().int().nonnegative(),
+  createdByUserId: UserId,
+  expiresAt: Timestamp,
+  revokedAt: Timestamp.nullable(),
+  createdAt: Timestamp,
+});
+export type AuthKeyInfo = z.infer<typeof AuthKeyInfo>;
+
+export const AuthKeyCreateRequest = z.object({
+  name: z.string().min(1),
+  role: WorkspaceRole.default("member"),
+  maxUses: z.number().int().nonnegative().default(1),
+  ttlSeconds: z.number().int().positive().optional(),
+});
+export type AuthKeyCreateRequest = z.infer<typeof AuthKeyCreateRequest>;
+
+export const AuthKeyCreateResponse = z.object({
+  authKey: z.string(),                    // raw token - only returned once
+  info: AuthKeyInfo,
+});
+export type AuthKeyCreateResponse = z.infer<typeof AuthKeyCreateResponse>;
+
+export const EnrollMachineWithKeyRequest = z.object({
+  authKey: z.string().min(1),
+  publicKey: z.string().min(1),
+  name: z.string().min(1),
+});
+export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyRequest>;
+
+export const EnrollMachineWithKeyResponse = z.object({
+  machineId: MachineId,
+  workspaceId: z.string(),
+  role: WorkspaceRole,
+});
+export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyResponse>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
