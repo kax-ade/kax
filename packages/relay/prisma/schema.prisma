@@ -36,6 +36,7 @@ model Machine {
   createdAt   DateTime  @default(now())
   lastSeenAt  DateTime  @default(now())
   sessions    Session[]
+  checkouts   ProjectCheckout[]
 
   @@index([workspaceId])
 }
@@ -55,6 +56,8 @@ model Session {
   machine       Machine  @relation(fields: [machineId], references: [id])
   projectId     String?
   project       WorkspaceProject? @relation(fields: [projectId], references: [id])
+  checkoutId    String?
+  checkout      ProjectCheckout? @relation(fields: [checkoutId], references: [id])
   class         String   // "app-managed" | "human-started"
   status        String   // "running" | "ended" | "error"
   encryptedMeta String   // opaque blob
@@ -62,6 +65,7 @@ model Session {
 
   @@index([machineId])
   @@index([projectId])
+  @@index([checkoutId])
 }
 
 model KeyGrant {
@@ -154,8 +158,24 @@ model WorkspaceProject {
   createdAt   DateTime @default(now())
   members     WorkspaceProjectMember[]
   sessions    Session[]
+  checkouts   ProjectCheckout[]
 
   @@index([workspaceId])
+}
+
+model ProjectCheckout {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         WorkspaceProject @relation(fields: [projectId], references: [id])
+  machineId       String
+  machine         Machine  @relation(fields: [machineId], references: [id])
+  path            String
+  daemonProjectId String?
+  createdAt       DateTime @default(now())
+  sessions        Session[]
+
+  @@index([projectId])
+  @@index([machineId])
 }
 
 model WorkspaceProjectMember {
