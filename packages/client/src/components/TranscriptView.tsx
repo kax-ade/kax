@@ -9,13 +9,13 @@ function lineFor(event: SessionEventMsg): string {
     case "assistant_text":
       return String(d.text ?? "");
     case "tool_call":
-      return `⚙ ${String(d.name ?? "tool")}`;
+      return `[tool] ${String(d.name ?? "tool")}`;
     case "tool_result":
-      return `✓ ${String(d.toolCallId ?? "result")}`;
+      return `[ok] ${String(d.toolCallId ?? "result")}`;
     case "status":
-      return `· ${String(d.phase ?? "status")}`;
+      return `[status] ${String(d.phase ?? "status")}`;
     case "error":
-      return `✖ ${String(d.message ?? "error")}`;
+      return `[error] ${String(d.message ?? "error")}`;
     case "transcript_line":
       return String(d.text ?? d.raw ?? "");
     case "user_message":
@@ -67,7 +67,7 @@ function ToolEventView({ event }: { event: SessionEventMsg }) {
 
   if (kind === "tool_call") {
     const name = String(d.name ?? "tool");
-    const summary = `⚙ ${name}`;
+    const summary = `[tool] ${name}`;
     const input = prettyJson(d.input);
     if (!input) return summary;
     return <ToolDetails summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
@@ -75,12 +75,12 @@ function ToolEventView({ event }: { event: SessionEventMsg }) {
 
   if (kind === "tool_result") {
     const toolCallId = String(d.toolCallId ?? "result");
-    const summary = `✓ ${toolCallId}`;
+    const summary = `[ok] ${toolCallId}`;
     const content = d.content;
 
     if (typeof content === "string") {
       if (content.length === 0) return summary;
-      if (content.length <= DETAIL_THRESHOLD) return `✓ ${content}`;
+      if (content.length <= DETAIL_THRESHOLD) return `[ok] ${content}`;
       return <ToolDetails summary={summary} body={content} open={false} />;
     }
 
