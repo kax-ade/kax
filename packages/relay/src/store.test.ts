@@ -383,6 +383,105 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
     });
   });
 
+  describe("RelayStore checkout methods", () => {
+    it("creates, finds, and lists checkouts for a project", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner-checkout-1", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      const machine = await store.createMachine("pk-machine-checkout-1", "dev-box", owner.id, workspace.id);
+      const checkout = await store.createCheckout({
+        projectId: project.id,
+        machineId: machine.id,
+        path: "/repo/app",
+        daemonProjectId: "daemon-project-1",
+      });
+
+      expect(checkout).toMatchObject({
+        projectId: project.id,
+        machineId: machine.id,
+        path: "/repo/app",
+        daemonProjectId: "daemon-project-1",
+      });
+      expect(checkout.createdAt).toEqual(expect.any(Number));
+      expect(await store.findCheckout(checkout.id)).toEqual(checkout);
+      expect(await store.findCheckout("missing")).toBeNull();
+      expect(await store.listCheckoutsForProject(project.id)).toEqual([checkout]);
+      expect(await store.listCheckoutsForProject("missing")).toEqual([]);
+    });
+
+    it("sets checkout daemon project ids", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner-checkout-2", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      const machine = await store.createMachine("pk-machine-checkout-2", "dev-box", owner.id, workspace.id);
+      const checkout = await store.createCheckout({
+        projectId: project.id,
+        machineId: machine.id,
+        path: "/repo/app",
+      });
+
+      expect(checkout.daemonProjectId).toBeUndefined();
+      expect(await store.setCheckoutDaemonProjectId(checkout.id, "daemon-project-2")).toMatchObject({
+        id: checkout.id,
+        daemonProjectId: "daemon-project-2",
+      });
+      expect(await store.findCheckout(checkout.id)).toMatchObject({ daemonProjectId: "daemon-project-2" });
+      expect(await store.setCheckoutDaemonProjectId("missing", "daemon-project-x")).toBeNull();
+    });
+
+    it("deletes checkouts and returns the removed row", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner-checkout-3", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      const machine = await store.createMachine("pk-machine-checkout-3", "dev-box", owner.id, workspace.id);
+      const checkout = await store.createCheckout({
+        projectId: project.id,
+        machineId: machine.id,
+        path: "/repo/app",
+      });
+
+      expect(await store.deleteCheckout(checkout.id)).toEqual(checkout);
+      expect(await store.findCheckout(checkout.id)).toBeNull();
+      expect(await store.listCheckoutsForProject(project.id)).toEqual([]);
+      expect(await store.deleteCheckout(checkout.id)).toBeNull();
+    });
+
+    it("lists checkouts for projects in workspaces where the user is a member", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner-checkout-4", "Owner");
+      const member = await store.createUser("pk-member-checkout-4", "Member");
+      const outsider = await store.createUser("pk-outsider-checkout-4", "Outsider");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "viewer" });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      const machine = await store.createMachine("pk-machine-checkout-4", "dev-box", owner.id, workspace.id);
+      const visible = await store.createCheckout({
+        projectId: project.id,
+        machineId: machine.id,
+        path: "/repo/app",
+      });
+
+      const otherWorkspace = await store.createWorkspace({ name: "Other", ownerUserId: owner.id });
+      const otherProject = await store.createWorkspaceProject({ workspaceId: otherWorkspace.id, name: "OtherApp" });
+      const otherMachine = await store.createMachine("pk-machine-checkout-4-other", "other-box", owner.id, otherWorkspace.id);
+      await store.createCheckout({
+        projectId: otherProject.id,
+        machineId: otherMachine.id,
+        path: "/repo/other",
+      });
+
+      expect(await store.listCheckoutsForUser(member.id)).toEqual([{
+        checkout: visible,
+        projectName: "App",
+        workspaceId: workspace.id,
+      }]);
+      expect(await store.listCheckoutsForUser(outsider.id)).toEqual([]);
+    });
+  });
+
   describe("RelayStore device-auth methods", () => {
     it("creates and looks up device auth requests", async () => {
       const store = await makeStore();

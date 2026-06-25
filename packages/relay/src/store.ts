@@ -92,6 +92,15 @@ export type WorkspaceProjectRow = {
   createdAt: number;
 };
 
+export type WorkspaceProjectCheckoutRow = {
+  id: string;
+  projectId: string;
+  machineId: string;
+  path: string;
+  daemonProjectId?: string;
+  createdAt: number;
+};
+
 export type WorkspaceProjectMemberRow = {
   projectId: string;
   userId: string;
@@ -205,6 +214,12 @@ export interface RelayStore {
   createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow>;
   findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null>;
   listWorkspaceProjects(workspaceId: string): Promise<WorkspaceProjectRow[]>;
+  createCheckout(input: { projectId: string; machineId: string; path: string; daemonProjectId?: string }): Promise<WorkspaceProjectCheckoutRow>;
+  findCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null>;
+  listCheckoutsForProject(projectId: string): Promise<WorkspaceProjectCheckoutRow[]>;
+  listCheckoutsForUser(userId: string): Promise<{ checkout: WorkspaceProjectCheckoutRow; projectName: string; workspaceId: string }[]>;
+  deleteCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null>;
+  setCheckoutDaemonProjectId(checkoutId: string, daemonProjectId: string): Promise<WorkspaceProjectCheckoutRow | null>;
   deleteWorkspaceProject(projectId: string): Promise<boolean>;
   upsertProjectMember(input: { projectId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceProjectMemberRow>;
   findProjectMember(projectId: string, userId: string): Promise<WorkspaceProjectMemberRow | null>;
@@ -289,6 +304,7 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly workspaces = new Map<string, WorkspaceRow>();
   private readonly workspaceMembers = new Map<string, WorkspaceMemberRow>();
   private readonly workspaceProjects = new Map<string, WorkspaceProjectRow>();
+  private readonly checkouts = new Map<string, WorkspaceProjectCheckoutRow>();
   private readonly projectMembers = new Map<string, WorkspaceProjectMemberRow>();
   private readonly workspaceInvites = new Map<string, WorkspaceInviteRow>();
   private readonly authKeys = new Map<string, AuthKeyRow>();
@@ -585,6 +601,9 @@ export class InMemoryRelayStore implements RelayStore {
     for (const [key, member] of this.projectMembers) {
       if (projectIds.has(member.projectId)) this.projectMembers.delete(key);
     }
+    for (const [key, checkout] of this.checkouts) {
+      if (projectIds.has(checkout.projectId)) this.checkouts.delete(key);
+    }
     for (const machine of this.machines.values()) {
       if (machine.workspaceId === workspaceId) delete machine.workspaceId;
     }
@@ -638,10 +657,64 @@ export class InMemoryRelayStore implements RelayStore {
       .map((row) => ({ ...row }));
   }
 
+  async createCheckout(input: { projectId: string; machineId: string; path: string; daemonProjectId?: string }): Promise<WorkspaceProjectCheckoutRow> {
+    const row: WorkspaceProjectCheckoutRow = {
+      id: randomUUID(),
+      projectId: input.projectId,
+      machineId: input.machineId,
+      path: input.path,
+      ...(input.daemonProjectId !== undefined ? { daemonProjectId: input.daemonProjectId } : {}),
+      createdAt: Date.now(),
+    };
+    this.checkouts.set(row.id, row);
+    return { ...row };
+  }
+
+  async findCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    const row = this.checkouts.get(checkoutId);
+    return row ? { ...row } : null;
+  }
+
+  async listCheckoutsForProject(projectId: string): Promise<WorkspaceProjectCheckoutRow[]> {
+    return [...this.checkouts.values()]
+      .filter((row) => row.projectId === projectId)
+      .map((row) => ({ ...row }));
+  }
+
+  async listCheckoutsForUser(userId: string): Promise<{ checkout: WorkspaceProjectCheckoutRow; projectName: string; workspaceId: string }[]> {
+    const workspaceIds = new Set(
+      [...this.workspaceMembers.values()]
+        .filter((member) => member.userId === userId)
+        .map((member) => member.workspaceId),
+    );
+    return [...this.checkouts.values()].flatMap((checkout) => {
+      const project = this.workspaceProjects.get(checkout.projectId);
+      if (!project || !workspaceIds.has(project.workspaceId)) return [];
+      return [{ checkout: { ...checkout }, projectName: project.name, workspaceId: project.workspaceId }];
+    });
+  }
+
+  async deleteCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    const row = this.checkouts.get(checkoutId);
+    if (!row) return null;
+    this.checkouts.delete(checkoutId);
+    return { ...row };
+  }
+
+  async setCheckoutDaemonProjectId(checkoutId: string, daemonProjectId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    const row = this.checkouts.get(checkoutId);
+    if (!row) return null;
+    row.daemonProjectId = daemonProjectId;
+    return { ...row };
+  }
+
   async deleteWorkspaceProject(projectId: string): Promise<boolean> {
     if (!this.workspaceProjects.delete(projectId)) return false;
     for (const [key, member] of this.projectMembers) {
       if (member.projectId === projectId) this.projectMembers.delete(key);
+    }
+    for (const [key, checkout] of this.checkouts) {
+      if (checkout.projectId === projectId) this.checkouts.delete(key);
     }
     return true;
   }

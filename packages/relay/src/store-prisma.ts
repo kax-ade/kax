@@ -15,6 +15,7 @@ import type {
   ShareRow,
   UserRow,
   WorkspaceInviteRow,
+  WorkspaceProjectCheckoutRow,
   WorkspaceMemberRow,
   WorkspaceProjectMemberRow,
   WorkspaceProjectRow,
@@ -321,6 +322,31 @@ function toWorkspaceProject(row: PrismaWorkspaceProjectRow): WorkspaceProjectRow
     name: row.name,
     createdAt: row.createdAt.getTime(),
   };
+}
+
+type PrismaWorkspaceProjectCheckoutRow = {
+  id: string;
+  projectId: string;
+  machineId: string;
+  path: string;
+  daemonProjectId: string | null;
+  createdAt: Date;
+};
+
+function toWorkspaceProjectCheckout(row: PrismaWorkspaceProjectCheckoutRow): WorkspaceProjectCheckoutRow {
+  const checkout: WorkspaceProjectCheckoutRow = {
+    id: row.id,
+    projectId: row.projectId,
+    machineId: row.machineId,
+    path: row.path,
+    createdAt: row.createdAt.getTime(),
+  };
+
+  if (row.daemonProjectId !== null) {
+    checkout.daemonProjectId = row.daemonProjectId;
+  }
+
+  return checkout;
 }
 
 type PrismaWorkspaceProjectMemberRow = {
@@ -915,6 +941,9 @@ export class PrismaRelayStore implements RelayStore {
           where: { projectId: { in: projectIds } },
           data: { projectId: null },
         });
+        await tx.projectCheckout.deleteMany({
+          where: { projectId: { in: projectIds } },
+        });
         await tx.workspaceProjectMember.deleteMany({
           where: { projectId: { in: projectIds } },
         });
@@ -979,6 +1008,75 @@ export class PrismaRelayStore implements RelayStore {
     })).map(toWorkspaceProject);
   }
 
+  async createCheckout(input: { projectId: string; machineId: string; path: string; daemonProjectId?: string }): Promise<WorkspaceProjectCheckoutRow> {
+    return toWorkspaceProjectCheckout(await this.prisma.projectCheckout.create({
+      data: {
+        projectId: input.projectId,
+        machineId: input.machineId,
+        path: input.path,
+        ...(input.daemonProjectId !== undefined ? { daemonProjectId: input.daemonProjectId } : {}),
+      },
+    }));
+  }
+
+  async findCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    const row = await this.prisma.projectCheckout.findUnique({ where: { id: checkoutId } });
+    return row ? toWorkspaceProjectCheckout(row) : null;
+  }
+
+  async listCheckoutsForProject(projectId: string): Promise<WorkspaceProjectCheckoutRow[]> {
+    return (await this.prisma.projectCheckout.findMany({
+      where: { projectId },
+      orderBy: { createdAt: "asc" },
+    })).map(toWorkspaceProjectCheckout);
+  }
+
+  async listCheckoutsForUser(userId: string): Promise<{ checkout: WorkspaceProjectCheckoutRow; projectName: string; workspaceId: string }[]> {
+    const rows = await this.prisma.projectCheckout.findMany({
+      where: {
+        project: {
+          workspace: {
+            members: {
+              some: { userId },
+            },
+          },
+        },
+      },
+      include: {
+        project: {
+          select: {
+            name: true,
+            workspaceId: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    return rows.map((row) => ({
+      checkout: toWorkspaceProjectCheckout(row),
+      projectName: row.project.name,
+      workspaceId: row.project.workspaceId,
+    }));
+  }
+
+  async deleteCheckout(checkoutId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.projectCheckout.findUnique({ where: { id: checkoutId } });
+      if (!row) return null;
+      await tx.projectCheckout.delete({ where: { id: checkoutId } });
+      return toWorkspaceProjectCheckout(row);
+    });
+  }
+
+  async setCheckoutDaemonProjectId(checkoutId: string, daemonProjectId: string): Promise<WorkspaceProjectCheckoutRow | null> {
+    const result = await this.prisma.projectCheckout.updateMany({
+      where: { id: checkoutId },
+      data: { daemonProjectId },
+    });
+    if (result.count === 0) return null;
+    return await this.findCheckout(checkoutId);
+  }
+
   async deleteWorkspaceProject(projectId: string): Promise<boolean> {
     return await this.prisma.$transaction(async (tx) => {
       const result = await tx.workspaceProject.findUnique({
@@ -990,6 +1088,7 @@ export class PrismaRelayStore implements RelayStore {
         where: { projectId },
         data: { projectId: null },
       });
+      await tx.projectCheckout.deleteMany({ where: { projectId } });
       await tx.workspaceProjectMember.deleteMany({ where: { projectId } });
       await tx.workspaceProject.delete({ where: { id: projectId } });
       return true;
