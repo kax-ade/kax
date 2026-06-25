@@ -5,6 +5,7 @@ import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import type { PersistedRelayAccount } from "../store/context.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 
 function noop(): Controller {
@@ -13,6 +14,7 @@ function noop(): Controller {
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
+    switchContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
     openSession: vi.fn(),
@@ -42,6 +44,12 @@ function noop(): Controller {
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),
   };
+}
+
+function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
 }
 
 const gitProject: ProjectInfo = {
@@ -277,9 +285,9 @@ describe("WorkspaceSidebar", () => {
 
   it("shows a Share button on a project hosted on a known relay machine", () => {
     const store = createSessionStore();
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
     store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
     store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     expect(screen.getByLabelText(/share cadre/i)).toBeDefined();
@@ -287,9 +295,9 @@ describe("WorkspaceSidebar", () => {
 
   it("hides the Share button on a local project", () => {
     const store = createSessionStore();
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
     const localProject: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", name: "local" };
     store.getState().applyEvent({ type: "project.list.result", projects: [localProject] });
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
     render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     expect(screen.queryByLabelText(/share .*local/i)).toBeNull();

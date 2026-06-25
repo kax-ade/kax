@@ -4,6 +4,7 @@ import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/proto
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
+import { selectActiveRelayAccount } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
 function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; fire: (e: DaemonEventMsg) => void } {
@@ -36,6 +37,13 @@ function relayUser() {
     secretKey: keyPair.secretKey,
     displayName: "Yihao",
   };
+}
+
+function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account = relayUser()) {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
+  return account;
 }
 
 function fakeRelayFetch(routes: Record<string, (init?: RequestInit) => { status?: number; body?: unknown }>) {
@@ -72,7 +80,7 @@ describe("controller", () => {
 
   it("connectRelay uses the relay transport and sends hello + session.list", async () => {
     const store = createSessionStore();
-    store.getState().setRelayUser({
+    activateRelayAccount(store, {
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -95,7 +103,7 @@ describe("controller", () => {
 
   it("connectRelayFanout reconciles online/offline machines and prunes removed sessions", async () => {
     const store = createSessionStore();
-    store.getState().setRelayUser({
+    activateRelayAccount(store, {
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -455,7 +463,7 @@ describe("controller", () => {
 
   it("creates and deletes relay checkouts, then refetches the org tree", async () => {
     const store = createSessionStore();
-    store.getState().setRelayUser(relayUser());
+    activateRelayAccount(store);
     const engine = fakeEngine();
     let orgFetches = 0;
     const fetchImpl = fakeRelayFetch({
@@ -491,75 +499,24 @@ describe("controller", () => {
     expect(store.getState().org).toEqual({ workspaces: [] });
   });
 
-  it("migrates legacy workspaces once after an empty org tree loads", async () => {
+  it("uses the active relay account to create a workspace", async () => {
     const store = createSessionStore();
-    store.getState().setRelayUser(relayUser());
-    const workspaceId = store.getState().createWorkspace("Legacy");
-    store.getState().assignProject({ machineId: "m-1", projectId: "dp-1" }, workspaceId);
-    store.getState().applyEvent({
-      type: "project.list.result",
-      projects: [{
-        projectId: "dp-1",
-        machineId: "m-1",
-        name: "cadre",
-        path: "/repo",
-        vcs: {
-          kind: "none",
-          refKind: "none",
-          capabilities: {
-            isolation: "none",
-            branches: false,
-            aheadBehind: false,
-            merge: false,
-            fileStatus: false,
-            stage: false,
-            needsConnection: false,
-          },
-        },
-        health: "ok",
-      }],
-    });
-    let orgCalls = 0;
+    const account = activateRelayAccount(store);
     const fetchImpl = fakeRelayFetch({
       "/org": () => {
-        orgCalls += 1;
-        return {
-          body: orgCalls === 1
-            ? { workspaces: [] }
-            : { workspaces: [{ workspaceId: "w-1", name: "Legacy", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }] },
-        };
+        return { body: { workspaces: [] } };
       },
       "/workspaces": (init) => {
         expect(init?.method).toBe("POST");
-        expect(JSON.parse(init!.body as string)).toEqual({ name: "Legacy" });
-        return { body: { workspaceId: "w-1", name: "Legacy", role: "owner", createdAt: "2026-06-25T00:00:00.000Z" } };
-      },
-      "/workspaces/w-1/projects": (init) => {
-        expect(init?.method).toBe("POST");
-        expect(JSON.parse(init!.body as string)).toEqual({ name: "Legacy cadre" });
-        return { body: { projectId: "op-1", workspaceId: "w-1", name: "Legacy cadre", createdAt: "2026-06-25T00:00:00.000Z" } };
-      },
-      "/projects/op-1/checkouts": (init) => {
-        expect(init?.method).toBe("POST");
-        expect(JSON.parse(init!.body as string)).toEqual({ machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" });
-        return {
-          body: {
-            checkoutId: "co-1",
-            projectId: "op-1",
-            machineId: "m-1",
-            path: "/repo",
-            daemonProjectId: "dp-1",
-            createdAt: "2026-06-25T00:00:00.000Z",
-          },
-        };
+        expect(JSON.parse(init!.body as string)).toEqual({ name: "Team" });
+        return { body: { workspaceId: "w-1", name: "Team", role: "owner", createdAt: "2026-06-25T00:00:00.000Z" } };
       },
     });
     const engine = fakeEngine();
     const controller = createController(store, engine, { fetchImpl });
 
-    await controller.connectRelayFanout();
-    await vi.waitFor(() => expect(store.getState().legacyMigratedAt).toBeTypeOf("number"));
-    expect(store.getState().workspaces).toEqual([]);
-    expect(store.getState().org?.workspaces[0]?.workspaceId).toBe("w-1");
+    expect(selectActiveRelayAccount(store.getState())).toEqual(account);
+    await expect(controller.createWorkspace("Team")).resolves.toMatchObject({ workspaceId: "w-1", projects: [] });
+    expect(store.getState().org).toEqual({ workspaces: [] });
   });
 });

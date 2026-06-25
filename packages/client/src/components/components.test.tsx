@@ -14,6 +14,7 @@ import { SessionPanel } from "./SessionPanel.js";
 import { App } from "../App.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
+import type { PersistedRelayAccount } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
@@ -95,6 +96,7 @@ function noopController(): Controller {
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
+    switchContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
     openSession: vi.fn(),
@@ -126,6 +128,12 @@ function noopController(): Controller {
   };
 }
 
+function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
+}
+
 describe("SessionSidebar", () => {
   it("shows a read-only badge for human-started sessions and not for app-managed", () => {
     const store = createSessionStore();
@@ -144,7 +152,7 @@ describe("SessionSidebar", () => {
 
   it("shows machine names and filters relay spawn vendors by selected machine capabilities", () => {
     const store = createSessionStore();
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
     store.getState().setMachines([
       { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: ["codex"] },
       { machineId: "m-2", name: "laptop", online: true, lastSeenAt: "2026-06-14T00:00:00.000Z", capabilities: ["claude"] },

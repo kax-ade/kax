@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import { LoginPanel } from "./LoginPanel.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -16,7 +17,7 @@ describe("LoginPanel", () => {
 
   it("starts device auth, opens the browser, polls, registers the device, and stores the relay user", async () => {
     const store = createSessionStore();
-    const setRelayUser = vi.spyOn(store.getState(), "setRelayUser");
+    const addRelayAccount = vi.spyOn(store.getState(), "addRelayAccount");
     let pollCount = 0;
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
@@ -91,13 +92,14 @@ describe("LoginPanel", () => {
     await act(async () => pendingDelays.shift()!());
 
     await screen.findByText(/logged in as u1/i);
-    expect(setRelayUser).toHaveBeenCalledWith({
+    expect(addRelayAccount).toHaveBeenCalledWith({
       relayUrl: "http://relay.test",
       userId: "u1",
       publicKey: expect.any(String),
       secretKey: expect.any(String),
       displayName: "u1",
+      refreshToken: "r",
     });
-    expect(store.getState().relayUser?.userId).toBe("u1");
+    expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u1");
   });
 });

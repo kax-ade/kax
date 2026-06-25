@@ -13,6 +13,7 @@ import type {
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
+import { selectActiveRelayAccount, type ActiveScope } from "./context.js";
 import {
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
@@ -26,6 +27,7 @@ export interface Controller {
   connectRelay(machineId: string): Promise<void>;
   connectRelayFanout(): Promise<void>;
   disconnect(): Promise<void>;
+  switchContext(scope: ActiveScope): Promise<void>;
   spawn(machineId: string, vendor: Vendor, cwd: string): void;
   spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>, machineId?: string): void;
   openSession(sessionId: string): void;
@@ -103,52 +105,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
-  async function maybeMigrateLegacyOrg(): Promise<void> {
-    const state = store.getState();
-    const relayUser = state.relayUser;
-    if (!relayUser || state.legacyMigratedAt || state.workspaces.length === 0 || (state.org?.workspaces.length ?? 0) > 0) return;
-
-    try {
-      for (const workspace of state.workspaces) {
-        const relayWorkspace = await createRelayOrgWorkspace(relayUser, { name: workspace.name || "Workspace" }, fetchImpl);
-        for (const ref of workspace.projectRefs) {
-          const project = store.getState().projects.get(ref.projectId);
-          if (!project) continue;
-          const relayProject = await createRelayOrgProject(
-            relayUser,
-            relayWorkspace.workspaceId,
-            { name: `${workspace.name || "Workspace"} ${project.name}` },
-            fetchImpl,
-          );
-          await createRelayCheckout(
-            relayUser,
-            relayProject.projectId,
-            { machineId: ref.machineId, path: project.path, daemonProjectId: project.projectId },
-            fetchImpl,
-          );
-        }
-      }
-      store.getState().setLegacyWorkspaces([]);
-      store.getState().setLegacyMigratedAt(Date.now());
-      store.getState().setOrgTree(await fetchOrgTree(relayUser, fetchImpl));
-    } catch (err) {
-      console.warn("cadre legacy org migration failed", err);
-    }
-  }
-
-  async function refreshOrgTree(options: { migrate?: boolean } = {}): Promise<void> {
-    const relayUser = store.getState().relayUser;
-    if (!relayUser) {
+  async function refreshOrgTree(): Promise<void> {
+    const account = selectActiveRelayAccount(store.getState());
+    if (!account) {
       store.getState().setOrgTree(undefined);
       return;
     }
     try {
-      const tree = await fetchOrgTree(relayUser, fetchImpl);
+      const tree = await fetchOrgTree(account, fetchImpl);
       store.getState().setOrgTree(tree);
-      if (options.migrate !== false) await maybeMigrateLegacyOrg();
     } catch {
       store.getState().setOrgTree(undefined);
     }
+  }
+
+  function requireActiveRelayAccount() {
+    const account = selectActiveRelayAccount(store.getState());
+    if (!account) throw new Error("no active relay context");
+    store.getState().ensureContextForAccount(account);
+    return account;
   }
 
   interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
@@ -179,7 +154,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setTransportMode(engine.transportInfo());
     if (maybeOrgEvent.type === "org") {
       store.getState().applyOrgEvent(maybeOrgEvent);
-      void refreshOrgTree({ migrate: false });
+      void refreshOrgTree();
     }
     if (event.type === "fs.listDir.result" || event.type === "fs.roots.result") {
       settleFs(event.requestId, event);
@@ -199,76 +174,91 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   });
 
-  return {
-    async connect() {
-      const { daemonUrl, userId, name, setConnection } = store.getState();
-      setConnection("connecting");
-      try {
-        await engine.connect(daemonUrl);
-        setConnection("connected");
-        store.getState().setTransportMode(engine.transportInfo());
-        engine.send({ type: "client.hello", userId, name });
-        engine.send({ type: "session.list" });
-        engine.send({ type: "project.list" });
-      } catch (err) {
-        setConnection("error", err instanceof Error ? err.message : String(err));
-      }
-    },
-    async connectRelay(machineId: string) {
-      const { relayUser } = store.getState();
-      if (!relayUser) throw new Error("no relay user configured");
-      store.getState().setConnection("connecting");
-      try {
-        await engine.connectWith(new RelayTransportClient({
-          relayUrl: relayUser.relayUrl,
-          machineId,
-          identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
-          fetchImpl,
-          peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
-          relayOnly: relayUser.relayOnly,
-        }));
-        store.getState().setConnection("connected");
-        store.getState().setTransportMode(engine.transportInfo());
-        engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
-        engine.send({ type: "session.list" });
-        engine.send({ type: "project.list" });
-        void refreshOrgTree();
-      } catch (err) {
-        store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
-      }
-    },
-    async connectRelayFanout() {
-      const { relayUser } = store.getState();
-      if (!relayUser) throw new Error("no relay user configured");
-      store.getState().setConnection("connecting");
-      try {
-        disposeFanoutReconciler();
-        fanoutTransport = new MultiMachineTransport({
-          relayUrl: relayUser.relayUrl,
-          identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
-          clientHello: { userId: relayUser.userId, name: relayUser.displayName },
-          fetchImpl,
-          peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
-          relayOnly: relayUser.relayOnly,
-        });
-        await engine.connectWith(fanoutTransport);
-        store.getState().setConnection("connected");
-        store.getState().setTransportMode(engine.transportInfo());
-        fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
-        reconcileFanout();
-        void refreshOrgTree();
-      } catch (err) {
-        fanoutTransport = undefined;
-        disposeFanoutReconciler();
-        store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
-      }
-    },
-    async disconnect() {
+  async function connectLocal(): Promise<void> {
+    const { daemonUrl, userId, name, setConnection } = store.getState();
+    setConnection("connecting");
+    try {
+      await engine.connect(daemonUrl);
+      setConnection("connected");
+      store.getState().setTransportMode(engine.transportInfo());
+      engine.send({ type: "client.hello", userId, name });
+      engine.send({ type: "session.list" });
+      engine.send({ type: "project.list" });
+    } catch (err) {
+      setConnection("error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function connectRelayMachine(machineId: string): Promise<void> {
+    const account = requireActiveRelayAccount();
+    store.getState().setConnection("connecting");
+    try {
+      await engine.connectWith(new RelayTransportClient({
+        relayUrl: account.relayUrl,
+        machineId,
+        identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
+        fetchImpl,
+        peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
+        relayOnly: account.relayOnly,
+      }));
+      store.getState().setConnection("connected");
+      store.getState().setTransportMode(engine.transportInfo());
+      engine.send({ type: "client.hello", userId: account.userId, name: account.displayName });
+      engine.send({ type: "session.list" });
+      engine.send({ type: "project.list" });
+      void refreshOrgTree();
+    } catch (err) {
+      store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function connectRelayFanoutActive(): Promise<void> {
+    const account = requireActiveRelayAccount();
+    store.getState().setConnection("connecting");
+    try {
       disposeFanoutReconciler();
+      fanoutTransport = new MultiMachineTransport({
+        relayUrl: account.relayUrl,
+        identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
+        clientHello: { userId: account.userId, name: account.displayName },
+        fetchImpl,
+        peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
+        relayOnly: account.relayOnly,
+      });
+      await engine.connectWith(fanoutTransport);
+      store.getState().setConnection("connected");
+      store.getState().setTransportMode(engine.transportInfo());
+      fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
+      reconcileFanout();
+      void refreshOrgTree();
+    } catch (err) {
       fanoutTransport = undefined;
-      await engine.disconnect();
-      store.getState().setConnection("disconnected");
-      store.getState().setTransportMode(undefined);
+      disposeFanoutReconciler();
+      store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function disconnectEngine(): Promise<void> {
+    disposeFanoutReconciler();
+    fanoutTransport = undefined;
+    await engine.disconnect();
+    store.getState().setConnection("disconnected");
+    store.getState().setTransportMode(undefined);
+  }
+
+  return {
+    connect: connectLocal,
+    connectRelay: connectRelayMachine,
+    connectRelayFanout: connectRelayFanoutActive,
+    disconnect: disconnectEngine,
+    async switchContext(scope) {
+      await disconnectEngine();
+      store.getState().setActiveScope(scope);
+      const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
+      if (account) store.getState().ensureContextForAccount(account);
+      const context = store.getState().contexts.get(scope.contextId);
+      if (context?.kind === "relay") await connectRelayFanoutActive();
+      else await connectLocal();
     },
     spawn(machineId, vendor, cwd) {
       selectOnNextCreate = true;
@@ -364,31 +354,27 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     },
     async createWorkspace(name) {
-      const relayUser = store.getState().relayUser;
-      if (!relayUser) throw new Error("no relay user configured");
-      const workspace = await createRelayOrgWorkspace(relayUser, { name }, fetchImpl);
-      await refreshOrgTree({ migrate: false });
+      const account = requireActiveRelayAccount();
+      const workspace = await createRelayOrgWorkspace(account, { name }, fetchImpl);
+      await refreshOrgTree();
       return workspace;
     },
     async createOrgProject(workspaceId, name) {
-      const relayUser = store.getState().relayUser;
-      if (!relayUser) throw new Error("no relay user configured");
-      const project = await createRelayOrgProject(relayUser, workspaceId, { name }, fetchImpl);
-      await refreshOrgTree({ migrate: false });
+      const account = requireActiveRelayAccount();
+      const project = await createRelayOrgProject(account, workspaceId, { name }, fetchImpl);
+      await refreshOrgTree();
       return project;
     },
     async createCheckout(projectId, body) {
-      const relayUser = store.getState().relayUser;
-      if (!relayUser) throw new Error("no relay user configured");
-      const checkout = await createRelayCheckout(relayUser, projectId, body, fetchImpl);
-      await refreshOrgTree({ migrate: false });
+      const account = requireActiveRelayAccount();
+      const checkout = await createRelayCheckout(account, projectId, body, fetchImpl);
+      await refreshOrgTree();
       return checkout;
     },
     async deleteCheckout(checkoutId) {
-      const relayUser = store.getState().relayUser;
-      if (!relayUser) throw new Error("no relay user configured");
-      await deleteRelayCheckout(relayUser, checkoutId, fetchImpl);
-      await refreshOrgTree({ migrate: false });
+      const account = requireActiveRelayAccount();
+      await deleteRelayCheckout(account, checkoutId, fetchImpl);
+      await refreshOrgTree();
     },
   };
 }

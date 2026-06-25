@@ -10,6 +10,7 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useController, useSessionState } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
 import type { DockController } from "../dock/controller.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -22,10 +23,10 @@ export function AppShell() {
   const activeId = useSessionState((s) => s.activeSessionId);
   const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
   const keybindings = useSessionState((s) => s.keybindings);
-  const relayUser = useSessionState((s) => s.relayUser);
+  const account = useSessionState(selectActiveRelayAccount);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
-  const showLoginPanel = relayUser === undefined && !isScenarioPage();
+  const showLoginPanel = account === undefined && !isScenarioPage();
   useKeybindings(dock, keybindings);
 
   // Open or focus the active session's dock tab whenever the active session changes.
@@ -34,16 +35,16 @@ export function AppShell() {
   }, [dock, activeId]);
 
   useEffect(() => {
-    if (!relayUser) return;
+    if (!account) return;
     const registry = createRelayRegistry({
-      relayUrl: relayUser.relayUrl,
-      identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
-      onMachines: setMachines,
-      onRegistryEvent: applyRegistryEvent,
+      relayUrl: account.relayUrl,
+      identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
+      onMachines: (machines) => setMachines(machines, account.relayUrl),
+      onRegistryEvent: (event) => applyRegistryEvent(event, account.relayUrl),
     });
     registry.start().catch(() => undefined);
     return () => registry.stop();
-  }, [relayUser]);
+  }, [account, setMachines, applyRegistryEvent]);
 
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
@@ -53,7 +54,7 @@ export function AppShell() {
           onOpenSession={(id) => controller.openSession(id)}
           onOpenSettings={() => setSettingsOpen(true)}
         >
-          {relayUser ? <MachineOverview /> : null}
+          {account ? <MachineOverview /> : null}
         </WorkspaceSidebar>
         {session ? <Explorer session={session} dock={dock} /> : null}
         <div className="relative min-w-0 flex-1">

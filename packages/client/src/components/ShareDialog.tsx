@@ -2,6 +2,7 @@ import { useState } from "react";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { ShareRole } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
@@ -9,20 +10,20 @@ import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 export function ShareDialog({ machineId, onClose, fetchImpl }: { machineId: string; onClose: () => void; fetchImpl?: typeof fetch }) {
-  const relayUser = useSessionState((s) => s.relayUser);
+  const account = useSessionState(selectActiveRelayAccount);
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState<ShareRole>("collaborator");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
   async function submit() {
-    if (!relayUser || !userId.trim()) return;
+    if (!account || !userId.trim()) return;
     setError(undefined);
     setBusy(true);
     const doFetch = fetchImpl ?? fetch;
     try {
-      const token = await relayAuthenticate(relayUser.relayUrl, relayUser.publicKey, relayUser.secretKey, doFetch);
-      const res = await doFetch(`${relayUser.relayUrl}/machines/${machineId}/shares`, {
+      const token = await relayAuthenticate(account.relayUrl, account.publicKey, account.secretKey, doFetch);
+      const res = await doFetch(`${account.relayUrl}/machines/${machineId}/shares`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ userId: userId.trim(), role }),
@@ -56,7 +57,7 @@ export function ShareDialog({ machineId, onClose, fetchImpl }: { machineId: stri
               <SelectItem value="observer">observer</SelectItem>
             </SelectContent>
           </Select>
-          <Button disabled={busy || !userId.trim() || !relayUser} onClick={() => void submit()}>Share</Button>
+          <Button disabled={busy || !userId.trim() || !account} onClick={() => void submit()}>Share</Button>
           {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
         </div>
       </DialogContent>

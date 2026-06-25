@@ -13,6 +13,7 @@ function makeController(): Controller {
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
+    switchContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
     openSession: vi.fn(),

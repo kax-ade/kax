@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
-import type { RelayUser } from "../store/store.js";
+import type { PersistedRelayAccount } from "../store/context.js";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
@@ -35,9 +35,11 @@ export function LoginPanel({
   openBrowser?: (url: string) => void;
   delayMs?: (ms: number) => Promise<void>;
   pollLimit?: number;
-  onLogin?: (relayUser: RelayUser) => void;
+  onLogin?: (account: PersistedRelayAccount) => void;
 }) {
-  const setRelayUser = useSessionState((s) => s.setRelayUser);
+  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
+  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+  const setActiveScope = useSessionState((s) => s.setActiveScope);
   const [relayUrl, setRelayUrl] = useState(defaultRelayUrl ?? "");
   const [userCode, setUserCode] = useState("");
   const [verificationUrl, setVerificationUrl] = useState("");
@@ -48,7 +50,11 @@ export function LoginPanel({
   const doFetch = fetchImpl ?? fetch;
   const wait = delayMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const open = openBrowser ?? ((url: string) => { window.open(url, "_blank"); });
-  const completeLogin = onLogin ?? setRelayUser;
+  const completeLogin = onLogin ?? ((account: PersistedRelayAccount) => {
+    addRelayAccount(account);
+    ensureContextForAccount(account);
+    setActiveScope({ contextId: account.relayUrl });
+  });
 
   async function readError(response: Response, fallback: string): Promise<string> {
     const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -116,14 +122,15 @@ export function LoginPanel({
           throw new Error(await readError(deviceRes, `device registration failed (${deviceRes.status})`));
         }
 
-        const relayUser: RelayUser = {
+        const account: PersistedRelayAccount = {
           relayUrl: url,
           userId: poll.userId,
           publicKey: keyPair.publicKey,
           secretKey: keyPair.secretKey,
           displayName: poll.userId,
+          refreshToken: poll.refreshToken,
         };
-        completeLogin(relayUser);
+        completeLogin(account);
         setLoggedInUserId(poll.userId);
         setStatus("success");
         return;

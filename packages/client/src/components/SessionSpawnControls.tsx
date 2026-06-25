@@ -1,19 +1,19 @@
 import { useEffect, useState } from "react";
 import type { MachineInfo, Vendor } from "@cadre/protocol";
 import type { Controller } from "../store/controller.js";
-import type { RelayUser } from "../store/store.js";
+import type { PersistedRelayAccount } from "../store/context.js";
 
 const LOCAL_MACHINE_ID = "gui";
 const LOCAL_VENDORS: Vendor[] = ["claude", "codex"];
 
 export function SessionSpawnControls({
   controller,
-  relayUser,
+  relayAccount,
   machines,
   cwd = ".",
 }: {
   controller: Controller;
-  relayUser?: RelayUser;
+  relayAccount?: PersistedRelayAccount;
   machines: Map<string, MachineInfo>;
   cwd?: string;
 }) {
@@ -29,7 +29,7 @@ export function SessionSpawnControls({
     if (selectedMachineId !== effectiveMachineId) setSelectedMachineId(effectiveMachineId);
   }, [effectiveMachineId, selectedMachineId, onlineMachineIds]);
 
-  if (!relayUser) {
+  if (!relayAccount) {
     return (
       <div className="flex gap-2 px-1 pb-2">
         {LOCAL_VENDORS.map((vendor) => (

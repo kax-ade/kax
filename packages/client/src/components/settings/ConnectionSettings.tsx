@@ -1,5 +1,6 @@
 import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
+import { selectActiveRelayAccount } from "../../store/context.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { Switch } from "../ui/switch.js";
@@ -13,8 +14,9 @@ export function ConnectionSettings() {
   const setName = useSessionState((s) => s.setName);
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
-  const relayUser = useSessionState((s) => s.relayUser);
-  const setRelayUser = useSessionState((s) => s.setRelayUser);
+  const account = useSessionState(selectActiveRelayAccount);
+  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
+  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
   const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "-";
 
   return (
@@ -30,12 +32,16 @@ export function ConnectionSettings() {
         <Input id="settings-display-name" aria-label="display name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
 
-      {relayUser ? (
+      {account ? (
         <div className="flex items-center gap-2">
           <Switch
             id="settings-relay-only"
-            checked={relayUser.relayOnly ?? false}
-            onCheckedChange={(checked) => setRelayUser({ ...relayUser, relayOnly: checked })}
+            checked={account.relayOnly ?? false}
+            onCheckedChange={(checked) => {
+              const next = { ...account, relayOnly: checked };
+              addRelayAccount(next);
+              ensureContextForAccount(next);
+            }}
             aria-label="relay-only (hide IP from peers)"
           />
           <Label htmlFor="settings-relay-only" className="text-xs text-muted-foreground">Relay-only (hide IP from peers)</Label>

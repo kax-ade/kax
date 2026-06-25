@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ShareRole } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import { NotOwnerError, createShare, listShares, listUsers, type RelayUserInfo, type ShareInfo } from "../relay/shares.js";
 
 /** Owner-side share management for one machine (3R GUI). fetchImpl is a test seam. */
 export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchImpl?: typeof fetch }) {
-  const relayUser = useSessionState((s) => s.relayUser);
+  const account = useSessionState(selectActiveRelayAccount);
   const [shares, setShares] = useState<ShareInfo[]>();
   const [users, setUsers] = useState<RelayUserInfo[]>([]);
   const [notOwner, setNotOwner] = useState(false);
@@ -14,37 +15,37 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
   const [role, setRole] = useState<ShareRole>("collaborator");
 
   const reload = useCallback(async () => {
-    if (!relayUser) return;
-    const identity = { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey };
+    if (!account) return;
+    const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
     try {
       const [shareList, userList] = await Promise.all([
-        listShares(relayUser.relayUrl, identity, machineId, fetchImpl),
-        listUsers(relayUser.relayUrl, identity, fetchImpl),
+        listShares(account.relayUrl, identity, machineId, fetchImpl),
+        listUsers(account.relayUrl, identity, fetchImpl),
       ]);
       setShares(shareList);
-      setUsers(userList.filter((user) => user.userId !== relayUser.userId));
-      setUserId((prev) => prev || (userList.find((u) => u.userId !== relayUser.userId)?.userId ?? ""));
+      setUsers(userList.filter((user) => user.userId !== account.userId));
+      setUserId((prev) => prev || (userList.find((u) => u.userId !== account.userId)?.userId ?? ""));
     } catch (err) {
       if (err instanceof NotOwnerError) setNotOwner(true);
       else setError(err instanceof Error ? err.message : String(err));
     }
-  }, [relayUser, machineId, fetchImpl]);
+  }, [account, machineId, fetchImpl]);
 
   useEffect(() => { void reload(); }, [reload]);
 
   async function share() {
-    if (!relayUser || !userId) return;
+    if (!account || !userId) return;
     setError(undefined);
-    const identity = { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey };
+    const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
     try {
-      await createShare(relayUser.relayUrl, identity, machineId, userId, role, fetchImpl);
+      await createShare(account.relayUrl, identity, machineId, userId, role, fetchImpl);
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  if (!relayUser) return null;
+  if (!account) return null;
   if (notOwner) return <p className="px-2 py-1 text-xs text-muted-foreground">only this machine's owner can manage shares</p>;
   if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading...</p>;
 
