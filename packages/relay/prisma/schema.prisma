@@ -199,3 +199,17 @@ model AuthKey {
 
   @@index([workspaceId])
 }
+
+model DeviceAuthRequest {
+  id              String   @id @default(cuid())
+  deviceCodeHash  String   @unique
+  userCode        String   @unique
+  status          String   // "pending" | "approved" | "denied" | "consumed"
+  deviceKind      String
+  devicePublicKey String?
+  userId          String?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+
+  @@index([userCode])
+}
