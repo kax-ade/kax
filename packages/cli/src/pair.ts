@@ -121,8 +121,17 @@ export function appendBinding(configDir: string, binding: Binding): void {
 export function removeBinding(configDir: string, bindingId: string): void {
   try {
     unlinkSync(bindingConfigPath(configDir, bindingId));
+    return;
   } catch {
-    // Missing binding files are already removed.
+    // Fall through to legacy relay.json removal.
+  }
+  const legacy = readLegacyRelayConfig(configDir);
+  if (legacy && bindingIdFor(legacy.relayUrl, legacy.machineId) === bindingId) {
+    try {
+      unlinkSync(relayConfigPath(configDir));
+    } catch {
+      // Missing binding files are already removed.
+    }
   }
 }
 
@@ -144,7 +153,9 @@ export async function runEnrollMachine(opts: {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(`enroll failed (${res.status}): ${body.error ?? "unknown error"}`);
   }
-  const { machineId, workspaceId } = (await res.json()) as { machineId: string; workspaceId: string };
+  const body = (await res.json()) as { machineId: string; workspaceId?: string };
+  const { machineId } = body;
+  const workspaceId = body.workspaceId ?? "";
   const binding: Binding = {
     bindingId: bindingIdFor(relayUrl, machineId),
     relayUrl,

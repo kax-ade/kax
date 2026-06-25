@@ -69,6 +69,21 @@ describe("cadre pair", () => {
     }]);
   });
 
+  it("removeBinding drops a matching legacy relay.json binding", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-legacy-remove-"));
+    const legacy = {
+      relayUrl: "http://relay.test",
+      machineId: "m-legacy",
+      publicKey: "pk",
+      secretKey: "sk",
+    };
+    writeFileSync(join(dir, "relay.json"), JSON.stringify(legacy));
+
+    removeBinding(dir, bindingIdFor(legacy.relayUrl, legacy.machineId));
+
+    expect(readBindings(dir)).toEqual([]);
+  });
+
   it("removes one binding without dropping others", () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-remove-"));
     const b1 = {
@@ -97,6 +112,15 @@ describe("cadre pair", () => {
 
   it("enrolls a machine with an auth key and persists a binding", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-auth-key-"));
+    const existing = {
+      bindingId: bindingIdFor("http://other.test", "m-existing"),
+      relayUrl: "http://other.test",
+      machineId: "m-existing",
+      publicKey: "pk-existing",
+      secretKey: "sk-existing",
+      workspaceId: "w-existing",
+    };
+    appendBinding(dir, existing);
     const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
       expect(url).toBe("http://relay.test/enroll/machine");
       const body = JSON.parse(init!.body!) as { authKey: string; publicKey: string; name: string };
@@ -116,13 +140,15 @@ describe("cadre pair", () => {
       relayUrl: "http://relay.test", machineId: "m-1",
       publicKey: expect.any(String), secretKey: expect.any(String), workspaceId: "w-1",
     });
-    expect(readBindings(dir)).toEqual([binding]);
+    const bindings = [existing, binding].sort((a, b) => a.bindingId.localeCompare(b.bindingId));
+    expect(readBindings(dir)).toEqual(bindings);
+    const [first] = bindings;
     expect(readRelayConfig(dir)).toEqual({
-      relayUrl: binding.relayUrl,
-      machineId: binding.machineId,
-      publicKey: binding.publicKey,
-      secretKey: binding.secretKey,
-      workspaceId: binding.workspaceId,
+      relayUrl: first!.relayUrl,
+      machineId: first!.machineId,
+      publicKey: first!.publicKey,
+      secretKey: first!.secretKey,
+      workspaceId: first!.workspaceId,
     });
   });
 

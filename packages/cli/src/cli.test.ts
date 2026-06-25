@@ -1,7 +1,28 @@
-import { describe, it, expect } from "vitest";
-import { hostname } from "node:os";
+import { mkdtempSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it, expect } from "vitest";
 import { parseCliArgs, main, type CliIo } from "./cli.js";
 import { AsyncEventQueue } from "@cadre/adapter";
+import { appendBinding, bindingIdFor, readBindings } from "./pair.js";
+
+const prevConfigDir = process.env.CADRE_CONFIG_DIR;
+
+afterEach(() => {
+  if (prevConfigDir === undefined) delete process.env.CADRE_CONFIG_DIR;
+  else process.env.CADRE_CONFIG_DIR = prevConfigDir;
+});
+
+function testIo(stdout: string[] = [], stderr: string[] = []): CliIo {
+  return {
+    stdout: (line) => stdout.push(line),
+    stderr: (line) => stderr.push(line),
+    input: new AsyncEventQueue<string>(),
+    userId: "u",
+    name: "cli",
+    waitForShutdown: () => Promise.resolve(),
+  };
+}
 
 describe("parseCliArgs", () => {
   it("parses up with default and explicit port", () => {
@@ -29,6 +50,17 @@ describe("parseCliArgs", () => {
 
   it("parses users", () => {
     expect(parseCliArgs(["users"])).toEqual({ cmd: "users" });
+  });
+
+  it("parses bindings and logout", () => {
+    expect(parseCliArgs(["bindings"])).toEqual({ cmd: "bindings" });
+    expect(parseCliArgs(["logout", "--relay", "http://relay.test"])).toEqual({ cmd: "logout", relayUrl: "http://relay.test" });
+    expect(parseCliArgs(["logout", "--relay", "http://relay.test", "--workspace", "w-1"])).toEqual({
+      cmd: "logout",
+      relayUrl: "http://relay.test",
+      workspaceId: "w-1",
+    });
+    expect(parseCliArgs(["logout"])).toMatchObject({ cmd: "error" });
   });
 
   it("parses share with default and explicit role", () => {
@@ -93,6 +125,65 @@ describe("main", () => {
     expect(errs.join("\n")).toMatch(/usage/i);
   });
 
+  it("prints configured bindings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-cli-bindings-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+    const b1 = {
+      bindingId: bindingIdFor("http://relay-b.test", "m-b"),
+      relayUrl: "http://relay-b.test",
+      machineId: "m-b",
+      publicKey: "pk-b",
+      secretKey: "sk-b",
+      workspaceId: "w-b",
+    };
+    const b2 = {
+      bindingId: bindingIdFor("http://relay-a.test", "m-a"),
+      relayUrl: "http://relay-a.test",
+      machineId: "m-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      workspaceId: "w-a",
+    };
+    appendBinding(dir, b1);
+    appendBinding(dir, b2);
+    const out: string[] = [];
+
+    const code = await main(["bindings"], testIo(out));
+
+    expect(code).toBe(0);
+    expect(out).toEqual(readBindings(dir).map((b) => `${b.bindingId}  ${b.relayUrl}  ${b.workspaceId}  ${b.machineId}`));
+  });
+
+  it("logout removes bindings for the requested relay", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-cli-logout-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+    const b1 = {
+      bindingId: bindingIdFor("http://relay-a.test", "m-a"),
+      relayUrl: "http://relay-a.test",
+      machineId: "m-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      workspaceId: "w-a",
+    };
+    const b2 = {
+      bindingId: bindingIdFor("http://relay-b.test", "m-b"),
+      relayUrl: "http://relay-b.test",
+      machineId: "m-b",
+      publicKey: "pk-b",
+      secretKey: "sk-b",
+      workspaceId: "w-b",
+    };
+    appendBinding(dir, b1);
+    appendBinding(dir, b2);
+    const out: string[] = [];
+
+    const code = await main(["logout", "--relay", "http://relay-a.test"], testIo(out));
+
+    expect(code).toBe(0);
+    expect(out).toEqual(["removed 1 binding"]);
+    expect(readBindings(dir)).toEqual([b2]);
+  });
+
   it("returns exit code 1 and writes error to stderr when connect is refused", async () => {
     const errs: string[] = [];
     const input = new AsyncEventQueue<string>();
@@ -105,7 +196,7 @@ describe("main", () => {
       name: "cli",
       waitForShutdown: () => Promise.resolve(),
     };
-    // Port 9 is the discard port — connections to it are refused immediately by the OS.
+    // Port 9 is the discard port; connections to it are refused immediately by the OS.
     // With Fix A in place, connect() rejects on the error event and the finally's
     // close() resolves immediately (readyState CLOSED), so main returns 1 without hanging.
     const code = await main(["spawn", "--vendor", "claude", "--url", "ws://127.0.0.1:9"], io);
