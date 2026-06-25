@@ -25,6 +25,12 @@ function makeDeps(overrides: Partial<AppDeps> = {}): AppDeps & { store: InMemory
   };
 }
 
+async function loggedInToken(app: FastifyInstance, email = "a@b.co"): Promise<string> {
+  await app.inject({ method: "POST", url: "/auth/register", payload: { email, password: "longpass1", displayName: "A" } });
+  const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email, password: "longpass1" } });
+  return login.json().token;
+}
+
 describe("auth account routes", () => {
   const apps: FastifyInstance[] = [];
 
@@ -130,5 +136,66 @@ describe("auth account routes", () => {
 
     const refreshed = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } });
     expect(refreshed.statusCode).toBe(401);
+  });
+
+  it("registers and lists devices", async () => {
+    const app = await appFor(makeDeps());
+    const token = await loggedInToken(app);
+    const reg = await app.inject({
+      method: "POST",
+      url: "/auth/devices",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { publicKey: "pk-dev", kind: "desktop", name: "Lap" },
+    });
+    expect(reg.statusCode).toBe(200);
+    expect(reg.json()).toMatchObject({ publicKey: "pk-dev", kind: "desktop", name: "Lap", revokedAt: null });
+    expect(reg.json().deviceId).toEqual(expect.any(String));
+    expect(reg.json().createdAt).toEqual(expect.any(String));
+    expect(reg.json().lastSeenAt).toEqual(expect.any(String));
+
+    const list = await app.inject({ method: "GET", url: "/auth/devices", headers: { authorization: `Bearer ${token}` } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toHaveLength(1);
+    expect(list.json()[0]).toMatchObject({ deviceId: reg.json().deviceId, publicKey: "pk-dev", kind: "desktop" });
+  });
+
+  it("re-registers the same publicKey idempotently", async () => {
+    const app = await appFor(makeDeps());
+    const token = await loggedInToken(app);
+    const payload = { publicKey: "pk-dev", kind: "desktop", name: "Lap" };
+    const first = await app.inject({ method: "POST", url: "/auth/devices", headers: { authorization: `Bearer ${token}` }, payload });
+    const second = await app.inject({ method: "POST", url: "/auth/devices", headers: { authorization: `Bearer ${token}` }, payload });
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(second.json().deviceId).toBe(first.json().deviceId);
+  });
+
+  it("revokes a device", async () => {
+    const app = await appFor(makeDeps());
+    const token = await loggedInToken(app);
+    const reg = await app.inject({
+      method: "POST",
+      url: "/auth/devices",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { publicKey: "pk-dev", kind: "desktop", name: "Lap" },
+    });
+    const deviceId = reg.json().deviceId;
+    const revoked = await app.inject({ method: "DELETE", url: `/auth/devices/${deviceId}`, headers: { authorization: `Bearer ${token}` } });
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json()).toEqual({ ok: true });
+
+    const list = await app.inject({ method: "GET", url: "/auth/devices", headers: { authorization: `Bearer ${token}` } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toHaveLength(1);
+    expect(list.json()[0]).toMatchObject({ deviceId, publicKey: "pk-dev" });
+    expect(list.json()[0].revokedAt).toEqual(expect.any(String));
+  });
+
+  it("rejects unauthenticated device requests with 401", async () => {
+    const app = await appFor(makeDeps());
+    const post = await app.inject({ method: "POST", url: "/auth/devices", payload: { publicKey: "pk-dev", kind: "desktop", name: "Lap" } });
+    expect(post.statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/auth/devices" })).statusCode).toBe(401);
+    expect((await app.inject({ method: "DELETE", url: "/auth/devices/d-1" })).statusCode).toBe(401);
   });
 });
