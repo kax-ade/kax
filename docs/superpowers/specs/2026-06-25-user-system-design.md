@@ -283,3 +283,50 @@ Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`,
 - Cross-workspace machine sharing (machine Shares stay within-workspace for now).
 - OAuth/SSO providers — the device flow + password covers v1; OIDC is a later add.
 - `@cadre/auth` extraction — deferred until `cadre-api` lands.
+
+---
+
+## 11. Implementation handoff — repo orientation
+
+> For the session that implements this (possibly on another machine). The repo's `CLAUDE.md` travels with the checkout: follow its **"Plan with Claude, implement with Codex"** workflow (dispatch coding tasks to `mcp__codex__codex`, `model: gpt-5.5`, `sandbox: danger-full-access`, `approval-policy: never`, `cwd` = repo root; Claude does the two-stage review) and its Conventional-Commits rules (scopes `relay`/`daemon`/`cli`/`desktop`/`protocol`; no AI co-author trailers). Start by running the **`superpowers:writing-plans`** skill against this spec to produce the bite-sized per-phase task plans before touching code.
+
+### 11.1 The two-store rule (most important)
+The relay has **two `RelayStore` implementations that must stay in lockstep**:
+- `packages/relay/src/store.ts` — the `RelayStore` interface + `InMemoryRelayStore` (used by most tests).
+- `packages/relay/src/store-prisma.ts` — the Prisma-backed implementation.
+- `packages/relay/src/store.test.ts` — runs the **same suite against both**.
+
+Every new store method (users-by-email, devices, workspaces, members, projects, auth keys, email-verifications, refresh-tokens, device-auth-requests) must be added to the interface **and both implementations**, with `store.test.ts` cases that pass against both. Row types (`UserRow`, `MachineRow`, `ShareRow`, …) live at the top of `store.ts`; add `DeviceRow`, `WorkspaceRow`, `WorkspaceMemberRow`, `ProjectRow`, `ProjectMemberRow`, `AuthKeyRow`, etc. alongside.
+
+### 11.2 Key files to follow (existing patterns)
+- `packages/relay/src/auth.ts` — `RelayAuth`: JWT issue/verify via **jose** (HS256), challenge/response. Password access tokens reuse `issueToken({kind:"user", id})`. Keep the machine challenge/response path intact.
+- `packages/relay/src/app.ts` — Fastify REST. `readBearerPrincipal()` is the auth guard; uniform-401 deny pattern; zod `safeParse` on every body. New auth/workspace/project/authkey routes go here (or split into `app.auth.ts` / `app.workspaces.ts` route plugins if it grows — current file is ~290 lines).
+- `packages/relay/src/live.ts` — socket.io room-join authorization (`session.join`/`machine.join`) and the `senderUserId` stamping. The new `effectiveRole` resolver feeds these gates.
+- `packages/relay/src/server.ts` — process entry; reads env, builds deps (`AppDeps`), constructs the Prisma store. New env vars are read here and threaded through `AppDeps`.
+- `packages/relay/prisma/schema.prisma` — edit per §3, then `pnpm --filter cadre-relay prisma:generate` and create a migration (`pnpm --filter cadre-relay exec prisma migrate dev --name user-system`). The §8 backfill is a data migration step.
+- Daemon enforcement (U2): `packages/daemon/src/manager.ts` (`effectiveRole()` + write-gates on `session.input`/`permission.decision`/`session.takeover`) and `packages/daemon/src/forwarder.ts` (`setDefaultRole`). CLI login (U3/U4): `packages/cli`. Desktop login (U4): `packages/client` — view/test via the GUI dev framework (`pnpm --filter @cadre/client screenshots` / `test:e2e`, scenarios in `src/scenarios/registry.tsx`).
+
+### 11.3 Protocol additions (`@cadre/protocol`)
+Request/response **zod schemas live in `packages/protocol/src/relay.ts`** (e.g. `EnrollUserRequest`, `ShareCreateRequest`, `IceServersResponse`); the `Role` enum is in `packages/protocol/src/primitives.ts`. Add and export new schemas there, then import into the relay:
+`RegisterRequest`, `LoginRequest`, `LoginResponse` (token + refreshToken), `RefreshRequest`, `DeviceRegisterRequest`, `DeviceAuthStartRequest`/`Response`, `DeviceAuthPollRequest`/`Response`, `EnrollMachineWithKeyRequest`, `AuthKeyCreateRequest`/`Response`, `WorkspaceCreateRequest`, `ProjectCreateRequest`, `WorkspaceInviteRequest`, plus a `WorkspaceRole` enum (`owner|admin|member|viewer`). Reuse `@cadre/crypto` (`packages/crypto`) for key/sig helpers (`verifySignature`, `b64`); add password hashing there or in a relay-local `password.ts` module — **do not** hash in route handlers.
+
+### 11.4 New dependencies (declare in `packages/relay/package.json`)
+- **argon2id:** prefer `@node-rs/argon2` (prebuilt native bindings, no node-gyp). Wrap in `password.ts` (`hashPassword`/`verifyPassword`). Fallback `argon2` if native install is problematic on the target OS.
+- **SMTP (U1):** `nodemailer` (+ `@types/nodemailer`). Behind the `EmailTransport` interface; the `console` transport needs no dep.
+- **Web surface (U4):** `@fastify/static` to serve the built bundle; `vite` + `react`/`react-dom` as devDeps for `packages/relay/web` (or a sibling `packages/relay-web` if you prefer to keep the relay's tsconfig clean — decide at U4 planning time).
+- JWT already covered by **jose**; random tokens via `node:crypto` `randomBytes` (see `crypto.ts` `generateInviteCode`).
+
+### 11.5 Env vars (read in `server.ts`)
+- Existing: `DATABASE_URL`, JWT secret, ICE/TURN (`STUN_URL`, `TURN_*`), `BOOTSTRAP_ADMIN_PUBLIC_KEY`.
+- New: `REQUIRE_EMAIL_VERIFICATION` (default `false`), `ACCESS_TOKEN_TTL` (default `3600`), `REFRESH_TOKEN_TTL` (default e.g. `2592000`), `EMAIL_TRANSPORT` (`console`|`smtp`, default `console`), `SMTP_URL` (or host/port/user/pass), `EMAIL_FROM`, `WEB_BASE_URL` (for verification + device-authorize links).
+
+### 11.6 Commands (pnpm workspace, run from repo root)
+- Test (excludes `*.live.test.ts`): `pnpm --filter cadre-relay test`
+- Typecheck: `pnpm --filter cadre-relay typecheck`
+- Build: `pnpm --filter cadre-relay build`
+- Prisma client: `pnpm --filter cadre-relay prisma:generate`
+- Migration (dev): `pnpm --filter cadre-relay exec prisma migrate dev --name <name>`
+- Test framework is **vitest**; mirror the existing `*.test.ts` style (describe/it, in-memory store, `buildApp(deps)` + `app.inject(...)` for REST).
+
+### 11.7 Suggested per-phase commit grouping
+U1 → scope `relay` (+ `protocol` for schemas); U2 → `relay` + `daemon` (+ `protocol`); U3 → `relay` + `cli` (+ `protocol`); U4 → `relay` + `desktop` + `cli`. Keep each bite-sized task its own commit per CLAUDE.md.
