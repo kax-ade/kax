@@ -49,6 +49,17 @@ test("relay picker shows machine capability chips", async ({ page }) => {
   await expect(page.getByText("codex").first()).toBeVisible();
 });
 
+test("workspace rail switches between pinned relay workspaces", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail");
+  await expect(page.getByRole("button", { name: "local workspace" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Acme" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Side" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Side" }).click();
+
+  await expect(page.getByText("Side Project")).toBeVisible();
+});
+
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await gotoScenario(page, "multi-human-presence");
   await expect(page.getByText("Viewing:")).toBeVisible();

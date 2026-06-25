@@ -59,6 +59,15 @@ const RELAY_USER: RelayUser = {
   relayOnly: true,
 };
 
+const SIDE_RELAY_USER: RelayUser = {
+  relayUrl: "http://side-relay.test",
+  userId: "gui-side-scenario",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Side Scenario User",
+  relayOnly: true,
+};
+
 const App = lazy(async () => {
   const module = await import("../App.js");
   return { default: module.App };
@@ -658,6 +667,72 @@ export const SCENARIOS: Scenario[] = [
         name: "Scratch task",
       }));
       return renderApp(store, controller);
+    },
+  },
+  {
+    id: "workspace-rail",
+    title: "Workspace Rail",
+    description: "Rail with pinned workspaces grouped by relay account.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      activateRelayAccount(store, RELAY_USER);
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-acme",
+          name: "Acme",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [{
+            projectId: "org-project-acme",
+            workspaceId: "workspace-acme",
+            name: "Acme App",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [{
+              checkoutId: "checkout-acme-studio",
+              projectId: "org-project-acme",
+              machineId: "machine-studio",
+              path: "C:/work/acme",
+              daemonProjectId: "daemon-acme",
+              createdAt: "2026-06-25T00:00:00.000Z",
+            }],
+          }],
+        }],
+      }, RELAY_USER.relayUrl);
+      activateRelayAccount(store, SIDE_RELAY_USER);
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-side",
+          name: "Side",
+          role: "member",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [{
+            projectId: "org-project-side",
+            workspaceId: "workspace-side",
+            name: "Side Project",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [{
+              checkoutId: "checkout-side-laptop",
+              projectId: "org-project-side",
+              machineId: "machine-laptop",
+              path: "D:/work/side",
+              daemonProjectId: "daemon-side",
+              createdAt: "2026-06-25T00:00:00.000Z",
+            }],
+          }],
+        }],
+      }, SIDE_RELAY_USER.relayUrl);
+      store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
+      store.getState().pinWorkspace({ relayUrl: SIDE_RELAY_USER.relayUrl, workspaceId: "workspace-side" });
+      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
+      const scenarioController: Controller = {
+        ...controller,
+        async switchContext(scope) {
+          store.getState().setActiveScope(scope);
+          store.getState().setConnection("connected", undefined, scope.contextId);
+        },
+      };
+      return renderApp(store, scenarioController);
     },
   },
   {
