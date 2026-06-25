@@ -51,6 +51,49 @@ describe("MirrorDiscovery", () => {
     await disc.stop();
   });
 
+  it("tags discovered mirrors to the configured binding", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "bound-1", "/home/me/proj");
+    const { mgr } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr,
+      machineId: "local",
+      bindingId: "b1",
+      nowMs: () => 1000,
+      pollMs: 5,
+      sources: [claudeSource([root])],
+    });
+    await disc.scanOnce();
+    await flush();
+
+    expect(mgr.listSessionSummariesFor("b1").map((s) => s.sessionId)).toEqual(["bound-1"]);
+    expect(mgr.listSessionSummariesFor("b2")).toEqual([]);
+    await disc.stop();
+  });
+
+  it("adopts the same transcript path only once", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "once-1", "/home/me/proj");
+    const { mgr, events } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr,
+      machineId: "local",
+      bindingId: "b1",
+      nowMs: () => 1000,
+      pollMs: 5,
+      sources: [claudeSource([root])],
+    });
+    await disc.scanOnce();
+    await flush();
+    await disc.scanOnce();
+    await flush();
+
+    const lifecycles = events.filter((e) => e.type === "session.lifecycle" && e.change === "created");
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["once-1"]);
+    expect(lifecycles).toHaveLength(1);
+    await disc.stop();
+  });
+
   it("mirrors a human-started codex rollout via a codex source", async () => {
     const root = await tmpRoot();
     const day = join(root, "2026", "06", "08"); await mkdir(day, { recursive: true });

@@ -17,12 +17,14 @@ export interface MirrorSource {
 
 export interface MirrorDiscoveryOptions {
   manager: SessionManager;
-  /** Per-vendor scan sources (Claude, Codex, …).
+  /** Per-vendor scan sources (Claude, Codex, etc.).
    * Source roots must be DISJOINT: tracked/claimedPaths are keyed by file path,
    * so a path must belong to exactly one source. Overlapping roots would let the
    * first matching source claim a path under the wrong locate/adapter. */
   sources: MirrorSource[];
   machineId: string;
+  /** Binding that owns discovered human-started mirrors. Undefined keeps mirrors local-only. */
+  bindingId?: string;
   /** Only adopt transcripts modified within this window. Default 24h. */
   freshnessMs?: number;
   /** Flip a mirror to ended after this much idle time. Default 5m. */
@@ -44,7 +46,7 @@ interface Tracked {
 /** Discovers human-started transcripts under each vendor source's roots and
  * adopts each into the SessionManager as a read-only mirror. scanOnce() and
  * checkIdle() are deterministic and unit-tested directly; start()/stop() drive
- * them on a chokidar watcher + interval. See Phase 2 spec §5. */
+ * them on a chokidar watcher + interval. See Phase 2 spec section 5. */
 export class MirrorDiscovery {
   private readonly tracked = new Map<string, Tracked>(); // keyed by file path
   // Paths whose stem is claimed (app-managed or taken-over). Never evicted:
@@ -156,6 +158,7 @@ export class MirrorDiscovery {
       agent,
       sessionClass: "human-started",
       resumeId: loc.resumeId,
+      bindingId: this.opts.bindingId,
     });
   }
 

@@ -46,6 +46,7 @@ export interface SessionHostOptions {
    * tests do not scan the real home directory. */
   mirror?: boolean;
   machineId?: string;
+  mirrorBindingId?: string;
   stateDir?: string;
   worktreeRoot?: string;
   adapterRegistry?: AdapterRegistry;
@@ -81,6 +82,7 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const discovery = new MirrorDiscovery({
     manager,
     machineId: options.machineId ?? "local",
+    bindingId: options.mirrorBindingId,
     sources: [
       { vendor: "claude", roots: [claudeProjectsRoot()], locate: locateClaude, adapter: new ClaudeTailAdapter() },
       { vendor: "codex", roots: [codexSessionsRoot()], locate: locateCodex, adapter: new CodexTailAdapter() },

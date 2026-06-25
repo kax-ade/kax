@@ -123,6 +123,7 @@ Conventions: ASCII, `.js` suffixes, vitest. `bindingId` stays daemon-internal (N
 ---
 
 ## Self-review notes
+- **Mirror routing (deferred):** Human-started mirrors are currently tagged to the primary binding so they advertise exactly once. True per-checkout routing awaits a relay machine-scoped checkouts endpoint.
 - **Spec coverage (W4 / §6):** bindings list + legacy migration (T1), per-session binding tag (T2), one-engine/N-forwarders (T3), per-checkout mirror scoping / double-mirror fix (T4), CLI append/list/remove (T5), e2e (T6). Many-daemons-one-machine = unchanged (separate processes; documented).
 - **Type consistency:** `Binding`/`bindingId` defined in T1, consumed T2–T5; `listSessionSummariesFor(bindingId)` defined T2, used T3.
 - **Risk/open detail:** T4 needs the daemon to learn its checkout paths per binding from the relay — confirm the exact REST (org tree filtered to the binding's machine) during T4 Step 1; fall back to unscoped + warning if unavailable. Backward compat: a single legacy `relay.json` yields one binding and behaves like today.
