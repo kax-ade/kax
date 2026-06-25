@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
+  DeviceRegisterRequest, DeviceInfo,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
+  LoginRequest, LoginResponse,
+  RegisterRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
   MachineShareInfo,
   ShareCreateRequest,
@@ -85,6 +88,22 @@ describe("relay schemas", () => {
       publicKey: "pk", displayName: "Bob",
     };
     expect(MachineShareInfo.parse(info)).toEqual(info);
+  });
+});
+
+describe("U1 account schemas", () => {
+  it("validates RegisterRequest", () => {
+    expect(RegisterRequest.parse({ email: "a@b.co", password: "longpass1", displayName: "A" }))
+      .toMatchObject({ email: "a@b.co" });
+    expect(RegisterRequest.safeParse({ email: "x", password: "1", displayName: "" }).success).toBe(false);
+  });
+  it("validates LoginRequest / LoginResponse", () => {
+    LoginRequest.parse({ email: "a@b.co", password: "x" });
+    LoginResponse.parse({ token: "t", refreshToken: "r", userId: "u", displayName: "A" });
+  });
+  it("validates DeviceRegisterRequest + DeviceInfo", () => {
+    DeviceRegisterRequest.parse({ publicKey: "pk", kind: "desktop", name: "Lap" });
+    DeviceInfo.parse({ deviceId: "d", publicKey: "pk", kind: "cli", name: "n", createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), revokedAt: null });
   });
 });
 
