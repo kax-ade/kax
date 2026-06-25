@@ -31,7 +31,7 @@ import {
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
-import { canManage, canWrite, effectiveRole } from "./effective-role.js";
+import { canManage, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import type { DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
@@ -547,6 +547,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       userId: parsed.data.userId,
       role: parsed.data.role,
     });
+    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+      deps.shareEvents?.emit("share", {
+        machineId: machine.id,
+        userId: member.userId,
+        role: toDaemonShareRole(member.role),
+        publicKey: targetUser.publicKey,
+        displayName: targetUser.displayName,
+      } satisfies MachineShareInfo);
+    }
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
 
@@ -585,6 +594,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       userId,
       role: parsed.data.role,
     });
+    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+      deps.shareEvents?.emit("share", {
+        machineId: machine.id,
+        userId: member.userId,
+        role: toDaemonShareRole(member.role),
+        publicKey: targetUser.publicKey,
+        displayName: targetUser.displayName,
+      } satisfies MachineShareInfo);
+    }
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
 
@@ -1013,14 +1031,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       ((principal.kind === "machine" && principal.id === id) ||
         (principal.kind === "user" && principal.id === machine.ownerUserId));
     if (!machine || !allowed) return sendUnauthorized(reply);
-    const shares = await deps.store.listShares(id);
-    const out = [];
-    for (const share of shares) {
-      const user = await deps.store.findUserById(share.userId);
-      if (!user) continue;
-      out.push({ machineId: share.machineId, userId: share.userId, role: share.role, publicKey: user.publicKey, displayName: user.displayName });
-    }
-    return out;
+    return await computeMachineShares(deps.store, id);
   });
 
   return app;

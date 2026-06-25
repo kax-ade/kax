@@ -270,6 +270,57 @@ describe("relay app", () => {
     ]);
   });
 
+  it("emits observer share events for workspace viewers on workspace machines", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const machine = await store.createMachine("pk-ws-viewer", "box", admin.id, workspace.id);
+    const viewer = await store.createUser("pk-viewer", "Viewer");
+    const pushed: unknown[] = [];
+    shareEvents.on("share", (share) => pushed.push(share));
+
+    const created = await app.inject({
+      method: "POST", url: `/workspaces/${workspace.id}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: viewer.id, role: "viewer" },
+    });
+
+    expect(created.statusCode).toBe(200);
+    expect(pushed).toEqual([
+      { machineId: machine.id, userId: viewer.id, role: "observer", publicKey: "pk-viewer", displayName: "Viewer" },
+    ]);
+
+    const listed = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/shares`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual([
+      { machineId: machine.id, userId: viewer.id, role: "observer", publicKey: "pk-viewer", displayName: "Viewer" },
+    ]);
+  });
+
+  it("emits collaborator share events for workspace members on workspace machines", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const machine = await store.createMachine("pk-ws-member", "box", admin.id, workspace.id);
+    const member = await store.createUser("pk-member", "Member");
+    const pushed: unknown[] = [];
+    shareEvents.on("share", (share) => pushed.push(share));
+
+    const created = await app.inject({
+      method: "POST", url: `/workspaces/${workspace.id}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: member.id, role: "member" },
+    });
+
+    expect(created.statusCode).toBe(200);
+    expect(pushed).toEqual([
+      { machineId: machine.id, userId: member.id, role: "collaborator", publicKey: "pk-member", displayName: "Member" },
+    ]);
+  });
+
   it("rejects share creation by non-owners and for unknown users", async () => {
     const adminToken = await authenticate(app, adminKp);
     const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;

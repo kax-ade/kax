@@ -1,3 +1,4 @@
+import type { MachineShareInfo } from "@cadre/protocol";
 import type { RelayStore, WorkspaceRole } from "./store.js";
 import type { ShareRow } from "./store.js";
 
@@ -54,4 +55,32 @@ export function canWrite(role: WorkspaceRole | null): boolean {
 }
 export function canRead(role: WorkspaceRole | null): boolean {
   return role !== null;
+}
+
+/** Derived view of "who can talk to this machine, at what role" - for the daemon's setDefaultRole. */
+export async function computeMachineShares(store: RelayStore, machineId: string): Promise<MachineShareInfo[]> {
+  const machine = await store.findMachine(machineId);
+  if (!machine) return [];
+  const owner = await store.findUserById(machine.ownerUserId);
+  const out = new Map<string, MachineShareInfo>(); // userId -> info (last-write-wins by precedence)
+  if (machine.workspaceId) {
+    const members = await store.listWorkspaceMembers(machine.workspaceId);
+    for (const m of members) {
+      if (m.userId === machine.ownerUserId) continue;
+      const user = await store.findUserById(m.userId);
+      if (!user) continue;
+      out.set(m.userId, {
+        machineId, userId: m.userId,
+        role: toDaemonShareRole(m.role),
+        publicKey: user.publicKey, displayName: user.displayName,
+      });
+    }
+  }
+  const explicit = await store.listShares(machineId);
+  for (const s of explicit) {
+    const user = await store.findUserById(s.userId);
+    if (!user) continue;
+    out.set(s.userId, { machineId, userId: s.userId, role: s.role, publicKey: user.publicKey, displayName: user.displayName });
+  }
+  return [...out.values()];
 }
