@@ -5,7 +5,7 @@ import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
-import { defaultConfigDir, readUserConfig, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
+import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
@@ -23,6 +23,8 @@ export type ParsedCommand =
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "login-key"; url: string; authKey: string; name: string }
   | { cmd: "login-device"; url: string; name: string }
+  | { cmd: "bindings" }
+  | { cmd: "logout"; relayUrl: string; workspaceId?: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean }
   | { cmd: "ps"; url?: string }
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
@@ -37,6 +39,8 @@ const USAGE = [
   "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> [--name <display-name>]",
   "  cadre login <relay-url> <code> [--name <display-name>]",
+  "  cadre bindings",
+  "  cadre logout --relay <relay-url> [--workspace <workspace-id>]",
   "  cadre users",
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
   "  cadre ps [--url <relay-url>]",
@@ -54,6 +58,23 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
     if (sub === "users") {
       parseArgs({ args: rest, options: {}, allowPositionals: false });
       return { cmd: "users" };
+    }
+    if (sub === "bindings") {
+      parseArgs({ args: rest, options: {}, allowPositionals: false });
+      return { cmd: "bindings" };
+    }
+    if (sub === "logout") {
+      const { values } = parseArgs({
+        args: rest,
+        options: { relay: { type: "string" }, workspace: { type: "string" } },
+        allowPositionals: false,
+      });
+      if (!values.relay) return { cmd: "error", message: "usage: cadre logout --relay <relay-url> [--workspace <workspace-id>]" };
+      return {
+        cmd: "logout",
+        relayUrl: values.relay,
+        ...(values.workspace ? { workspaceId: values.workspace } : {}),
+      };
     }
     if (sub === "share") {
       const { values, positionals } = parseArgs({
@@ -193,7 +214,7 @@ function printPsRoster(
   stdout: (line: string) => void,
 ): void {
   for (const machine of machines) {
-    const state = machine.online ? "●online" : "○offline";
+    const state = machine.online ? "online" : "offline";
     const caps = machine.online ? `  caps=${machine.capabilities.join(",")}` : "";
     stdout(`${machine.name}  ${machine.machineId}  ${state}${caps}`);
     if (!machine.online) continue;
@@ -280,6 +301,26 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     }
   }
 
+  if (parsed.cmd === "bindings") {
+    for (const binding of readBindings(defaultConfigDir())) {
+      io.stdout(`${binding.bindingId}  ${binding.relayUrl}  ${binding.workspaceId}  ${binding.machineId}`);
+    }
+    return 0;
+  }
+
+  if (parsed.cmd === "logout") {
+    const configDir = defaultConfigDir();
+    let removed = 0;
+    for (const binding of readBindings(configDir)) {
+      if (binding.relayUrl !== parsed.relayUrl) continue;
+      if (parsed.workspaceId !== undefined && binding.workspaceId !== parsed.workspaceId) continue;
+      removeBinding(configDir, binding.bindingId);
+      removed += 1;
+    }
+    io.stdout(`removed ${removed} binding${removed === 1 ? "" : "s"}`);
+    return 0;
+  }
+
   if (parsed.cmd === "ps") {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
@@ -360,7 +401,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.cmd === "users" || parsed.cmd === "share") {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in — run `cadre login <relay-url> <code>` first");
+      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
       return 1;
     }
     try {
@@ -390,7 +431,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.machine) {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in — run `cadre login <relay-url> <code>` first");
+      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
       return 1;
     }
     client = new RelayTransportClient({
