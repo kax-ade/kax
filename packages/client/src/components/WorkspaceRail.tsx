@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Monitor, Plus } from "lucide-react";
+import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
@@ -7,6 +8,7 @@ import { AccountMenu } from "./AccountMenu.js";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 
 export function WorkspaceRail() {
+  const platform = usePlatform();
   const controller = useController();
   const relayAccounts = useSessionState((s) => s.relayAccounts);
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
@@ -17,15 +19,17 @@ export function WorkspaceRail() {
 
   return (
     <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-card py-2 text-xs">
-      <RailButton
-        ariaLabel="local workspace"
-        active={localActive}
-        onClick={() => void controller.switchContext({ contextId: "local" })}
-      >
-        <Monitor className="h-4 w-4" aria-hidden />
-      </RailButton>
+      {platform.hasLocalDaemon ? (
+        <RailButton
+          ariaLabel="local workspace"
+          active={localActive}
+          onClick={() => void controller.switchContext({ contextId: "local" })}
+        >
+          <Monitor className="h-4 w-4" aria-hidden />
+        </RailButton>
+      ) : null}
 
-      <div className="my-2 h-px w-8 bg-border" />
+      {platform.hasLocalDaemon ? <div className="my-2 h-px w-8 bg-border" /> : null}
 
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto">
         {relayAccounts.map((account) => (

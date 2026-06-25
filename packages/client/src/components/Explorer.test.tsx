@@ -1,20 +1,34 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../fs/local.js", () => ({
-  createLocalFileSystem: () => ({
-    readDir: vi.fn(async () => [{ name: "README.md", path: "/x/README.md", isDir: false }]),
-    readFile: vi.fn(async () => ""),
-    writeFile: vi.fn(async () => {}),
-    stat: vi.fn(async () => ({ size: 0, isDir: false })),
-  }),
-}));
-
 import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import { PlatformProvider } from "../platform/context.js";
+import type { Platform } from "../platform/types.js";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { Explorer } from "./Explorer.js";
+
+const testPlatform: Platform = {
+  kind: "tauri",
+  hasLocalDaemon: true,
+  async getAppVersion() {
+    return "test";
+  },
+  themeReader() {
+    return null;
+  },
+  async exportTheme() {},
+  async createLocalFileSystem() {
+    return {
+      readDir: vi.fn(async () => [{ name: "README.md", path: "/x/README.md", isDir: false }]),
+      readFile: vi.fn(async () => ""),
+      writeFile: vi.fn(async () => {}),
+      stat: vi.fn(async () => ({ size: 0, isDir: false })),
+    };
+  },
+  openExternal() {},
+};
 
 function noopController(): Controller {
   const fns = {
@@ -104,7 +118,13 @@ describe("Explorer", () => {
       files: [{ path: "/x/README.md", status: "modified" }],
     });
 
-    render(<AppProvider value={{ store, controller: noopController() }}><Explorer session={session} dock={null} /></AppProvider>);
+    render(
+      <PlatformProvider value={testPlatform}>
+        <AppProvider value={{ store, controller: noopController() }}>
+          <Explorer session={session} dock={null} />
+        </AppProvider>
+      </PlatformProvider>,
+    );
 
     expect(await screen.findByText("README.md")).toBeDefined();
     expect(screen.getByLabelText(/modified.*README\.md/i)).toBeDefined();
@@ -132,7 +152,13 @@ describe("Explorer", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plain] });
 
-    render(<AppProvider value={{ store, controller: noopController() }}><Explorer session={plainSession} dock={null} /></AppProvider>);
+    render(
+      <PlatformProvider value={testPlatform}>
+        <AppProvider value={{ store, controller: noopController() }}>
+          <Explorer session={plainSession} dock={null} />
+        </AppProvider>
+      </PlatformProvider>,
+    );
 
     expect(await screen.findByText("README.md")).toBeDefined();
     expect(screen.queryByLabelText(/modified/i)).toBeNull();
@@ -149,18 +175,22 @@ describe("Explorer", () => {
       summary: { ...session, sessionId: "s-1" },
     });
     const { rerender } = render(
-      <AppProvider value={{ store, controller: noopController() }}>
-        <Explorer session={session} dock={null} />
-      </AppProvider>,
+      <PlatformProvider value={testPlatform}>
+        <AppProvider value={{ store, controller: noopController() }}>
+          <Explorer session={session} dock={null} />
+        </AppProvider>
+      </PlatformProvider>,
     );
     expect(await screen.findByText("README.md")).toBeDefined();
 
     store.getState().applyEvent({ type: "worktree.lifecycle", change: "removed", worktree: wt });
 
     rerender(
-      <AppProvider value={{ store, controller: noopController() }}>
-        <Explorer session={session} dock={null} />
-      </AppProvider>,
+      <PlatformProvider value={testPlatform}>
+        <AppProvider value={{ store, controller: noopController() }}>
+          <Explorer session={session} dock={null} />
+        </AppProvider>
+      </PlatformProvider>,
     );
     expect(screen.queryByText(/README\.md/)).toBeDefined();
   });
