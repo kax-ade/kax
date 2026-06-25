@@ -1,13 +1,27 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
-import type { InviteRow, MachineRow, RelayStore, ShareRow, UserRow } from "./store.js";
+import type {
+  DeviceKind,
+  DeviceRow,
+  EmailVerificationRow,
+  InviteRow,
+  MachineRow,
+  RefreshTokenRow,
+  RelayStore,
+  ShareRow,
+  UserRow,
+} from "./store.js";
 
 type PrismaUserRow = {
   id: string;
   publicKey: string;
   displayName: string;
   isAdmin: boolean;
+  email: string | null;
+  passwordHash: string | null;
+  emailVerifiedAt: Date | null;
+  createdAt: Date;
 };
 
 type PrismaMachineRow = {
@@ -39,12 +53,25 @@ const INVITE_CODE_ATTEMPTS = 5;
 const TRANSACTION_ATTEMPTS = 5;
 
 function toUser(user: PrismaUserRow): UserRow {
-  return {
+  const row: UserRow = {
     id: user.id,
     publicKey: user.publicKey,
     displayName: user.displayName,
     isAdmin: user.isAdmin,
+    createdAt: user.createdAt.getTime(),
   };
+
+  if (user.email !== null) {
+    row.email = user.email;
+  }
+  if (user.passwordHash !== null) {
+    row.passwordHash = user.passwordHash;
+  }
+  if (user.emailVerifiedAt !== null) {
+    row.emailVerifiedAt = user.emailVerifiedAt.getTime();
+  }
+
+  return row;
 }
 
 function toMachine(machine: PrismaMachineRow): MachineRow {
@@ -136,6 +163,90 @@ function toShare(row: PrismaShareRow): ShareRow {
   };
 }
 
+type PrismaDeviceRow = {
+  id: string;
+  userId: string;
+  publicKey: string;
+  kind: string;
+  name: string;
+  createdAt: Date;
+  lastSeenAt: Date;
+  revokedAt: Date | null;
+};
+
+function toDeviceKind(kind: string): DeviceKind {
+  if (kind !== "cli" && kind !== "desktop" && kind !== "web") {
+    throw new Error(`unknown device kind: ${kind}`);
+  }
+  return kind;
+}
+
+function toDevice(row: PrismaDeviceRow): DeviceRow {
+  const device: DeviceRow = {
+    id: row.id,
+    userId: row.userId,
+    publicKey: row.publicKey,
+    kind: toDeviceKind(row.kind),
+    name: row.name,
+    createdAt: row.createdAt.getTime(),
+    lastSeenAt: row.lastSeenAt.getTime(),
+  };
+
+  if (row.revokedAt !== null) {
+    device.revokedAt = row.revokedAt.getTime();
+  }
+
+  return device;
+}
+
+type PrismaEmailVerificationRow = {
+  tokenHash: string;
+  userId: string;
+  expiresAt: Date;
+  consumedAt: Date | null;
+};
+
+function toEmailVerification(row: PrismaEmailVerificationRow): EmailVerificationRow {
+  const verification: EmailVerificationRow = {
+    tokenHash: row.tokenHash,
+    userId: row.userId,
+    expiresAt: row.expiresAt.getTime(),
+  };
+
+  if (row.consumedAt !== null) {
+    verification.consumedAt = row.consumedAt.getTime();
+  }
+
+  return verification;
+}
+
+type PrismaRefreshTokenRow = {
+  tokenHash: string;
+  userId: string;
+  deviceId: string | null;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  createdAt: Date;
+};
+
+function toRefreshToken(row: PrismaRefreshTokenRow): RefreshTokenRow {
+  const token: RefreshTokenRow = {
+    tokenHash: row.tokenHash,
+    userId: row.userId,
+    expiresAt: row.expiresAt.getTime(),
+    createdAt: row.createdAt.getTime(),
+  };
+
+  if (row.deviceId !== null) {
+    token.deviceId = row.deviceId;
+  }
+  if (row.revokedAt !== null) {
+    token.revokedAt = row.revokedAt.getTime();
+  }
+
+  return token;
+}
+
 export class PrismaRelayStore implements RelayStore {
   async upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow> {
     return toShare(await this.prisma.share.upsert({
@@ -204,6 +315,11 @@ export class PrismaRelayStore implements RelayStore {
     return user === null ? null : toUser(user);
   }
 
+  async findUserByEmail(email: string): Promise<UserRow | null> {
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    return user ? toUser(user) : null;
+  }
+
   async findUserById(userId: string): Promise<UserRow | null> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     return user ? toUser(user) : null;
@@ -238,6 +354,33 @@ export class PrismaRelayStore implements RelayStore {
       },
     });
     return toUser(user);
+  }
+
+  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; publicKey: string; emailVerifiedAt?: number }): Promise<UserRow> {
+    const user = await this.prisma.user.create({
+      data: {
+        email: input.email,
+        passwordHash: input.passwordHash,
+        displayName: input.displayName,
+        publicKey: input.publicKey,
+        isAdmin: false,
+        ...(input.emailVerifiedAt !== undefined ? { emailVerifiedAt: new Date(input.emailVerifiedAt) } : {}),
+      },
+    });
+    return toUser(user);
+  }
+
+  async setUserEmailVerified(userId: string, now: number): Promise<UserRow | null> {
+    const result = await this.prisma.user.updateMany({
+      where: { id: userId },
+      data: { emailVerifiedAt: new Date(now) },
+    });
+
+    if (result.count === 0) {
+      return null;
+    }
+
+    return await this.findUserById(userId);
   }
 
   async createMachine(
@@ -391,5 +534,92 @@ export class PrismaRelayStore implements RelayStore {
       granteeUserId: row.granteeUserId,
       boxedKey: row.boxedKey, nonce: row.nonce, senderPublicKey: row.senderPublicKey,
     }));
+  }
+
+  async createDevice(input: { userId: string; publicKey: string; kind: DeviceKind; name: string }): Promise<DeviceRow> {
+    return toDevice(await this.prisma.device.create({
+      data: {
+        userId: input.userId,
+        publicKey: input.publicKey,
+        kind: input.kind,
+        name: input.name,
+      },
+    }));
+  }
+
+  async findDeviceByPublicKey(publicKey: string): Promise<DeviceRow | null> {
+    const row = await this.prisma.device.findFirst({
+      where: { publicKey, revokedAt: null },
+    });
+    return row ? toDevice(row) : null;
+  }
+
+  async listDevices(userId: string): Promise<DeviceRow[]> {
+    return (await this.prisma.device.findMany({ where: { userId } })).map(toDevice);
+  }
+
+  async revokeDevice(deviceId: string, now: number): Promise<DeviceRow | null> {
+    const row = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    if (!row) return null;
+    return toDevice(await this.prisma.device.update({
+      where: { id: deviceId },
+      data: { revokedAt: new Date(now) },
+    }));
+  }
+
+  async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {
+    return toEmailVerification(await this.prisma.emailVerification.create({
+      data: {
+        tokenHash: input.tokenHash,
+        userId: input.userId,
+        expiresAt: new Date(input.expiresAt),
+      },
+    }));
+  }
+
+  async consumeEmailVerification(tokenHash: string, now: number): Promise<EmailVerificationRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.emailVerification.findUnique({ where: { tokenHash } });
+      if (!row || row.consumedAt !== null || row.expiresAt.getTime() <= now) {
+        return null;
+      }
+
+      const updated = await tx.emailVerification.update({
+        where: { tokenHash },
+        data: { consumedAt: new Date(now) },
+      });
+      return toEmailVerification(updated);
+    });
+  }
+
+  async createRefreshToken(input: { tokenHash: string; userId: string; deviceId?: string; expiresAt: number }): Promise<RefreshTokenRow> {
+    return toRefreshToken(await this.prisma.refreshToken.create({
+      data: {
+        tokenHash: input.tokenHash,
+        userId: input.userId,
+        expiresAt: new Date(input.expiresAt),
+        ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+      },
+    }));
+  }
+
+  async findRefreshToken(tokenHash: string): Promise<RefreshTokenRow | null> {
+    const row = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
+    return row ? toRefreshToken(row) : null;
+  }
+
+  async revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.refreshToken.findUnique({ where: { tokenHash } });
+      if (!row || row.revokedAt !== null) {
+        return null;
+      }
+
+      const updated = await tx.refreshToken.update({
+        where: { tokenHash },
+        data: { revokedAt: new Date(now) },
+      });
+      return toRefreshToken(updated);
+    });
   }
 }

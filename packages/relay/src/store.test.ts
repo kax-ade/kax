@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { PrismaClient } from "@prisma/client";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant } from "@cadre/protocol";
 import { InMemoryRelayStore, type RelayStore } from "./store.js";
+import { PrismaRelayStore } from "./store-prisma.js";
 
 export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
   describe("RelayStore account methods", () => {
@@ -33,13 +35,19 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
 
     it("creates, finds, and revokes devices", async () => {
       const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
       const device = await store.createDevice({
-        userId: "u-1",
+        userId: user.id,
         publicKey: "pk-dev",
         kind: "desktop",
         name: "Lap",
       });
-      expect(await store.findDeviceByPublicKey("pk-dev")).toMatchObject({ id: device.id, userId: "u-1" });
+      expect(await store.findDeviceByPublicKey("pk-dev")).toMatchObject({ id: device.id, userId: user.id });
       expect(await store.findDeviceByPublicKey("missing")).toBeNull();
       const revokedAt = Date.now();
       expect(await store.revokeDevice(device.id, revokedAt)).toMatchObject({ id: device.id, revokedAt });
@@ -49,10 +57,22 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
 
     it("lists devices scoped to a user", async () => {
       const store = await makeStore();
-      await store.createDevice({ userId: "u-1", publicKey: "pk-1", kind: "cli", name: "CLI" });
-      await store.createDevice({ userId: "u-1", publicKey: "pk-2", kind: "desktop", name: "Desk" });
-      await store.createDevice({ userId: "u-2", publicKey: "pk-3", kind: "web", name: "Web" });
-      const devices = await store.listDevices("u-1");
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
+      const other = await store.createUserWithPassword({
+        email: "c@d.co",
+        passwordHash: "hash",
+        displayName: "C",
+        publicKey: "pk-other",
+      });
+      await store.createDevice({ userId: user.id, publicKey: "pk-1", kind: "cli", name: "CLI" });
+      await store.createDevice({ userId: user.id, publicKey: "pk-2", kind: "desktop", name: "Desk" });
+      await store.createDevice({ userId: other.id, publicKey: "pk-3", kind: "web", name: "Web" });
+      const devices = await store.listDevices(user.id);
       expect(devices).toHaveLength(2);
       expect(devices.map((d) => d.publicKey).sort()).toEqual(["pk-1", "pk-2"]);
       expect(await store.listDevices("missing")).toEqual([]);
@@ -60,25 +80,37 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
 
     it("creates and consumes email verifications once", async () => {
       const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
       const now = Date.now();
-      await store.createEmailVerification({ tokenHash: "tok", userId: "u-1", expiresAt: now + 60_000 });
+      await store.createEmailVerification({ tokenHash: "tok", userId: user.id, expiresAt: now + 60_000 });
       expect(await store.consumeEmailVerification("tok", now)).toMatchObject({ tokenHash: "tok", consumedAt: now });
       expect(await store.consumeEmailVerification("tok", now + 1)).toBeNull();
-      await store.createEmailVerification({ tokenHash: "expired", userId: "u-1", expiresAt: now - 1 });
+      await store.createEmailVerification({ tokenHash: "expired", userId: user.id, expiresAt: now - 1 });
       expect(await store.consumeEmailVerification("expired", now)).toBeNull();
       expect(await store.consumeEmailVerification("missing", now)).toBeNull();
     });
 
     it("creates, finds, and revokes refresh tokens", async () => {
       const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
       const token = await store.createRefreshToken({
         tokenHash: "refresh",
-        userId: "u-1",
+        userId: user.id,
         deviceId: "d-1",
         expiresAt: Date.now() + 60_000,
       });
       expect(token.createdAt).toEqual(expect.any(Number));
-      expect(await store.findRefreshToken("refresh")).toMatchObject({ tokenHash: "refresh", userId: "u-1", deviceId: "d-1" });
+      expect(await store.findRefreshToken("refresh")).toMatchObject({ tokenHash: "refresh", userId: user.id, deviceId: "d-1" });
       expect(await store.findRefreshToken("missing")).toBeNull();
       const revokedAt = Date.now();
       expect(await store.revokeRefreshToken("refresh", revokedAt)).toMatchObject({ tokenHash: "refresh", revokedAt });
@@ -88,6 +120,18 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
+
+const DB_URL = process.env.DATABASE_URL;
+(DB_URL ? describe : describe.skip)("PrismaRelayStore (DB live)", () => {
+  let prisma: PrismaClient;
+  beforeAll(async () => { prisma = new PrismaClient({ datasources: { db: { url: DB_URL! } } }); });
+  afterAll(async () => { await prisma.$disconnect(); });
+  beforeEach(async () => {
+    // Truncate the U1 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
+  });
+  runStoreSuite(async () => new PrismaRelayStore(prisma));
+});
 
 describe("InMemoryRelayStore", () => {
   it("bootstraps the first admin exactly once", async () => {
