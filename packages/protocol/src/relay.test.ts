@@ -4,6 +4,11 @@ import {
   AuthKeyCreateResponse,
   AuthKeyInfo,
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
+  DeviceAuthApproveRequest,
+  DeviceAuthPollRequest,
+  DeviceAuthPollResponse,
+  DeviceAuthStartRequest,
+  DeviceAuthStartResponse,
   DeviceRegisterRequest, DeviceInfo,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   EnrollMachineWithKeyRequest,
@@ -177,6 +182,48 @@ describe("U3 auth-key schemas", () => {
 
     const res = { machineId: "m-1", workspaceId: "w-1", role: "member" };
     expect(EnrollMachineWithKeyResponse.parse(res)).toEqual(res);
+  });
+});
+
+describe("U4 device auth schemas", () => {
+  it("validates device auth start requests with and without a device public key", () => {
+    const withoutKey = { deviceKind: "cli" };
+    expect(DeviceAuthStartRequest.parse(withoutKey)).toEqual(withoutKey);
+
+    const withKey = { deviceKind: "desktop", devicePublicKey: "device-pk" };
+    expect(DeviceAuthStartRequest.parse(withKey)).toEqual(withKey);
+    expect(DeviceAuthStartRequest.safeParse({ deviceKind: "desktop", devicePublicKey: "" }).success).toBe(false);
+  });
+
+  it("validates device auth start and poll request responses", () => {
+    const start = {
+      deviceCode: "raw-device-code",
+      userCode: "ABCD-EFGH",
+      verificationUrl: "http://relay.test/device?user_code=ABCD-EFGH",
+      interval: 5,
+      expiresAt: new Date().toISOString(),
+    };
+    expect(DeviceAuthStartResponse.parse(start)).toEqual(start);
+    expect(DeviceAuthPollRequest.parse({ deviceCode: "raw-device-code" })).toEqual({ deviceCode: "raw-device-code" });
+  });
+
+  it("validates every device auth poll status variant", () => {
+    const variants = [
+      { status: "authorization_pending" },
+      { status: "denied" },
+      { status: "expired" },
+      { status: "ok", token: "token", refreshToken: "refresh", userId: "u-1", deviceId: "d-1" },
+      { status: "ok", token: "token", refreshToken: "refresh", userId: "u-1" },
+    ];
+    for (const variant of variants) {
+      expect(DeviceAuthPollResponse.parse(variant)).toEqual(variant);
+    }
+    expect(DeviceAuthPollResponse.safeParse({ status: "unknown" }).success).toBe(false);
+  });
+
+  it("validates device auth approve requests", () => {
+    expect(DeviceAuthApproveRequest.parse({ userCode: "ABCD-EFGH" })).toEqual({ userCode: "ABCD-EFGH" });
+    expect(DeviceAuthApproveRequest.safeParse({ userCode: "" }).success).toBe(false);
   });
 });
 
