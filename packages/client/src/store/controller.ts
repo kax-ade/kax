@@ -186,7 +186,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     takeover(sessionId) {
       const { userId } = store.getState();
       // Best-effort follow: selects/attaches the next app-managed session created
-      // (shared with spawn). Not correlated to this exact takeover — see plan out-of-scope.
+      // (shared with spawn). Not correlated to this exact takeover - see plan out-of-scope.
       selectOnNextCreate = true;
       engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
     },

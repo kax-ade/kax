@@ -83,7 +83,7 @@ describe("multi-viewer approval end-to-end", () => {
     const ev = resolvedIn(alice.store, sessionId, "r-1");
     expect(ev && (ev.event.data as { name: string; decision: string })).toMatchObject({ name: "Alice", decision: "allow" });
 
-    // Bob's late duplicate decision is ignored — still exactly one approval_resolved.
+    // Bob's late duplicate decision is ignored - still exactly one approval_resolved.
     bob.controller.decide(sessionId, "r-1", "deny");
     await new Promise((r) => setTimeout(r, 50));
     const count = (bob.store.getState().transcripts.get(sessionId) ?? []).filter(

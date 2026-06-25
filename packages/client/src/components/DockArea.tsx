@@ -12,14 +12,14 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
     const saved = store.getState().dockLayout;
     if (saved) {
       try { api.fromJSON(saved as Parameters<typeof api.fromJSON>[0]); }
-      catch { /* corrupt/incompatible layout — start fresh */ }
+      catch { /* corrupt/incompatible layout - start fresh */ }
     }
     api.onDidLayoutChange(() => {
       try { store.getState().setDockLayout(api.toJSON()); }
       catch { /* ignore serialization errors */ }
     });
     const controller = createDockController(dockviewHost(api));
-    // Drive the controller from dockview events by ANY path — including the native
+    // Drive the controller from dockview events by ANY path - including the native
     // tab close button (which bypasses the controller) and layout restore. Add re-titles
     // for disambiguation; remove prunes nav history then re-titles; activation feeds the
     // MRU group order and nav history.

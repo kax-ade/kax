@@ -13,7 +13,7 @@ export async function loadUserThemes(
   try {
     files = await reader.listJsonFiles();
   } catch {
-    return []; // no filesystem (browser/dev/headless) — built-ins only
+    return []; // no filesystem (browser/dev/headless) - built-ins only
   }
 
   const out: Theme[] = [];
