@@ -14,7 +14,7 @@ export function ConnectionSettings() {
   const transportMode = useSessionState((s) => s.transportMode);
   const relayUser = useSessionState((s) => s.relayUser);
   const setRelayUser = useSessionState((s) => s.setRelayUser);
-  const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "鈥?";
+  const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "-";
 
   return (
     <div className="flex flex-col gap-4 text-sm">
