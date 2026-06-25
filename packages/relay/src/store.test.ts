@@ -117,6 +117,137 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.revokeRefreshToken("missing", revokedAt)).toBeNull();
     });
   });
+
+  describe("RelayStore workspace methods", () => {
+    it("creates a workspace with owner membership and lists it for the owner", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      expect(workspace).toMatchObject({ name: "Core" });
+      expect(workspace.createdAt).toEqual(expect.any(Number));
+      expect(await store.findWorkspace(workspace.id)).toMatchObject({ id: workspace.id, name: "Core" });
+      expect(await store.findWorkspace("missing")).toBeNull();
+      expect(await store.findWorkspaceMember(workspace.id, owner.id)).toMatchObject({
+        workspaceId: workspace.id,
+        userId: owner.id,
+        role: "owner",
+      });
+      expect(await store.listWorkspacesForUser(owner.id)).toEqual([
+        { workspace, role: "owner" },
+      ]);
+      expect(await store.renameWorkspace(workspace.id, "Renamed")).toMatchObject({ id: workspace.id, name: "Renamed" });
+      expect(await store.renameWorkspace("missing", "Nope")).toBeNull();
+      expect(await store.deleteWorkspace("missing")).toBe(false);
+      expect(await store.deleteWorkspace(workspace.id)).toBe(true);
+      expect(await store.findWorkspace(workspace.id)).toBeNull();
+      expect(await store.listWorkspacesForUser(owner.id)).toEqual([]);
+    });
+
+    it("adds, finds, lists, and removes workspace members", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const member = await store.createUser("pk-member", "Member");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const row = await store.upsertWorkspaceMember({
+        workspaceId: workspace.id,
+        userId: member.id,
+        role: "member",
+      });
+      expect(row).toMatchObject({ workspaceId: workspace.id, userId: member.id, role: "member" });
+      expect(row.createdAt).toEqual(expect.any(Number));
+      expect(await store.findWorkspaceMember(workspace.id, member.id)).toMatchObject({ role: "member" });
+      expect(await store.listWorkspaceMembers(workspace.id)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ userId: owner.id, role: "owner" }),
+        expect.objectContaining({ userId: member.id, role: "member" }),
+      ]));
+      expect(await store.removeWorkspaceMember(workspace.id, member.id)).toBe(true);
+      expect(await store.removeWorkspaceMember(workspace.id, member.id)).toBe(false);
+      expect(await store.findWorkspaceMember(workspace.id, member.id)).toBeNull();
+    });
+
+    it("creates workspace projects and manages project members", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const member = await store.createUser("pk-member", "Member");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      expect(project).toMatchObject({ workspaceId: workspace.id, name: "App" });
+      expect(project.createdAt).toEqual(expect.any(Number));
+      expect(await store.findWorkspaceProject(project.id)).toMatchObject({ id: project.id, name: "App" });
+      expect(await store.findWorkspaceProject("missing")).toBeNull();
+      expect(await store.listWorkspaceProjects(workspace.id)).toEqual([project]);
+
+      const projectMember = await store.upsertProjectMember({
+        projectId: project.id,
+        userId: member.id,
+        role: "admin",
+      });
+      expect(projectMember).toEqual({ projectId: project.id, userId: member.id, role: "admin" });
+      expect(await store.findProjectMember(project.id, member.id)).toEqual(projectMember);
+      expect(await store.listProjectMembers(project.id)).toEqual([projectMember]);
+      expect(await store.removeProjectMember(project.id, member.id)).toBe(true);
+      expect(await store.removeProjectMember(project.id, member.id)).toBe(false);
+      expect(await store.findProjectMember(project.id, member.id)).toBeNull();
+      expect(await store.deleteWorkspaceProject("missing")).toBe(false);
+      expect(await store.deleteWorkspaceProject(project.id)).toBe(true);
+      expect(await store.findWorkspaceProject(project.id)).toBeNull();
+    });
+
+    it("creates and consumes workspace invites once and rejects expired invites", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const invited = await store.createUser("pk-invited", "Invited");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const now = Date.now();
+      const invite = await store.createWorkspaceInvite({
+        workspaceId: workspace.id,
+        role: "viewer",
+        createdByUserId: owner.id,
+        expiresAt: now + 60_000,
+      });
+      expect(invite).toMatchObject({
+        workspaceId: workspace.id,
+        role: "viewer",
+        createdByUserId: owner.id,
+        expiresAt: now + 60_000,
+      });
+      expect(invite.createdAt).toEqual(expect.any(Number));
+      expect(await store.consumeWorkspaceInvite(invite.code, invited.id, now)).toMatchObject({
+        code: invite.code,
+        usedByUserId: invited.id,
+      });
+      expect(await store.findWorkspaceMember(workspace.id, invited.id)).toMatchObject({ role: "viewer" });
+      expect(await store.consumeWorkspaceInvite(invite.code, invited.id, now + 1)).toBeNull();
+
+      const expired = await store.createWorkspaceInvite({
+        workspaceId: workspace.id,
+        role: "member",
+        createdByUserId: owner.id,
+        expiresAt: now - 1,
+      });
+      expect(await store.consumeWorkspaceInvite(expired.code, invited.id, now)).toBeNull();
+    });
+
+    it("sets machine workspace and lists machines in a workspace", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const machine = await store.createMachine("pk-machine", "dev-box", owner.id);
+      expect(machine.workspaceId).toBeUndefined();
+      expect(await store.setMachineWorkspace(machine.id, workspace.id)).toMatchObject({
+        id: machine.id,
+        workspaceId: workspace.id,
+      });
+      const directMachine = await store.createMachine("pk-machine-2", "dev-box-2", owner.id, workspace.id);
+      expect(directMachine.workspaceId).toBe(workspace.id);
+      expect(await store.setMachineWorkspace("missing", workspace.id)).toBeNull();
+      expect(await store.listMachinesInWorkspace(workspace.id)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: machine.id, workspaceId: workspace.id }),
+        expect.objectContaining({ id: directMachine.id, workspaceId: workspace.id }),
+      ]));
+      expect(await store.listMachinesInWorkspace("missing")).toEqual([]);
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
@@ -127,8 +258,8 @@ const DB_URL = process.env.DATABASE_URL;
   beforeAll(async () => { prisma = new PrismaClient({ datasources: { db: { url: DB_URL! } } }); });
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
-    // Truncate the U1 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
+    // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });

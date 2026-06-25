@@ -18,6 +18,7 @@ export type MachineRow = {
   publicKey: string;
   name: string;
   ownerUserId: string;
+  workspaceId?: string;
   lastSeenAt: number;
 };
 
@@ -69,6 +70,44 @@ export type RefreshTokenRow = {
   createdAt: number;
 };
 
+export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+
+export type WorkspaceRow = {
+  id: string;
+  name: string;
+  createdAt: number;
+};
+
+export type WorkspaceMemberRow = {
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+  createdAt: number;
+};
+
+export type WorkspaceProjectRow = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  createdAt: number;
+};
+
+export type WorkspaceProjectMemberRow = {
+  projectId: string;
+  userId: string;
+  role: WorkspaceRole;
+};
+
+export type WorkspaceInviteRow = {
+  code: string;
+  workspaceId: string;
+  role: WorkspaceRole;
+  createdByUserId: string;
+  expiresAt: number;
+  usedByUserId?: string;
+  createdAt: number;
+};
+
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
 
@@ -79,7 +118,7 @@ export interface RelayStore {
   findMachine(machineId: string): Promise<MachineRow | null>;
   isAdmin(userId: string): Promise<boolean>;
   createUser(publicKey: string, displayName: string): Promise<UserRow>;
-  createMachine(publicKey: string, name: string, ownerUserId: string): Promise<MachineRow>;
+  createMachine(publicKey: string, name: string, ownerUserId: string, workspaceId?: string): Promise<MachineRow>;
   createInvite(kind: InviteKind, createdByUserId: string, expiresAt: number): Promise<InviteRow>;
   consumeInvite(code: string, kind: InviteKind, now: number): Promise<InviteRow | null>;
   touchMachine(machineId: string, lastSeenAt: number): Promise<void>;
@@ -127,11 +166,40 @@ export interface RelayStore {
   }): Promise<RefreshTokenRow>;
   findRefreshToken(tokenHash: string): Promise<RefreshTokenRow | null>;
   revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null>;
+  createWorkspace(input: { name: string; ownerUserId: string }): Promise<WorkspaceRow>;
+  findWorkspace(workspaceId: string): Promise<WorkspaceRow | null>;
+  listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]>;
+  renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow | null>;
+  deleteWorkspace(workspaceId: string): Promise<boolean>;
+  upsertWorkspaceMember(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
+  findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null>;
+  listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]>;
+  removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean>;
+  createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow>;
+  findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null>;
+  listWorkspaceProjects(workspaceId: string): Promise<WorkspaceProjectRow[]>;
+  deleteWorkspaceProject(projectId: string): Promise<boolean>;
+  upsertProjectMember(input: { projectId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceProjectMemberRow>;
+  findProjectMember(projectId: string, userId: string): Promise<WorkspaceProjectMemberRow | null>;
+  listProjectMembers(projectId: string): Promise<WorkspaceProjectMemberRow[]>;
+  removeProjectMember(projectId: string, userId: string): Promise<boolean>;
+  createWorkspaceInvite(input: { workspaceId: string; role: WorkspaceRole; createdByUserId: string; expiresAt: number }): Promise<WorkspaceInviteRow>;
+  consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null>;
+  setMachineWorkspace(machineId: string, workspaceId: string): Promise<MachineRow | null>;
+  listMachinesInWorkspace(workspaceId: string): Promise<MachineRow[]>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
   private static shareKey(machineId: string, userId: string): string {
     return `${machineId}\0${userId}`;
+  }
+
+  private static workspaceMemberKey(workspaceId: string, userId: string): string {
+    return `${workspaceId}\0${userId}`;
+  }
+
+  private static projectMemberKey(projectId: string, userId: string): string {
+    return `${projectId}\0${userId}`;
   }
 
   private readonly shares = new Map<string, ShareRow>();
@@ -166,6 +234,11 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly devices = new Map<string, DeviceRow>();
   private readonly emailVerifications = new Map<string, EmailVerificationRow>();
   private readonly refreshTokens = new Map<string, RefreshTokenRow>();
+  private readonly workspaces = new Map<string, WorkspaceRow>();
+  private readonly workspaceMembers = new Map<string, WorkspaceMemberRow>();
+  private readonly workspaceProjects = new Map<string, WorkspaceProjectRow>();
+  private readonly projectMembers = new Map<string, WorkspaceProjectMemberRow>();
+  private readonly workspaceInvites = new Map<string, WorkspaceInviteRow>();
 
   private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
     return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
@@ -240,16 +313,17 @@ export class InMemoryRelayStore implements RelayStore {
     return { ...user };
   }
 
-  async createMachine(publicKey: string, name: string, ownerUserId: string): Promise<MachineRow> {
+  async createMachine(publicKey: string, name: string, ownerUserId: string, workspaceId?: string): Promise<MachineRow> {
     const machine: MachineRow = {
       id: randomUUID(),
       publicKey,
       name,
       ownerUserId,
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
       lastSeenAt: Date.now(),
     };
     this.machines.set(machine.id, machine);
-    return machine;
+    return { ...machine };
   }
 
   async createInvite(kind: InviteKind, createdByUserId: string, expiresAt: number): Promise<InviteRow> {
@@ -366,5 +440,183 @@ export class InMemoryRelayStore implements RelayStore {
     if (!row) return null;
     row.revokedAt = now;
     return { ...row };
+  }
+
+  async createWorkspace(input: { name: string; ownerUserId: string }): Promise<WorkspaceRow> {
+    const now = Date.now();
+    const workspace: WorkspaceRow = {
+      id: randomUUID(),
+      name: input.name,
+      createdAt: now,
+    };
+    const member: WorkspaceMemberRow = {
+      workspaceId: workspace.id,
+      userId: input.ownerUserId,
+      role: "owner",
+      createdAt: now,
+    };
+    this.workspaces.set(workspace.id, workspace);
+    this.workspaceMembers.set(InMemoryRelayStore.workspaceMemberKey(workspace.id, input.ownerUserId), member);
+    return { ...workspace };
+  }
+
+  async findWorkspace(workspaceId: string): Promise<WorkspaceRow | null> {
+    const row = this.workspaces.get(workspaceId);
+    return row ? { ...row } : null;
+  }
+
+  async listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]> {
+    return [...this.workspaceMembers.values()].flatMap((member) => {
+      if (member.userId !== userId) return [];
+      const workspace = this.workspaces.get(member.workspaceId);
+      return workspace ? [{ workspace: { ...workspace }, role: member.role }] : [];
+    });
+  }
+
+  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow | null> {
+    const workspace = this.workspaces.get(workspaceId);
+    if (!workspace) return null;
+    workspace.name = name;
+    return { ...workspace };
+  }
+
+  async deleteWorkspace(workspaceId: string): Promise<boolean> {
+    if (!this.workspaces.delete(workspaceId)) return false;
+
+    for (const [key, member] of this.workspaceMembers) {
+      if (member.workspaceId === workspaceId) this.workspaceMembers.delete(key);
+    }
+    for (const [key, invite] of this.workspaceInvites) {
+      if (invite.workspaceId === workspaceId) this.workspaceInvites.delete(key);
+    }
+    const projectIds = new Set<string>();
+    for (const [key, project] of this.workspaceProjects) {
+      if (project.workspaceId === workspaceId) {
+        projectIds.add(project.id);
+        this.workspaceProjects.delete(key);
+      }
+    }
+    for (const [key, member] of this.projectMembers) {
+      if (projectIds.has(member.projectId)) this.projectMembers.delete(key);
+    }
+    for (const machine of this.machines.values()) {
+      if (machine.workspaceId === workspaceId) delete machine.workspaceId;
+    }
+    return true;
+  }
+
+  async upsertWorkspaceMember(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow> {
+    const key = InMemoryRelayStore.workspaceMemberKey(input.workspaceId, input.userId);
+    const existing = this.workspaceMembers.get(key);
+    const row: WorkspaceMemberRow = existing
+      ? { ...existing, role: input.role }
+      : { ...input, createdAt: Date.now() };
+    this.workspaceMembers.set(key, row);
+    return { ...row };
+  }
+
+  async findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null> {
+    const row = this.workspaceMembers.get(InMemoryRelayStore.workspaceMemberKey(workspaceId, userId));
+    return row ? { ...row } : null;
+  }
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]> {
+    return [...this.workspaceMembers.values()]
+      .filter((row) => row.workspaceId === workspaceId)
+      .map((row) => ({ ...row }));
+  }
+
+  async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
+    return this.workspaceMembers.delete(InMemoryRelayStore.workspaceMemberKey(workspaceId, userId));
+  }
+
+  async createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow> {
+    const row: WorkspaceProjectRow = {
+      id: randomUUID(),
+      workspaceId: input.workspaceId,
+      name: input.name,
+      createdAt: Date.now(),
+    };
+    this.workspaceProjects.set(row.id, row);
+    return { ...row };
+  }
+
+  async findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null> {
+    const row = this.workspaceProjects.get(projectId);
+    return row ? { ...row } : null;
+  }
+
+  async listWorkspaceProjects(workspaceId: string): Promise<WorkspaceProjectRow[]> {
+    return [...this.workspaceProjects.values()]
+      .filter((row) => row.workspaceId === workspaceId)
+      .map((row) => ({ ...row }));
+  }
+
+  async deleteWorkspaceProject(projectId: string): Promise<boolean> {
+    if (!this.workspaceProjects.delete(projectId)) return false;
+    for (const [key, member] of this.projectMembers) {
+      if (member.projectId === projectId) this.projectMembers.delete(key);
+    }
+    return true;
+  }
+
+  async upsertProjectMember(input: { projectId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceProjectMemberRow> {
+    const key = InMemoryRelayStore.projectMemberKey(input.projectId, input.userId);
+    const row: WorkspaceProjectMemberRow = { ...input };
+    this.projectMembers.set(key, row);
+    return { ...row };
+  }
+
+  async findProjectMember(projectId: string, userId: string): Promise<WorkspaceProjectMemberRow | null> {
+    const row = this.projectMembers.get(InMemoryRelayStore.projectMemberKey(projectId, userId));
+    return row ? { ...row } : null;
+  }
+
+  async listProjectMembers(projectId: string): Promise<WorkspaceProjectMemberRow[]> {
+    return [...this.projectMembers.values()]
+      .filter((row) => row.projectId === projectId)
+      .map((row) => ({ ...row }));
+  }
+
+  async removeProjectMember(projectId: string, userId: string): Promise<boolean> {
+    return this.projectMembers.delete(InMemoryRelayStore.projectMemberKey(projectId, userId));
+  }
+
+  async createWorkspaceInvite(input: { workspaceId: string; role: WorkspaceRole; createdByUserId: string; expiresAt: number }): Promise<WorkspaceInviteRow> {
+    let code = generateInviteCode();
+    while (this.workspaceInvites.has(code)) code = generateInviteCode();
+
+    const row: WorkspaceInviteRow = {
+      code,
+      workspaceId: input.workspaceId,
+      role: input.role,
+      createdByUserId: input.createdByUserId,
+      expiresAt: input.expiresAt,
+      createdAt: Date.now(),
+    };
+    this.workspaceInvites.set(row.code, row);
+    return { ...row };
+  }
+
+  async consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null> {
+    const invite = this.workspaceInvites.get(code);
+    if (!invite || invite.usedByUserId !== undefined || invite.expiresAt <= now) return null;
+
+    invite.usedByUserId = userId;
+    await this.upsertWorkspaceMember({ workspaceId: invite.workspaceId, userId, role: invite.role });
+    return { ...invite };
+  }
+
+  async setMachineWorkspace(machineId: string, workspaceId: string): Promise<MachineRow | null> {
+    const machine = this.machines.get(machineId);
+    if (!machine) return null;
+    machine.workspaceId = workspaceId;
+    return { ...machine };
+  }
+
+  async listMachinesInWorkspace(workspaceId: string): Promise<MachineRow[]> {
+    return [...this.machines.values()]
+      .filter((row) => row.workspaceId === workspaceId)
+      .map((row) => ({ ...row }));
   }
 }
