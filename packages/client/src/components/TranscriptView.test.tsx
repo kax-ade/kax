@@ -50,7 +50,7 @@ describe("TranscriptView tool events", () => {
     );
 
     expect(screen.getByText("plain assistant line")).toBeDefined();
-    expect(screen.getByText("✓ AppShell renders the client frame.")).toBeDefined();
+    expect(screen.getByText("[ok] AppShell renders the client frame.")).toBeDefined();
     expect(screen.getByText(/"ok": true/)).toBeDefined();
     expect(screen.getByText(/TranscriptView\.tsx/)).toBeDefined();
   });
