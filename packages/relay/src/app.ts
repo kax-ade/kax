@@ -4,6 +4,7 @@ import type { EventEmitter } from "node:events";
 import {
   AuthChallengeRequest,
   AuthVerifyRequest,
+  DeviceRegisterRequest,
   EnrollMachineRequest,
   EnrollUserRequest,
   InviteCreateRequest,
@@ -20,7 +21,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { RelayStore } from "./store.js";
+import type { DeviceRow, RelayStore } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -52,6 +53,7 @@ export interface AppDeps {
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
+const DEVICE_KEY_IN_USE = { error: "device key in use" } as const;
 const EMAIL_ALREADY_REGISTERED = { error: "email already registered" } as const;
 const EMAIL_NOT_VERIFIED = { error: "email not verified" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
@@ -64,6 +66,18 @@ const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
 
 function hashBearerToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("base64url");
+}
+
+function toDeviceInfo(device: DeviceRow) {
+  return {
+    deviceId: device.id,
+    publicKey: device.publicKey,
+    kind: device.kind,
+    name: device.name,
+    createdAt: new Date(device.createdAt).toISOString(),
+    lastSeenAt: new Date(device.lastSeenAt).toISOString(),
+    revokedAt: device.revokedAt !== undefined ? new Date(device.revokedAt).toISOString() : null,
+  };
 }
 
 function sendUnauthorized(reply: FastifyReply) {
@@ -202,6 +216,59 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.revokeRefreshToken(hashBearerToken(parsed.data.refreshToken), Date.now());
+    return { ok: true };
+  });
+
+  app.post("/auth/devices", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null || principal.kind !== "user") {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = DeviceRegisterRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const existing = await deps.store.findDeviceByPublicKey(parsed.data.publicKey);
+    if (existing !== null) {
+      if (existing.userId !== principal.id) {
+        return reply.code(409).send(DEVICE_KEY_IN_USE);
+      }
+      return toDeviceInfo(existing);
+    }
+
+    const device = await deps.store.createDevice({
+      userId: principal.id,
+      publicKey: parsed.data.publicKey,
+      kind: parsed.data.kind,
+      name: parsed.data.name,
+    });
+    return toDeviceInfo(device);
+  });
+
+  app.get("/auth/devices", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null || principal.kind !== "user") {
+      return sendUnauthorized(reply);
+    }
+
+    return (await deps.store.listDevices(principal.id)).map(toDeviceInfo);
+  });
+
+  app.delete("/auth/devices/:id", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (principal === null || principal.kind !== "user") {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const device = (await deps.store.listDevices(principal.id)).find((row) => row.id === id);
+    if (!device) {
+      return sendUnauthorized(reply);
+    }
+
+    await deps.store.revokeDevice(id, Date.now());
     return { ok: true };
   });
 
