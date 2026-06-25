@@ -43,6 +43,28 @@ async function loggedIn(app: FastifyInstance, email: string, displayName: string
   return { token: login.json().token, userId: register.json().userId };
 }
 
+async function createWorkspace(app: FastifyInstance, token: string, name = "Core"): Promise<string> {
+  const create = await app.inject({
+    method: "POST",
+    url: "/workspaces",
+    headers: { authorization: `Bearer ${token}` },
+    payload: { name },
+  });
+  expect(create.statusCode).toBe(200);
+  return create.json().workspaceId;
+}
+
+async function createProject(app: FastifyInstance, token: string, workspaceId: string, name = "App"): Promise<string> {
+  const create = await app.inject({
+    method: "POST",
+    url: `/workspaces/${workspaceId}/projects`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { name },
+  });
+  expect(create.statusCode).toBe(200);
+  return create.json().projectId;
+}
+
 describe("workspace routes", () => {
   const apps: FastifyInstance[] = [];
 
@@ -167,5 +189,155 @@ describe("workspace routes", () => {
       headers: { authorization: `Bearer ${owner.token}` },
     });
     expect(remove.statusCode).toBe(409);
+  });
+
+  it("creates, lists, gets, and deletes workspace projects", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const empty = await app.inject({
+      method: "GET",
+      url: `/workspaces/${workspaceId}/projects`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual([]);
+
+    const create = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/projects`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { name: "App" },
+    });
+    expect(create.statusCode).toBe(200);
+    expect(create.json()).toMatchObject({ workspaceId, name: "App" });
+    expect(create.json().projectId).toEqual(expect.any(String));
+    expect(create.json().createdAt).toEqual(expect.any(String));
+    const projectId = create.json().projectId;
+
+    const list = await app.inject({
+      method: "GET",
+      url: `/workspaces/${workspaceId}/projects`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([create.json()]);
+
+    const get = await app.inject({
+      method: "GET",
+      url: `/projects/${projectId}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(get.statusCode).toBe(200);
+    expect(get.json()).toEqual(create.json());
+
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/projects/${projectId}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(del.statusCode).toBe(200);
+    expect(del.json()).toEqual({ ok: true });
+
+    const after = await app.inject({
+      method: "GET",
+      url: `/projects/${projectId}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(after.statusCode).toBe(401);
+  });
+
+  it("creates, lists, updates, and removes project members", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const member = await loggedIn(app, "member@test.co", "Member");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const projectId = await createProject(app, owner.token, workspaceId);
+
+    const add = await app.inject({
+      method: "POST",
+      url: `/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { userId: member.userId, role: "member" },
+    });
+    expect(add.statusCode).toBe(200);
+    expect(add.json()).toMatchObject({ userId: member.userId, displayName: "Member", role: "member" });
+    expect(add.json().createdAt).toEqual(expect.any(String));
+
+    const list = await app.inject({
+      method: "GET",
+      url: `/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([add.json()]);
+
+    const patch = await app.inject({
+      method: "PATCH",
+      url: `/projects/${projectId}/members/${member.userId}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { role: "admin" },
+    });
+    expect(patch.statusCode).toBe(200);
+    expect(patch.json()).toMatchObject({ userId: member.userId, role: "admin" });
+
+    const remove = await app.inject({
+      method: "DELETE",
+      url: `/projects/${projectId}/members/${member.userId}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(remove.statusCode).toBe(200);
+    expect(remove.json()).toEqual({ ok: true });
+
+    const after = await app.inject({
+      method: "GET",
+      url: `/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(after.statusCode).toBe(200);
+    expect(after.json()).toEqual([]);
+  });
+
+  it("lets project admin override workspace viewer for project member management", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const viewer = await loggedIn(app, "viewer@test.co", "Viewer");
+    const third = await loggedIn(app, "third@test.co", "Third");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const projectId = await createProject(app, owner.token, workspaceId);
+
+    const workspaceMember = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { userId: viewer.userId, role: "viewer" },
+    });
+    expect(workspaceMember.statusCode).toBe(200);
+
+    const denied = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/projects`,
+      headers: { authorization: `Bearer ${viewer.token}` },
+      payload: { name: "Denied" },
+    });
+    expect(denied.statusCode).toBe(401);
+
+    const projectMember = await app.inject({
+      method: "POST",
+      url: `/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { userId: viewer.userId, role: "admin" },
+    });
+    expect(projectMember.statusCode).toBe(200);
+
+    const allowed = await app.inject({
+      method: "POST",
+      url: `/projects/${projectId}/members`,
+      headers: { authorization: `Bearer ${viewer.token}` },
+      payload: { userId: third.userId, role: "member" },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ userId: third.userId, role: "member" });
   });
 });
