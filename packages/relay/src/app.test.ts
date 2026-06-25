@@ -68,46 +68,26 @@ describe("relay app", () => {
     expect(v.json()).toEqual({ error: "unauthorized" });
   });
 
-  it("enrolls a user via an admin invite (single-use)", async () => {
+  it("returns gone for legacy user invites", async () => {
     const adminToken = await authenticate(app, adminKp);
     const inv = await app.inject({
       method: "POST", url: "/invites", payload: { kind: "user" },
       headers: { authorization: `Bearer ${adminToken}` },
     });
-    expect(inv.statusCode).toBe(200);
-    expect(typeof inv.json().expiresAt).toBe("string"); // ISO timestamp on the wire
-    const { code } = inv.json();
-    const newcomer = nacl.sign.keyPair();
-    const enroll = await app.inject({
-      method: "POST", url: "/enroll/user",
-      payload: { code, publicKey: b64(newcomer.publicKey), displayName: "New Person" },
-    });
-    expect(enroll.statusCode).toBe(200);
-    await authenticate(app, newcomer);
-    const again = await app.inject({
-      method: "POST", url: "/enroll/user",
-      payload: { code, publicKey: b64(nacl.sign.keyPair().publicKey), displayName: "Too Late" },
-    });
-    expect(again.statusCode).toBe(400);
+    expect(inv.statusCode).toBe(410);
+    expect(inv.json()).toEqual({ error: "user invites have been replaced by open signup" });
   });
 
-  it("requires admin for user invites but not machine invites", async () => {
-    const adminToken = await authenticate(app, adminKp);
-    const inv = await app.inject({
-      method: "POST", url: "/invites", payload: { kind: "user" },
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
+  it("returns gone for user invites but not machine invites", async () => {
     const memberKp = nacl.sign.keyPair();
-    await app.inject({
-      method: "POST", url: "/enroll/user",
-      payload: { code: inv.json().code, publicKey: b64(memberKp.publicKey), displayName: "Member" },
-    });
+    await store.createUser(b64(memberKp.publicKey), "Member");
     const memberToken = await authenticate(app, memberKp);
     const userInvite = await app.inject({
       method: "POST", url: "/invites", payload: { kind: "user" },
       headers: { authorization: `Bearer ${memberToken}` },
     });
-    expect(userInvite.statusCode).toBe(403);
+    expect(userInvite.statusCode).toBe(410);
+    expect(userInvite.json()).toEqual({ error: "user invites have been replaced by open signup" });
     const machineInvite = await app.inject({
       method: "POST", url: "/invites", payload: { kind: "machine" },
       headers: { authorization: `Bearer ${memberToken}` },
@@ -183,15 +163,8 @@ describe("relay app", () => {
     expect(ok.json()[0].boxedKey).toBe("bk");
 
     // non-owner user -> uniform 401
-    const userInv = await app.inject({
-      method: "POST", url: "/invites", payload: { kind: "user" },
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
     const strangerKp = nacl.sign.keyPair();
-    await app.inject({
-      method: "POST", url: "/enroll/user",
-      payload: { code: userInv.json().code, publicKey: b64(strangerKp.publicKey), displayName: "Stranger" },
-    });
+    await store.createUser(b64(strangerKp.publicKey), "Stranger");
     const strangerToken = await authenticate(app, strangerKp);
     const denied = await app.inject({ method: "GET", url: `/machines/${machineId}/keys`, headers: { authorization: `Bearer ${strangerToken}` } });
     expect(denied.statusCode).toBe(401);

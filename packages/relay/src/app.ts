@@ -16,6 +16,8 @@ import {
   RefreshRequest,
   ShareCreateRequest,
   WorkspaceCreateRequest,
+  WorkspaceInviteConsumeRequest,
+  WorkspaceInviteRequest,
   WorkspaceMemberRequest,
   WorkspaceUpdateRequest,
   type IceServer,
@@ -23,6 +25,7 @@ import {
   type MachineShareInfo,
   type OrgProjectInfo,
   type WorkspaceInfo,
+  type WorkspaceInviteResponse,
   type WorkspaceMemberInfo,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -30,7 +33,7 @@ import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canWrite, effectiveRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { DeviceRow, RelayStore, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -70,6 +73,7 @@ const INVALID_INVITE = { error: "invalid invite" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
+const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
@@ -123,6 +127,15 @@ function toProjectMemberInfo(member: WorkspaceProjectMemberRow, displayName: str
     displayName,
     role: member.role,
     createdAt: new Date(0).toISOString(),
+  };
+}
+
+function toWorkspaceInviteResponse(invite: WorkspaceInviteRow): WorkspaceInviteResponse {
+  return {
+    code: invite.code,
+    workspaceId: invite.workspaceId,
+    role: invite.role,
+    expiresAt: new Date(invite.expiresAt).toISOString(),
   };
 }
 
@@ -784,6 +797,56 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  app.post("/workspaces/:id/invites", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceInviteRequest.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const invite = await deps.store.createWorkspaceInvite({
+      workspaceId: id,
+      role: parsed.data.role,
+      createdByUserId: principal.id,
+      expiresAt: Date.now() + deps.inviteTtlMs,
+    });
+    return toWorkspaceInviteResponse(invite);
+  });
+
+  app.post("/invites/workspace/consume", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceInviteConsumeRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const invite = await deps.store.consumeWorkspaceInvite(parsed.data.code, principal.id, Date.now());
+    if (invite === null) {
+      return reply.code(400).send(INVALID_INVITE);
+    }
+
+    const workspace = await deps.store.findWorkspace(invite.workspaceId);
+    if (workspace === null) {
+      return reply.code(400).send(INVALID_INVITE);
+    }
+
+    return toWorkspaceInfo(workspace, invite.role);
+  });
+
   app.post("/invites", async (request, reply) => {
     const principal = await readBearerPrincipal(request, deps.auth);
     if (principal === null || principal.kind !== "user") {
@@ -795,8 +858,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(400).send(BAD_REQUEST);
     }
 
-    if (parsed.data.kind === "user" && !(await deps.store.isAdmin(principal.id))) {
-      return reply.code(403).send(FORBIDDEN);
+    if (parsed.data.kind === "user") {
+      return reply.code(410).send(USER_INVITES_REPLACED);
     }
 
     const invite = await deps.store.createInvite(parsed.data.kind, principal.id, Date.now() + deps.inviteTtlMs);
