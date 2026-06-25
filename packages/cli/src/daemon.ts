@@ -2,7 +2,7 @@ import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/tran
 import type { Vendor } from "@cadre/protocol";
 import { createSessionHostHandle } from "./host.js";
 import type { ClientCommandMsg } from "@cadre/protocol";
-import { RelayForwarder, type AdapterRegistry, type MirrorDiscovery, type ProjectManager, type SessionManager } from "cadred";
+import { RelayForwarder, type AdapterRegistry, type FsManager, type MirrorDiscovery, type ProjectManager, type SessionManager } from "cadred";
 import { defaultConfigDir, readRelayConfig } from "./pair.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
@@ -45,6 +45,8 @@ const VCS_COMMAND_TYPES = new Set<string>([
   "worktree.openReview",
 ]);
 
+const FS_COMMAND_TYPES = new Set<string>(["fs.listDir", "fs.roots"]);
+
 export async function startDaemon(
   options: {
     port?: number;
@@ -59,6 +61,7 @@ export async function startDaemon(
   let discovery: MirrorDiscovery | undefined;
   let manager: SessionManager | undefined;
   let projectManager: ProjectManager | undefined;
+  let fsManager: FsManager | undefined;
   let forwarder: RelayForwarder | undefined;
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
@@ -76,8 +79,10 @@ export async function startDaemon(
     discovery = handle.discovery;
     availableVendors = handle.availableVendors;
     projectManager = handle.projectManager;
+    fsManager = handle.fsManager;
   }
-  const server = new TransportServer(projectManager ? compositeHost(host, projectManager) : host, { port: options.port ?? 7878 });
+  const composite = projectManager && fsManager ? compositeHost(host, projectManager, fsManager) : host;
+  const server = new TransportServer(composite, { port: options.port ?? 7878 });
   await server.start();
   try {
     await discovery?.start();
@@ -95,8 +100,8 @@ export async function startDaemon(
       secretKey: config.secretKey,
       listSessions: () => relayManager.listSessionSummaries(),
       capabilities: availableVendors,
-      onEvent: (cb) => relayManager.onEvent(cb),
-      handle: (command, ctx) => relayManager.handle(command, ctx),
+      onEvent: (cb) => composite.onEvent(cb),
+      handle: (command, ctx) => composite.handle(command, ctx),
       listLocalPresence: () => relayManager.listLocalPresence(),
       emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
       setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
@@ -120,22 +125,18 @@ export async function startDaemon(
   };
 }
 
-function compositeHost(host: SessionHost, projectManager: ProjectManager): SessionHost {
+function compositeHost(host: SessionHost, projectManager: ProjectManager, fsManager: FsManager): SessionHost {
   return {
     handle(command, ctx) {
-      if (isVcsCommand(command)) {
-        void projectManager.handle(command, ctx);
-        return;
-      }
+      if (isVcsCommand(command)) { void projectManager.handle(command, ctx); return; }
+      if (isFsCommand(command)) { void fsManager.handle(command, ctx); return; }
       host.handle(command, ctx);
     },
     onEvent(handler) {
-      const unsubscribeHost = host.onEvent(handler);
-      const unsubscribeProjectManager = projectManager.onEvent(handler);
-      return () => {
-        unsubscribeHost();
-        unsubscribeProjectManager();
-      };
+      const a = host.onEvent(handler);
+      const b = projectManager.onEvent(handler);
+      // FsManager has no event stream today; if it grows one later it slots in here.
+      return () => { a(); b(); };
     },
     onDisconnect(connectionId) {
       host.onDisconnect?.(connectionId);
@@ -145,4 +146,8 @@ function compositeHost(host: SessionHost, projectManager: ProjectManager): Sessi
 
 function isVcsCommand(command: ClientCommandMsg): command is VcsCommand {
   return VCS_COMMAND_TYPES.has(command.type);
+}
+
+function isFsCommand(command: ClientCommandMsg): command is Extract<ClientCommandMsg, { type: "fs.listDir" | "fs.roots" }> {
+  return FS_COMMAND_TYPES.has(command.type);
 }
