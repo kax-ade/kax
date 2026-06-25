@@ -3,6 +3,7 @@ import { Monitor, Plus } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
+import { AccountMenu } from "./AccountMenu.js";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 
 export function WorkspaceRail() {
@@ -50,14 +51,7 @@ export function WorkspaceRail() {
       </div>
 
       <div className="mt-auto pt-2">
-        <button
-          type="button"
-          aria-label="accounts"
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => undefined}
-        >
-          @
-        </button>
+        <AccountMenu />
       </div>
     </nav>
   );

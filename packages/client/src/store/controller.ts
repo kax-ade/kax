@@ -29,6 +29,7 @@ export interface Controller {
   connectRelayFanout(): Promise<void>;
   disconnect(): Promise<void>;
   switchContext(scope: ActiveScope): Promise<void>;
+  disconnectContext(contextId: string): Promise<void>;
   spawn(machineId: string, vendor: Vendor, cwd: string): void;
   spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>, machineId?: string): void;
   openSession(sessionId: string): void;
@@ -248,19 +249,27 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setTransportMode(undefined);
   }
 
+  async function switchContext(scope: ActiveScope): Promise<void> {
+    await disconnectEngine();
+    store.getState().setActiveScope(scope);
+    const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
+    if (account) store.getState().ensureContextForAccount(account);
+    const context = store.getState().contexts.get(scope.contextId);
+    if (context?.kind === "relay") await connectRelayFanoutActive();
+    else await connectLocal();
+  }
+
   return {
     connect: connectLocal,
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
     disconnect: disconnectEngine,
-    async switchContext(scope) {
-      await disconnectEngine();
-      store.getState().setActiveScope(scope);
-      const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
-      if (account) store.getState().ensureContextForAccount(account);
-      const context = store.getState().contexts.get(scope.contextId);
-      if (context?.kind === "relay") await connectRelayFanoutActive();
-      else await connectLocal();
+    switchContext,
+    async disconnectContext(contextId) {
+      if (store.getState().active.contextId === contextId) {
+        await switchContext({ contextId: "local" });
+      }
+      store.getState().removeContext(contextId);
     },
     spawn(machineId, vendor, cwd) {
       selectOnNextCreate = true;
