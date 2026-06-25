@@ -71,6 +71,14 @@ describe("parseCliArgs", () => {
       name: hostname(),
     });
   });
+
+  it("parses login without a code as browser device login", () => {
+    expect(parseCliArgs(["login", "http://x"])).toEqual({
+      cmd: "login-device",
+      url: "http://x",
+      name: hostname(),
+    });
+  });
 });
 
 describe("main", () => {

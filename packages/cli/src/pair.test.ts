@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readRelayConfig, readUserConfig, runEnrollMachine, runLogin, runPair } from "./pair.js";
+import { readRelayConfig, readUserConfig, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
 
 describe("cadre pair", () => {
   it("enrolls a machine with an auth key and persists relay.json", async () => {
@@ -66,6 +66,59 @@ describe("cadre pair", () => {
 });
 
 describe("cadre login", () => {
+  it("runs browser device login and persists user.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-device-login-"));
+    let pollCount = 0;
+    const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
+      if (url === "http://relay.test/auth/device/start") {
+        const body = JSON.parse(init!.body!) as { deviceKind: string; devicePublicKey: string };
+        expect(body.deviceKind).toBe("cli");
+        expect(body.devicePublicKey.length).toBeGreaterThan(20);
+        return {
+          ok: true,
+          json: async () => ({
+            deviceCode: "dc",
+            userCode: "ABCDEFGH",
+            verificationUrl: "http://test/device?user_code=ABCDEFGH",
+            interval: 1,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          }),
+        };
+      }
+      expect(url).toBe("http://relay.test/auth/device/poll");
+      const body = JSON.parse(init!.body!) as { deviceCode: string };
+      expect(body.deviceCode).toBe("dc");
+      pollCount += 1;
+      return {
+        ok: true,
+        json: async () => (pollCount === 1
+          ? { status: "authorization_pending" }
+          : { status: "ok", token: "t", refreshToken: "r", userId: "u1" }),
+      };
+    });
+    const openBrowser = vi.fn();
+    const delayMs = vi.fn(async () => {});
+    const result = await runDeviceLogin({
+      relayUrl: "http://relay.test",
+      displayName: "Yihao",
+      configDir: dir,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openBrowser,
+      delayMs,
+      pollLimit: 3,
+    });
+
+    expect(openBrowser).toHaveBeenCalledWith("http://test/device?user_code=ABCDEFGH");
+    expect(delayMs).toHaveBeenCalledWith(1000);
+    expect(result.userId).toBe("u1");
+    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
+    expect(config).toEqual({
+      relayUrl: "http://relay.test", userId: "u1", displayName: "Yihao",
+      publicKey: expect.any(String), secretKey: expect.any(String),
+    });
+    expect(readUserConfig(dir)).toEqual(config);
+  });
+
   it("generates a keypair, enrolls the user, and persists user.json", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-login-"));
     const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
