@@ -74,6 +74,8 @@ function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser 
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
   store.getState().setActiveScope({ contextId: account.relayUrl });
+  // Mirror production: connectRelayFanout marks the now-active relay context connected.
+  store.getState().setConnection("connected");
 }
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
