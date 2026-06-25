@@ -54,6 +54,22 @@ async function createWorkspace(app: FastifyInstance, token: string, name = "Core
   return create.json().workspaceId;
 }
 
+async function createAuthKey(
+  app: FastifyInstance,
+  token: string,
+  workspaceId: string,
+  payload: { name?: string; role?: string; maxUses?: number; ttlSeconds?: number } = {},
+): Promise<{ authKey: string; info: { id: string; workspaceId: string; role: string } }> {
+  const create = await app.inject({
+    method: "POST",
+    url: `/workspaces/${workspaceId}/auth-keys`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { name: "Machine setup", ...payload },
+  });
+  expect(create.statusCode).toBe(200);
+  return create.json();
+}
+
 describe("auth-key routes", () => {
   const apps: FastifyInstance[] = [];
 
@@ -201,5 +217,113 @@ describe("auth-key routes", () => {
     });
     expect(list.statusCode).toBe(200);
     expect(list.json().map((key: { name: string }) => key.name)).toEqual(["Core key"]);
+  });
+
+  it("enrolls a machine with an auth key and lists it in the registry", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const key = await createAuthKey(app, owner.token, workspaceId, { role: "member" });
+
+    const enroll = await app.inject({
+      method: "POST",
+      url: "/enroll/machine",
+      payload: { authKey: key.authKey, publicKey: "machine-pk-1", name: "dev-box" },
+    });
+    expect(enroll.statusCode).toBe(200);
+    expect(enroll.json()).toMatchObject({ workspaceId, role: "member" });
+    expect(enroll.json().machineId).toEqual(expect.any(String));
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/machines",
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([
+      {
+        machineId: enroll.json().machineId,
+        name: "dev-box",
+        online: false,
+        lastSeenAt: expect.any(String),
+        capabilities: [],
+      },
+    ]);
+  });
+
+  it("rejects a second enroll with a single-use auth key", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const key = await createAuthKey(app, owner.token, workspaceId);
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/enroll/machine",
+      payload: { authKey: key.authKey, publicKey: "machine-pk-1", name: "dev-box-1" },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/enroll/machine",
+      payload: { authKey: key.authKey, publicKey: "machine-pk-2", name: "dev-box-2" },
+    });
+    expect(second.statusCode).toBe(400);
+    expect(second.json()).toEqual({ error: "invalid auth key" });
+  });
+
+  it("rejects enroll with a revoked auth key", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const key = await createAuthKey(app, owner.token, workspaceId);
+    const revoke = await app.inject({
+      method: "DELETE",
+      url: `/workspaces/${workspaceId}/auth-keys/${key.info.id}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(revoke.statusCode).toBe(200);
+
+    const enroll = await app.inject({
+      method: "POST",
+      url: "/enroll/machine",
+      payload: { authKey: key.authKey, publicKey: "machine-pk-1", name: "dev-box" },
+    });
+    expect(enroll.statusCode).toBe(400);
+    expect(enroll.json()).toEqual({ error: "invalid auth key" });
+  });
+
+  it("rejects enroll with an expired auth key", async () => {
+    const deps = makeDeps({ inviteTtlMs: -1 });
+    const app = await appFor(deps);
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const key = await createAuthKey(app, owner.token, workspaceId);
+
+    const enroll = await app.inject({
+      method: "POST",
+      url: "/enroll/machine",
+      payload: { authKey: key.authKey, publicKey: "machine-pk-1", name: "dev-box" },
+    });
+    expect(enroll.statusCode).toBe(400);
+    expect(enroll.json()).toEqual({ error: "invalid auth key" });
+  });
+
+  it("allows unlimited auth-key enrollments when maxUses is zero", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const key = await createAuthKey(app, owner.token, workspaceId, { maxUses: 0 });
+
+    for (let i = 1; i <= 3; i += 1) {
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        payload: { authKey: key.authKey, publicKey: `machine-pk-${i}`, name: `dev-box-${i}` },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json()).toMatchObject({ workspaceId, role: "member" });
+    }
   });
 });

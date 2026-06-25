@@ -6,7 +6,7 @@ import {
   AuthChallengeRequest,
   AuthVerifyRequest,
   DeviceRegisterRequest,
-  EnrollMachineRequest,
+  EnrollMachineWithKeyRequest,
   InviteCreateRequest,
   LoginRequest,
   LogoutRequest,
@@ -31,7 +31,7 @@ import {
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
-import { generateAuthKey } from "./auth-key-token.js";
+import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
@@ -72,6 +72,7 @@ const EMAIL_ALREADY_REGISTERED = { error: "email already registered" } as const;
 const EMAIL_NOT_VERIFIED = { error: "email not verified" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
 const INVALID_INVITE = { error: "invalid invite" } as const;
+const INVALID_AUTH_KEY = { error: "invalid auth key" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
@@ -977,14 +978,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   app.post("/enroll/machine", async (request, reply) => {
-    const parsed = EnrollMachineRequest.safeParse(request.body);
+    const parsed = EnrollMachineWithKeyRequest.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send(BAD_REQUEST);
     }
 
-    const invite = await deps.store.consumeInvite(parsed.data.code, "machine", Date.now());
-    if (invite === null) {
-      return reply.code(400).send(INVALID_INVITE);
+    const tokenHash = hashAuthKey(parsed.data.authKey);
+    const authKey = await deps.store.findAuthKeyByHash(tokenHash);
+    const now = Date.now();
+    if (
+      authKey === null
+      || authKey.revokedAt !== undefined
+      || authKey.expiresAt <= now
+      || (authKey.maxUses !== 0 && authKey.uses >= authKey.maxUses)
+    ) {
+      return reply.code(400).send(INVALID_AUTH_KEY);
     }
 
     const existing = await deps.store.findMachineByPublicKey(parsed.data.publicKey);
@@ -992,8 +1000,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(409).send(KEY_ALREADY_ENROLLED);
     }
 
-    const machine = await deps.store.createMachine(parsed.data.publicKey, parsed.data.name, invite.createdByUserId);
-    return { machineId: machine.id, ownerUserId: machine.ownerUserId };
+    const incremented = await deps.store.incrementAuthKeyUses(authKey.id);
+    if (incremented === null) {
+      return reply.code(400).send(INVALID_AUTH_KEY);
+    }
+
+    const machine = await deps.store.createMachine(parsed.data.publicKey, parsed.data.name, authKey.createdByUserId, authKey.workspaceId);
+    return { machineId: machine.id, workspaceId: authKey.workspaceId, role: authKey.role };
   });
 
   app.get("/machines", async (request, reply) => {

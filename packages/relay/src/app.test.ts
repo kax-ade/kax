@@ -20,6 +20,25 @@ async function authenticate(app: FastifyInstance, kp: nacl.SignKeyPair): Promise
   return v.json().token as string;
 }
 
+async function createMachineAuthKey(app: FastifyInstance, token: string): Promise<{ authKey: string; workspaceId: string }> {
+  const workspace = await app.inject({
+    method: "POST",
+    url: "/workspaces",
+    headers: { authorization: `Bearer ${token}` },
+    payload: { name: "Core" },
+  });
+  expect(workspace.statusCode).toBe(200);
+
+  const key = await app.inject({
+    method: "POST",
+    url: `/workspaces/${workspace.json().workspaceId}/auth-keys`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { name: "Machine setup", role: "member", maxUses: 1 },
+  });
+  expect(key.statusCode).toBe(200);
+  return { authKey: key.json().authKey, workspaceId: workspace.json().workspaceId };
+}
+
 describe("relay app", () => {
   let app: FastifyInstance;
   let store: InMemoryRelayStore;
@@ -97,14 +116,11 @@ describe("relay app", () => {
 
   it("pairs a machine and lists it in the registry with online flag", async () => {
     const adminToken = await authenticate(app, adminKp);
-    const inv = await app.inject({
-      method: "POST", url: "/invites", payload: { kind: "machine" },
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
+    const { authKey } = await createMachineAuthKey(app, adminToken);
     const machineKp = nacl.sign.keyPair();
     const enroll = await app.inject({
       method: "POST", url: "/enroll/machine",
-      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+      payload: { authKey, publicKey: b64(machineKp.publicKey), name: "dev-box" },
     });
     expect(enroll.statusCode).toBe(200);
     const machineId = enroll.json().machineId as string;
@@ -142,18 +158,16 @@ describe("relay app", () => {
 
   it("serves key grants to the machine owner only", async () => {
     const adminToken = await authenticate(app, adminKp);
-    const inv = await app.inject({
-      method: "POST", url: "/invites", payload: { kind: "machine" },
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const { authKey } = await createMachineAuthKey(app, adminToken);
     const machineKp = nacl.sign.keyPair();
     const enroll = await app.inject({
       method: "POST", url: "/enroll/machine",
-      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+      payload: { authKey, publicKey: b64(machineKp.publicKey), name: "dev-box" },
     });
     const machineId = enroll.json().machineId as string;
     await store.upsertKeyGrant({
-      scope: "machine", machineId, granteeUserId: enroll.json().ownerUserId,
+      scope: "machine", machineId, granteeUserId: admin.id,
       boxedKey: "bk", nonce: "n", senderPublicKey: b64(machineKp.publicKey),
     });
 
@@ -174,21 +188,19 @@ describe("relay app", () => {
 
   it("serves the machine owner to the machine itself and to the owner", async () => {
     const adminToken = await authenticate(app, adminKp);
-    const inv = await app.inject({
-      method: "POST", url: "/invites", payload: { kind: "machine" },
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const { authKey } = await createMachineAuthKey(app, adminToken);
     const machineKp = nacl.sign.keyPair();
     const enroll = await app.inject({
       method: "POST", url: "/enroll/machine",
-      payload: { code: inv.json().code, publicKey: b64(machineKp.publicKey), name: "dev-box" },
+      payload: { authKey, publicKey: b64(machineKp.publicKey), name: "dev-box" },
     });
     const machineId = enroll.json().machineId as string;
     const machineToken = await authenticate(app, machineKp);
 
     const asMachine = await app.inject({ method: "GET", url: `/machines/${machineId}/owner`, headers: { authorization: `Bearer ${machineToken}` } });
     expect(asMachine.statusCode).toBe(200);
-    expect(asMachine.json()).toEqual({ userId: enroll.json().ownerUserId, publicKey: b64(adminKp.publicKey), displayName: expect.any(String) });
+    expect(asMachine.json()).toEqual({ userId: admin.id, publicKey: b64(adminKp.publicKey), displayName: expect.any(String) });
 
     const asOwner = await app.inject({ method: "GET", url: `/machines/${machineId}/owner`, headers: { authorization: `Bearer ${adminToken}` } });
     expect(asOwner.statusCode).toBe(200);
