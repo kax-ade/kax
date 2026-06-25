@@ -7,6 +7,10 @@ export type UserRow = {
   publicKey: string;
   displayName: string;
   isAdmin: boolean;
+  email?: string;
+  passwordHash?: string;
+  emailVerifiedAt?: number;
+  createdAt?: number;
 };
 
 export type MachineRow = {
@@ -36,6 +40,35 @@ export type ShareRow = {
   createdAt: number;
 };
 
+export type DeviceKind = "cli" | "desktop" | "web";
+
+export type DeviceRow = {
+  id: string;
+  userId: string;
+  publicKey: string;
+  kind: DeviceKind;
+  name: string;
+  createdAt: number;
+  lastSeenAt: number;
+  revokedAt?: number;
+};
+
+export type EmailVerificationRow = {
+  tokenHash: string;
+  userId: string;
+  expiresAt: number;
+  consumedAt?: number;
+};
+
+export type RefreshTokenRow = {
+  tokenHash: string;
+  userId: string;
+  deviceId?: string;
+  expiresAt: number;
+  revokedAt?: number;
+  createdAt: number;
+};
+
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
 
@@ -62,6 +95,38 @@ export interface RelayStore {
   upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow>;
   findShare(machineId: string, userId: string): Promise<ShareRow | null>;
   listShares(machineId: string): Promise<ShareRow[]>;
+  findUserByEmail(email: string): Promise<UserRow | null>;
+  createUserWithPassword(input: {
+    email: string;
+    passwordHash: string;
+    displayName: string;
+    publicKey: string;
+    emailVerifiedAt?: number;
+  }): Promise<UserRow>;
+  setUserEmailVerified(userId: string, now: number): Promise<UserRow | null>;
+  createDevice(input: {
+    userId: string;
+    publicKey: string;
+    kind: DeviceKind;
+    name: string;
+  }): Promise<DeviceRow>;
+  findDeviceByPublicKey(publicKey: string): Promise<DeviceRow | null>;
+  listDevices(userId: string): Promise<DeviceRow[]>;
+  revokeDevice(deviceId: string, now: number): Promise<DeviceRow | null>;
+  createEmailVerification(input: {
+    tokenHash: string;
+    userId: string;
+    expiresAt: number;
+  }): Promise<EmailVerificationRow>;
+  consumeEmailVerification(tokenHash: string, now: number): Promise<EmailVerificationRow | null>;
+  createRefreshToken(input: {
+    tokenHash: string;
+    userId: string;
+    deviceId?: string;
+    expiresAt: number;
+  }): Promise<RefreshTokenRow>;
+  findRefreshToken(tokenHash: string): Promise<RefreshTokenRow | null>;
+  revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
@@ -98,6 +163,9 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly invites = new Map<string, InviteRow>();
   private readonly sessions = new Map<string, RegistrySession>();
   private readonly keyGrants = new Map<string, KeyGrant>();
+  private readonly devices = new Map<string, DeviceRow>();
+  private readonly emailVerifications = new Map<string, EmailVerificationRow>();
+  private readonly refreshTokens = new Map<string, RefreshTokenRow>();
 
   private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
     return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
@@ -147,6 +215,29 @@ export class InMemoryRelayStore implements RelayStore {
     };
     this.users.set(user.id, user);
     return user;
+  }
+
+  async findUserByEmail(email: string): Promise<UserRow | null> {
+    const user = [...this.users.values()].find((u) => u.email === email);
+    return user ? { ...user } : null;
+  }
+
+  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; publicKey: string; emailVerifiedAt?: number }): Promise<UserRow> {
+    const user: UserRow = {
+      id: randomUUID(), email: input.email, passwordHash: input.passwordHash,
+      displayName: input.displayName, publicKey: input.publicKey,
+      isAdmin: false, createdAt: Date.now(),
+      ...(input.emailVerifiedAt !== undefined ? { emailVerifiedAt: input.emailVerifiedAt } : {}),
+    };
+    this.users.set(user.id, user);
+    return { ...user };
+  }
+
+  async setUserEmailVerified(userId: string, now: number): Promise<UserRow | null> {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    user.emailVerifiedAt = now;
+    return { ...user };
   }
 
   async createMachine(publicKey: string, name: string, ownerUserId: string): Promise<MachineRow> {
@@ -222,5 +313,58 @@ export class InMemoryRelayStore implements RelayStore {
     return [...this.keyGrants.values()]
       .filter((grant) => grant.machineId === machineId && grant.granteeUserId === granteeUserId)
       .map((grant) => ({ ...grant }));
+  }
+
+  async createDevice(input: { userId: string; publicKey: string; kind: DeviceKind; name: string }): Promise<DeviceRow> {
+    const row: DeviceRow = { id: randomUUID(), ...input, createdAt: Date.now(), lastSeenAt: Date.now() };
+    this.devices.set(row.id, row);
+    return { ...row };
+  }
+
+  async findDeviceByPublicKey(publicKey: string): Promise<DeviceRow | null> {
+    const row = [...this.devices.values()].find((d) => d.publicKey === publicKey && !d.revokedAt);
+    return row ? { ...row } : null;
+  }
+
+  async listDevices(userId: string): Promise<DeviceRow[]> {
+    return [...this.devices.values()].filter((d) => d.userId === userId).map((d) => ({ ...d }));
+  }
+
+  async revokeDevice(deviceId: string, now: number): Promise<DeviceRow | null> {
+    const row = this.devices.get(deviceId);
+    if (!row) return null;
+    row.revokedAt = now;
+    return { ...row };
+  }
+
+  async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {
+    const row: EmailVerificationRow = { ...input };
+    this.emailVerifications.set(row.tokenHash, row);
+    return { ...row };
+  }
+
+  async consumeEmailVerification(tokenHash: string, now: number): Promise<EmailVerificationRow | null> {
+    const row = this.emailVerifications.get(tokenHash);
+    if (!row || row.consumedAt !== undefined || row.expiresAt <= now) return null;
+    row.consumedAt = now;
+    return { ...row };
+  }
+
+  async createRefreshToken(input: { tokenHash: string; userId: string; deviceId?: string; expiresAt: number }): Promise<RefreshTokenRow> {
+    const row: RefreshTokenRow = { ...input, createdAt: Date.now() };
+    this.refreshTokens.set(row.tokenHash, row);
+    return { ...row };
+  }
+
+  async findRefreshToken(tokenHash: string): Promise<RefreshTokenRow | null> {
+    const row = this.refreshTokens.get(tokenHash);
+    return row ? { ...row } : null;
+  }
+
+  async revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null> {
+    const row = this.refreshTokens.get(tokenHash);
+    if (!row) return null;
+    row.revokedAt = now;
+    return { ...row };
   }
 }
