@@ -1,4 +1,4 @@
-// full 4b path — WebRTC data channel over real relay signaling; post-open round-trips bypass the relay.
+// full 4b path: WebRTC data channel over real relay signaling; post-open round-trips bypass the relay.
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,7 +118,8 @@ describe("webrtc e2e (4b full path)", () => {
     const machineDir = mkdtempSync(join(tmpdir(), "cadre-e2e-m-"));
     const paired = await runPair({ relayUrl, code: machineInvite.code, name: "e2e-box", configDir: machineDir });
     machineId = paired.machineId;
-    const relayConfig = JSON.parse(readFileSync(join(machineDir, "relay.json"), "utf8")) as {
+    const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
+      bindingId: string;
       publicKey: string;
       secretKey: string;
     };
@@ -126,6 +127,7 @@ describe("webrtc e2e (4b full path)", () => {
     forwarder = new RelayForwarder({
       relayUrl,
       machineId,
+      bindingId: relayConfig.bindingId,
       publicKey: relayConfig.publicKey,
       secretKey: relayConfig.secretKey,
       listSessions: host.listSessions,

@@ -77,7 +77,8 @@ describe("share e2e (3R two users, real manager)", () => {
     const machineDir = mkdtempSync(join(tmpdir(), "cadre-3r-m-"));
     const paired = await runPair({ relayUrl, code: (await invite("machine")).code, name: "3r-box", configDir: machineDir });
     machineId = paired.machineId;
-    const relayConfig = JSON.parse(readFileSync(join(machineDir, "relay.json"), "utf8")) as {
+    const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
+      bindingId: string;
       publicKey: string; secretKey: string;
     };
 
@@ -87,8 +88,9 @@ describe("share e2e (3R two users, real manager)", () => {
 
     forwarder = new RelayForwarder({
       relayUrl, machineId,
+      bindingId: relayConfig.bindingId,
       publicKey: relayConfig.publicKey, secretKey: relayConfig.secretKey,
-      listSessions: () => manager.listSessionSummaries(),
+      listSessions: () => manager.listSessionSummariesFor(relayConfig.bindingId),
       onEvent: (cb) => manager.onEvent(cb),
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
@@ -125,7 +127,7 @@ describe("share e2e (3R two users, real manager)", () => {
     shareeClient.send({ type: "client.hello", userId: shareeUserId, name: "Bob" });
     ownerClient.send({ type: "session.spawn", machineId, vendor: "claude", cwd: "C:/3r", args: { adapterId: "fake" } });
     // Broadcast lifecycle events go to the (still-empty) session room over the relay;
-    // production discovers new sessions via the registry — mirror that here.
+    // production discovers new sessions via the registry; mirror that here.
     await vi.waitFor(async () => {
       const res = await fetch(`${relayUrl}/machines/${machineId}/sessions`, {
         headers: { authorization: `Bearer ${adminToken}` },

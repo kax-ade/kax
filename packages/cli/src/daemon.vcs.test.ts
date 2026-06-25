@@ -101,7 +101,7 @@ describe("cadre up VCS wiring", () => {
     const tmp = mkdtempSync(join(tmpdir(), "cadre-fs-"));
     try {
       const handle = await startDaemon({ port: 0, relay: true });
-      const forwarder = handle.forwarder!;
+      const forwarder = handle.forwarders[0]!;
       const opts = (forwarder as unknown as { options: RelayForwarderOptions }).options;
       const replies: any[] = [];
       const ctx = { connectionId: "c", reply: (e: any) => replies.push(e) };
