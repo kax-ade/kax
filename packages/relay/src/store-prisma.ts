@@ -21,13 +21,17 @@ import type {
 
 type PrismaUserRow = {
   id: string;
-  publicKey: string;
   displayName: string;
   isAdmin: boolean;
   email: string | null;
   passwordHash: string | null;
   emailVerifiedAt: Date | null;
   createdAt: Date;
+  devices?: {
+    publicKey: string;
+    revokedAt: Date | null;
+    createdAt: Date;
+  }[];
 };
 
 type PrismaMachineRow = {
@@ -62,7 +66,6 @@ const TRANSACTION_ATTEMPTS = 5;
 function toUser(user: PrismaUserRow): UserRow {
   const row: UserRow = {
     id: user.id,
-    publicKey: user.publicKey,
     displayName: user.displayName,
     isAdmin: user.isAdmin,
     createdAt: user.createdAt.getTime(),
@@ -76,6 +79,10 @@ function toUser(user: PrismaUserRow): UserRow {
   }
   if (user.emailVerifiedAt !== null) {
     row.emailVerifiedAt = user.emailVerifiedAt.getTime();
+  }
+  const device = user.devices?.find((d) => d.revokedAt === null);
+  if (device) {
+    row.publicKey = device.publicKey;
   }
 
   return row;
@@ -372,7 +379,10 @@ export class PrismaRelayStore implements RelayStore {
     return (await this.prisma.share.findMany({ where: { machineId } })).map(toShare);
   }
   async listUsers(): Promise<UserRow[]> {
-    return (await this.prisma.user.findMany({ orderBy: { createdAt: "asc" } })).map(toUser);
+    return (await this.prisma.user.findMany({
+      include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+      orderBy: { createdAt: "asc" },
+    })).map(toUser);
   }
 
   constructor(private readonly prisma: PrismaClient) {}
@@ -394,12 +404,19 @@ export class PrismaRelayStore implements RelayStore {
 
             const user = await tx.user.create({
               data: {
-                publicKey,
                 displayName,
                 isAdmin: true,
               },
             });
-            return toUser(user);
+            const device = await tx.device.create({
+              data: {
+                userId: user.id,
+                publicKey,
+                kind: "desktop",
+                name: "legacy",
+              },
+            });
+            return toUser({ ...user, devices: [device] });
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
@@ -416,19 +433,33 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async findUserByPublicKey(publicKey: string): Promise<UserRow | null> {
-    const user = await this.prisma.user.findUnique({
-      where: { publicKey },
+    const device = await this.prisma.device.findFirst({
+      where: { publicKey, revokedAt: null },
+      include: {
+        user: {
+          include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+        },
+      },
     });
-    return user === null ? null : toUser(user);
+    if (device === null) return null;
+    const user = toUser(device.user);
+    user.publicKey = device.publicKey;
+    return user;
   }
 
   async findUserByEmail(email: string): Promise<UserRow | null> {
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+    });
     return user ? toUser(user) : null;
   }
 
   async findUserById(userId: string): Promise<UserRow | null> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+    });
     return user ? toUser(user) : null;
   }
 
@@ -453,23 +484,31 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createUser(publicKey: string, displayName: string): Promise<UserRow> {
-    const user = await this.prisma.user.create({
-      data: {
-        publicKey,
-        displayName,
-        isAdmin: false,
-      },
+    return await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          displayName,
+          isAdmin: false,
+        },
+      });
+      const device = await tx.device.create({
+        data: {
+          userId: user.id,
+          publicKey,
+          kind: "desktop",
+          name: "legacy",
+        },
+      });
+      return toUser({ ...user, devices: [device] });
     });
-    return toUser(user);
   }
 
-  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; publicKey: string; emailVerifiedAt?: number }): Promise<UserRow> {
+  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; emailVerifiedAt?: number }): Promise<UserRow> {
     const user = await this.prisma.user.create({
       data: {
         email: input.email,
         passwordHash: input.passwordHash,
         displayName: input.displayName,
-        publicKey: input.publicKey,
         isAdmin: false,
         ...(input.emailVerifiedAt !== undefined ? { emailVerifiedAt: new Date(input.emailVerifiedAt) } : {}),
       },

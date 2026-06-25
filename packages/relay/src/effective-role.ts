@@ -68,7 +68,7 @@ export async function computeMachineShares(store: RelayStore, machineId: string)
     for (const m of members) {
       if (m.userId === machine.ownerUserId) continue;
       const user = await store.findUserById(m.userId);
-      if (!user) continue;
+      if (!user?.publicKey) continue;
       out.set(m.userId, {
         machineId, userId: m.userId,
         role: toDaemonShareRole(m.role),
@@ -79,7 +79,7 @@ export async function computeMachineShares(store: RelayStore, machineId: string)
   const explicit = await store.listShares(machineId);
   for (const s of explicit) {
     const user = await store.findUserById(s.userId);
-    if (!user) continue;
+    if (!user?.publicKey) continue;
     out.set(s.userId, { machineId, userId: s.userId, role: s.role, publicKey: user.publicKey, displayName: user.displayName });
   }
   return [...out.values()];

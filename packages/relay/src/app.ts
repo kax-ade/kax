@@ -1,12 +1,11 @@
 import rateLimit from "@fastify/rate-limit";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import {
   AuthChallengeRequest,
   AuthVerifyRequest,
   DeviceRegisterRequest,
   EnrollMachineRequest,
-  EnrollUserRequest,
   InviteCreateRequest,
   LoginRequest,
   LogoutRequest,
@@ -202,7 +201,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       email: parsed.data.email,
       passwordHash,
       displayName: parsed.data.displayName,
-      publicKey: "user:" + randomUUID(),
       emailVerifiedAt: requireEmailVerification ? undefined : now,
     });
 
@@ -547,14 +545,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       userId: parsed.data.userId,
       role: parsed.data.role,
     });
-    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
-      deps.shareEvents?.emit("share", {
-        machineId: machine.id,
-        userId: member.userId,
-        role: toDaemonShareRole(member.role),
-        publicKey: targetUser.publicKey,
-        displayName: targetUser.displayName,
-      } satisfies MachineShareInfo);
+    if (targetUser.publicKey) {
+      for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+        deps.shareEvents?.emit("share", {
+          machineId: machine.id,
+          userId: member.userId,
+          role: toDaemonShareRole(member.role),
+          publicKey: targetUser.publicKey,
+          displayName: targetUser.displayName,
+        } satisfies MachineShareInfo);
+      }
     }
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
@@ -594,14 +594,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       userId,
       role: parsed.data.role,
     });
-    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
-      deps.shareEvents?.emit("share", {
-        machineId: machine.id,
-        userId: member.userId,
-        role: toDaemonShareRole(member.role),
-        publicKey: targetUser.publicKey,
-        displayName: targetUser.displayName,
-      } satisfies MachineShareInfo);
+    if (targetUser.publicKey) {
+      for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+        deps.shareEvents?.emit("share", {
+          machineId: machine.id,
+          userId: member.userId,
+          role: toDaemonShareRole(member.role),
+          publicKey: targetUser.publicKey,
+          displayName: targetUser.displayName,
+        } satisfies MachineShareInfo);
+      }
     }
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
@@ -888,26 +890,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     };
   });
 
-  app.post("/enroll/user", async (request, reply) => {
-    const parsed = EnrollUserRequest.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send(BAD_REQUEST);
-    }
-
-    const invite = await deps.store.consumeInvite(parsed.data.code, "user", Date.now());
-    if (invite === null) {
-      return reply.code(400).send(INVALID_INVITE);
-    }
-
-    const existing = await deps.store.findUserByPublicKey(parsed.data.publicKey);
-    if (existing !== null) {
-      return reply.code(409).send(KEY_ALREADY_ENROLLED);
-    }
-
-    const user = await deps.store.createUser(parsed.data.publicKey, parsed.data.displayName);
-    return { userId: user.id };
-  });
-
   app.post("/enroll/machine", async (request, reply) => {
     const parsed = EnrollMachineRequest.safeParse(request.body);
     if (!parsed.success) {
@@ -977,6 +959,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!machine || !allowed) return sendUnauthorized(reply);
     const owner = await deps.store.findUserById(machine.ownerUserId);
     if (!owner) return sendUnauthorized(reply);
+    if (!owner.publicKey) return sendUnauthorized(reply);
     return { userId: owner.id, publicKey: owner.publicKey, displayName: owner.displayName };
   });
 
@@ -1014,6 +997,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const sharee = await deps.store.findUserById(parsed.data.userId);
     if (!sharee) return reply.code(400).send(BAD_REQUEST);
+    if (!sharee.publicKey) return reply.code(400).send(BAD_REQUEST);
     if (sharee.id === machine.ownerUserId) return reply.code(400).send(BAD_REQUEST); // self-share would downgrade the owner
     const share = await deps.store.upsertShare(machine.id, sharee.id, parsed.data.role);
     deps.shareEvents?.emit("share", {
