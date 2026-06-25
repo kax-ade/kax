@@ -1,10 +1,14 @@
 import type {
+  FileStatusEntry,
   MachineInfo,
   OrgTree,
   PresenceViewer,
+  ProjectInfo,
   SessionEventMsg,
   SessionSummary,
   Viewer,
+  WorktreeInfo,
+  WorktreeStatus,
 } from "@cadre/protocol";
 import type { TransportInfo } from "@cadre/transport/client";
 
@@ -31,6 +35,10 @@ export interface RelayContext {
   connectionError?: string;
   transportMode?: TransportInfo;
   sessions: Map<string, SessionSummary>;
+  projects: Map<string, ProjectInfo>;
+  worktrees: Map<string, WorktreeInfo[]>;
+  worktreeStatuses: Map<string, WorktreeStatus>;
+  worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineInfo>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
@@ -63,6 +71,10 @@ export interface ActiveProjection {
   transportMode?: TransportInfo;
   org: OrgTree | undefined;
   sessions: Map<string, SessionSummary>;
+  projects: Map<string, ProjectInfo>;
+  worktrees: Map<string, WorktreeInfo[]>;
+  worktreeStatuses: Map<string, WorktreeStatus>;
+  worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineInfo>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
@@ -75,6 +87,10 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     kind,
     connection: "disconnected",
     sessions: new Map<string, SessionSummary>(),
+    projects: new Map<string, ProjectInfo>(),
+    worktrees: new Map<string, WorktreeInfo[]>(),
+    worktreeStatuses: new Map<string, WorktreeStatus>(),
+    worktreeFiles: new Map<string, FileStatusEntry[]>(),
     machines: new Map<string, MachineInfo>(),
     presence: new Map<string, PresenceViewer[]>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
@@ -90,6 +106,10 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       connection: "disconnected",
       org: undefined,
       sessions: new Map<string, SessionSummary>(),
+      projects: new Map<string, ProjectInfo>(),
+      worktrees: new Map<string, WorktreeInfo[]>(),
+      worktreeStatuses: new Map<string, WorktreeStatus>(),
+      worktreeFiles: new Map<string, FileStatusEntry[]>(),
       machines: new Map<string, MachineInfo>(),
       presence: new Map<string, PresenceViewer[]>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
@@ -103,6 +123,10 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     transportMode: context.transportMode,
     org: context.org,
     sessions: context.sessions,
+    projects: context.projects,
+    worktrees: context.worktrees,
+    worktreeStatuses: context.worktreeStatuses,
+    worktreeFiles: context.worktreeFiles,
     machines: context.machines,
     presence: context.presence,
     turns: context.turns,

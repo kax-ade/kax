@@ -300,6 +300,44 @@ describe("mutators target the active context", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
+  it("applies project events to their origin context without changing the active local projection", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "wss://r");
+
+    store.getState().upsertContext(relay);
+    store.getState().applyEvent({ type: "project.list.result", projects: [project] }, relay.contextId);
+
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().projects.size).toBe(0);
+    expect(store.getState().contexts.get("local")?.projects.size).toBe(0);
+    expect(store.getState().contexts.get(relay.contextId)?.projects.get("p-1")).toBe(project);
+  });
+
+  it("projects origin-context projects when that context becomes active", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "wss://r");
+
+    store.getState().upsertContext(relay);
+    store.getState().applyEvent({ type: "project.list.result", projects: [project] }, relay.contextId);
+    store.getState().setActiveScope({ contextId: relay.contextId });
+
+    expect(store.getState().projects.get("p-1")).toBe(project);
+  });
+
+  it("applies connection updates to their origin context without changing the active local projection", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "wss://r");
+
+    store.getState().upsertContext(relay);
+    store.getState().setConnection("connected", undefined, relay.contextId);
+
+    expect(store.getState().connection).toBe("disconnected");
+    expect(store.getState().contexts.get(relay.contextId)?.connection).toBe("connected");
+
+    store.getState().setActiveScope({ contextId: relay.contextId });
+    expect(store.getState().connection).toBe("connected");
+  });
+
   it("applies session lifecycle events to the active local context", () => {
     const store = createSessionStore();
 
