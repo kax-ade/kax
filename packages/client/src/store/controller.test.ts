@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
@@ -24,6 +25,36 @@ function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandM
     transportInfo: () => undefined,
     fire: (e) => { for (const h of handlers) h(e); },
   };
+}
+
+function relayUser() {
+  const keyPair = generateSigningKeyPair();
+  return {
+    relayUrl: "http://relay.test",
+    userId: "u-1",
+    publicKey: keyPair.publicKey,
+    secretKey: keyPair.secretKey,
+    displayName: "Yihao",
+  };
+}
+
+function fakeRelayFetch(routes: Record<string, (init?: RequestInit) => { status?: number; body?: unknown }>) {
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/challenge")) {
+      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+    }
+    if (url.endsWith("/auth/verify")) {
+      return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+    }
+    for (const [suffix, handler] of Object.entries(routes)) {
+      if (url.endsWith(suffix)) {
+        const out = handler(init);
+        const status = out.status ?? 200;
+        return { ok: status < 400, status, json: async () => out.body ?? {} };
+      }
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  }) as unknown as typeof fetch;
 }
 
 describe("controller", () => {
@@ -420,5 +451,115 @@ describe("controller", () => {
     } satisfies ProjectInfo;
     engine.fire({ type: "project.lifecycle", change: "added", project: vcsProject });
     expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
+  });
+
+  it("creates and deletes relay checkouts, then refetches the org tree", async () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser(relayUser());
+    const engine = fakeEngine();
+    let orgFetches = 0;
+    const fetchImpl = fakeRelayFetch({
+      "/projects/op-1/checkouts": (init) => {
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(init!.body as string)).toEqual({ machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" });
+        return {
+          body: {
+            checkoutId: "co-1",
+            projectId: "op-1",
+            machineId: "m-1",
+            path: "/repo",
+            daemonProjectId: "dp-1",
+            createdAt: "2026-06-25T00:00:00.000Z",
+          },
+        };
+      },
+      "/checkouts/co-1": (init) => {
+        expect(init?.method).toBe("DELETE");
+        return { body: { ok: true } };
+      },
+      "/org": () => {
+        orgFetches += 1;
+        return { body: { workspaces: [] } };
+      },
+    });
+    const controller = createController(store, engine, { fetchImpl });
+
+    await expect(controller.createCheckout("op-1", { machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" }))
+      .resolves.toMatchObject({ checkoutId: "co-1" });
+    await expect(controller.deleteCheckout("co-1")).resolves.toBeUndefined();
+    expect(orgFetches).toBe(2);
+    expect(store.getState().org).toEqual({ workspaces: [] });
+  });
+
+  it("migrates legacy workspaces once after an empty org tree loads", async () => {
+    const store = createSessionStore();
+    store.getState().setRelayUser(relayUser());
+    const workspaceId = store.getState().createWorkspace("Legacy");
+    store.getState().assignProject({ machineId: "m-1", projectId: "dp-1" }, workspaceId);
+    store.getState().applyEvent({
+      type: "project.list.result",
+      projects: [{
+        projectId: "dp-1",
+        machineId: "m-1",
+        name: "cadre",
+        path: "/repo",
+        vcs: {
+          kind: "none",
+          refKind: "none",
+          capabilities: {
+            isolation: "none",
+            branches: false,
+            aheadBehind: false,
+            merge: false,
+            fileStatus: false,
+            stage: false,
+            needsConnection: false,
+          },
+        },
+        health: "ok",
+      }],
+    });
+    let orgCalls = 0;
+    const fetchImpl = fakeRelayFetch({
+      "/org": () => {
+        orgCalls += 1;
+        return {
+          body: orgCalls === 1
+            ? { workspaces: [] }
+            : { workspaces: [{ workspaceId: "w-1", name: "Legacy", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }] },
+        };
+      },
+      "/workspaces": (init) => {
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(init!.body as string)).toEqual({ name: "Legacy" });
+        return { body: { workspaceId: "w-1", name: "Legacy", role: "owner", createdAt: "2026-06-25T00:00:00.000Z" } };
+      },
+      "/workspaces/w-1/projects": (init) => {
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(init!.body as string)).toEqual({ name: "Legacy cadre" });
+        return { body: { projectId: "op-1", workspaceId: "w-1", name: "Legacy cadre", createdAt: "2026-06-25T00:00:00.000Z" } };
+      },
+      "/projects/op-1/checkouts": (init) => {
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(init!.body as string)).toEqual({ machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" });
+        return {
+          body: {
+            checkoutId: "co-1",
+            projectId: "op-1",
+            machineId: "m-1",
+            path: "/repo",
+            daemonProjectId: "dp-1",
+            createdAt: "2026-06-25T00:00:00.000Z",
+          },
+        };
+      },
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { fetchImpl });
+
+    await controller.connectRelayFanout();
+    await vi.waitFor(() => expect(store.getState().legacyMigratedAt).toBeTypeOf("number"));
+    expect(store.getState().workspaces).toEqual([]);
+    expect(store.getState().org?.workspaces[0]?.workspaceId).toBe("w-1");
   });
 });

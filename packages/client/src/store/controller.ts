@@ -1,8 +1,25 @@
 import type { StoreApi } from "zustand/vanilla";
-import type { ProjectInfo, Role, SpawnTargetMsg, Vendor } from "@cadre/protocol";
+import type {
+  CheckoutCreateRequest,
+  OrgCheckoutInfo,
+  OrgEvent,
+  OrgProjectNode,
+  OrgWorkspaceNode,
+  ProjectInfo,
+  Role,
+  SpawnTargetMsg,
+  Vendor,
+} from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import type { SessionState } from "./store.js";
+import {
+  createCheckout as createRelayCheckout,
+  createOrgProject as createRelayOrgProject,
+  createOrgWorkspace as createRelayOrgWorkspace,
+  deleteCheckout as deleteRelayCheckout,
+  fetchOrgTree,
+} from "../relay/org.js";
 
 export interface Controller {
   connect(): Promise<void>;
@@ -10,7 +27,7 @@ export interface Controller {
   connectRelayFanout(): Promise<void>;
   disconnect(): Promise<void>;
   spawn(machineId: string, vendor: Vendor, cwd: string): void;
-  spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>): void;
+  spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>, machineId?: string): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   attach(sessionId: string): void;
@@ -33,12 +50,17 @@ export interface Controller {
   browseRoots(machineId: string): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string }>;
   browseDir(machineId: string, path: string): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  createWorkspace(name: string): Promise<OrgWorkspaceNode>;
+  createOrgProject(workspaceId: string, name: string): Promise<OrgProjectNode>;
+  createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
+  deleteCheckout(checkoutId: string): Promise<void>;
 }
 
-export interface ControllerOptions { fsTimeoutMs?: number; }
+export interface ControllerOptions { fsTimeoutMs?: number; fetchImpl?: typeof fetch; }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const fetchImpl = options.fetchImpl ?? fetch;
   let msgCounter = 0;
   let selectOnNextCreate = false;
   let fanoutTransport: MultiMachineTransport | undefined;
@@ -81,6 +103,54 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
+  async function maybeMigrateLegacyOrg(): Promise<void> {
+    const state = store.getState();
+    const relayUser = state.relayUser;
+    if (!relayUser || state.legacyMigratedAt || state.workspaces.length === 0 || (state.org?.workspaces.length ?? 0) > 0) return;
+
+    try {
+      for (const workspace of state.workspaces) {
+        const relayWorkspace = await createRelayOrgWorkspace(relayUser, { name: workspace.name || "Workspace" }, fetchImpl);
+        for (const ref of workspace.projectRefs) {
+          const project = store.getState().projects.get(ref.projectId);
+          if (!project) continue;
+          const relayProject = await createRelayOrgProject(
+            relayUser,
+            relayWorkspace.workspaceId,
+            { name: `${workspace.name || "Workspace"} ${project.name}` },
+            fetchImpl,
+          );
+          await createRelayCheckout(
+            relayUser,
+            relayProject.projectId,
+            { machineId: ref.machineId, path: project.path, daemonProjectId: project.projectId },
+            fetchImpl,
+          );
+        }
+      }
+      store.getState().setLegacyWorkspaces([]);
+      store.getState().setLegacyMigratedAt(Date.now());
+      store.getState().setOrgTree(await fetchOrgTree(relayUser, fetchImpl));
+    } catch (err) {
+      console.warn("cadre legacy org migration failed", err);
+    }
+  }
+
+  async function refreshOrgTree(options: { migrate?: boolean } = {}): Promise<void> {
+    const relayUser = store.getState().relayUser;
+    if (!relayUser) {
+      store.getState().setOrgTree(undefined);
+      return;
+    }
+    try {
+      const tree = await fetchOrgTree(relayUser, fetchImpl);
+      store.getState().setOrgTree(tree);
+      if (options.migrate !== false) await maybeMigrateLegacyOrg();
+    } catch {
+      store.getState().setOrgTree(undefined);
+    }
+  }
+
   interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
   const pendingFs = new Map<string, Pending<any>>();
   const pendingAdd = new Map<string, Pending<any>>();
@@ -104,8 +174,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   engine.onEvent((event) => {
+    const maybeOrgEvent = event as typeof event | OrgEvent;
     store.getState().applyEvent(event);
     store.getState().setTransportMode(engine.transportInfo());
+    if (maybeOrgEvent.type === "org") {
+      store.getState().applyOrgEvent(maybeOrgEvent);
+      void refreshOrgTree({ migrate: false });
+    }
     if (event.type === "fs.listDir.result" || event.type === "fs.roots.result") {
       settleFs(event.requestId, event);
     }
@@ -148,6 +223,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           relayUrl: relayUser.relayUrl,
           machineId,
           identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
+          fetchImpl,
           peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
           relayOnly: relayUser.relayOnly,
         }));
@@ -156,6 +232,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         engine.send({ type: "client.hello", userId: relayUser.userId, name: relayUser.displayName });
         engine.send({ type: "session.list" });
         engine.send({ type: "project.list" });
+        void refreshOrgTree();
       } catch (err) {
         store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
       }
@@ -170,6 +247,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           relayUrl: relayUser.relayUrl,
           identity: { userId: relayUser.userId, publicKey: relayUser.publicKey, secretKey: relayUser.secretKey },
           clientHello: { userId: relayUser.userId, name: relayUser.displayName },
+          fetchImpl,
           peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
           relayOnly: relayUser.relayOnly,
         });
@@ -178,6 +256,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         store.getState().setTransportMode(engine.transportInfo());
         fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
         reconcileFanout();
+        void refreshOrgTree();
       } catch (err) {
         fanoutTransport = undefined;
         disposeFanoutReconciler();
@@ -195,9 +274,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       selectOnNextCreate = true;
       engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {} });
     },
-    spawnTo(target, vendor, args) {
+    spawnTo(target, vendor, args, machineId) {
       selectOnNextCreate = true;
-      engine.send({ type: "session.spawn", machineId: "gui", vendor, target, args });
+      engine.send({ type: "session.spawn", machineId: machineId ?? "gui", vendor, target, args });
     },
     openSession,
     renameSession(sessionId, name) {
@@ -283,6 +362,33 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer });
         engine.send({ type: "project.add", machineId, path, requestId });
       });
+    },
+    async createWorkspace(name) {
+      const relayUser = store.getState().relayUser;
+      if (!relayUser) throw new Error("no relay user configured");
+      const workspace = await createRelayOrgWorkspace(relayUser, { name }, fetchImpl);
+      await refreshOrgTree({ migrate: false });
+      return workspace;
+    },
+    async createOrgProject(workspaceId, name) {
+      const relayUser = store.getState().relayUser;
+      if (!relayUser) throw new Error("no relay user configured");
+      const project = await createRelayOrgProject(relayUser, workspaceId, { name }, fetchImpl);
+      await refreshOrgTree({ migrate: false });
+      return project;
+    },
+    async createCheckout(projectId, body) {
+      const relayUser = store.getState().relayUser;
+      if (!relayUser) throw new Error("no relay user configured");
+      const checkout = await createRelayCheckout(relayUser, projectId, body, fetchImpl);
+      await refreshOrgTree({ migrate: false });
+      return checkout;
+    },
+    async deleteCheckout(checkoutId) {
+      const relayUser = store.getState().relayUser;
+      if (!relayUser) throw new Error("no relay user configured");
+      await deleteRelayCheckout(relayUser, checkoutId, fetchImpl);
+      await refreshOrgTree({ migrate: false });
     },
   };
 }

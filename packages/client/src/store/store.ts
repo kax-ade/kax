@@ -4,6 +4,8 @@ import type {
   DaemonEventMsg,
   FileStatusEntry,
   MachineInfo,
+  OrgEvent,
+  OrgTree,
   PresenceViewer,
   ProjectInfo,
   RegistryEvent,
@@ -24,6 +26,12 @@ export interface Workspace { id: string; name: string; projectRefs: ProjectRef[]
 export interface KeyBindings { navBack: string; navForward: string }
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
+
+export interface OrgState {
+  org: OrgTree | undefined;
+  setOrgTree(tree: OrgTree | undefined): void;
+  applyOrgEvent(event: OrgEvent): void;
+}
 
 export interface RelayUser {
   relayUrl: string;
@@ -59,7 +67,9 @@ export interface SessionState {
   dockLayout?: unknown;
   workspaces: Workspace[];
   activeWorkspaceId?: string;
+  legacyMigratedAt?: number;
   keybindings: KeyBindings;
+  org: OrgTree | undefined;
 
   setConnection(state: ConnectionState, error?: string): void;
   setTransportMode(info?: TransportInfo): void;
@@ -82,8 +92,12 @@ export interface SessionState {
   renameWorkspace(id: string, name: string): void;
   deleteWorkspace(id: string): void;
   assignProject(ref: ProjectRef, workspaceId: string | null): void;
+  setLegacyWorkspaces(workspaces: Workspace[]): void;
+  setLegacyMigratedAt(timestamp: number): void;
   setActiveWorkspace(id: string | undefined): void;
   setKeybindings(bindings: KeyBindings): void;
+  setOrgTree(tree: OrgTree | undefined): void;
+  applyOrgEvent(event: OrgEvent): void;
 }
 
 const STORAGE_KEY = "cadre.settings";
@@ -98,6 +112,7 @@ interface PersistedSettings {
   fonts: FontSelection;
   dockLayout?: unknown;
   workspaces: Workspace[];
+  legacyMigratedAt?: number;
   keybindings: KeyBindings;
 }
 
@@ -153,7 +168,19 @@ function saveSettings(s: PersistedSettings): void {
 
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
-  return { daemonUrl: s.daemonUrl, userId: s.userId, name: s.name, relayUser: s.relayUser, themeId: s.themeId, themeMode: s.themeMode, fonts: s.fonts, dockLayout: s.dockLayout, workspaces: s.workspaces, keybindings: s.keybindings };
+  return {
+    daemonUrl: s.daemonUrl,
+    userId: s.userId,
+    name: s.name,
+    relayUser: s.relayUser,
+    themeId: s.themeId,
+    themeMode: s.themeMode,
+    fonts: s.fonts,
+    dockLayout: s.dockLayout,
+    workspaces: s.workspaces,
+    legacyMigratedAt: s.legacyMigratedAt,
+    keybindings: s.keybindings,
+  };
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -177,7 +204,9 @@ export function createSessionStore(): StoreApi<SessionState> {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     workspaces: initial.workspaces,
+    legacyMigratedAt: initial.legacyMigratedAt,
     keybindings: initial.keybindings,
+    org: undefined,
     activeWorkspaceId: undefined,
     availableThemes: [],
     connection: "disconnected",
@@ -270,8 +299,18 @@ export function createSessionStore(): StoreApi<SessionState> {
       }));
       saveSettings(currentSettings(get));
     },
+    setLegacyWorkspaces: (workspaces) => {
+      set({ workspaces });
+      saveSettings(currentSettings(get));
+    },
+    setLegacyMigratedAt: (legacyMigratedAt) => {
+      set({ legacyMigratedAt });
+      saveSettings(currentSettings(get));
+    },
     setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
+    setOrgTree: (org) => set({ org }),
+    applyOrgEvent: () => set({ org: undefined }),
 
     applyEvent: (event) =>
       set((prev) => {

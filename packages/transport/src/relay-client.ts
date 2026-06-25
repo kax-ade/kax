@@ -3,7 +3,7 @@ import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import {
-  KeyGrant, Presence, RelayFrame, SignalMessage,
+  KeyGrant, OrgEvent, Presence, RelayFrame, SignalMessage,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
 import { decodeDaemonFrame } from "./frame.js";
@@ -93,6 +93,11 @@ export class RelayTransportClient implements SessionTransport {
       const parsed = Presence.safeParse(raw);
       if (!parsed.success) return;
       for (const handler of this.handlers) handler(parsed.data);
+    });
+    socket.on("org", (raw: unknown) => {
+      const parsed = OrgEvent.safeParse(raw);
+      if (!parsed.success) return;
+      for (const handler of this.handlers) handler(parsed.data as unknown as DaemonEventMsg);
     });
 
     await new Promise<void>((resolve, reject) => {
