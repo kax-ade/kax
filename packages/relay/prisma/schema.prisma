@@ -21,6 +21,8 @@ model User {
   devices         Device[]
   refreshTokens   RefreshToken[]
   emailVerifs     EmailVerification[]
+  workspaceMembers WorkspaceMember[]
+  projectMembers   WorkspaceProjectMember[]
 }
 
 model Machine {
@@ -29,9 +31,13 @@ model Machine {
   name        String
   ownerUserId String
   owner       User      @relation(fields: [ownerUserId], references: [id])
+  workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id])
   createdAt   DateTime  @default(now())
   lastSeenAt  DateTime  @default(now())
   sessions    Session[]
+
+  @@index([workspaceId])
 }
 
 model Invite {
@@ -47,24 +53,28 @@ model Session {
   id            String   @id // vendor-agnostic session id
   machineId     String
   machine       Machine  @relation(fields: [machineId], references: [id])
+  projectId     String?
+  project       WorkspaceProject? @relation(fields: [projectId], references: [id])
   class         String   // "app-managed" | "human-started"
   status        String   // "running" | "ended" | "error"
   encryptedMeta String   // opaque blob
   updatedAt     DateTime
 
   @@index([machineId])
+  @@index([projectId])
 }
 
 model KeyGrant {
-  machineId       String
-  scope           String // "machine" | "session"
-  sessionId       String @default("")
-  granteeUserId   String
-  boxedKey        String
-  nonce           String
-  senderPublicKey String
+  machineId        String
+  scope            String // "machine" | "session"
+  sessionId        String @default("")
+  granteeUserId    String
+  granteeDeviceId  String @default("")
+  boxedKey         String
+  nonce            String
+  senderPublicKey  String
 
-  @@id([machineId, scope, sessionId, granteeUserId])
+  @@id([machineId, scope, sessionId, granteeUserId, granteeDeviceId])
   @@index([machineId, granteeUserId])
 }
 model Share {
@@ -111,4 +121,62 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+model Workspace {
+  id        String            @id @default(cuid())
+  name      String
+  createdAt DateTime          @default(now())
+  members   WorkspaceMember[]
+  projects  WorkspaceProject[]
+  invites   WorkspaceInvite[]
+  machines  Machine[]
+}
+
+model WorkspaceMember {
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  userId      String
+  user        User      @relation(fields: [userId], references: [id])
+  role        String   // "owner" | "admin" | "member" | "viewer"
+  createdAt   DateTime  @default(now())
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+}
+
+model WorkspaceProject {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  name        String
+  createdAt   DateTime @default(now())
+  members     WorkspaceProjectMember[]
+  sessions    Session[]
+
+  @@index([workspaceId])
+}
+
+model WorkspaceProjectMember {
+  projectId String
+  project   WorkspaceProject @relation(fields: [projectId], references: [id])
+  userId    String
+  user      User             @relation(fields: [userId], references: [id])
+  role      String   // "owner" | "admin" | "member" | "viewer"
+
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
+model WorkspaceInvite {
+  code            String   @id
+  workspaceId     String
+  workspace       Workspace @relation(fields: [workspaceId], references: [id])
+  role            String   // "owner" | "admin" | "member" | "viewer"
+  createdByUserId String
+  expiresAt       DateTime
+  usedByUserId    String?
+  createdAt       DateTime @default(now())
+
+  @@index([workspaceId])
 }
