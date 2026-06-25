@@ -1,11 +1,101 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readRelayConfig, readUserConfig, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
+import {
+  appendBinding,
+  bindingIdFor,
+  readBindings,
+  readRelayConfig,
+  readUserConfig,
+  removeBinding,
+  runDeviceLogin,
+  runEnrollMachine,
+  runLogin,
+  runPair,
+} from "./pair.js";
 
 describe("cadre pair", () => {
-  it("enrolls a machine with an auth key and persists relay.json", async () => {
+  it("reads no bindings from an empty config dir", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-empty-"));
+    expect(readBindings(dir)).toEqual([]);
+  });
+
+  it("appends and reads bindings in stable order", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-"));
+    const b1 = {
+      bindingId: bindingIdFor("http://relay-b.test", "m-b"),
+      relayUrl: "http://relay-b.test",
+      machineId: "m-b",
+      publicKey: "pk-b",
+      secretKey: "sk-b",
+      workspaceId: "w-b",
+    };
+    const b2 = {
+      bindingId: bindingIdFor("http://relay-a.test", "m-a"),
+      relayUrl: "http://relay-a.test",
+      machineId: "m-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      workspaceId: "w-a",
+    };
+
+    appendBinding(dir, b1);
+    appendBinding(dir, b2);
+
+    const bindings = readBindings(dir);
+    expect(bindings).toEqual([b1, b2].sort((a, b) => a.bindingId.localeCompare(b.bindingId)));
+    if (process.platform !== "win32") {
+      for (const binding of bindings) {
+        expect(statSync(join(dir, "bindings", `${binding.bindingId}.json`)).mode & 0o777).toBe(0o600);
+      }
+    }
+  });
+
+  it("migrates a legacy relay.json into one binding", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-legacy-"));
+    const legacy = {
+      relayUrl: "http://relay.test",
+      machineId: "m-legacy",
+      publicKey: "pk",
+      secretKey: "sk",
+    };
+    writeFileSync(join(dir, "relay.json"), JSON.stringify(legacy));
+
+    expect(readBindings(dir)).toEqual([{
+      ...legacy,
+      bindingId: bindingIdFor(legacy.relayUrl, legacy.machineId),
+      workspaceId: "",
+    }]);
+  });
+
+  it("removes one binding without dropping others", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-remove-"));
+    const b1 = {
+      bindingId: bindingIdFor("http://relay-a.test", "m-a"),
+      relayUrl: "http://relay-a.test",
+      machineId: "m-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      workspaceId: "w-a",
+    };
+    const b2 = {
+      bindingId: bindingIdFor("http://relay-b.test", "m-b"),
+      relayUrl: "http://relay-b.test",
+      machineId: "m-b",
+      publicKey: "pk-b",
+      secretKey: "sk-b",
+      workspaceId: "w-b",
+    };
+    appendBinding(dir, b1);
+    appendBinding(dir, b2);
+
+    removeBinding(dir, b1.bindingId);
+
+    expect(readBindings(dir)).toEqual([b2]);
+  });
+
+  it("enrolls a machine with an auth key and persists a binding", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-auth-key-"));
     const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
       expect(url).toBe("http://relay.test/enroll/machine");
@@ -20,15 +110,23 @@ describe("cadre pair", () => {
       configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     expect(result).toMatchObject({ machineId: "m-1", workspaceId: "w-1" });
-    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
-    expect(config).toEqual({
+    const binding = JSON.parse(readFileSync(result.configPath, "utf8"));
+    expect(binding).toEqual({
+      bindingId: bindingIdFor("http://relay.test", "m-1"),
       relayUrl: "http://relay.test", machineId: "m-1",
-      publicKey: expect.any(String), secretKey: expect.any(String),
+      publicKey: expect.any(String), secretKey: expect.any(String), workspaceId: "w-1",
     });
-    expect(readRelayConfig(dir)).toEqual(config);
+    expect(readBindings(dir)).toEqual([binding]);
+    expect(readRelayConfig(dir)).toEqual({
+      relayUrl: binding.relayUrl,
+      machineId: binding.machineId,
+      publicKey: binding.publicKey,
+      secretKey: binding.secretKey,
+      workspaceId: binding.workspaceId,
+    });
   });
 
-  it("generates a keypair, enrolls, and persists relay.json", async () => {
+  it("generates a keypair, enrolls, and persists a binding", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-pair-"));
     const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
       expect(url).toBe("http://relay.test/enroll/machine");
@@ -43,12 +141,20 @@ describe("cadre pair", () => {
       configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     expect(result.machineId).toBe("m-relay-1");
-    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
-    expect(config).toEqual({
+    const binding = JSON.parse(readFileSync(result.configPath, "utf8"));
+    expect(binding).toEqual({
+      bindingId: bindingIdFor("http://relay.test", "m-relay-1"),
       relayUrl: "http://relay.test", machineId: "m-relay-1",
-      publicKey: expect.any(String), secretKey: expect.any(String),
+      publicKey: expect.any(String), secretKey: expect.any(String), workspaceId: "",
     });
-    expect(readRelayConfig(dir)).toEqual(config);
+    expect(readBindings(dir)).toEqual([binding]);
+    expect(readRelayConfig(dir)).toEqual({
+      relayUrl: binding.relayUrl,
+      machineId: binding.machineId,
+      publicKey: binding.publicKey,
+      secretKey: binding.secretKey,
+      workspaceId: binding.workspaceId,
+    });
   });
 
   it("returns null config when not paired", () => {

@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { generateSigningKeyPair } from "@cadre/crypto";
@@ -9,8 +10,18 @@ const RelayConfigSchema = z.object({
   machineId: z.string().min(1),
   publicKey: z.string().min(1),
   secretKey: z.string().min(1),
+  workspaceId: z.string().optional(),
 });
 export type RelayConfig = z.infer<typeof RelayConfigSchema>;
+
+const BindingSchema = RelayConfigSchema.extend({
+  bindingId: z.string().min(1),
+  workspaceId: z.string(),
+});
+export interface Binding extends RelayConfig {
+  bindingId: string;
+  workspaceId: string;
+}
 
 const UserConfigSchema = z.object({
   relayUrl: z.string().min(1),
@@ -25,6 +36,14 @@ export function relayConfigPath(configDir: string): string {
   return join(configDir, "relay.json");
 }
 
+function bindingsDir(configDir: string): string {
+  return join(configDir, "bindings");
+}
+
+function bindingConfigPath(configDir: string, bindingId: string): string {
+  return join(bindingsDir(configDir), `${bindingId}.json`);
+}
+
 function readConfigFile<T>(path: string, schema: z.ZodType<T>, label: string): T | null {
   let raw: string;
   try {
@@ -35,13 +54,20 @@ function readConfigFile<T>(path: string, schema: z.ZodType<T>, label: string): T
   try {
     return schema.parse(JSON.parse(raw));
   } catch {
-    console.error(`[cadre] ${label} is invalid — re-run the pairing/login command to regenerate it`);
+    console.error(`[cadre] ${label} is invalid -- re-run the pairing/login command to regenerate it`);
     return null;
   }
 }
 
-export function readRelayConfig(configDir: string): RelayConfig | null {
+function readLegacyRelayConfig(configDir: string): RelayConfig | null {
   return readConfigFile(relayConfigPath(configDir), RelayConfigSchema, "relay.json");
+}
+
+export function readRelayConfig(configDir: string): RelayConfig | null {
+  const [binding] = readBindings(configDir);
+  if (!binding) return null;
+  const { relayUrl, machineId, publicKey, secretKey, workspaceId } = binding;
+  return { relayUrl, machineId, publicKey, secretKey, workspaceId };
 }
 
 export function userConfigPath(configDir: string): string {
@@ -54,6 +80,50 @@ export function readUserConfig(configDir: string): UserConfig | null {
 
 export function defaultConfigDir(): string {
   return process.env.CADRE_CONFIG_DIR ?? join(homedir(), ".cadre");
+}
+
+export function bindingIdFor(relayUrl: string, machineId: string): string {
+  return createHash("sha256").update(`${relayUrl}|${machineId}`).digest("hex").slice(0, 12);
+}
+
+export function readBindings(configDir = defaultConfigDir()): Binding[] {
+  let files: string[];
+  try {
+    files = readdirSync(bindingsDir(configDir))
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  } catch {
+    files = [];
+  }
+
+  if (files.length > 0) {
+    return files.flatMap((file) => {
+      const bindingId = file.replace(/\.json$/, "");
+      const binding = readConfigFile(bindingConfigPath(configDir, bindingId), BindingSchema, `bindings/${file}`);
+      return binding ? [binding] : [];
+    }).sort((a, b) => a.bindingId.localeCompare(b.bindingId));
+  }
+
+  const legacy = readLegacyRelayConfig(configDir);
+  if (!legacy) return [];
+  return [{
+    ...legacy,
+    bindingId: bindingIdFor(legacy.relayUrl, legacy.machineId),
+    workspaceId: legacy.workspaceId ?? "",
+  }];
+}
+
+export function appendBinding(configDir: string, binding: Binding): void {
+  mkdirSync(bindingsDir(configDir), { recursive: true });
+  writeFileSync(bindingConfigPath(configDir, binding.bindingId), JSON.stringify(binding, null, 2), { mode: 0o600 });
+}
+
+export function removeBinding(configDir: string, bindingId: string): void {
+  try {
+    unlinkSync(bindingConfigPath(configDir, bindingId));
+  } catch {
+    // Missing binding files are already removed.
+  }
 }
 
 export async function runEnrollMachine(opts: {
@@ -75,10 +145,16 @@ export async function runEnrollMachine(opts: {
     throw new Error(`enroll failed (${res.status}): ${body.error ?? "unknown error"}`);
   }
   const { machineId, workspaceId } = (await res.json()) as { machineId: string; workspaceId: string };
-  const config: RelayConfig = { relayUrl, machineId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey };
-  mkdirSync(opts.configDir, { recursive: true });
-  const configPath = relayConfigPath(opts.configDir);
-  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  const binding: Binding = {
+    bindingId: bindingIdFor(relayUrl, machineId),
+    relayUrl,
+    machineId,
+    publicKey: keyPair.publicKey,
+    secretKey: keyPair.secretKey,
+    workspaceId,
+  };
+  appendBinding(opts.configDir, binding);
+  const configPath = bindingConfigPath(opts.configDir, binding.bindingId);
   return { machineId, workspaceId, configPath };
 }
 
@@ -159,12 +235,16 @@ export async function runPair(opts: {
     throw new Error(`pairing failed (${res.status}): ${body.error ?? "unknown error"}`);
   }
   const { machineId } = (await res.json()) as { machineId: string };
-  const config: RelayConfig = {
-    relayUrl, machineId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey,
+  const binding: Binding = {
+    bindingId: bindingIdFor(relayUrl, machineId),
+    relayUrl,
+    machineId,
+    publicKey: keyPair.publicKey,
+    secretKey: keyPair.secretKey,
+    workspaceId: "",
   };
-  mkdirSync(opts.configDir, { recursive: true });
-  const configPath = relayConfigPath(opts.configDir);
-  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  appendBinding(opts.configDir, binding);
+  const configPath = bindingConfigPath(opts.configDir, binding.bindingId);
   return { machineId, configPath };
 }
 
