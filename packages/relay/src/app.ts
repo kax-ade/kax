@@ -1,4 +1,5 @@
 import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
 import { createHash, randomBytes } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import {
@@ -67,6 +68,7 @@ export interface AppDeps {
     turnSecret?: string;
     turnTtlSeconds?: number;
   };
+  webRoot?: string;
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
@@ -1236,6 +1238,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!machine || !allowed) return sendUnauthorized(reply);
     return await computeMachineShares(deps.store, id);
   });
+
+  if (deps.webRoot) {
+    await app.register(fastifyStatic, {
+      root: deps.webRoot,
+      prefix: "/",
+      index: ["index.html"],
+    });
+    for (const path of ["/login", "/register", "/verify", "/device"]) {
+      app.get(path, async (_request, reply) => reply.sendFile("index.html"));
+    }
+  }
 
   return app;
 }

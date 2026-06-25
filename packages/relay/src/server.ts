@@ -23,6 +23,7 @@ const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL ?? 2_592_
 const EMAIL_TRANSPORT = process.env.EMAIL_TRANSPORT ?? "console";
 const EMAIL_FROM = process.env.EMAIL_FROM ?? "cadre-relay@localhost";
 const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
+const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url).pathname;
 
 const store = new PrismaRelayStore(new PrismaClient());
 const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET), ACCESS_TOKEN_TTL_SECONDS);
@@ -49,6 +50,7 @@ const app = await buildApp({
   accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
   refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
   webBaseUrl: WEB_BASE_URL,
+  webRoot: WEB_ROOT,
   online,
   capabilities,
   presence,
