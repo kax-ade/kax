@@ -26,10 +26,7 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
   beforeAll(async () => {
     prisma = new PrismaClient();
     // isolated run: wipe relay tables (the compose Postgres is dedicated to this stack)
-    await prisma.session.deleteMany();
-    await prisma.invite.deleteMany();
-    await prisma.machine.deleteMany();
-    await prisma.user.deleteMany();
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "Session", "Invite", "Machine", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
     const store = new PrismaRelayStore(prisma);
     const auth = new RelayAuth(SECRET);
     const online = new Set<string>();
@@ -69,13 +66,21 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
 
   it("runs the full loop: bootstrap → invite → pair → uplink → registry visible", async () => {
     const adminToken = await authToken(adminKp);
-    const invite = (await fetch(`http://127.0.0.1:${port}/invites`, {
+    const workspace = await fetch(`http://127.0.0.1:${port}/workspaces`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ kind: "machine" }),
-    }).then((r) => r.json())) as { code: string };
+      body: JSON.stringify({ name: "Core" }),
+    });
+    expect(workspace.status).toBe(200);
+    const { workspaceId } = (await workspace.json()) as { workspaceId: string };
+    const key = await fetch(`http://127.0.0.1:${port}/workspaces/${workspaceId}/auth-keys`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ name: "Live box", role: "member", maxUses: 1 }),
+    });
+    expect(key.status).toBe(200);
+    const { authKey } = (await key.json()) as { authKey: string };
     const enroll = await fetch(`http://127.0.0.1:${port}/enroll/machine`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: invite.code, publicKey: b64(machineKp.publicKey), name: "live-box" }),
+      body: JSON.stringify({ authKey, publicKey: b64(machineKp.publicKey), name: "live-box" }),
     });
     expect(enroll.status).toBe(200);
     const { machineId } = (await enroll.json()) as { machineId: string };
