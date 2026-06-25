@@ -1,0 +1,285 @@
+# CADRE User System — Design Spec
+
+**Date:** 2026-06-25
+**Status:** Approved for implementation
+**Scope:** Production user/account system in `cadre-relay`: email/password register + login, email verification (configurable), Workspaces/Projects, 4-layer RBAC, auth-key daemon binding, browser device-auth flow, and login surfaces for CLI + desktop GUI.
+**Location:** `packages/relay` (per DESIGN.md §4.6 — "user management + connection handling stay together in the relay"). `cadre-api` remains reserved for product features (task boards), not this.
+
+---
+
+## 1. Decisions (locked during brainstorming)
+
+| # | Decision |
+|---|----------|
+| D1 | **Auth model:** email + password is the human credential; the client generates an ed25519 keypair whose public key stays the E2E anchor. The relay never sees the private key or the password plaintext. Passwords hashed with **argon2id**. |
+| D2 | **Hierarchy:** `Workspace > Project > Session`. Machines bind to a **workspace**. Membership lives at the workspace level. |
+| D3 | **Onboarding:** open self-service signup. **Email verification is configurable** (`REQUIRE_EMAIL_VERIFICATION`, default `false`). When off, accounts are active immediately; when on, login is blocked until verified. New users get a personal workspace; joining another workspace is invite-based. |
+| D4 | **Daemon/CLI login:** `cadre login` (interactive) uses a browser device-authorization flow (RFC 8628 style); `cadre login --key <auth-key>` (headless) binds via a workspace-scoped auth key. The daemon always ends holding its own ed25519 keypair + a workspace binding; subsequent auth uses the existing challenge/response. |
+| D5 | **ACL:** 4-layer RBAC — workspace → project → machine → session — resolved **most-specific-wins**. |
+| D6 | **Structure:** build in the relay as bounded modules (Approach A). Defer the `@cadre/auth` extraction until a second service needs it (YAGNI). |
+
+---
+
+## 2. Identity model: per-device keypairs
+
+Today `User.publicKey` is a single column and *is* the identity. With password login across multiple surfaces (CLI, desktop, web) and "client generates the keypair," one key per user no longer holds. We introduce a **Device** model:
+
+- A **User** is the account (email/password).
+- A **Device** is one client install holding one ed25519 keypair. A user has many devices.
+- **E2E KeyGrants target devices, not users.** When a granter shares a scope key to a user, it boxes one `KeyGrant` per *active, non-revoked* device public key of that user. Revoking a device revokes its grants.
+- The relay stores only public keys. Private keys never leave the device.
+- A bare web-auth page that only authorizes a CLI does **not** need a device key; only clients that view session content register one.
+
+The machine/daemon keypair is unchanged — a `Machine` is effectively a device of kind `daemon` but kept as its own model (it already has workspace binding, sessions, presence).
+
+---
+
+## 3. Data model (Prisma)
+
+### Changed models
+
+```prisma
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  passwordHash    String
+  displayName     String
+  isAdmin         Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  devices         Device[]
+  memberships     WorkspaceMember[]
+  // publicKey column removed — moved to Device
+}
+
+model Machine {
+  id          String    @id @default(cuid())
+  publicKey   String    @unique
+  name        String
+  workspaceId String                       // NEW: machine binds to a workspace
+  ownerUserId String                       // retained: binder/creator
+  createdAt   DateTime  @default(now())
+  lastSeenAt  DateTime  @default(now())
+  sessions    Session[]
+  @@index([workspaceId])
+}
+
+model Session {
+  id            String   @id
+  machineId     String
+  projectId     String?                    // NEW: session runs under a project (nullable for human-started)
+  class         String
+  status        String
+  encryptedMeta String
+  updatedAt     DateTime
+  @@index([machineId])
+  @@index([projectId])
+}
+
+model KeyGrant {
+  machineId        String
+  scope            String
+  sessionId        String @default("")
+  granteeUserId    String
+  granteeDeviceId  String @default("")     // NEW: grants target a device key
+  boxedKey         String
+  nonce            String
+  senderPublicKey  String
+  @@id([machineId, scope, sessionId, granteeUserId, granteeDeviceId])
+  @@index([machineId, granteeUserId])
+}
+```
+
+### New models
+
+```prisma
+model Device {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  publicKey  String   @unique
+  kind       String   // "cli" | "desktop" | "web"
+  name       String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  revokedAt  DateTime?
+  @@index([userId])
+}
+
+model Workspace {
+  id        String            @id @default(cuid())
+  name      String
+  createdAt DateTime          @default(now())
+  members   WorkspaceMember[]
+  projects  Project[]
+}
+
+model WorkspaceMember {
+  workspaceId String
+  userId      String
+  role        String   // "owner" | "admin" | "member" | "viewer"
+  createdAt   DateTime @default(now())
+  @@id([workspaceId, userId])
+  @@index([userId])
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  createdAt   DateTime @default(now())
+  @@index([workspaceId])
+}
+
+model ProjectMember {           // per-project role override (layer 2)
+  projectId String
+  userId    String
+  role      String
+  @@id([projectId, userId])
+}
+
+model Share {                   // per-machine role override (layer 3) — retained
+  machineId String
+  userId    String
+  role      String   // "collaborator" | "observer"
+  createdAt DateTime @default(now())
+  @@id([machineId, userId])
+  @@index([machineId])
+}
+
+model AuthKey {
+  id              String    @id @default(cuid())
+  tokenHash       String    @unique   // store only a hash of the key
+  workspaceId     String
+  createdByUserId String
+  role            String              // role machines join as (default "collaborator")
+  name            String
+  maxUses         Int       @default(1)   // 1 = single-use; >1 or 0 = reusable (0 = unlimited)
+  uses            Int       @default(0)
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  @@index([workspaceId])
+}
+
+model EmailVerification {
+  tokenHash  String   @id
+  userId     String
+  expiresAt  DateTime
+  consumedAt DateTime?
+}
+
+model RefreshToken {
+  tokenHash String   @id
+  userId    String
+  deviceId  String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId])
+}
+
+model DeviceAuthRequest {       // RFC 8628-style browser device flow
+  id              String   @id @default(cuid())
+  deviceCodeHash  String   @unique
+  userCode        String   @unique
+  status          String   // "pending" | "approved" | "denied" | "consumed"
+  deviceKind      String
+  devicePublicKey String?
+  userId          String?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+}
+```
+
+### Invite (re-scoped)
+
+`Invite` becomes a **workspace join** invite: `{ code, workspaceId, role, createdByUserId, expiresAt, usedByUserId? }`. The `kind = "machine"` path is retired in favor of `AuthKey`. The `kind = "user"` admin-invite path is retired in favor of open signup (D3), but the model is kept for workspace invites.
+
+---
+
+## 4. Auth flows
+
+### Register / verify / login (password)
+- `POST /auth/register { email, password, displayName }` → validate, argon2id hash, create `User` + a personal `Workspace` + `WorkspaceMember(owner)`. If `REQUIRE_EMAIL_VERIFICATION`, create `EmailVerification` and send the email; else set `emailVerifiedAt = now`.
+- `GET /auth/verify?token=…` (web page) → consume token, set `emailVerifiedAt`.
+- `POST /auth/login { email, password }` → verify hash; if verification required and unverified → 403; else issue **access JWT** (short TTL, reuses `RelayAuth.issueToken`, `kind:"user"`) + **refresh token** (random, stored hashed in `RefreshToken`).
+- `POST /auth/refresh { refreshToken }` → rotate, issue new access token.
+- `POST /auth/logout` → revoke refresh token.
+- `POST /auth/devices { publicKey, kind, name }` (bearer) → register/return a `Device` for the authenticated user.
+
+### Browser device flow (`cadre login`, GUI login)
+- Client: `POST /auth/device/start { deviceKind, devicePublicKey? }` → `{ deviceCode, userCode, verificationUrl, interval, expiresAt }`. Client opens `verificationUrl` (user code prefilled) and polls.
+- Browser: user logs in (or is already), sees the user code, approves → binds `devicePublicKey` as a `Device`, sets request `approved` + `userId`.
+- Client: `POST /auth/device/poll { deviceCode }` → `authorization_pending` until approved, then `{ token, refreshToken, userId, deviceId }`; marks request `consumed`.
+
+### Auth-key daemon bind (`cadre login --key`)
+- Daemon generates its ed25519 keypair → `POST /enroll/machine { authKey, publicKey, name }` → validate (`!revoked`, `now < expiresAt`, `uses < maxUses || maxUses == 0`); create `Machine` in the key's `workspaceId`; increment `uses`; return `{ machineId, workspaceId, role }`. Daemon persists keypair; future auth uses the existing challenge/response unchanged.
+
+---
+
+## 5. ACL resolution
+
+`effectiveRole(userId, { workspaceId, projectId?, machineId?, sessionId? }): Role | null`
+
+Walk most-specific → least-specific and take the **first explicit grant**:
+1. **Session** grant (existing per-session role map on the daemon).
+2. **Machine** `Share`.
+3. **Project** `ProjectMember`.
+4. **Workspace** `WorkspaceMember`.
+
+If no layer grants anything → `null` (denied). A more-specific layer with no grant for that user falls through to the parent (it refines, it doesn't deny).
+
+Role → enforcement mapping:
+- `viewer` / `observer` → read-only (blocked on `session.input`, `permission.decision`, `session.takeover`).
+- `member` / `collaborator` → read-write.
+- `admin` / `owner` → read-write + manage (shares, invites, projects, auth keys).
+
+Enforcement points (unchanged mechanics, new resolver feeding them):
+- **Relay** socket room-join (`session.join`, `machine.join`) — `live.ts`.
+- **Daemon** write-gates — `packages/daemon/src/manager.ts` `effectiveRole()`, fed machine-level defaults via the forwarder (`setDefaultRole`).
+
+---
+
+## 6. Web auth surface
+
+Minimal **Vite + React** bundle at `packages/relay/web`, built to static assets and served by Fastify (`@fastify/static`). Pages: `/login`, `/register`, `/verify`, `/device` (authorize). Relay stays the identity provider — no separate service. Styling minimal; reuse `@cadre/protocol` request/response types directly.
+
+---
+
+## 7. Email transport
+
+Pluggable `EmailTransport` interface. Implementations:
+- **console** (dev/self-host default) — logs the verification link.
+- **smtp** (prod) — nodemailer via env (`SMTP_URL`/host/port/user/pass, `EMAIL_FROM`).
+Selected by env; absent config + `REQUIRE_EMAIL_VERIFICATION=false` means email is never sent.
+
+---
+
+## 8. Migration (existing data)
+
+A Prisma migration + data backfill:
+1. For each existing `User`, move `publicKey` → a `Device(kind:"desktop")`; set a placeholder `email` (`<id>@local.invalid`) and a random unusable `passwordHash` (force reset), `emailVerifiedAt = now`. Add `email` as required *after* backfill.
+2. Create one default `Workspace` per existing machine owner; add the owner as `WorkspaceMember(owner)`; set each `Machine.workspaceId` accordingly.
+3. Existing `Share` rows carry over as the machine layer.
+4. Existing `KeyGrant` rows get `granteeDeviceId = ""` (treated as "all devices" legacy) until re-published.
+
+Self-host operators with throwaway data may instead reset the DB; the migration is for continuity.
+
+---
+
+## 9. Phasing (each phase = its own implementation plan)
+
+- **U1 — Accounts core:** User/Device models + migration scaffold, register/login/verify, argon2id, access+refresh tokens, `EmailTransport` (console+smtp), `REQUIRE_EMAIL_VERIFICATION` toggle, `/auth/devices`. Tests.
+- **U2 — Workspaces/Projects + 4-layer ACL:** Workspace/WorkspaceMember/Project/ProjectMember models, `machine.workspaceId` / `session.projectId`, workspace-scoped Invite, `effectiveRole` resolver, REST CRUD, relay + daemon enforcement wired to the resolver, the §8 migration. Tests.
+- **U3 — Auth keys + daemon bind:** AuthKey CRUD (create/list/revoke), enroll-via-key, `cadre login --key`, daemon persists binding, retire machine invites. Tests.
+- **U4 — Device flow + web UI + login surfaces:** DeviceAuthRequest model, device start/poll/approve endpoints, the `packages/relay/web` pages, `cadre login` browser flow, desktop GUI login screen (+ screenshots via the GUI dev framework). Tests.
+
+Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`, `danger-full-access`, `never` approval, cwd = repo root) and given the two-stage Claude review before being marked complete. Commits follow Conventional Commits, scope `relay`/`daemon`/`cli`/`desktop`/`protocol`, no AI co-author trailers.
+
+## 10. Out of scope (this spec)
+- Append-only audit log (DESIGN.md §10) — separate effort.
+- OS-account isolation for collaborators (DESIGN.md §10).
+- Cross-workspace machine sharing (machine Shares stay within-workspace for now).
+- OAuth/SSO providers — the device flow + password covers v1; OIDC is a later add.
+- `@cadre/auth` extraction — deferred until `cadre-api` lands.
