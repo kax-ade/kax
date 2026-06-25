@@ -2,6 +2,7 @@ import type { EventEmitter } from "node:events";
 import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
+import { canRead, effectiveRole } from "./effective-role.js";
 import type { PresenceTracker } from "./presence.js";
 import { type RelayStore } from "./store.js";
 
@@ -123,10 +124,11 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
               ? request.machineId
               : (await deps.store.findSession(request.sessionId))?.machineId;
           const machine = machineId ? await deps.store.findMachine(machineId) : null;
-          const allowed = machine !== null &&
-            (machine.ownerUserId === principal.id ||
-              (await deps.store.findShare(machine.id, principal.id)) !== null);
-          if (!machine || !allowed) return ack?.({ ok: false }); // uniform deny
+          const role = await effectiveRole(deps.store, principal.id, {
+            machineId: machine?.id,
+            sessionId: request.type === "session.join" ? request.sessionId : undefined,
+          });
+          if (!machine || !canRead(role)) return ack?.({ ok: false }); // uniform deny
           void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
           if (request.type === "session.join") {
             await ready;
