@@ -4,7 +4,7 @@ import { generateInviteCode } from "./crypto.js";
 
 export type UserRow = {
   id: string;
-  publicKey: string;
+  publicKey?: string;
   displayName: string;
   isAdmin: boolean;
   email?: string;
@@ -139,7 +139,6 @@ export interface RelayStore {
     email: string;
     passwordHash: string;
     displayName: string;
-    publicKey: string;
     emailVerifiedAt?: number;
   }): Promise<UserRow>;
   setUserEmailVerified(userId: string, now: number): Promise<UserRow | null>;
@@ -223,7 +222,7 @@ export class InMemoryRelayStore implements RelayStore {
       .map((row) => ({ ...row }));
   }
   async listUsers(): Promise<UserRow[]> {
-    return [...this.users.values()].map((user) => ({ ...user }));
+    return [...this.users.values()].map((user) => this.copyUser(user));
   }
 
   private readonly users = new Map<string, UserRow>();
@@ -244,26 +243,49 @@ export class InMemoryRelayStore implements RelayStore {
     return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
   }
 
+  private copyUser(user: UserRow): UserRow {
+    const row = { ...user };
+    const device = [...this.devices.values()].find((d) => d.userId === user.id && !d.revokedAt);
+    if (device) {
+      row.publicKey = device.publicKey;
+    } else {
+      delete row.publicKey;
+    }
+    return row;
+  }
+
   async bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null> {
     if (this.users.size > 0) return null;
 
     const user: UserRow = {
       id: randomUUID(),
-      publicKey,
       displayName,
       isAdmin: true,
     };
     this.users.set(user.id, user);
-    return user;
+    const device: DeviceRow = {
+      id: randomUUID(),
+      userId: user.id,
+      publicKey,
+      kind: "desktop",
+      name: "legacy",
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+    };
+    this.devices.set(device.id, device);
+    return this.copyUser(user);
   }
 
   async findUserByPublicKey(publicKey: string): Promise<UserRow | null> {
-    return [...this.users.values()].find((user) => user.publicKey === publicKey) ?? null;
+    const device = [...this.devices.values()].find((d) => d.publicKey === publicKey && !d.revokedAt);
+    if (!device) return null;
+    const user = this.users.get(device.userId);
+    return user ? this.copyUser(user) : null;
   }
 
   async findUserById(userId: string): Promise<UserRow | null> {
     const user = this.users.get(userId);
-    return user ? { ...user } : null;
+    return user ? this.copyUser(user) : null;
   }
 
   async findMachineByPublicKey(publicKey: string): Promise<MachineRow | null> {
@@ -282,35 +304,44 @@ export class InMemoryRelayStore implements RelayStore {
   async createUser(publicKey: string, displayName: string): Promise<UserRow> {
     const user: UserRow = {
       id: randomUUID(),
-      publicKey,
       displayName,
       isAdmin: false,
     };
     this.users.set(user.id, user);
-    return user;
+    const device: DeviceRow = {
+      id: randomUUID(),
+      userId: user.id,
+      publicKey,
+      kind: "desktop",
+      name: "legacy",
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+    };
+    this.devices.set(device.id, device);
+    return this.copyUser(user);
   }
 
   async findUserByEmail(email: string): Promise<UserRow | null> {
     const user = [...this.users.values()].find((u) => u.email === email);
-    return user ? { ...user } : null;
+    return user ? this.copyUser(user) : null;
   }
 
-  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; publicKey: string; emailVerifiedAt?: number }): Promise<UserRow> {
+  async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; emailVerifiedAt?: number }): Promise<UserRow> {
     const user: UserRow = {
       id: randomUUID(), email: input.email, passwordHash: input.passwordHash,
-      displayName: input.displayName, publicKey: input.publicKey,
+      displayName: input.displayName,
       isAdmin: false, createdAt: Date.now(),
       ...(input.emailVerifiedAt !== undefined ? { emailVerifiedAt: input.emailVerifiedAt } : {}),
     };
     this.users.set(user.id, user);
-    return { ...user };
+    return this.copyUser(user);
   }
 
   async setUserEmailVerified(userId: string, now: number): Promise<UserRow | null> {
     const user = this.users.get(userId);
     if (!user) return null;
     user.emailVerifiedAt = now;
-    return { ...user };
+    return this.copyUser(user);
   }
 
   async createMachine(publicKey: string, name: string, ownerUserId: string, workspaceId?: string): Promise<MachineRow> {

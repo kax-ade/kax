@@ -12,9 +12,9 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
-      expect(user).toMatchObject({ email: "a@b.co", passwordHash: "hash", displayName: "A", publicKey: "pk-user" });
+      expect(user).toMatchObject({ email: "a@b.co", passwordHash: "hash", displayName: "A" });
+      expect(user.publicKey).toBeUndefined();
       expect(user.createdAt).toEqual(expect.any(Number));
       expect(await store.findUserByEmail("a@b.co")).toMatchObject({ id: user.id, email: "a@b.co" });
       expect(await store.findUserByEmail("missing")).toBeNull();
@@ -26,7 +26,6 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
       const verifiedAt = Date.now();
       expect(await store.setUserEmailVerified(user.id, verifiedAt)).toMatchObject({ id: user.id, emailVerifiedAt: verifiedAt });
@@ -39,7 +38,6 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
       const device = await store.createDevice({
         userId: user.id,
@@ -61,13 +59,11 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
       const other = await store.createUserWithPassword({
         email: "c@d.co",
         passwordHash: "hash",
         displayName: "C",
-        publicKey: "pk-other",
       });
       await store.createDevice({ userId: user.id, publicKey: "pk-1", kind: "cli", name: "CLI" });
       await store.createDevice({ userId: user.id, publicKey: "pk-2", kind: "desktop", name: "Desk" });
@@ -84,7 +80,6 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
       const now = Date.now();
       await store.createEmailVerification({ tokenHash: "tok", userId: user.id, expiresAt: now + 60_000 });
@@ -101,7 +96,6 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
         email: "a@b.co",
         passwordHash: "hash",
         displayName: "A",
-        publicKey: "pk-user",
       });
       const token = await store.createRefreshToken({
         tokenHash: "refresh",
