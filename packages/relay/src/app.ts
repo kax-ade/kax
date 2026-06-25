@@ -7,7 +7,10 @@ import {
   EnrollMachineRequest,
   EnrollUserRequest,
   InviteCreateRequest,
+  LoginRequest,
+  LogoutRequest,
   RegisterRequest,
+  RefreshRequest,
   ShareCreateRequest,
   type IceServer,
   type IceServersResponse,
@@ -16,7 +19,7 @@ import {
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
-import { hashPassword } from "./password.js";
+import { hashPassword, verifyPassword } from "./password.js";
 import type { RelayStore } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
@@ -50,12 +53,18 @@ export interface AppDeps {
 
 const BAD_REQUEST = { error: "bad request" } as const;
 const EMAIL_ALREADY_REGISTERED = { error: "email already registered" } as const;
+const EMAIL_NOT_VERIFIED = { error: "email not verified" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
 const INVALID_INVITE = { error: "invalid invite" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
+
+function hashBearerToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken).digest("base64url");
+}
 
 function sendUnauthorized(reply: FastifyReply) {
   return reply.code(401).send(UNAUTHORIZED);
@@ -79,6 +88,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   const email: EmailTransport = deps.email ?? { send: async () => undefined };
   const requireEmailVerification = deps.requireEmailVerification ?? false;
+  const refreshTokenTtlSeconds = deps.refreshTokenTtlSeconds ?? DEFAULT_REFRESH_TOKEN_TTL_SECONDS;
   const webBaseUrl = deps.webBaseUrl ?? "http://localhost";
 
   await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
@@ -110,7 +120,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
     if (requireEmailVerification) {
       const rawToken = randomBytes(32).toString("base64url");
-      const tokenHash = createHash("sha256").update(rawToken).digest("base64url");
+      const tokenHash = hashBearerToken(rawToken);
       await deps.store.createEmailVerification({
         tokenHash,
         userId: user.id,
@@ -124,6 +134,75 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     return { userId: user.id, emailVerificationRequired: requireEmailVerification };
+  });
+
+  app.post("/auth/login", async (request, reply) => {
+    const parsed = LoginRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const user = await deps.store.findUserByEmail(parsed.data.email);
+    if (user === null || user.passwordHash === undefined || !(await verifyPassword(user.passwordHash, parsed.data.password))) {
+      return sendUnauthorized(reply);
+    }
+
+    if (requireEmailVerification && !user.emailVerifiedAt) {
+      return reply.code(403).send(EMAIL_NOT_VERIFIED);
+    }
+
+    const now = Date.now();
+    const refreshToken = randomBytes(32).toString("base64url");
+    await deps.store.createRefreshToken({
+      tokenHash: hashBearerToken(refreshToken),
+      userId: user.id,
+      expiresAt: now + refreshTokenTtlSeconds * 1000,
+    });
+
+    return {
+      token: await deps.auth.issueToken({ kind: "user", id: user.id }),
+      refreshToken,
+      userId: user.id,
+      displayName: user.displayName,
+    };
+  });
+
+  app.post("/auth/refresh", async (request, reply) => {
+    const parsed = RefreshRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const now = Date.now();
+    const oldHash = hashBearerToken(parsed.data.refreshToken);
+    const existing = await deps.store.findRefreshToken(oldHash);
+    if (existing === null || existing.revokedAt !== undefined || existing.expiresAt <= now) {
+      return sendUnauthorized(reply);
+    }
+
+    const newRefreshToken = randomBytes(32).toString("base64url");
+    await deps.store.revokeRefreshToken(oldHash, now);
+    await deps.store.createRefreshToken({
+      tokenHash: hashBearerToken(newRefreshToken),
+      userId: existing.userId,
+      deviceId: existing.deviceId,
+      expiresAt: now + refreshTokenTtlSeconds * 1000,
+    });
+
+    return {
+      token: await deps.auth.issueToken({ kind: "user", id: existing.userId }),
+      refreshToken: newRefreshToken,
+    };
+  });
+
+  app.post("/auth/logout", async (request, reply) => {
+    const parsed = LogoutRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    await deps.store.revokeRefreshToken(hashBearerToken(parsed.data.refreshToken), Date.now());
+    return { ok: true };
   });
 
   app.post("/auth/challenge", async (request, reply) => {
@@ -167,7 +246,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(400).send(BAD_REQUEST);
     }
 
-    const tokenHash = createHash("sha256").update(token).digest("base64url");
+    const tokenHash = hashBearerToken(token);
     const verification = await deps.store.consumeEmailVerification(tokenHash, Date.now());
     if (verification === null) {
       return reply.code(400).send(INVALID_OR_EXPIRED_TOKEN);
