@@ -229,7 +229,7 @@ describe("multi-relay settings", () => {
     expect(restored.getState().pinnedWorkspaces).toEqual([pin]);
   });
 
-  it("ignores legacy relayUser and does not write it back", () => {
+  it("migrates a legacy relayUser into relayAccounts[0]", () => {
     const legacy = {
       relayUrl: "https://relay.test",
       userId: "u-1",
@@ -241,11 +241,10 @@ describe("multi-relay settings", () => {
     localStorage.setItem("cadre.settings", JSON.stringify({ relayUser: legacy }));
 
     const store = createSessionStore();
-    store.getState().setName("Yihao");
 
-    expect(store.getState().relayAccounts).toEqual([]);
+    expect(store.getState().relayAccounts).toEqual([legacy]);
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
-    expect(persisted.relayAccounts).toEqual([]);
+    expect(persisted.relayAccounts).toEqual([legacy]);
     expect(persisted.relayUser).toBeUndefined();
   });
 });

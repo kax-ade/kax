@@ -117,6 +117,17 @@ interface PersistedSettings {
   keybindings: KeyBindings;
 }
 
+function isRelayUser(value: unknown): value is RelayUser {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.relayUrl === "string"
+    && typeof candidate.userId === "string"
+    && typeof candidate.publicKey === "string"
+    && typeof candidate.secretKey === "string"
+    && typeof candidate.displayName === "string"
+    && (candidate.relayOnly === undefined || typeof candidate.relayOnly === "boolean");
+}
+
 function loadSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   const fallback: PersistedSettings = {
@@ -143,7 +154,16 @@ function loadSettings(): PersistedSettings {
     };
     const relayAccounts = Array.isArray(parsed.relayAccounts)
       ? parsed.relayAccounts as PersistedRelayAccount[]
-      : [];
+      : isRelayUser(parsed.relayUser)
+        ? [{
+            relayUrl: parsed.relayUser.relayUrl,
+            userId: parsed.relayUser.userId,
+            publicKey: parsed.relayUser.publicKey,
+            secretKey: parsed.relayUser.secretKey,
+            displayName: parsed.relayUser.displayName,
+            relayOnly: parsed.relayUser.relayOnly,
+          }]
+        : [];
     const pinnedWorkspaces = Array.isArray(parsed.pinnedWorkspaces)
       ? parsed.pinnedWorkspaces as PinnedWorkspace[]
       : [];
@@ -155,12 +175,16 @@ function loadSettings(): PersistedSettings {
       legacyMigratedAt: _parsedLegacyMigratedAt,
       ...persistedFields
     } = parsed;
-    return {
+    const settings = {
       ...fallback,
       ...persistedFields,
       relayAccounts,
       pinnedWorkspaces,
     };
+    if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
+      saveSettings(settings);
+    }
+    return settings;
   } catch {
     return fallback;
   }
