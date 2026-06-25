@@ -443,7 +443,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-appearance",
-    title: "Settings — Appearance",
+    title: "Settings - Appearance",
     description: "Settings modal open on Appearance (theme, mode, fonts, export).",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -452,8 +452,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-appearance-dark",
-    title: "Settings — Appearance (dark)",
-    description: "Settings modal under the dark theme — guards against stray non-themed borders.",
+    title: "Settings - Appearance (dark)",
+    description: "Settings modal under the dark theme - guards against stray non-themed borders.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       return renderComponent(store, controller, <SettingsModal open initialSection="appearance" onClose={() => {}} />);
@@ -461,7 +461,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-connection",
-    title: "Settings — Connection",
+    title: "Settings - Connection",
     description: "Settings modal open on Connection with relay-only toggle and transport.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
@@ -472,7 +472,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-keybindings",
-    title: "Settings — Keybindings",
+    title: "Settings - Keybindings",
     description: "Settings modal open on Keybindings with rebind rows.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -481,7 +481,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "settings-about",
-    title: "Settings — About",
+    title: "Settings - About",
     description: "Settings modal open on About (app name, version, connection summary).",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
@@ -491,7 +491,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "worktree-actions",
     title: "Worktree Actions",
-    description: "Sidebar git project with a non-primary worktree exposing the ⋯ actions menu.",
+    description: "Sidebar git project with a non-primary worktree exposing the ... actions menu.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachines(store, [MACHINES[0]]);

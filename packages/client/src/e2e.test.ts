@@ -53,7 +53,7 @@ describe("GUI end-to-end through a real daemon", () => {
     await controller.connect();
     controller.spawn("gui", "claude", ".");
 
-    // lifecycle created → exactly one session appears
+    // lifecycle created -> exactly one session appears
     await waitFor(() => store.getState().sessions.size === 1);
     const sessionId = [...store.getState().sessions.keys()][0];
 
