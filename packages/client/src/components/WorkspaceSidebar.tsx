@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Settings, MoreHorizontal } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -97,7 +98,7 @@ export function WorkspaceSidebar({
         className="justify-start gap-2 rounded-none border-t border-border"
         onClick={() => onOpenSettings?.()}
       >
-        <span aria-hidden>⚙</span> Settings
+        <Settings className="h-3.5 w-3.5" aria-hidden /> Settings
       </Button>
     </div>
   );
@@ -252,7 +253,9 @@ function ProjectBlock({
                   {(project.vcs.capabilities.merge || !worktree.isPrimary) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" aria-label={`worktree actions ${worktree.ref}`} className="ml-auto h-5 w-5 opacity-0 group-hover:opacity-100">⋯</Button>
+                        <Button variant="ghost" size="icon" aria-label={`worktree actions ${worktree.ref}`} className="ml-auto h-5 w-5 opacity-0 group-hover:opacity-100">
+                          <MoreHorizontal className="h-4 w-4" aria-hidden />
+                        </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         {project.vcs.capabilities.merge ? (

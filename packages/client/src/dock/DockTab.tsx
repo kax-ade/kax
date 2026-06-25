@@ -1,9 +1,10 @@
 import type { MouseEvent, HTMLAttributes, PointerEvent } from "react";
 import type { IDockviewPanelHeaderProps } from "dockview";
+import { Circle, X } from "lucide-react";
 import { cn } from "../lib/utils.js";
 
 // dockview passes the tab its pointer/DOM handlers (onPointerDown/Up/Leave, etc.)
-// as props and expects the tab to forward them onto its root element — that's how it
+// as props and expects the tab to forward them onto its root element - that's how it
 // detects the pointer-down that starts a tab drag. We must spread `...rest`, exactly
 // like dockview's own DockviewDefaultTab, or drag-between-panes stops working.
 type DockTabProps = IDockviewPanelHeaderProps & HTMLAttributes<HTMLDivElement>;
@@ -24,9 +25,7 @@ export function DockTab(props: DockTabProps) {
   return (
     <div {...rest} className="flex items-center gap-1 px-2 text-xs" title={fullPath ?? title}>
       <span>{title}</span>
-      <span className={cn("text-[10px]", dirty ? "text-primary" : "text-transparent")} aria-hidden>
-        ●
-      </span>
+      <Circle className={cn("h-2 w-2", dirty ? "fill-current text-primary" : "text-transparent")} aria-hidden />
       <button
         type="button"
         aria-label={`close ${title}`}
@@ -35,7 +34,7 @@ export function DockTab(props: DockTabProps) {
         // Don't let a press on the close button begin a tab drag.
         onPointerDown={(e: PointerEvent) => e.stopPropagation()}
       >
-        ×
+        <X className="h-3 w-3" aria-hidden />
       </button>
     </div>
   );

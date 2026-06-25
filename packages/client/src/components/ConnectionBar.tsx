@@ -1,5 +1,7 @@
+import { Circle } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
 import { RelayControls } from "./RelayControls.js";
+import { cn } from "../lib/utils.js";
 import { Button } from "./ui/button.js";
 
 const DOT: Record<string, string> = {
@@ -21,7 +23,7 @@ export function ConnectionBar() {
   return (
     <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
       <span className="font-display text-base font-semibold tracking-tight">CADRE</span>
-      <span className={`text-[10px] ${DOT[connection] ?? "text-muted-foreground"}`}>●</span>
+      <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
       {connection === "connected" && transportMode ? (
         <span aria-label="transport" className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
