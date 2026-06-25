@@ -242,6 +242,71 @@ export const DeviceInfo = z.object({
 });
 export type DeviceInfo = z.infer<typeof DeviceInfo>;
 
+// ---- workspaces / projects (U2) ----
+export const WorkspaceRole = z.enum(["owner", "admin", "member", "viewer"]);
+export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
+
+export const WorkspaceInfo = z.object({
+  workspaceId: z.string(),
+  name: z.string(),
+  createdAt: Timestamp,
+  role: WorkspaceRole, // the caller's effective role in this workspace
+});
+export type WorkspaceInfo = z.infer<typeof WorkspaceInfo>;
+
+export const WorkspaceMemberInfo = z.object({
+  userId: UserId,
+  displayName: z.string(),
+  role: WorkspaceRole,
+  createdAt: Timestamp,
+});
+export type WorkspaceMemberInfo = z.infer<typeof WorkspaceMemberInfo>;
+
+export const OrgProjectInfo = z.object({
+  projectId: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  createdAt: Timestamp,
+});
+export type OrgProjectInfo = z.infer<typeof OrgProjectInfo>;
+
+export const WorkspaceCreateRequest = z.object({ name: z.string().min(1) });
+export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequest>;
+
+export const WorkspaceUpdateRequest = z.object({ name: z.string().min(1) });
+export type WorkspaceUpdateRequest = z.infer<typeof WorkspaceUpdateRequest>;
+
+export const WorkspaceMemberRequest = z.object({
+  userId: UserId,
+  role: WorkspaceRole,
+});
+export type WorkspaceMemberRequest = z.infer<typeof WorkspaceMemberRequest>;
+
+export const WorkspaceInviteRequest = z.object({
+  role: WorkspaceRole.default("member"),
+});
+export type WorkspaceInviteRequest = z.infer<typeof WorkspaceInviteRequest>;
+
+export const WorkspaceInviteResponse = z.object({
+  code: z.string(),
+  workspaceId: z.string(),
+  role: WorkspaceRole,
+  expiresAt: Timestamp,
+});
+export type WorkspaceInviteResponse = z.infer<typeof WorkspaceInviteResponse>;
+
+export const WorkspaceInviteConsumeRequest = z.object({ code: z.string().min(1) });
+export type WorkspaceInviteConsumeRequest = z.infer<typeof WorkspaceInviteConsumeRequest>;
+
+export const OrgProjectCreateRequest = z.object({ name: z.string().min(1) });
+export type OrgProjectCreateRequest = z.infer<typeof OrgProjectCreateRequest>;
+
+export const OrgProjectMemberRequest = z.object({
+  userId: UserId,
+  role: WorkspaceRole,
+});
+export type OrgProjectMemberRequest = z.infer<typeof OrgProjectMemberRequest>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
