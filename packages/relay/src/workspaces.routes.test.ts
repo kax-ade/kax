@@ -340,4 +340,69 @@ describe("workspace routes", () => {
     expect(allowed.statusCode).toBe(200);
     expect(allowed.json()).toMatchObject({ userId: third.userId, role: "member" });
   });
+
+  it("creates and consumes workspace invites once and rejects expired invites", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const invited = await loggedIn(app, "invited@test.co", "Invited");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const create = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/invites`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { role: "viewer" },
+    });
+    expect(create.statusCode).toBe(200);
+    expect(create.json()).toMatchObject({ workspaceId, role: "viewer" });
+    expect(create.json().code).toEqual(expect.any(String));
+    expect(create.json().expiresAt).toEqual(expect.any(String));
+
+    const consume = await app.inject({
+      method: "POST",
+      url: "/invites/workspace/consume",
+      headers: { authorization: `Bearer ${invited.token}` },
+      payload: { code: create.json().code },
+    });
+    expect(consume.statusCode).toBe(200);
+    expect(consume.json()).toMatchObject({ workspaceId, name: "Core", role: "viewer" });
+
+    const members = await app.inject({
+      method: "GET",
+      url: `/workspaces/${workspaceId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(members.statusCode).toBe(200);
+    expect(members.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: invited.userId, displayName: "Invited", role: "viewer" }),
+    ]));
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/invites/workspace/consume",
+      headers: { authorization: `Bearer ${invited.token}` },
+      payload: { code: create.json().code },
+    });
+    expect(replay.statusCode).toBe(400);
+    expect(replay.json()).toEqual({ error: "invalid invite" });
+
+    deps.inviteTtlMs = -1;
+    const expired = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/invites`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { role: "member" },
+    });
+    expect(expired.statusCode).toBe(200);
+
+    const expiredConsume = await app.inject({
+      method: "POST",
+      url: "/invites/workspace/consume",
+      headers: { authorization: `Bearer ${invited.token}` },
+      payload: { code: expired.json().code },
+    });
+    expect(expiredConsume.statusCode).toBe(400);
+    expect(expiredConsume.json()).toEqual({ error: "invalid invite" });
+  });
 });
