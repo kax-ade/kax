@@ -1,6 +1,93 @@
 import { describe, expect, it } from "vitest";
 import type { KeyGrant } from "@cadre/protocol";
-import { InMemoryRelayStore } from "./store.js";
+import { InMemoryRelayStore, type RelayStore } from "./store.js";
+
+export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
+  describe("RelayStore account methods", () => {
+    it("creates a password user and finds it by email", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
+      expect(user).toMatchObject({ email: "a@b.co", passwordHash: "hash", displayName: "A", publicKey: "pk-user" });
+      expect(user.createdAt).toEqual(expect.any(Number));
+      expect(await store.findUserByEmail("a@b.co")).toMatchObject({ id: user.id, email: "a@b.co" });
+      expect(await store.findUserByEmail("missing")).toBeNull();
+    });
+
+    it("sets user email verification time", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+        publicKey: "pk-user",
+      });
+      const verifiedAt = Date.now();
+      expect(await store.setUserEmailVerified(user.id, verifiedAt)).toMatchObject({ id: user.id, emailVerifiedAt: verifiedAt });
+      expect(await store.setUserEmailVerified("missing", verifiedAt)).toBeNull();
+    });
+
+    it("creates, finds, and revokes devices", async () => {
+      const store = await makeStore();
+      const device = await store.createDevice({
+        userId: "u-1",
+        publicKey: "pk-dev",
+        kind: "desktop",
+        name: "Lap",
+      });
+      expect(await store.findDeviceByPublicKey("pk-dev")).toMatchObject({ id: device.id, userId: "u-1" });
+      expect(await store.findDeviceByPublicKey("missing")).toBeNull();
+      const revokedAt = Date.now();
+      expect(await store.revokeDevice(device.id, revokedAt)).toMatchObject({ id: device.id, revokedAt });
+      expect(await store.findDeviceByPublicKey("pk-dev")).toBeNull();
+      expect(await store.revokeDevice("missing", revokedAt)).toBeNull();
+    });
+
+    it("lists devices scoped to a user", async () => {
+      const store = await makeStore();
+      await store.createDevice({ userId: "u-1", publicKey: "pk-1", kind: "cli", name: "CLI" });
+      await store.createDevice({ userId: "u-1", publicKey: "pk-2", kind: "desktop", name: "Desk" });
+      await store.createDevice({ userId: "u-2", publicKey: "pk-3", kind: "web", name: "Web" });
+      const devices = await store.listDevices("u-1");
+      expect(devices).toHaveLength(2);
+      expect(devices.map((d) => d.publicKey).sort()).toEqual(["pk-1", "pk-2"]);
+      expect(await store.listDevices("missing")).toEqual([]);
+    });
+
+    it("creates and consumes email verifications once", async () => {
+      const store = await makeStore();
+      const now = Date.now();
+      await store.createEmailVerification({ tokenHash: "tok", userId: "u-1", expiresAt: now + 60_000 });
+      expect(await store.consumeEmailVerification("tok", now)).toMatchObject({ tokenHash: "tok", consumedAt: now });
+      expect(await store.consumeEmailVerification("tok", now + 1)).toBeNull();
+      await store.createEmailVerification({ tokenHash: "expired", userId: "u-1", expiresAt: now - 1 });
+      expect(await store.consumeEmailVerification("expired", now)).toBeNull();
+      expect(await store.consumeEmailVerification("missing", now)).toBeNull();
+    });
+
+    it("creates, finds, and revokes refresh tokens", async () => {
+      const store = await makeStore();
+      const token = await store.createRefreshToken({
+        tokenHash: "refresh",
+        userId: "u-1",
+        deviceId: "d-1",
+        expiresAt: Date.now() + 60_000,
+      });
+      expect(token.createdAt).toEqual(expect.any(Number));
+      expect(await store.findRefreshToken("refresh")).toMatchObject({ tokenHash: "refresh", userId: "u-1", deviceId: "d-1" });
+      expect(await store.findRefreshToken("missing")).toBeNull();
+      const revokedAt = Date.now();
+      expect(await store.revokeRefreshToken("refresh", revokedAt)).toMatchObject({ tokenHash: "refresh", revokedAt });
+      expect(await store.revokeRefreshToken("missing", revokedAt)).toBeNull();
+    });
+  });
+}
+
+runStoreSuite(async () => new InMemoryRelayStore());
 
 describe("InMemoryRelayStore", () => {
   it("bootstraps the first admin exactly once", async () => {
