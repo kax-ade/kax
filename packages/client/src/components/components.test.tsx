@@ -55,7 +55,7 @@ describe("MessageInput", () => {
   it("submits trimmed text and clears", () => {
     const onSend = vi.fn();
     render(<MessageInput onSend={onSend} disabled={false} />);
-    const box = screen.getByPlaceholderText<HTMLInputElement>("Type a message…");
+    const box = screen.getByPlaceholderText<HTMLInputElement>("Type a message...");
     fireEvent.change(box, { target: { value: "  hi  " } });
     fireEvent.submit(box.closest("form")!);
     expect(onSend).toHaveBeenCalledWith("hi");

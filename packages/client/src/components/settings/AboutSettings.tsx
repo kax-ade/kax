@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { isTauri } from "../../theme/tauriThemes.js";
 
@@ -36,7 +37,7 @@ export function AboutSettings() {
       </div>
       <div className="text-xs text-muted-foreground">
         Connection <span className="text-foreground">{connection}</span>
-        {transportMode ? <> · {transportMode.mode}</> : null}
+        {transportMode ? <> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {transportMode.mode}</> : null}
       </div>
     </div>
   );
