@@ -1,4 +1,5 @@
 import rateLimit from "@fastify/rate-limit";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import {
   AuthChallengeRequest,
@@ -6,6 +7,7 @@ import {
   EnrollMachineRequest,
   EnrollUserRequest,
   InviteCreateRequest,
+  RegisterRequest,
   ShareCreateRequest,
   type IceServer,
   type IceServersResponse,
@@ -13,6 +15,8 @@ import {
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
+import type { EmailTransport } from "./email.js";
+import { hashPassword } from "./password.js";
 import type { RelayStore } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
@@ -20,6 +24,11 @@ import { turnCredential } from "./turn.js";
 export interface AppDeps {
   presence: PresenceTracker;
   store: RelayStore;
+  email?: EmailTransport;
+  requireEmailVerification?: boolean;
+  accessTokenTtlSeconds?: number;
+  refreshTokenTtlSeconds?: number;
+  webBaseUrl?: string;
   /** 3R: app emits "share" (MachineShareInfo) here; the live layer forwards to the machine uplink. */
   shareEvents?: EventEmitter;
   auth: RelayAuth;
@@ -40,10 +49,13 @@ export interface AppDeps {
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
+const EMAIL_ALREADY_REGISTERED = { error: "email already registered" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
 const INVALID_INVITE = { error: "invalid invite" } as const;
+const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 function sendUnauthorized(reply: FastifyReply) {
   return reply.code(401).send(UNAUTHORIZED);
@@ -65,12 +77,54 @@ async function readBearerPrincipal(request: FastifyRequest, auth: RelayAuth): Pr
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
+  const email: EmailTransport = deps.email ?? { send: async () => undefined };
+  const requireEmailVerification = deps.requireEmailVerification ?? false;
+  const webBaseUrl = deps.webBaseUrl ?? "http://localhost";
 
   await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
 
   if (deps.bootstrapAdminPublicKey) {
     await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
   }
+
+  app.post("/auth/register", async (request, reply) => {
+    const parsed = RegisterRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const existing = await deps.store.findUserByEmail(parsed.data.email);
+    if (existing !== null) {
+      return reply.code(409).send(EMAIL_ALREADY_REGISTERED);
+    }
+
+    const now = Date.now();
+    const passwordHash = await hashPassword(parsed.data.password);
+    const user = await deps.store.createUserWithPassword({
+      email: parsed.data.email,
+      passwordHash,
+      displayName: parsed.data.displayName,
+      publicKey: "user:" + randomUUID(),
+      emailVerifiedAt: requireEmailVerification ? undefined : now,
+    });
+
+    if (requireEmailVerification) {
+      const rawToken = randomBytes(32).toString("base64url");
+      const tokenHash = createHash("sha256").update(rawToken).digest("base64url");
+      await deps.store.createEmailVerification({
+        tokenHash,
+        userId: user.id,
+        expiresAt: now + EMAIL_VERIFICATION_TTL_MS,
+      });
+      await email.send({
+        to: parsed.data.email,
+        subject: "Verify your email",
+        text: `${webBaseUrl}/auth/verify?token=${rawToken}`,
+      });
+    }
+
+    return { userId: user.id, emailVerificationRequired: requireEmailVerification };
+  });
 
   app.post("/auth/challenge", async (request, reply) => {
     const parsed = AuthChallengeRequest.safeParse(request.body);
@@ -105,6 +159,22 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     return sendUnauthorized(reply);
+  });
+
+  app.get("/auth/verify", async (request, reply) => {
+    const { token } = request.query as { token?: unknown };
+    if (typeof token !== "string" || token.length === 0) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const tokenHash = createHash("sha256").update(token).digest("base64url");
+    const verification = await deps.store.consumeEmailVerification(tokenHash, Date.now());
+    if (verification === null) {
+      return reply.code(400).send(INVALID_OR_EXPIRED_TOKEN);
+    }
+
+    await deps.store.setUserEmailVerified(verification.userId, Date.now());
+    return { ok: true };
   });
 
   app.post("/invites", async (request, reply) => {
