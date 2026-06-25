@@ -96,6 +96,16 @@ describe("ProjectManager", () => {
     await pm.handle({ type: "worktree.remove", worktreeId: created.worktreeId }, ctx);
     expect(stops).toEqual([created.worktreeId]);
   });
+
+  it("threads project.add requestId into project.lifecycle (added)", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });
+    const events: any[] = []; pm.onEvent((e) => events.push(e));
+    const ctx = { connectionId: "c1", reply: (_e: any) => {} };
+    await pm.handle({ type: "project.add", machineId: "m1", path: repo, requestId: "req-42" }, ctx);
+    const added = events.find((e) => e.type === "project.lifecycle" && e.change === "added");
+    expect(added.requestId).toBe("req-42");
+  });
 });
 
 const inertWatcher = () => ({ start() {}, stop() {} });

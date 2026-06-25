@@ -74,7 +74,10 @@ export class ProjectManager {
           return;
         case "project.add": {
           const project = await this.registry.add(command.machineId, command.path);
-          this.emit({ type: "project.lifecycle", change: "added", project });
+          const event: DaemonEventMsg = command.requestId
+            ? { type: "project.lifecycle", change: "added", project, requestId: command.requestId }
+            : { type: "project.lifecycle", change: "added", project };
+          this.emit(event);
           return;
         }
         case "project.remove": {
