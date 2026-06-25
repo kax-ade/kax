@@ -56,6 +56,33 @@ export function defaultConfigDir(): string {
   return process.env.CADRE_CONFIG_DIR ?? join(homedir(), ".cadre");
 }
 
+export async function runEnrollMachine(opts: {
+  relayUrl: string;
+  authKey: string;
+  name: string;
+  configDir: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ machineId: string; workspaceId: string; configPath: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const relayUrl = opts.relayUrl.replace(/\/$/, "");
+  const keyPair = generateSigningKeyPair();
+  const res = await fetchImpl(`${relayUrl}/enroll/machine`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ authKey: opts.authKey, publicKey: keyPair.publicKey, name: opts.name }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(`enroll failed (${res.status}): ${body.error ?? "unknown error"}`);
+  }
+  const { machineId, workspaceId } = (await res.json()) as { machineId: string; workspaceId: string };
+  const config: RelayConfig = { relayUrl, machineId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey };
+  mkdirSync(opts.configDir, { recursive: true });
+  const configPath = relayConfigPath(opts.configDir);
+  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+  return { machineId, workspaceId, configPath };
+}
+
+/** @deprecated Use runEnrollMachine with a workspace auth key. */
 export async function runPair(opts: {
   relayUrl: string; code: string; name: string; configDir: string; fetchImpl?: typeof fetch;
 }): Promise<{ machineId: string; configPath: string }> {
