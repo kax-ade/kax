@@ -97,7 +97,7 @@ describe("relay app", () => {
     expect(inv.json()).toEqual({ error: "user invites have been replaced by open signup" });
   });
 
-  it("returns gone for user invites but not machine invites", async () => {
+  it("returns gone for legacy user and machine invites", async () => {
     const memberKp = nacl.sign.keyPair();
     await store.createUser(b64(memberKp.publicKey), "Member");
     const memberToken = await authenticate(app, memberKp);
@@ -111,7 +111,8 @@ describe("relay app", () => {
       method: "POST", url: "/invites", payload: { kind: "machine" },
       headers: { authorization: `Bearer ${memberToken}` },
     });
-    expect(machineInvite.statusCode).toBe(200);
+    expect(machineInvite.statusCode).toBe(410);
+    expect(machineInvite.json()).toEqual({ error: "machine invites have been replaced by auth keys" });
   });
 
   it("pairs a machine and lists it in the registry with online flag", async () => {
