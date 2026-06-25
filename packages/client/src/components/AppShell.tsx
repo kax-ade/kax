@@ -5,10 +5,15 @@ import { SettingsModal } from "./SettingsModal.js";
 import { MachineOverview } from "./MachineOverview.js";
 import { Explorer } from "./Explorer.js";
 import { DockArea } from "./DockArea.js";
+import { LoginPanel } from "./LoginPanel.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useController, useSessionState } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
 import type { DockController } from "../dock/controller.js";
+
+function isScenarioPage(): boolean {
+  return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
+}
 
 export function AppShell() {
   const controller = useController();
@@ -20,6 +25,7 @@ export function AppShell() {
   const relayUser = useSessionState((s) => s.relayUser);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
+  const showLoginPanel = relayUser === undefined && !isScenarioPage();
   useKeybindings(dock, keybindings);
 
   // Open or focus the active session's dock tab whenever the active session changes.
@@ -50,8 +56,13 @@ export function AppShell() {
           {relayUser ? <MachineOverview /> : null}
         </WorkspaceSidebar>
         {session ? <Explorer session={session} dock={dock} /> : null}
-        <div className="min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1">
           <DockArea onReady={setDock} />
+          {showLoginPanel ? (
+            <div className="absolute inset-0 z-10 bg-background/95">
+              <LoginPanel />
+            </div>
+          ) : null}
         </div>
       </div>
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

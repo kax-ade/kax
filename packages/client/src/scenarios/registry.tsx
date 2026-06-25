@@ -4,6 +4,7 @@ import type { ConnectionState, RelayUser, SessionState } from "../store/store.js
 import type { Controller } from "../store/controller.js";
 import { RelayControls } from "../components/RelayControls.js";
 import { MachineOverview } from "../components/MachineOverview.js";
+import { LoginPanel } from "../components/LoginPanel.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
@@ -523,6 +524,60 @@ export const SCENARIOS: Scenario[] = [
         ],
       });
       return renderComponent(store, controller, <WorkspaceSidebar onOpenSession={() => {}} />);
+    },
+  },
+  {
+    id: "login-panel",
+    title: "Login Panel",
+    description: "Desktop browser device-flow login with a fake relay responder.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      let pollCount = 0;
+      const mockFetch: typeof fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        if (url.pathname === "/auth/device/start") {
+          return jsonResponse({
+            deviceCode: "device-code-scenario",
+            userCode: "ABCDEFGH",
+            verificationUrl: "http://relay.test/device?user_code=ABCDEFGH",
+            interval: 1,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          });
+        }
+        if (url.pathname === "/auth/device/poll") {
+          pollCount += 1;
+          return jsonResponse(
+            pollCount === 1
+              ? { status: "authorization_pending" }
+              : { status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" },
+          );
+        }
+        if (url.pathname === "/auth/devices") {
+          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
+          return jsonResponse({
+            deviceId: "scenario-device",
+            publicKey: body.publicKey,
+            kind: body.kind,
+            name: body.name,
+            createdAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+            revokedAt: null,
+          });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <LoginPanel
+          defaultRelayUrl="http://relay.test"
+          fetchImpl={mockFetch}
+          openBrowser={() => {}}
+          delayMs={() => Promise.resolve()}
+          pollLimit={3}
+        />,
+      );
     },
   },
   {
