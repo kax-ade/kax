@@ -4,6 +4,8 @@ import { generateInviteCode } from "./crypto.js";
 import type {
   AuthKeyRow,
   DeviceKind,
+  DeviceAuthRequestRow,
+  DeviceAuthStatus,
   DeviceRow,
   EmailVerificationRow,
   InviteRow,
@@ -395,6 +397,46 @@ function toAuthKey(row: PrismaAuthKeyRow): AuthKeyRow {
   }
 
   return authKey;
+}
+
+type PrismaDeviceAuthRequestRow = {
+  id: string;
+  deviceCodeHash: string;
+  userCode: string;
+  status: string;
+  deviceKind: string;
+  devicePublicKey: string | null;
+  userId: string | null;
+  expiresAt: Date;
+  createdAt: Date;
+};
+
+function toDeviceAuthStatus(status: string): DeviceAuthStatus {
+  if (status !== "pending" && status !== "approved" && status !== "denied" && status !== "consumed") {
+    throw new Error(`unknown device auth status: ${status}`);
+  }
+  return status;
+}
+
+function toDeviceAuthRequest(row: PrismaDeviceAuthRequestRow): DeviceAuthRequestRow {
+  const request: DeviceAuthRequestRow = {
+    id: row.id,
+    deviceCodeHash: row.deviceCodeHash,
+    userCode: row.userCode,
+    status: toDeviceAuthStatus(row.status),
+    deviceKind: row.deviceKind,
+    expiresAt: row.expiresAt.getTime(),
+    createdAt: row.createdAt.getTime(),
+  };
+
+  if (row.devicePublicKey !== null) {
+    request.devicePublicKey = row.devicePublicKey;
+  }
+  if (row.userId !== null) {
+    request.userId = row.userId;
+  }
+
+  return request;
 }
 
 export class PrismaRelayStore implements RelayStore {
@@ -1125,6 +1167,74 @@ export class PrismaRelayStore implements RelayStore {
       return toAuthKey(await tx.authKey.update({
         where: { id },
         data: { uses: row.uses + 1 },
+      }));
+    });
+  }
+
+  async createDeviceAuthRequest(input: {
+    deviceCodeHash: string;
+    userCode: string;
+    deviceKind: string;
+    devicePublicKey?: string;
+    expiresAt: number;
+  }): Promise<DeviceAuthRequestRow> {
+    return toDeviceAuthRequest(await this.prisma.deviceAuthRequest.create({
+      data: {
+        deviceCodeHash: input.deviceCodeHash,
+        userCode: input.userCode,
+        status: "pending",
+        deviceKind: input.deviceKind,
+        ...(input.devicePublicKey !== undefined ? { devicePublicKey: input.devicePublicKey } : {}),
+        expiresAt: new Date(input.expiresAt),
+      },
+    }));
+  }
+
+  async findDeviceAuthRequestByUserCode(userCode: string): Promise<DeviceAuthRequestRow | null> {
+    const row = await this.prisma.deviceAuthRequest.findUnique({ where: { userCode } });
+    return row ? toDeviceAuthRequest(row) : null;
+  }
+
+  async findDeviceAuthRequestByCodeHash(deviceCodeHash: string): Promise<DeviceAuthRequestRow | null> {
+    const row = await this.prisma.deviceAuthRequest.findUnique({ where: { deviceCodeHash } });
+    return row ? toDeviceAuthRequest(row) : null;
+  }
+
+  async approveDeviceAuthRequest(id: string, userId: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.deviceAuthRequest.findUnique({ where: { id } });
+      if (!row || row.status !== "pending" || row.expiresAt.getTime() <= now) {
+        return null;
+      }
+      return toDeviceAuthRequest(await tx.deviceAuthRequest.update({
+        where: { id },
+        data: { status: "approved", userId },
+      }));
+    });
+  }
+
+  async denyDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.deviceAuthRequest.findUnique({ where: { id } });
+      if (!row || row.status !== "pending" || row.expiresAt.getTime() <= now) {
+        return null;
+      }
+      return toDeviceAuthRequest(await tx.deviceAuthRequest.update({
+        where: { id },
+        data: { status: "denied" },
+      }));
+    });
+  }
+
+  async consumeDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.deviceAuthRequest.findUnique({ where: { id } });
+      if (!row || row.status !== "approved" || row.expiresAt.getTime() <= now) {
+        return null;
+      }
+      return toDeviceAuthRequest(await tx.deviceAuthRequest.update({
+        where: { id },
+        data: { status: "consumed" },
       }));
     });
   }

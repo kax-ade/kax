@@ -122,6 +122,20 @@ export type AuthKeyRow = {
   createdAt: number;
 };
 
+export type DeviceAuthStatus = "pending" | "approved" | "denied" | "consumed";
+
+export type DeviceAuthRequestRow = {
+  id: string;
+  deviceCodeHash: string;
+  userCode: string;
+  status: DeviceAuthStatus;
+  deviceKind: string;
+  devicePublicKey?: string;
+  userId?: string;
+  expiresAt: number;
+  createdAt: number;
+};
+
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
 
@@ -213,6 +227,18 @@ export interface RelayStore {
   listAuthKeys(workspaceId: string): Promise<AuthKeyRow[]>;
   revokeAuthKey(id: string, now: number): Promise<AuthKeyRow | null>;
   incrementAuthKeyUses(id: string): Promise<AuthKeyRow | null>;
+  createDeviceAuthRequest(input: {
+    deviceCodeHash: string;
+    userCode: string;
+    deviceKind: string;
+    devicePublicKey?: string;
+    expiresAt: number;
+  }): Promise<DeviceAuthRequestRow>;
+  findDeviceAuthRequestByUserCode(userCode: string): Promise<DeviceAuthRequestRow | null>;
+  findDeviceAuthRequestByCodeHash(deviceCodeHash: string): Promise<DeviceAuthRequestRow | null>;
+  approveDeviceAuthRequest(id: string, userId: string, now: number): Promise<DeviceAuthRequestRow | null>;
+  denyDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null>;
+  consumeDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
@@ -266,6 +292,7 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly projectMembers = new Map<string, WorkspaceProjectMemberRow>();
   private readonly workspaceInvites = new Map<string, WorkspaceInviteRow>();
   private readonly authKeys = new Map<string, AuthKeyRow>();
+  private readonly deviceAuthRequests = new Map<string, DeviceAuthRequestRow>();
 
   private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
     return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
@@ -734,6 +761,59 @@ export class InMemoryRelayStore implements RelayStore {
     }
 
     row.uses += 1;
+    return { ...row };
+  }
+
+  async createDeviceAuthRequest(input: {
+    deviceCodeHash: string;
+    userCode: string;
+    deviceKind: string;
+    devicePublicKey?: string;
+    expiresAt: number;
+  }): Promise<DeviceAuthRequestRow> {
+    const row: DeviceAuthRequestRow = {
+      id: randomUUID(),
+      deviceCodeHash: input.deviceCodeHash,
+      userCode: input.userCode,
+      status: "pending",
+      deviceKind: input.deviceKind,
+      ...(input.devicePublicKey !== undefined ? { devicePublicKey: input.devicePublicKey } : {}),
+      expiresAt: input.expiresAt,
+      createdAt: Date.now(),
+    };
+    this.deviceAuthRequests.set(row.id, row);
+    return { ...row };
+  }
+
+  async findDeviceAuthRequestByUserCode(userCode: string): Promise<DeviceAuthRequestRow | null> {
+    const row = [...this.deviceAuthRequests.values()].find((request) => request.userCode === userCode);
+    return row ? { ...row } : null;
+  }
+
+  async findDeviceAuthRequestByCodeHash(deviceCodeHash: string): Promise<DeviceAuthRequestRow | null> {
+    const row = [...this.deviceAuthRequests.values()].find((request) => request.deviceCodeHash === deviceCodeHash);
+    return row ? { ...row } : null;
+  }
+
+  async approveDeviceAuthRequest(id: string, userId: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    const row = this.deviceAuthRequests.get(id);
+    if (!row || row.expiresAt <= now || row.status !== "pending") return null;
+    row.status = "approved";
+    row.userId = userId;
+    return { ...row };
+  }
+
+  async denyDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    const row = this.deviceAuthRequests.get(id);
+    if (!row || row.expiresAt <= now || row.status !== "pending") return null;
+    row.status = "denied";
+    return { ...row };
+  }
+
+  async consumeDeviceAuthRequest(id: string, now: number): Promise<DeviceAuthRequestRow | null> {
+    const row = this.deviceAuthRequests.get(id);
+    if (!row || row.expiresAt <= now || row.status !== "approved") return null;
+    row.status = "consumed";
     return { ...row };
   }
 }
