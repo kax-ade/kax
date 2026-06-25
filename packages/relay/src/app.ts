@@ -6,6 +6,7 @@ import {
   AuthKeyCreateRequest,
   AuthChallengeRequest,
   AuthVerifyRequest,
+  CheckoutCreateRequest,
   DeviceAuthApproveRequest,
   DeviceAuthPollRequest,
   DeviceAuthStartRequest,
@@ -28,7 +29,9 @@ import {
   type IceServersResponse,
   type AuthKeyInfo,
   type MachineShareInfo,
+  type OrgEvent,
   type OrgProjectInfo,
+  type OrgTree,
   type WorkspaceInfo,
   type WorkspaceInviteResponse,
   type WorkspaceMemberInfo,
@@ -37,9 +40,9 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { Principal, RelayAuth } from "./auth.js";
 import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
-import { canManage, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
+import { canManage, canRead, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -53,6 +56,8 @@ export interface AppDeps {
   webBaseUrl?: string;
   /** 3R: app emits "share" (MachineShareInfo) here; the live layer forwards to the machine uplink. */
   shareEvents?: EventEmitter;
+  /** U6: app emits org tree invalidation events here; the live layer forwards to user rooms. */
+  orgEvents?: EventEmitter;
   auth: RelayAuth;
   /** machineIds currently connected via the live layer (Task 5 maintains it). */
   online: Set<string>;
@@ -84,6 +89,7 @@ const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
+const MACHINE_NOT_IN_WORKSPACE = { error: "machine not in this workspace" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEVICE_AUTH_TTL_MS = 600_000;
@@ -140,6 +146,17 @@ function toOrgProjectInfo(project: WorkspaceProjectRow): OrgProjectInfo {
     workspaceId: project.workspaceId,
     name: project.name,
     createdAt: new Date(project.createdAt).toISOString(),
+  };
+}
+
+function toOrgCheckoutInfo(checkout: WorkspaceProjectCheckoutRow) {
+  return {
+    checkoutId: checkout.id,
+    projectId: checkout.projectId,
+    machineId: checkout.machineId,
+    path: checkout.path,
+    daemonProjectId: checkout.daemonProjectId ?? null,
+    createdAt: new Date(checkout.createdAt).toISOString(),
   };
 }
 
@@ -207,6 +224,14 @@ async function canManageProject(store: RelayStore, userId: string, projectId: st
 
   const projectMember = await store.findProjectMember(projectId, userId);
   return canManage(projectMember?.role ?? null);
+}
+
+async function workspaceMemberUserIds(store: RelayStore, workspaceId: string): Promise<string[]> {
+  return (await store.listWorkspaceMembers(workspaceId)).map((member) => member.userId);
+}
+
+function emitOrg(deps: AppDeps, event: OrgEvent, userIds: string[]): void {
+  deps.orgEvents?.emit("org", { event, userIds });
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -553,7 +578,40 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     const workspace = await deps.store.createWorkspace({ name: parsed.data.name, ownerUserId: principal.id });
+    emitOrg(deps, { type: "org", change: "workspace.created", workspaceId: workspace.id }, [principal.id]);
     return toWorkspaceInfo(workspace, "owner");
+  });
+
+  app.get("/org", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const rows = await deps.store.listWorkspacesForUser(principal.id);
+    const workspaces: OrgTree["workspaces"] = [];
+    for (const row of rows) {
+      const projects = [];
+      for (const project of await deps.store.listWorkspaceProjects(row.workspace.id)) {
+        const checkouts = (await deps.store.listCheckoutsForProject(project.id)).map(toOrgCheckoutInfo);
+        projects.push({
+          projectId: project.id,
+          workspaceId: project.workspaceId,
+          name: project.name,
+          createdAt: new Date(project.createdAt).toISOString(),
+          checkouts,
+        });
+      }
+      workspaces.push({
+        workspaceId: row.workspace.id,
+        name: row.workspace.name,
+        role: row.role,
+        createdAt: new Date(row.workspace.createdAt).toISOString(),
+        projects,
+      });
+    }
+
+    return { workspaces } satisfies OrgTree;
   });
 
   app.get("/workspaces", async (request, reply) => {
@@ -628,11 +686,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(409).send(WORKSPACE_HAS_MACHINES);
     }
 
+    const userIds = await workspaceMemberUserIds(deps.store, id);
     const deleted = await deps.store.deleteWorkspace(id);
     if (!deleted) {
       return sendUnauthorized(reply);
     }
 
+    emitOrg(deps, { type: "org", change: "workspace.removed", workspaceId: id }, userIds);
     return { ok: true };
   });
 
@@ -702,6 +762,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         } satisfies MachineShareInfo);
       }
     }
+    emitOrg(deps, { type: "org", change: "member.changed", workspaceId: id }, [member.userId]);
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
 
@@ -751,6 +812,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         } satisfies MachineShareInfo);
       }
     }
+    emitOrg(deps, { type: "org", change: "member.changed", workspaceId: id }, [member.userId]);
     return toWorkspaceMemberInfo(member, targetUser.displayName);
   });
 
@@ -775,6 +837,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.removeWorkspaceMember(id, userId);
+    emitOrg(deps, { type: "org", change: "member.changed", workspaceId: id }, [userId]);
     return { ok: true };
   });
 
@@ -811,6 +874,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     const project = await deps.store.createWorkspaceProject({ workspaceId: id, name: parsed.data.name });
+    emitOrg(deps, { type: "org", change: "project.created", workspaceId: id, projectId: project.id }, await workspaceMemberUserIds(deps.store, id));
     return toOrgProjectInfo(project);
   });
 
@@ -846,11 +910,87 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return sendUnauthorized(reply);
     }
 
+    const userIds = await workspaceMemberUserIds(deps.store, project.workspaceId);
     const deleted = await deps.store.deleteWorkspaceProject(id);
     if (!deleted) {
       return sendUnauthorized(reply);
     }
 
+    emitOrg(deps, { type: "org", change: "project.removed", workspaceId: project.workspaceId, projectId: project.id }, userIds);
+    return { ok: true };
+  });
+
+  app.post("/projects/:id/checkouts", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = CheckoutCreateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const project = await deps.store.findWorkspaceProject(id);
+    const role = await effectiveRole(deps.store, principal.id, { projectId: id });
+    if (project === null || !canWrite(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const machine = await deps.store.findMachine(parsed.data.machineId);
+    if (machine === null || machine.workspaceId !== project.workspaceId) {
+      return reply.code(400).send(MACHINE_NOT_IN_WORKSPACE);
+    }
+
+    const machineRole = await effectiveRole(deps.store, principal.id, { machineId: machine.id });
+    if (!canRead(machineRole)) {
+      return sendUnauthorized(reply);
+    }
+
+    const checkout = await deps.store.createCheckout({
+      projectId: project.id,
+      machineId: machine.id,
+      path: parsed.data.path,
+      ...(parsed.data.daemonProjectId !== undefined ? { daemonProjectId: parsed.data.daemonProjectId } : {}),
+    });
+    emitOrg(
+      deps,
+      { type: "org", change: "checkout.created", workspaceId: project.workspaceId, projectId: project.id, checkoutId: checkout.id },
+      await workspaceMemberUserIds(deps.store, project.workspaceId),
+    );
+    return toOrgCheckoutInfo(checkout);
+  });
+
+  app.delete("/checkouts/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const checkout = await deps.store.findCheckout(id);
+    if (checkout === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const project = await deps.store.findWorkspaceProject(checkout.projectId);
+    const role = await effectiveRole(deps.store, principal.id, { projectId: checkout.projectId });
+    if (project === null || !canWrite(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const userIds = await workspaceMemberUserIds(deps.store, project.workspaceId);
+    const deleted = await deps.store.deleteCheckout(id);
+    if (deleted === null) {
+      return sendUnauthorized(reply);
+    }
+
+    emitOrg(
+      deps,
+      { type: "org", change: "checkout.removed", workspaceId: project.workspaceId, projectId: project.id, checkoutId: checkout.id },
+      userIds,
+    );
     return { ok: true };
   });
 

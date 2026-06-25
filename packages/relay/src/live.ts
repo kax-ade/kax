@@ -14,6 +14,8 @@ export type LiveDeps = {
   presence: PresenceTracker;
   /** 3R: REST share creations arrive here; forwarded to the owning machine's uplink room. */
   shareEvents?: EventEmitter;
+  /** U6: REST org mutations arrive here; forwarded to affected user rooms. */
+  orgEvents?: EventEmitter;
   touchIntervalMs?: number;
 };
 
@@ -74,6 +76,16 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   deps.shareEvents?.on("share", (share: { machineId: string }) => {
     try {
       io.to(`uplink:${share.machineId}`).emit("share", share);
+    } catch {
+      // never throw into the emitting REST route
+    }
+  });
+
+  deps.orgEvents?.on("org", ({ event, userIds }: { event: unknown; userIds: string[] }) => {
+    try {
+      for (const userId of userIds) {
+        io.to(`user:${userId}`).emit("org", event);
+      }
     } catch {
       // never throw into the emitting REST route
     }
