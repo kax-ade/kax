@@ -32,6 +32,7 @@ export class SessionManager {
   private readonly turns = new Map<string, { holder: Viewer; connectionId: string; cancel: () => void; expiresAt: string }>();
   private readonly sessions = new Map<string, Session>();
   private readonly summaries = new Map<string, SessionSummary>();
+  private readonly sessionBindings = new Map<string, string>();
   private readonly handlers = new Set<DaemonEventHandler>();
   private readonly takenOver = new Set<string>();
   private readonly mirrorResumeIds = new Map<string, string>();
@@ -131,12 +132,17 @@ export class SessionManager {
     return [...this.summaries.values()];
   }
 
+  listSessionSummariesFor(bindingId: string): SessionSummary[] {
+    return [...this.summaries.values()].filter((summary) => this.sessionBindings.get(summary.sessionId) === bindingId);
+  }
+
   async stop(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
     await session.stop();
     this.summaries.delete(sessionId);
+    this.sessionBindings.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
     this.resolved.delete(sessionId);
     for (const [requestId, pending] of this.escalations) {
@@ -154,6 +160,7 @@ export class SessionManager {
     this.sessions.clear();
     await Promise.all(all.map((session) => session.stop()));
     this.summaries.clear();
+    this.sessionBindings.clear();
     for (const turn of this.turns.values()) turn.cancel();
     this.turns.clear();
     for (const pending of this.escalations.values()) pending.cancelTimer();
@@ -189,7 +196,7 @@ export class SessionManager {
     // Pass our own id to the Claude SDK so the persisted transcript stem is a known id
     // (lets discovery skip cadred's own sessions via isClaimed). See spec §5.
     const args = command.vendor === "claude" ? { ...command.args, sessionId } : command.args;
-    void this.resolveAndStart(sessionId, command, ctx, adapter, args);
+    void this.resolveAndStart(sessionId, command, ctx, adapter, args, bindingIdOf(ctx));
   }
 
   private async resolveAndStart(
@@ -198,6 +205,7 @@ export class SessionManager {
     ctx: ReplyContext,
     adapter: AgentAdapter,
     args: Record<string, unknown>,
+    bindingId?: string,
   ): Promise<void> {
     try {
       let cwd = command.cwd;
@@ -224,6 +232,7 @@ export class SessionManager {
         projectId,
         worktreeId,
         name: ref ?? basename(cwd),
+        bindingId,
       });
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
@@ -233,7 +242,16 @@ export class SessionManager {
   private async startManaged(
     sessionId: string,
     adapter: AgentAdapter,
-    p: { machineId: string; vendor: Vendor; cwd: string; args?: Record<string, unknown>; projectId?: string; worktreeId?: string; name?: string },
+    p: {
+      machineId: string;
+      vendor: Vendor;
+      cwd: string;
+      args?: Record<string, unknown>;
+      projectId?: string;
+      worktreeId?: string;
+      name?: string;
+      bindingId?: string;
+    },
   ): Promise<void> {
     try {
       const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
@@ -257,7 +275,7 @@ export class SessionManager {
         projectId: p.projectId,
         worktreeId: p.worktreeId,
       };
-      this.register(sessionId, summary, agentSession);
+      this.register(sessionId, summary, agentSession, p.bindingId);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
@@ -273,6 +291,7 @@ export class SessionManager {
     agent: AgentSession;
     sessionClass?: SessionClass;
     resumeId?: string;
+    bindingId?: string;
   }): void {
     if (this.sessions.has(params.sessionId)) return;
     if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
@@ -287,7 +306,7 @@ export class SessionManager {
       class: params.sessionClass ?? "human-started",
       name: basename(params.cwd),
     };
-    this.register(params.sessionId, summary, params.agent);
+    this.register(params.sessionId, summary, params.agent, params.bindingId);
   }
 
   /** Update a session's status and broadcast a lifecycle change. Used by
@@ -296,6 +315,7 @@ export class SessionManager {
     const s = this.summaries.get(sessionId);
     if (!s || s.status === status) return;
     s.status = status;
+    if (status !== "running") this.sessionBindings.delete(sessionId);
     const change = status === "running" ? "created" : status;
     this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
   }
@@ -319,8 +339,9 @@ export class SessionManager {
     return this.takenOver.has(id);
   }
 
-  private register(sessionId: string, summary: SessionSummary, agentSession: AgentSession): void {
+  private register(sessionId: string, summary: SessionSummary, agentSession: AgentSession, bindingId?: string): void {
     this.summaries.set(sessionId, summary);
+    if (bindingId) this.sessionBindings.set(sessionId, bindingId);
     const session = new Session(
       sessionId,
       agentSession,
@@ -341,6 +362,7 @@ export class SessionManager {
           const s = this.summaries.get(id);
           if (s) {
             s.status = status;
+            this.sessionBindings.delete(id);
             this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
           }
         },
@@ -583,10 +605,11 @@ export class SessionManager {
         // vendorSessionId == resumeId, so claimedNativeIds will also hold it (redundant with
         // takenOver, harmless).
         : { resumeThreadId: resumeId };
+    const bindingId = bindingIdOf(ctx) ?? this.sessionBindings.get(command.sessionId);
     this.takenOver.add(resumeId);
     await this.stop(command.sessionId);
     await this.startManaged(newId, adapter, {
-      machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args,
+      machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args, bindingId,
     });
   }
 
@@ -684,4 +707,8 @@ function defaultIdHint(vendor: Vendor): string {
 
 function identityOf(ctx: ReplyContext): Viewer {
   return ctx.identity ?? { userId: `anon-${ctx.connectionId.slice(0, 8)}`, name: "anonymous" };
+}
+
+function bindingIdOf(ctx: ReplyContext): string | undefined {
+  return (ctx as ReplyContext & { bindingId?: string }).bindingId;
 }
