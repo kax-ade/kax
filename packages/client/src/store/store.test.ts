@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import type { DaemonEventMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import { emptyContext } from "./context.js";
 import { createSessionStore } from "./store.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { DEFAULT_FONTS } from "../theme/fonts.js";
@@ -242,6 +243,56 @@ describe("multi-relay settings", () => {
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.relayAccounts).toEqual([legacy]);
     expect(persisted.relayUser).toBeUndefined();
+  });
+});
+
+describe("context pool + active projection", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("seeds a local context as the default active scope", () => {
+    const store = createSessionStore();
+
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().contexts.get("local")?.kind).toBe("local");
+    expect(store.getState().connection).toBe("disconnected");
+  });
+
+  it("projects the selected relay context into top-level slices", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "https://relay.test");
+    const org: OrgTree = { workspaces: [] };
+    relay.connection = "connected";
+    relay.org = org;
+    relay.sessions.set(summary.sessionId, summary);
+
+    store.getState().upsertContext(relay);
+    store.getState().setActiveScope({ contextId: relay.contextId, workspaceId: "w-1" });
+
+    expect(store.getState().active).toEqual({ contextId: "https://relay.test", workspaceId: "w-1" });
+    expect(store.getState().connection).toBe("connected");
+    expect(store.getState().org).toBe(org);
+    expect(store.getState().sessions).toBe(relay.sessions);
+    expect(store.getState().sessions.get("s-1")).toBe(summary);
+  });
+
+  it("does not reproject patches to inactive contexts until they become active", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "https://relay.test");
+
+    store.getState().upsertContext(relay);
+    store.getState().patchContext(relay.contextId, (ctx) => {
+      ctx.connection = "connected";
+      ctx.sessions.set(summary.sessionId, summary);
+    });
+
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().connection).toBe("disconnected");
+    expect(store.getState().sessions.has("s-1")).toBe(false);
+
+    store.getState().setActiveScope({ contextId: relay.contextId });
+    expect(store.getState().connection).toBe("connected");
+    expect(store.getState().sessions.get("s-1")).toBe(summary);
   });
 });
 

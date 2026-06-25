@@ -15,7 +15,16 @@ import type {
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
-import type { ConnectionState, PersistedRelayAccount, PinnedWorkspace } from "./context.js";
+import {
+  emptyContext,
+  projectActive,
+  type ActiveScope,
+  type ConnectionState,
+  type ContextId,
+  type PersistedRelayAccount,
+  type PinnedWorkspace,
+  type RelayContext,
+} from "./context.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
@@ -50,6 +59,8 @@ export interface SessionState {
   relayUser?: RelayUser;
   relayAccounts: PersistedRelayAccount[];
   pinnedWorkspaces: PinnedWorkspace[];
+  contexts: Map<ContextId, RelayContext>;
+  active: ActiveScope;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -85,6 +96,10 @@ export interface SessionState {
   removeRelayAccount(relayUrl: string): void;
   pinWorkspace(pin: PinnedWorkspace): void;
   unpinWorkspace(pin: PinnedWorkspace): void;
+  upsertContext(ctx: RelayContext): void;
+  patchContext(contextId: ContextId, mutate: (ctx: RelayContext) => void): void;
+  removeContext(contextId: ContextId): void;
+  setActiveScope(scope: ActiveScope): void;
   setMachines(machines: MachineInfo[]): void;
   applyRegistryEvent(event: RegistryEvent): void;
   removeMachineSessions(machineId: string): void;
@@ -254,8 +269,21 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
   return next;
 }
 
+function reproject(
+  set: StoreApi<SessionState>["setState"],
+  contexts: Map<ContextId, RelayContext>,
+  active: ActiveScope,
+): void {
+  set({ contexts, ...projectActive(contexts, active) });
+}
+
 export function createSessionStore(): StoreApi<SessionState> {
   const initial = loadSettings();
+  const localContext = emptyContext("local", "local");
+  const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);
+  const active: ActiveScope = { contextId: "local" };
+  const activeProjection = projectActive(contexts, active);
+
   return createStore<SessionState>((set, get) => ({
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
@@ -263,6 +291,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     relayUser: undefined,
     relayAccounts: initial.relayAccounts,
     pinnedWorkspaces: initial.pinnedWorkspaces,
+    contexts,
+    active,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
@@ -270,20 +300,13 @@ export function createSessionStore(): StoreApi<SessionState> {
     workspaces: initial.workspaces,
     legacyMigratedAt: initial.legacyMigratedAt,
     keybindings: initial.keybindings,
-    org: undefined,
+    ...activeProjection,
     activeWorkspaceId: undefined,
     availableThemes: [],
-    connection: "disconnected",
-    transportMode: undefined,
-    sessions: new Map(),
     projects: new Map(),
     worktrees: new Map(),
     worktreeStatuses: new Map(),
     worktreeFiles: new Map(),
-    transcripts: new Map(),
-    machines: new Map(),
-    presence: new Map(),
-    turns: new Map(),
     activeSessionId: undefined,
 
     setConnection: (state, error) => set({ connection: state, connectionError: error }),
@@ -316,6 +339,36 @@ export function createSessionStore(): StoreApi<SessionState> {
       }));
       saveSettings(currentSettings(get));
     },
+    upsertContext: (ctx) => {
+      const contexts = new Map(get().contexts);
+      contexts.set(ctx.contextId, ctx);
+      reproject(set, contexts, get().active);
+    },
+    patchContext: (contextId, mutate) => {
+      const current = get();
+      const existing = current.contexts.get(contextId);
+      if (!existing) return;
+      const contexts = new Map(current.contexts);
+      const next: RelayContext = {
+        ...existing,
+        sessions: new Map(existing.sessions),
+        machines: new Map(existing.machines),
+        presence: new Map(existing.presence),
+        turns: new Map(existing.turns),
+        transcripts: new Map(existing.transcripts),
+      };
+      mutate(next);
+      contexts.set(contextId, next);
+      reproject(set, contexts, current.active);
+    },
+    removeContext: (contextId) => {
+      const contexts = new Map(get().contexts);
+      contexts.delete(contextId);
+      const active = get().active.contextId === contextId ? { contextId: "local" } : get().active;
+      if (active !== get().active) set({ active });
+      reproject(set, contexts, active);
+    },
+    setActiveScope: (active) => set({ active, ...projectActive(get().contexts, active) }),
     setMachines: (machines) => set({ machines: new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine])) }),
     applyRegistryEvent: (event) =>
       set((prev) => {
