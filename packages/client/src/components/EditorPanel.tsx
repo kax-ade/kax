@@ -22,9 +22,9 @@ export function EditorPanel({
   const [tooBig, setTooBig] = useState(false);
   const dirtyRef = useRef(false);
   const textRef = useRef("");
-  // Keep the latest callback in a ref so it is NOT an effect dependency — callers
+  // Keep the latest callback in a ref so it is NOT an effect dependency - callers
   // pass unstable inline functions, and re-running the load effect on every parent
-  // render would flash to "Loading…" and discard the unsaved buffer.
+  // render would flash to "Loading..." and discard the unsaved buffer.
   const onDirtyRef = useRef(onDirtyChange);
   onDirtyRef.current = onDirtyChange;
 
@@ -53,7 +53,7 @@ export function EditorPanel({
 
   if (tooBig) return <div className="p-3 text-sm text-muted-foreground">Can't preview this file (too large).</div>;
   if (error) return <div className="p-3 text-sm text-destructive">{error}</div>;
-  if (text === null) return <div className="p-3 text-sm text-muted-foreground">Loading…</div>;
+  if (text === null) return <div className="p-3 text-sm text-muted-foreground">Loading...</div>;
 
   return (
     <div

@@ -41,7 +41,7 @@ export function KeybindingsSettings() {
               onClick={() => setListening(key)}
               onKeyDown={(e) => { if (listening === key) capture(e, key); }}
             >
-              {listening === key ? "Press keys…" : keybindings[key]}
+              {listening === key ? "Press keys..." : keybindings[key]}
             </Button>
           </div>
         ))}

@@ -51,7 +51,7 @@ describe("SessionPanel", () => {
     const store = createSessionStore(); seed(store, "app-managed");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("hello world")).toBeDefined();
-    expect(screen.getByPlaceholderText("Type a message…")).toBeDefined();
+    expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
   });
 
   it("shows a Take over button for a running human-started (read-only) session", () => {

@@ -1,3 +1,4 @@
+import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -42,7 +43,7 @@ export function ConnectionSettings() {
       ) : null}
 
       <div className="text-xs text-muted-foreground">
-        Status: <span className="text-foreground">{connection}</span> · Transport: <span className="text-foreground">{transportLabel}</span>
+        Status: <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> Transport: <span className="text-foreground">{transportLabel}</span>
       </div>
     </div>
   );
