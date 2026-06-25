@@ -1,3 +1,5 @@
+import { Check, X } from "lucide-react";
+
 export function PermissionPrompt({
   requestId,
   tool,
@@ -21,7 +23,7 @@ export function PermissionPrompt({
       <span className="ml-auto flex gap-2">
         {resolution ? (
           <span className="text-muted-foreground">
-            {resolution.decision === "allow" ? "✓ Approved" : "✗ Denied"} by {resolution.name}
+            {resolution.decision === "allow" ? <><Check className="inline h-3 w-3" aria-hidden /> Approved</> : <><X className="inline h-3 w-3" aria-hidden /> Denied</>} by {resolution.name}
           </span>
         ) : (
           <>
