@@ -382,6 +382,93 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listAuthKeys("missing")).toEqual([]);
     });
   });
+
+  describe("RelayStore device-auth methods", () => {
+    it("creates and looks up device auth requests", async () => {
+      const store = await makeStore();
+      const expiresAt = Date.now() + 60_000;
+      const request = await store.createDeviceAuthRequest({
+        deviceCodeHash: "device-hash-1",
+        userCode: "ABCD-EFGH",
+        deviceKind: "desktop",
+        devicePublicKey: "device-pk",
+        expiresAt,
+      });
+      expect(request).toMatchObject({
+        deviceCodeHash: "device-hash-1",
+        userCode: "ABCD-EFGH",
+        status: "pending",
+        deviceKind: "desktop",
+        devicePublicKey: "device-pk",
+        expiresAt,
+      });
+      expect(request.createdAt).toEqual(expect.any(Number));
+      expect(await store.findDeviceAuthRequestByUserCode("ABCD-EFGH")).toMatchObject({ id: request.id });
+      expect(await store.findDeviceAuthRequestByCodeHash("device-hash-1")).toMatchObject({ id: request.id });
+      expect(await store.findDeviceAuthRequestByUserCode("missing")).toBeNull();
+      expect(await store.findDeviceAuthRequestByCodeHash("missing")).toBeNull();
+    });
+
+    it("approves and consumes device auth requests", async () => {
+      const store = await makeStore();
+      const now = Date.now();
+      const request = await store.createDeviceAuthRequest({
+        deviceCodeHash: "device-hash-1",
+        userCode: "ABCD-EFGH",
+        deviceKind: "cli",
+        expiresAt: now + 60_000,
+      });
+      expect(await store.approveDeviceAuthRequest(request.id, "u-1", now)).toMatchObject({
+        id: request.id,
+        status: "approved",
+        userId: "u-1",
+      });
+      expect(await store.consumeDeviceAuthRequest(request.id, now + 1)).toMatchObject({
+        id: request.id,
+        status: "consumed",
+        userId: "u-1",
+      });
+      expect(await store.consumeDeviceAuthRequest(request.id, now + 2)).toBeNull();
+    });
+
+    it("returns null for double-approve and expired approve", async () => {
+      const store = await makeStore();
+      const now = Date.now();
+      const request = await store.createDeviceAuthRequest({
+        deviceCodeHash: "device-hash-1",
+        userCode: "ABCD-EFGH",
+        deviceKind: "desktop",
+        expiresAt: now + 60_000,
+      });
+      expect(await store.approveDeviceAuthRequest(request.id, "u-1", now)).toMatchObject({ status: "approved" });
+      expect(await store.approveDeviceAuthRequest(request.id, "u-1", now + 1)).toBeNull();
+
+      const expired = await store.createDeviceAuthRequest({
+        deviceCodeHash: "device-hash-2",
+        userCode: "IJKL-MNOP",
+        deviceKind: "desktop",
+        expiresAt: now - 1,
+      });
+      expect(await store.approveDeviceAuthRequest(expired.id, "u-1", now)).toBeNull();
+    });
+
+    it("denies pending device auth requests", async () => {
+      const store = await makeStore();
+      const now = Date.now();
+      const request = await store.createDeviceAuthRequest({
+        deviceCodeHash: "device-hash-1",
+        userCode: "ABCD-EFGH",
+        deviceKind: "desktop",
+        expiresAt: now + 60_000,
+      });
+      expect(await store.denyDeviceAuthRequest(request.id, now)).toMatchObject({
+        id: request.id,
+        status: "denied",
+      });
+      expect(await store.denyDeviceAuthRequest(request.id, now + 1)).toBeNull();
+      expect(await store.consumeDeviceAuthRequest(request.id, now + 1)).toBeNull();
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
@@ -393,7 +480,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });
