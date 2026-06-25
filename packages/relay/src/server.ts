@@ -33,6 +33,7 @@ const email: EmailTransport = EMAIL_TRANSPORT === "smtp"
 const online = new Set<string>();
 const capabilities = new Map<string, import("@cadre/protocol").Vendor[]>();
 const shareEvents = new EventEmitter();
+const orgEvents = new EventEmitter();
 const redisUrl = process.env.REDIS_URL;
 let presence: PresenceTracker = new InMemoryPresenceTracker();
 let adapterClients: [Redis, Redis] | undefined;
@@ -55,6 +56,7 @@ const app = await buildApp({
   capabilities,
   presence,
   shareEvents,
+  orgEvents,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
   iceConfig: {
@@ -69,7 +71,7 @@ const app = await buildApp({
 await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
-attachLive(io, { store, auth, online, capabilities, presence, shareEvents });
+attachLive(io, { store, auth, online, capabilities, presence, shareEvents, orgEvents });
 
 await app.listen({ host: "0.0.0.0", port: PORT });
 console.log(`[relay] listening on :${PORT}`);
