@@ -178,7 +178,7 @@ describe("relay state", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("persists the relay user and applies registry events", () => {
+  it("sets the relay user and applies registry events", () => {
     const store = createSessionStore();
     store.getState().setRelayUser({
       relayUrl: "http://relay.test",
@@ -188,7 +188,7 @@ describe("relay state", () => {
       displayName: "Yihao",
     });
     expect(store.getState().relayUser?.userId).toBe("u-1");
-    expect(createSessionStore().getState().relayUser?.userId).toBe("u-1");
+    expect(createSessionStore().getState().relayUser).toBeUndefined();
 
     store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     store.getState().applyRegistryEvent({ type: "registry.machine.offline", machineId: "m-1" });
@@ -198,6 +198,50 @@ describe("relay state", () => {
       machine: { machineId: "m-2", name: "laptop", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] },
     });
     expect(store.getState().machines.get("m-2")?.online).toBe(true);
+  });
+});
+
+describe("multi-relay settings", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("persists relayAccounts and pinnedWorkspaces across stores", () => {
+    const account = {
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+      relayOnly: true,
+    };
+    const pin = { relayUrl: "https://relay.test", workspaceId: "w-1" };
+
+    const store = createSessionStore();
+    store.getState().addRelayAccount(account);
+    store.getState().pinWorkspace(pin);
+
+    const restored = createSessionStore();
+    expect(restored.getState().relayAccounts).toEqual([account]);
+    expect(restored.getState().pinnedWorkspaces).toEqual([pin]);
+  });
+
+  it("migrates a legacy relayUser into relayAccounts[0]", () => {
+    const legacy = {
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+      relayOnly: true,
+    };
+    localStorage.setItem("cadre.settings", JSON.stringify({ relayUser: legacy }));
+
+    const store = createSessionStore();
+
+    expect(store.getState().relayAccounts).toEqual([legacy]);
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.relayAccounts).toEqual([legacy]);
+    expect(persisted.relayUser).toBeUndefined();
   });
 });
 

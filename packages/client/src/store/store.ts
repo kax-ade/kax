@@ -15,10 +15,11 @@ import type {
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
+import type { ConnectionState, PersistedRelayAccount, PinnedWorkspace } from "./context.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
-export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+export type { ConnectionState } from "./context.js";
 
 export interface ProjectRef { machineId: string; projectId: string }
 export interface Workspace { id: string; name: string; projectRefs: ProjectRef[] }
@@ -47,6 +48,8 @@ export interface SessionState {
   userId: string;
   name: string;
   relayUser?: RelayUser;
+  relayAccounts: PersistedRelayAccount[];
+  pinnedWorkspaces: PinnedWorkspace[];
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -78,6 +81,10 @@ export interface SessionState {
   setUserId(userId: string): void;
   setName(name: string): void;
   setRelayUser(user: RelayUser | undefined): void;
+  addRelayAccount(account: PersistedRelayAccount): void;
+  removeRelayAccount(relayUrl: string): void;
+  pinWorkspace(pin: PinnedWorkspace): void;
+  unpinWorkspace(pin: PinnedWorkspace): void;
   setMachines(machines: MachineInfo[]): void;
   applyRegistryEvent(event: RegistryEvent): void;
   removeMachineSessions(machineId: string): void;
@@ -107,6 +114,8 @@ interface PersistedSettings {
   userId: string;
   name: string;
   relayUser?: RelayUser;
+  relayAccounts: PersistedRelayAccount[];
+  pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -134,6 +143,17 @@ function migrateWorkspaces(value: unknown): Workspace[] {
   });
 }
 
+function isRelayUser(value: unknown): value is RelayUser {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.relayUrl === "string"
+    && typeof candidate.userId === "string"
+    && typeof candidate.publicKey === "string"
+    && typeof candidate.secretKey === "string"
+    && typeof candidate.displayName === "string"
+    && (candidate.relayOnly === undefined || typeof candidate.relayOnly === "boolean");
+}
+
 function loadSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
   const fallback: PersistedSettings = {
@@ -143,6 +163,8 @@ function loadSettings(): PersistedSettings {
     themeId: "quiet-editorial",
     themeMode: "system",
     fonts: DEFAULT_FONTS,
+    relayAccounts: [],
+    pinnedWorkspaces: [],
     workspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
   };
@@ -150,8 +172,47 @@ function loadSettings(): PersistedSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "workspaces">> & { workspaces?: unknown };
-    return { ...fallback, ...parsed, workspaces: migrateWorkspaces(parsed.workspaces) };
+    const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "workspaces" | "relayAccounts" | "pinnedWorkspaces" | "relayUser">> & {
+      pinnedWorkspaces?: unknown;
+      relayAccounts?: unknown;
+      relayUser?: unknown;
+      workspaces?: unknown;
+    };
+    const legacyRelayUser = isRelayUser(parsed.relayUser) ? parsed.relayUser : undefined;
+    const relayAccounts = Array.isArray(parsed.relayAccounts)
+      ? parsed.relayAccounts as PersistedRelayAccount[]
+      : legacyRelayUser
+        ? [{
+            relayUrl: legacyRelayUser.relayUrl,
+            userId: legacyRelayUser.userId,
+            publicKey: legacyRelayUser.publicKey,
+            secretKey: legacyRelayUser.secretKey,
+            displayName: legacyRelayUser.displayName,
+            relayOnly: legacyRelayUser.relayOnly,
+          }]
+        : [];
+    const pinnedWorkspaces = Array.isArray(parsed.pinnedWorkspaces)
+      ? parsed.pinnedWorkspaces as PinnedWorkspace[]
+      : [];
+    const {
+      pinnedWorkspaces: _parsedPinnedWorkspaces,
+      relayAccounts: _parsedRelayAccounts,
+      relayUser: _parsedRelayUser,
+      workspaces: _parsedWorkspaces,
+      ...persistedFields
+    } = parsed;
+    const settings: PersistedSettings = {
+      ...fallback,
+      ...persistedFields,
+      relayAccounts,
+      pinnedWorkspaces,
+      workspaces: migrateWorkspaces(parsed.workspaces),
+    };
+    delete settings.relayUser;
+    if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
+      saveSettings(settings);
+    }
+    return settings;
   } catch {
     return fallback;
   }
@@ -172,7 +233,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     daemonUrl: s.daemonUrl,
     userId: s.userId,
     name: s.name,
-    relayUser: s.relayUser,
+    relayAccounts: s.relayAccounts,
+    pinnedWorkspaces: s.pinnedWorkspaces,
     themeId: s.themeId,
     themeMode: s.themeMode,
     fonts: s.fonts,
@@ -198,7 +260,9 @@ export function createSessionStore(): StoreApi<SessionState> {
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
     name: initial.name,
-    relayUser: initial.relayUser,
+    relayUser: undefined,
+    relayAccounts: initial.relayAccounts,
+    pinnedWorkspaces: initial.pinnedWorkspaces,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
@@ -229,6 +293,29 @@ export function createSessionStore(): StoreApi<SessionState> {
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
     setRelayUser: (relayUser) => { set({ relayUser }); saveSettings(currentSettings(get)); },
+    addRelayAccount: (account) => {
+      set((s) => ({ relayAccounts: [...s.relayAccounts.filter((existing) => existing.relayUrl !== account.relayUrl), account] }));
+      saveSettings(currentSettings(get));
+    },
+    removeRelayAccount: (relayUrl) => {
+      set((s) => ({
+        relayAccounts: s.relayAccounts.filter((account) => account.relayUrl !== relayUrl),
+        pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.relayUrl !== relayUrl),
+      }));
+      saveSettings(currentSettings(get));
+    },
+    pinWorkspace: (pin) => {
+      if (!get().pinnedWorkspaces.some((existing) => existing.relayUrl === pin.relayUrl && existing.workspaceId === pin.workspaceId)) {
+        set((s) => ({ pinnedWorkspaces: [...s.pinnedWorkspaces, pin] }));
+      }
+      saveSettings(currentSettings(get));
+    },
+    unpinWorkspace: (pin) => {
+      set((s) => ({
+        pinnedWorkspaces: s.pinnedWorkspaces.filter((existing) => !(existing.relayUrl === pin.relayUrl && existing.workspaceId === pin.workspaceId)),
+      }));
+      saveSettings(currentSettings(get));
+    },
     setMachines: (machines) => set({ machines: new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine])) }),
     applyRegistryEvent: (event) =>
       set((prev) => {
