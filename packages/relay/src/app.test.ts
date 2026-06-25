@@ -257,20 +257,24 @@ describe("relay app", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("serves the static web bundle and preserves API routes", async () => {
+  it("serves the static web bundle with SPA fallbacks and preserves API routes", async () => {
     const webRoot = mkdtempSync(join(tmpdir(), "cadre-relay-web-"));
-    writeFileSync(join(webRoot, "index.html"), "hello");
+    const marker = "cadre-web-bundle-marker";
+    writeFileSync(join(webRoot, "index.html"), `<main>${marker}</main>`);
     const staticApp = await buildApp({
       store, auth, online, capabilities, presence, shareEvents, inviteTtlMs: 900_000, webRoot,
     });
     try {
       const root = await staticApp.inject({ method: "GET", url: "/" });
       expect(root.statusCode).toBe(200);
-      expect(root.body).toContain("hello");
+      expect(root.body).toContain(marker);
 
       const login = await staticApp.inject({ method: "GET", url: "/login" });
       expect(login.statusCode).toBe(200);
-      expect(login.body).toContain("hello");
+      expect(login.body).toContain(marker);
+
+      const missingAsset = await staticApp.inject({ method: "GET", url: "/assets/missing.js" });
+      expect(missingAsset.statusCode).toBe(404);
 
       const api = await staticApp.inject({ method: "POST", url: "/auth/login" });
       expect(api.statusCode).toBe(400);
