@@ -4,6 +4,7 @@ import { io as ioc, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant, RelayFrame } from "@cadre/protocol";
 import { RelayAuth } from "./auth.js";
+import { canRead } from "./effective-role.js";
 import { attachLive } from "./live.js";
 import { InMemoryPresenceTracker } from "./presence.js";
 import { InMemoryRelayStore } from "./store.js";
@@ -73,6 +74,51 @@ describe("relay forwarding", () => {
     await once(stranger, "connect");
     expect(await joinRoom(stranger, { type: "machine.join", machineId })).toEqual({ ok: false });
     expect(await joinRoom(stranger, { type: "session.join", sessionId: "s-1" })).toEqual({ ok: false });
+  });
+
+  it("allows a workspace viewer to join a machine in that workspace", async () => {
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: ownerId });
+    await store.setMachineWorkspace(machineId, workspace.id);
+    const viewerId = (await store.createUser("pk-viewer", "Viewer")).id;
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: viewerId, role: "viewer" });
+
+    const viewer = connect(await auth.issueToken({ kind: "user", id: viewerId }));
+    await once(viewer, "connect");
+
+    expect(await joinRoom(viewer, { type: "machine.join", machineId })).toEqual({ ok: true });
+    expect(await joinRoom(viewer, { type: "session.join", sessionId: "s-1" })).toEqual({ ok: true });
+  });
+
+  it("denies a workspace non-member and does not add them to the machine room", async () => {
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: ownerId });
+    await store.setMachineWorkspace(machineId, workspace.id);
+    const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+    await once(machine, "connect");
+    const nonMember = connect(await auth.issueToken({ kind: "user", id: strangerId }));
+    await once(nonMember, "connect");
+    const frames: unknown[] = [];
+    nonMember.on("frame", (frame) => frames.push(frame));
+
+    expect(await joinRoom(nonMember, { type: "machine.join", machineId })).toEqual({ ok: false });
+
+    machine.emit("frame", { type: "relay.frame", scope: "machine", machineId, nonce: "n", ciphertext: "ct" });
+    await settle();
+    expect(frames).toHaveLength(0);
+  });
+
+  it("allows a direct machine share without workspace membership", async () => {
+    const shareeId = (await store.createUser("pk-sharee", "Sharee")).id;
+    await store.upsertShare(machineId, shareeId, "collaborator");
+
+    const sharee = connect(await auth.issueToken({ kind: "user", id: shareeId }));
+    await once(sharee, "connect");
+
+    expect(await joinRoom(sharee, { type: "machine.join", machineId })).toEqual({ ok: true });
+    expect(await joinRoom(sharee, { type: "session.join", sessionId: "s-1" })).toEqual({ ok: true });
+  });
+
+  it("permits viewer roles through the canRead gate", () => {
+    expect(canRead("viewer")).toBe(true);
   });
 
   it("broadcasts machine frames to room members only", async () => {
