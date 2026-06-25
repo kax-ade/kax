@@ -82,4 +82,53 @@ describe("auth account routes", () => {
     const res = await app.inject({ method: "POST", url: "/auth/register", payload: { email: "not-email" } });
     expect(res.statusCode).toBe(400);
   });
+
+  it("logs in with password and refreshes", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email: "a@b.co", password: "longpass1" } });
+    expect(login.statusCode).toBe(200);
+    const { token, refreshToken } = login.json();
+    expect(token).toEqual(expect.any(String));
+    expect(refreshToken).toEqual(expect.any(String));
+
+    const refreshed = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } });
+    expect(refreshed.statusCode).toBe(200);
+    expect(refreshed.json().refreshToken).not.toBe(refreshToken);
+
+    const replay = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } });
+    expect(replay.statusCode).toBe(401);
+  });
+
+  it("rejects login with wrong password", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email: "a@b.co", password: "wrong" } });
+    expect(login.statusCode).toBe(401);
+  });
+
+  it("blocks login when verification required and unverified", async () => {
+    const deps = makeDeps({ requireEmailVerification: true });
+    const app = await appFor(deps);
+    await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email: "a@b.co", password: "longpass1" } });
+    expect(login.statusCode).toBe(403);
+    expect(login.json()).toEqual({ error: "email not verified" });
+  });
+
+  it("logout revokes the refresh token", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email: "a@b.co", password: "longpass1" } });
+    const { refreshToken } = login.json();
+    const logout = await app.inject({ method: "POST", url: "/auth/logout", payload: { refreshToken } });
+    expect(logout.statusCode).toBe(200);
+    expect(logout.json()).toEqual({ ok: true });
+
+    const refreshed = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } });
+    expect(refreshed.statusCode).toBe(401);
+  });
 });
