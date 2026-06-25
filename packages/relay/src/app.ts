@@ -10,6 +10,8 @@ import {
   InviteCreateRequest,
   LoginRequest,
   LogoutRequest,
+  OrgProjectCreateRequest,
+  OrgProjectMemberRequest,
   RegisterRequest,
   RefreshRequest,
   ShareCreateRequest,
@@ -19,15 +21,16 @@ import {
   type IceServer,
   type IceServersResponse,
   type MachineShareInfo,
+  type OrgProjectInfo,
   type WorkspaceInfo,
   type WorkspaceMemberInfo,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
-import { canManage, effectiveRole } from "./effective-role.js";
+import { canManage, canWrite, effectiveRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { DeviceRow, RelayStore, WorkspaceMemberRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { DeviceRow, RelayStore, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -105,6 +108,24 @@ function toWorkspaceMemberInfo(member: WorkspaceMemberRow, displayName: string):
   };
 }
 
+function toOrgProjectInfo(project: WorkspaceProjectRow): OrgProjectInfo {
+  return {
+    projectId: project.id,
+    workspaceId: project.workspaceId,
+    name: project.name,
+    createdAt: new Date(project.createdAt).toISOString(),
+  };
+}
+
+function toProjectMemberInfo(member: WorkspaceProjectMemberRow, displayName: string): WorkspaceMemberInfo {
+  return {
+    userId: member.userId,
+    displayName,
+    role: member.role,
+    createdAt: new Date(0).toISOString(),
+  };
+}
+
 function sendUnauthorized(reply: FastifyReply) {
   return reply.code(401).send(UNAUTHORIZED);
 }
@@ -126,6 +147,16 @@ async function readBearerPrincipal(request: FastifyRequest, auth: RelayAuth): Pr
 async function readUserPrincipal(request: FastifyRequest, auth: RelayAuth): Promise<Principal | null> {
   const principal = await readBearerPrincipal(request, auth);
   return principal?.kind === "user" ? principal : null;
+}
+
+async function canManageProject(store: RelayStore, userId: string, projectId: string, workspaceId: string): Promise<boolean> {
+  const workspaceRole = await effectiveRole(store, userId, { workspaceId });
+  if (canManage(workspaceRole)) {
+    return true;
+  }
+
+  const projectMember = await store.findProjectMember(projectId, userId);
+  return canManage(projectMember?.role ?? null);
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -565,6 +596,191 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.removeWorkspaceMember(id, userId);
+    return { ok: true };
+  });
+
+  app.get("/workspaces/:id/projects", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (role === null) {
+      return sendUnauthorized(reply);
+    }
+
+    return (await deps.store.listWorkspaceProjects(id)).map(toOrgProjectInfo);
+  });
+
+  app.post("/workspaces/:id/projects", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = OrgProjectCreateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canWrite(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const project = await deps.store.createWorkspaceProject({ workspaceId: id, name: parsed.data.name });
+    return toOrgProjectInfo(project);
+  });
+
+  app.get("/projects/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { projectId: id });
+    if (role === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const project = await deps.store.findWorkspaceProject(id);
+    if (project === null) {
+      return sendUnauthorized(reply);
+    }
+
+    return toOrgProjectInfo(project);
+  });
+
+  app.delete("/projects/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const project = await deps.store.findWorkspaceProject(id);
+    if (project === null || !(await canManageProject(deps.store, principal.id, project.id, project.workspaceId))) {
+      return sendUnauthorized(reply);
+    }
+
+    const deleted = await deps.store.deleteWorkspaceProject(id);
+    if (!deleted) {
+      return sendUnauthorized(reply);
+    }
+
+    return { ok: true };
+  });
+
+  app.get("/projects/:id/members", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { projectId: id });
+    if (role === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const members = await deps.store.listProjectMembers(id);
+    const out: WorkspaceMemberInfo[] = [];
+    for (const member of members) {
+      const user = await deps.store.findUserById(member.userId);
+      if (user) {
+        out.push(toProjectMemberInfo(member, user.displayName));
+      }
+    }
+    return out;
+  });
+
+  app.post("/projects/:id/members", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = OrgProjectMemberRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const project = await deps.store.findWorkspaceProject(id);
+    if (project === null || !(await canManageProject(deps.store, principal.id, project.id, project.workspaceId))) {
+      return sendUnauthorized(reply);
+    }
+
+    const targetUser = await deps.store.findUserById(parsed.data.userId);
+    if (!targetUser) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const member = await deps.store.upsertProjectMember({
+      projectId: id,
+      userId: parsed.data.userId,
+      role: parsed.data.role,
+    });
+    return toProjectMemberInfo(member, targetUser.displayName);
+  });
+
+  app.patch("/projects/:id/members/:userId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = OrgProjectMemberRequest.pick({ role: true }).safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id, userId } = request.params as { id: string; userId: string };
+    const project = await deps.store.findWorkspaceProject(id);
+    if (project === null || !(await canManageProject(deps.store, principal.id, project.id, project.workspaceId))) {
+      return sendUnauthorized(reply);
+    }
+
+    const existing = await deps.store.findProjectMember(id, userId);
+    if (existing === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const targetUser = await deps.store.findUserById(userId);
+    if (!targetUser) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const member = await deps.store.upsertProjectMember({
+      projectId: id,
+      userId,
+      role: parsed.data.role,
+    });
+    return toProjectMemberInfo(member, targetUser.displayName);
+  });
+
+  app.delete("/projects/:id/members/:userId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id, userId } = request.params as { id: string; userId: string };
+    const project = await deps.store.findWorkspaceProject(id);
+    if (project === null || !(await canManageProject(deps.store, principal.id, project.id, project.workspaceId))) {
+      return sendUnauthorized(reply);
+    }
+
+    const existing = await deps.store.findProjectMember(id, userId);
+    if (existing === null) {
+      return sendUnauthorized(reply);
+    }
+
+    await deps.store.removeProjectMember(id, userId);
     return { ok: true };
   });
 
