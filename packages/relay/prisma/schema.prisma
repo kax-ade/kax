@@ -8,13 +8,19 @@ datasource db {
 }
 
 model User {
-  id          String    @id @default(cuid())
-  publicKey   String    @unique
-  displayName String
-  isAdmin     Boolean   @default(false)
-  createdAt   DateTime  @default(now())
-  machines    Machine[]
-  invites     Invite[]
+  id              String    @id @default(cuid())
+  publicKey       String    @unique
+  displayName     String
+  isAdmin         Boolean   @default(false)
+  email           String?   @unique
+  passwordHash    String?
+  emailVerifiedAt DateTime?
+  createdAt       DateTime  @default(now())
+  machines        Machine[]
+  invites         Invite[]
+  devices         Device[]
+  refreshTokens   RefreshToken[]
+  emailVerifs     EmailVerification[]
 }
 
 model Machine {
@@ -69,4 +75,40 @@ model Share {
 
   @@id([machineId, userId])
   @@index([machineId])
+}
+
+model Device {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  publicKey  String   @unique
+  kind       String   // "cli" | "desktop" | "web"
+  name       String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  revokedAt  DateTime?
+
+  @@index([userId])
+}
+
+model EmailVerification {
+  tokenHash  String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  expiresAt  DateTime
+  consumedAt DateTime?
+
+  @@index([userId])
+}
+
+model RefreshToken {
+  tokenHash String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  deviceId  String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
 }
