@@ -13,15 +13,21 @@ import {
   RegisterRequest,
   RefreshRequest,
   ShareCreateRequest,
+  WorkspaceCreateRequest,
+  WorkspaceMemberRequest,
+  WorkspaceUpdateRequest,
   type IceServer,
   type IceServersResponse,
   type MachineShareInfo,
+  type WorkspaceInfo,
+  type WorkspaceMemberInfo,
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import type { EmailTransport } from "./email.js";
+import { canManage, effectiveRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { DeviceRow, RelayStore } from "./store.js";
+import type { DeviceRow, RelayStore, WorkspaceMemberRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -61,6 +67,7 @@ const INVALID_INVITE = { error: "invalid invite" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
+const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
 
@@ -80,6 +87,24 @@ function toDeviceInfo(device: DeviceRow) {
   };
 }
 
+function toWorkspaceInfo(workspace: WorkspaceRow, role: WorkspaceRole): WorkspaceInfo {
+  return {
+    workspaceId: workspace.id,
+    name: workspace.name,
+    createdAt: new Date(workspace.createdAt).toISOString(),
+    role,
+  };
+}
+
+function toWorkspaceMemberInfo(member: WorkspaceMemberRow, displayName: string): WorkspaceMemberInfo {
+  return {
+    userId: member.userId,
+    displayName,
+    role: member.role,
+    createdAt: new Date(member.createdAt).toISOString(),
+  };
+}
+
 function sendUnauthorized(reply: FastifyReply) {
   return reply.code(401).send(UNAUTHORIZED);
 }
@@ -96,6 +121,11 @@ async function readBearerPrincipal(request: FastifyRequest, auth: RelayAuth): Pr
   }
 
   return auth.checkToken(token);
+}
+
+async function readUserPrincipal(request: FastifyRequest, auth: RelayAuth): Promise<Principal | null> {
+  const principal = await readBearerPrincipal(request, auth);
+  return principal?.kind === "user" ? principal : null;
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -320,6 +350,221 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.setUserEmailVerified(verification.userId, Date.now());
+    return { ok: true };
+  });
+
+  app.post("/workspaces", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceCreateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const workspace = await deps.store.createWorkspace({ name: parsed.data.name, ownerUserId: principal.id });
+    return toWorkspaceInfo(workspace, "owner");
+  });
+
+  app.get("/workspaces", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const rows = await deps.store.listWorkspacesForUser(principal.id);
+    return rows.map((row) => toWorkspaceInfo(row.workspace, row.role));
+  });
+
+  app.get("/workspaces/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (role === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const workspace = await deps.store.findWorkspace(id);
+    if (workspace === null) {
+      return sendUnauthorized(reply);
+    }
+
+    return toWorkspaceInfo(workspace, role as WorkspaceRole);
+  });
+
+  app.patch("/workspaces/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceUpdateRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const workspace = await deps.store.renameWorkspace(id, parsed.data.name);
+    if (workspace === null) {
+      return sendUnauthorized(reply);
+    }
+
+    return toWorkspaceInfo(workspace, role as WorkspaceRole);
+  });
+
+  app.delete("/workspaces/:id", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const machines = await deps.store.listMachinesInWorkspace(id);
+    if (machines.length > 0) {
+      return reply.code(409).send(WORKSPACE_HAS_MACHINES);
+    }
+
+    const deleted = await deps.store.deleteWorkspace(id);
+    if (!deleted) {
+      return sendUnauthorized(reply);
+    }
+
+    return { ok: true };
+  });
+
+  app.get("/workspaces/:id/members", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (role === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const members = await deps.store.listWorkspaceMembers(id);
+    const out: WorkspaceMemberInfo[] = [];
+    for (const member of members) {
+      const user = await deps.store.findUserById(member.userId);
+      if (user) {
+        out.push(toWorkspaceMemberInfo(member, user.displayName));
+      }
+    }
+    return out;
+  });
+
+  app.post("/workspaces/:id/members", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceMemberRequest.safeParse(request.body);
+    if (!parsed.success || parsed.data.role === "owner") {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id } = request.params as { id: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const targetUser = await deps.store.findUserById(parsed.data.userId);
+    if (!targetUser) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const existing = await deps.store.findWorkspaceMember(id, parsed.data.userId);
+    if (existing?.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    const member = await deps.store.upsertWorkspaceMember({
+      workspaceId: id,
+      userId: parsed.data.userId,
+      role: parsed.data.role,
+    });
+    return toWorkspaceMemberInfo(member, targetUser.displayName);
+  });
+
+  app.patch("/workspaces/:id/members/:userId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = WorkspaceMemberRequest.pick({ role: true }).safeParse(request.body);
+    if (!parsed.success || parsed.data.role === "owner") {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const { id, userId } = request.params as { id: string; userId: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const existing = await deps.store.findWorkspaceMember(id, userId);
+    if (existing === null) {
+      return sendUnauthorized(reply);
+    }
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    const targetUser = await deps.store.findUserById(userId);
+    if (!targetUser) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const member = await deps.store.upsertWorkspaceMember({
+      workspaceId: id,
+      userId,
+      role: parsed.data.role,
+    });
+    return toWorkspaceMemberInfo(member, targetUser.displayName);
+  });
+
+  app.delete("/workspaces/:id/members/:userId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const { id, userId } = request.params as { id: string; userId: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
+    if (!canManage(role)) {
+      return sendUnauthorized(reply);
+    }
+
+    const existing = await deps.store.findWorkspaceMember(id, userId);
+    if (existing === null) {
+      return sendUnauthorized(reply);
+    }
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    await deps.store.removeWorkspaceMember(id, userId);
     return { ok: true };
   });
 
