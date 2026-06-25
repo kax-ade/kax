@@ -4,6 +4,7 @@ import type { ConnectionState, RelayUser, SessionState } from "../store/store.js
 import type { Controller } from "../store/controller.js";
 import { RelayControls } from "../components/RelayControls.js";
 import { MachineOverview } from "../components/MachineOverview.js";
+import { PathPicker } from "../components/PathPicker.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
@@ -522,6 +523,78 @@ export const SCENARIOS: Scenario[] = [
         ],
       });
       return renderComponent(store, controller, <WorkspaceSidebar onOpenSession={() => {}} />);
+    },
+  },
+  {
+    id: "path-picker",
+    title: "Path picker - directory browse",
+    description: "Daemon-backed picker driven by a fake-FS responder; covers loading, navigation, dotfile toggle, and errors.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
+        "/home/u": {
+          parent: "/", entries: [
+            { name: ".dotcfg", path: "/home/u/.dotcfg", isDir: false },
+            { name: "code", path: "/home/u/code", isDir: true },
+            { name: "notes.txt", path: "/home/u/notes.txt", isDir: false },
+          ],
+        },
+        "/home/u/code": {
+          parent: "/home/u", entries: [
+            { name: "cadre", path: "/home/u/code/cadre", isDir: true },
+            { name: "demo", path: "/home/u/code/demo", isDir: true },
+          ],
+        },
+        "/": { parent: null, entries: [{ name: "home", path: "/home", isDir: true }] },
+      };
+      const originalSend = mock.send.bind(mock);
+      // intercept fs.* commands by sniffing sent[] after each command
+      const proxy = new Proxy(mock, {
+        get(target, prop) {
+          const v = (target as any)[prop];
+          if (prop !== "send") return v;
+          return (cmd: any) => {
+            originalSend(cmd);
+            queueMicrotask(() => {
+              if (cmd.type === "fs.roots") {
+                target.emit({
+                  type: "fs.roots.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                  home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/",
+                });
+              } else if (cmd.type === "fs.listDir") {
+                const node = tree[cmd.path];
+                if (!node) {
+                  target.emit({
+                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                    path: cmd.path, parent: null, entries: [], error: `ENOENT no such directory: ${cmd.path}`,
+                  });
+                } else {
+                  target.emit({
+                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                    path: cmd.path, parent: node.parent, entries: node.entries,
+                  });
+                }
+              }
+            });
+          };
+        },
+      });
+      // Re-route engine.send to the proxy: replace the engine's transport with the proxy itself
+      // The createScenarioContext already wired mock; nothing else needed because controller
+      // routes engine.send -> mock.send. We patch mock.send via Proxy above.
+      // But since `mock` was already bound, install a shim:
+      (mock as any).send = (proxy as any).send.bind(proxy);
+      return renderComponent(
+        store,
+        controller,
+        <PathPicker
+          machineId="local"
+          select="directory"
+          initialPath="/home/u"
+          onSelect={() => undefined}
+          onCancel={() => undefined}
+        />,
+      );
     },
   },
 ];
