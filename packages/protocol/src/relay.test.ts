@@ -10,11 +10,14 @@ import {
   DeviceAuthStartRequest,
   DeviceAuthStartResponse,
   DeviceRegisterRequest, DeviceInfo,
+  CheckoutCreateRequest,
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   EnrollMachineWithKeyRequest,
   EnrollMachineWithKeyResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
   LoginRequest, LoginResponse,
+  OrgEvent,
+  OrgTree,
   OrgProjectInfo,
   RegisterRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
@@ -224,6 +227,56 @@ describe("U4 device auth schemas", () => {
   it("validates device auth approve requests", () => {
     expect(DeviceAuthApproveRequest.parse({ userCode: "ABCD-EFGH" })).toEqual({ userCode: "ABCD-EFGH" });
     expect(DeviceAuthApproveRequest.safeParse({ userCode: "" }).success).toBe(false);
+  });
+});
+
+describe("U6 org tree + checkout schemas", () => {
+  it("validates org trees with checkout nodes", () => {
+    const tree = {
+      workspaces: [{
+        workspaceId: "w-1",
+        name: "Acme",
+        role: "owner",
+        createdAt: new Date().toISOString(),
+        projects: [{
+          projectId: "p-1",
+          workspaceId: "w-1",
+          name: "Site",
+          createdAt: new Date().toISOString(),
+          checkouts: [{
+            checkoutId: "co-1",
+            projectId: "p-1",
+            machineId: "m-1",
+            path: "/repo/site",
+            daemonProjectId: "dp-1",
+            createdAt: new Date().toISOString(),
+          }],
+        }],
+      }],
+    };
+    expect(OrgTree.parse(tree)).toEqual(tree);
+  });
+
+  it("validates checkout create requests", () => {
+    const req = { machineId: "m-1", path: "/repo/site", daemonProjectId: "dp-1" };
+    expect(CheckoutCreateRequest.parse(req)).toEqual(req);
+    expect(CheckoutCreateRequest.parse({ machineId: "m-1", path: "/repo/site" })).toEqual({ machineId: "m-1", path: "/repo/site" });
+    expect(CheckoutCreateRequest.safeParse({ machineId: "m-1", path: "" }).success).toBe(false);
+    expect(CheckoutCreateRequest.safeParse({ machineId: "m-1", path: "/repo/site", daemonProjectId: "" }).success).toBe(false);
+  });
+
+  it("validates org events", () => {
+    const event = {
+      type: "org",
+      change: "checkout.created",
+      workspaceId: "w-1",
+      projectId: "p-1",
+      checkoutId: "co-1",
+    };
+    expect(OrgEvent.parse(event)).toEqual(event);
+    expect(OrgEvent.parse({ type: "org", change: "member.changed", workspaceId: "w-1" }))
+      .toEqual({ type: "org", change: "member.changed", workspaceId: "w-1" });
+    expect(OrgEvent.safeParse({ type: "org", change: "unknown", workspaceId: "w-1" }).success).toBe(false);
   });
 });
 
