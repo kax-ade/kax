@@ -39,8 +39,8 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navF
 
 export interface OrgState {
   org: OrgTree | undefined;
-  setOrgTree(tree: OrgTree | undefined): void;
-  applyOrgEvent(event: OrgEvent): void;
+  setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
+  applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
 
 export interface RelayUser {
@@ -85,8 +85,8 @@ export interface SessionState {
   keybindings: KeyBindings;
   org: OrgTree | undefined;
 
-  setConnection(state: ConnectionState, error?: string): void;
-  setTransportMode(info?: TransportInfo): void;
+  setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
+  setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
@@ -100,15 +100,15 @@ export interface SessionState {
   patchContext(contextId: ContextId, mutate: (ctx: RelayContext) => void): void;
   removeContext(contextId: ContextId): void;
   setActiveScope(scope: ActiveScope): void;
-  setMachines(machines: MachineInfo[]): void;
-  applyRegistryEvent(event: RegistryEvent): void;
-  removeMachineSessions(machineId: string): void;
+  setMachines(machines: MachineInfo[], contextId?: ContextId): void;
+  applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
+  removeMachineSessions(machineId: string, contextId?: ContextId): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
   setAvailableThemes(themes: Theme[]): void;
   setDockLayout(layout: unknown): void;
-  applyEvent(event: DaemonEventMsg): void;
+  applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
   createWorkspace(name: string): string;
   renameWorkspace(id: string, name: string): void;
@@ -118,8 +118,8 @@ export interface SessionState {
   setLegacyMigratedAt(timestamp: number): void;
   setActiveWorkspace(id: string | undefined): void;
   setKeybindings(bindings: KeyBindings): void;
-  setOrgTree(tree: OrgTree | undefined): void;
-  applyOrgEvent(event: OrgEvent): void;
+  setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
+  applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
 
 const STORAGE_KEY = "cadre.settings";
@@ -303,20 +303,16 @@ export function createSessionStore(): StoreApi<SessionState> {
     ...activeProjection,
     activeWorkspaceId: undefined,
     availableThemes: [],
-    projects: new Map(),
-    worktrees: new Map(),
-    worktreeStatuses: new Map(),
-    worktreeFiles: new Map(),
     activeSessionId: undefined,
 
-    setConnection: (state, error) => {
-      get().patchContext(get().active.contextId, (ctx) => {
+    setConnection: (state, error, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.connection = state;
         ctx.connectionError = error;
       });
     },
-    setTransportMode: (transportMode) => {
-      get().patchContext(get().active.contextId, (ctx) => {
+    setTransportMode: (transportMode, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.transportMode = transportMode;
       });
     },
@@ -361,6 +357,10 @@ export function createSessionStore(): StoreApi<SessionState> {
       const next: RelayContext = {
         ...existing,
         sessions: new Map(existing.sessions),
+        projects: new Map(existing.projects),
+        worktrees: new Map(existing.worktrees),
+        worktreeStatuses: new Map(existing.worktreeStatuses),
+        worktreeFiles: new Map(existing.worktreeFiles),
         machines: new Map(existing.machines),
         presence: new Map(existing.presence),
         turns: new Map(existing.turns),
@@ -378,13 +378,13 @@ export function createSessionStore(): StoreApi<SessionState> {
       reproject(set, contexts, active);
     },
     setActiveScope: (active) => set({ active, ...projectActive(get().contexts, active) }),
-    setMachines: (machines) => {
-      get().patchContext(get().active.contextId, (ctx) => {
+    setMachines: (machines, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machines = new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine]));
       });
     },
-    applyRegistryEvent: (event) =>
-      get().patchContext(get().active.contextId, (ctx) => {
+    applyRegistryEvent: (event, contextId) =>
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         switch (event.type) {
           case "registry.machine.online": {
             ctx.machines.set(event.machine.machineId, event.machine);
@@ -403,8 +403,8 @@ export function createSessionStore(): StoreApi<SessionState> {
             break;
         }
       }),
-    removeMachineSessions: (machineId) =>
-      get().patchContext(get().active.contextId, (ctx) => {
+    removeMachineSessions: (machineId, contextId) =>
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         const droppedSessionIds = [...ctx.sessions.values()]
           .filter((session) => session.machineId === machineId)
           .map((session) => session.sessionId);
@@ -455,13 +455,13 @@ export function createSessionStore(): StoreApi<SessionState> {
     },
     setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
-    setOrgTree: (org) => {
-      get().patchContext(get().active.contextId, (ctx) => {
+    setOrgTree: (org, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.org = org;
       });
     },
-    applyOrgEvent: (event) => {
-      get().patchContext(get().active.contextId, (ctx) => {
+    applyOrgEvent: (event, contextId) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         if (!ctx.org) return;
         switch (event.change) {
           case "workspace.removed":
@@ -481,59 +481,52 @@ export function createSessionStore(): StoreApi<SessionState> {
       });
     },
 
-    applyEvent: (event) => {
+    applyEvent: (event, contextId) => {
       switch (event.type) {
         case "session.list.result": {
-          get().patchContext(get().active.contextId, (ctx) => {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
           });
           break;
         }
         case "session.lifecycle": {
-          get().patchContext(get().active.contextId, (ctx) => {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.sessions.set(event.sessionId, event.summary);
           });
           break;
         }
         case "project.list.result": {
-          set(() => {
-            const projects = new Map<string, ProjectInfo>();
-            for (const p of event.projects) projects.set(p.projectId, p);
-            return { projects };
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+            ctx.projects = new Map<string, ProjectInfo>();
+            for (const p of event.projects) ctx.projects.set(p.projectId, p);
           });
           break;
         }
         case "project.lifecycle": {
-          set((prev) => {
-            const projects = new Map(prev.projects);
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             if (event.change === "removed") {
-              projects.delete(event.project.projectId);
-              const worktrees = new Map(prev.worktrees);
-              worktrees.delete(event.project.projectId);
-              return { projects, worktrees };
+              ctx.projects.delete(event.project.projectId);
+              ctx.worktrees.delete(event.project.projectId);
+              return;
             }
             if (event.change === "health") {
-              const current = projects.get(event.project.projectId);
-              projects.set(event.project.projectId, current ? { ...current, health: event.project.health } : event.project);
-              return { projects };
+              const current = ctx.projects.get(event.project.projectId);
+              ctx.projects.set(event.project.projectId, current ? { ...current, health: event.project.health } : event.project);
+              return;
             }
-            projects.set(event.project.projectId, event.project);
-            return { projects };
+            ctx.projects.set(event.project.projectId, event.project);
           });
           break;
         }
         case "worktree.list.result": {
-          set((prev) => {
-            const worktrees = new Map(prev.worktrees);
-            worktrees.set(event.projectId, [...event.worktrees]);
-            return { worktrees };
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+            ctx.worktrees.set(event.projectId, [...event.worktrees]);
           });
           break;
         }
         case "worktree.lifecycle": {
-          set((prev) => {
-            const worktrees = new Map(prev.worktrees);
-            const list = [...(worktrees.get(event.worktree.projectId) ?? [])];
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+            const list = [...(ctx.worktrees.get(event.worktree.projectId) ?? [])];
             const idx = list.findIndex((w) => w.worktreeId === event.worktree.worktreeId);
             if (event.change === "removed") {
               if (idx >= 0) list.splice(idx, 1);
@@ -542,39 +535,34 @@ export function createSessionStore(): StoreApi<SessionState> {
             } else {
               list.push(event.worktree);
             }
-            worktrees.set(event.worktree.projectId, list);
-            return { worktrees };
+            ctx.worktrees.set(event.worktree.projectId, list);
           });
           break;
         }
         case "worktree.status": {
-          set((prev) => {
-            const worktreeStatuses = new Map(prev.worktreeStatuses);
-            worktreeStatuses.set(event.worktreeId, event.status);
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+            ctx.worktreeStatuses.set(event.worktreeId, event.status);
             if (event.files) {
-              const worktreeFiles = new Map(prev.worktreeFiles);
-              worktreeFiles.set(event.worktreeId, event.files);
-              return { worktreeStatuses, worktreeFiles };
+              ctx.worktreeFiles.set(event.worktreeId, event.files);
             }
-            return { worktreeStatuses };
           });
           break;
         }
         case "session.event": {
-          get().patchContext(get().active.contextId, (ctx) => {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             const current = ctx.transcripts.get(event.sessionId) ?? [];
             ctx.transcripts.set(event.sessionId, insertBySeq(current, event));
           });
           break;
         }
         case "presence": {
-          get().patchContext(get().active.contextId, (ctx) => {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.presence.set(event.sessionId, event.viewers);
           });
           break;
         }
         case "turn": {
-          get().patchContext(get().active.contextId, (ctx) => {
+          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.turns.set(event.sessionId, { holder: event.holder, expiresAt: event.expiresAt });
           });
           break;
