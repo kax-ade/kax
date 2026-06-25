@@ -82,6 +82,67 @@ export async function runEnrollMachine(opts: {
   return { machineId, workspaceId, configPath };
 }
 
+export async function runDeviceLogin(opts: {
+  relayUrl: string;
+  configDir: string;
+  displayName?: string;
+  fetchImpl?: typeof fetch;
+  openBrowser?: (url: string) => void;
+  delayMs?: (ms: number) => Promise<void>;
+  pollLimit?: number;
+}): Promise<{ userId: string; configPath: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const delayMs = opts.delayMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const openBrowser = opts.openBrowser ?? ((url: string) => {
+    // @ts-expect-error optional dependency; print the URL when it is not installed.
+    void import("open").then((open) => open.default(url)).catch(() => console.log(`open this URL: ${url}`));
+  });
+  const relayUrl = opts.relayUrl.replace(/\/$/, "");
+  const keyPair = generateSigningKeyPair();
+  const startRes = await fetchImpl(`${relayUrl}/auth/device/start`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ deviceKind: "cli", devicePublicKey: keyPair.publicKey }),
+  });
+  if (!startRes.ok) {
+    const body = (await startRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(`device login start failed (${startRes.status}): ${body.error ?? "unknown error"}`);
+  }
+  const start = (await startRes.json()) as {
+    deviceCode: string; userCode: string; verificationUrl: string; interval: number; expiresAt: string;
+  };
+  openBrowser(start.verificationUrl);
+
+  let poll: { status: "authorization_pending" | "denied" | "expired" | "ok"; token?: string; refreshToken?: string; userId?: string };
+  const pollLimit = opts.pollLimit ?? 200;
+  for (let i = 0; i < pollLimit; i += 1) {
+    const pollRes = await fetchImpl(`${relayUrl}/auth/device/poll`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceCode: start.deviceCode }),
+    });
+    if (!pollRes.ok) {
+      const body = (await pollRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(`device login poll failed (${pollRes.status}): ${body.error ?? "unknown error"}`);
+    }
+    poll = (await pollRes.json()) as typeof poll;
+    if (poll.status !== "authorization_pending") {
+      if (poll.status === "ok") {
+        if (!poll.userId) throw new Error("device login succeeded without userId");
+        const config: UserConfig = {
+          relayUrl, userId: poll.userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey,
+          displayName: opts.displayName ?? poll.userId,
+        };
+        mkdirSync(opts.configDir, { recursive: true });
+        const configPath = userConfigPath(opts.configDir);
+        writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+        return { userId: poll.userId, configPath };
+      }
+      throw new Error(`device login ${poll.status}`);
+    }
+    await delayMs(start.interval * 1000);
+  }
+  throw new Error("device login timed out");
+}
+
 /** @deprecated Use runEnrollMachine with a workspace auth key. */
 export async function runPair(opts: {
   relayUrl: string; code: string; name: string; configDir: string; fetchImpl?: typeof fetch;
