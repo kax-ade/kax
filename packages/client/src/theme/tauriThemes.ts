@@ -1,6 +1,8 @@
 import type { ThemeFileReader } from "./load.js";
 import type { Theme } from "./schema.js";
 
+export type { ThemeFileReader } from "./load.js";
+
 async function tauri() {
   const fs = await import("@tauri-apps/plugin-fs");
   const path = await import("@tauri-apps/api/path");
