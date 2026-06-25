@@ -1,5 +1,8 @@
 import nacl from "tweetnacl";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
@@ -252,6 +255,28 @@ describe("relay app", () => {
   it("rejects /ice-servers without auth", async () => {
     const res = await app.inject({ method: "GET", url: "/ice-servers" });
     expect(res.statusCode).toBe(401);
+  });
+
+  it("serves the static web bundle and preserves API routes", async () => {
+    const webRoot = mkdtempSync(join(tmpdir(), "cadre-relay-web-"));
+    writeFileSync(join(webRoot, "index.html"), "hello");
+    const staticApp = await buildApp({
+      store, auth, online, capabilities, presence, shareEvents, inviteTtlMs: 900_000, webRoot,
+    });
+    try {
+      const root = await staticApp.inject({ method: "GET", url: "/" });
+      expect(root.statusCode).toBe(200);
+      expect(root.body).toContain("hello");
+
+      const login = await staticApp.inject({ method: "GET", url: "/login" });
+      expect(login.statusCode).toBe(200);
+      expect(login.body).toContain("hello");
+
+      const api = await staticApp.inject({ method: "POST", url: "/auth/login" });
+      expect(api.statusCode).toBe(400);
+    } finally {
+      await staticApp.close();
+    }
   });
 
   it("creates and lists machine shares (owner-only create)", async () => {
