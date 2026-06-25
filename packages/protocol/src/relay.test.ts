@@ -5,11 +5,15 @@ import {
   EnrollUserRequest, EnrollMachineRequest, InviteCreateRequest, InviteCreateResponse,
   KeyGrant, KeyGrantEvent, MachineInfo, MachineOwnerResponse, RegistrySession, RegistryEvent, RelayFrame, RoomRequest,
   LoginRequest, LoginResponse,
+  OrgProjectInfo,
   RegisterRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
   MachineShareInfo,
   ShareCreateRequest,
   ShareRole,
+  WorkspaceCreateRequest,
+  WorkspaceInviteRequest,
+  WorkspaceMemberRequest,
 } from "./relay.js";
 
 describe("relay schemas", () => {
@@ -104,6 +108,33 @@ describe("U1 account schemas", () => {
   it("validates DeviceRegisterRequest + DeviceInfo", () => {
     DeviceRegisterRequest.parse({ publicKey: "pk", kind: "desktop", name: "Lap" });
     DeviceInfo.parse({ deviceId: "d", publicKey: "pk", kind: "cli", name: "n", createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), revokedAt: null });
+  });
+});
+
+describe("U2 workspace schemas", () => {
+  it("validates workspace create requests", () => {
+    expect(WorkspaceCreateRequest.parse({ name: "Acme" })).toEqual({ name: "Acme" });
+    expect(WorkspaceCreateRequest.safeParse({ name: "" }).success).toBe(false);
+  });
+
+  it("validates workspace member requests", () => {
+    const req = { userId: "u-1", role: "admin" };
+    expect(WorkspaceMemberRequest.parse(req)).toEqual(req);
+    expect(WorkspaceMemberRequest.safeParse({ userId: "u-1", role: "collaborator" }).success).toBe(false);
+  });
+
+  it("validates org project info", () => {
+    const info = {
+      projectId: "p-1",
+      workspaceId: "w-1",
+      name: "Site",
+      createdAt: new Date().toISOString(),
+    };
+    expect(OrgProjectInfo.parse(info)).toEqual(info);
+  });
+
+  it("defaults workspace invites to member", () => {
+    expect(WorkspaceInviteRequest.parse({})).toEqual({ role: "member" });
   });
 });
 
