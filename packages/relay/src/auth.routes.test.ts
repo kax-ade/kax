@@ -1,0 +1,85 @@
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildApp, type AppDeps } from "./app.js";
+import { RelayAuth } from "./auth.js";
+import { ConsoleEmailTransport } from "./email.js";
+import { InMemoryRelayStore } from "./store.js";
+
+function makeDeps(overrides: Partial<AppDeps> = {}): AppDeps & { store: InMemoryRelayStore } {
+  const store = new InMemoryRelayStore();
+  return {
+    auth: new RelayAuth(new TextEncoder().encode("a".repeat(32))),
+    shareEvents: new EventEmitter(),
+    email: new ConsoleEmailTransport(() => {}),
+    requireEmailVerification: false,
+    accessTokenTtlSeconds: 3600,
+    refreshTokenTtlSeconds: 2_592_000,
+    webBaseUrl: "http://test",
+    inviteTtlMs: 60_000,
+    online: new Set(),
+    capabilities: new Map(),
+    presence: { listOnline: async () => [] } as any,
+    ...overrides,
+    store,
+  };
+}
+
+describe("auth account routes", () => {
+  const apps: FastifyInstance[] = [];
+
+  async function appFor(deps: AppDeps): Promise<FastifyInstance> {
+    const app = await buildApp(deps);
+    apps.push(app);
+    return app;
+  }
+
+  afterEach(async () => {
+    await Promise.all(apps.map((app) => app.close()));
+    apps.length = 0;
+  });
+
+  it("registers, sends verification when required, and verifies", async () => {
+    const log = vi.fn();
+    const deps = makeDeps({ requireEmailVerification: true, email: new ConsoleEmailTransport(log) });
+    const app = await appFor(deps);
+    const reg = await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    expect(reg.statusCode).toBe(200);
+    expect(reg.json()).toMatchObject({ emailVerificationRequired: true });
+    const line = log.mock.calls.find((c) => String(c[0]).includes("/auth/verify?token="))?.[0];
+    expect(line).toEqual(expect.any(String));
+    const text = JSON.parse(String(line).split("text=")[1]!);
+    const token = new URL(text).searchParams.get("token");
+    expect(token).toEqual(expect.any(String));
+    const verify = await app.inject({ method: "GET", url: `/auth/verify?token=${token}` });
+    expect(verify.statusCode).toBe(200);
+  });
+
+  it("registers and is immediately active when verification is disabled", async () => {
+    const deps = makeDeps({ requireEmailVerification: false });
+    const app = await appFor(deps);
+    const reg = await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    expect(reg.statusCode).toBe(200);
+    expect(reg.json()).toMatchObject({ emailVerificationRequired: false });
+    const user = await deps.store.findUserByEmail("a@b.co");
+    expect(user?.emailVerifiedAt).toEqual(expect.any(Number));
+  });
+
+  it("rejects duplicate email with 409", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const payload = { email: "a@b.co", password: "longpass1", displayName: "A" };
+    const first = await app.inject({ method: "POST", url: "/auth/register", payload });
+    expect(first.statusCode).toBe(200);
+    const second = await app.inject({ method: "POST", url: "/auth/register", payload });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toEqual({ error: "email already registered" });
+  });
+
+  it("rejects malformed body with 400", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const res = await app.inject({ method: "POST", url: "/auth/register", payload: { email: "not-email" } });
+    expect(res.statusCode).toBe(400);
+  });
+});
