@@ -387,6 +387,61 @@ export type DeviceAuthPollResponse = z.infer<typeof DeviceAuthPollResponse>;
 export const DeviceAuthApproveRequest = z.object({ userCode: z.string().min(1) });
 export type DeviceAuthApproveRequest = z.infer<typeof DeviceAuthApproveRequest>;
 
+// ---- org tree + checkouts (U6) ----
+export const OrgCheckoutInfo = z.object({
+  checkoutId: z.string(),
+  projectId: z.string(),
+  machineId: MachineId,
+  path: z.string(),
+  daemonProjectId: z.string().nullable(),
+  createdAt: Timestamp,
+});
+export type OrgCheckoutInfo = z.infer<typeof OrgCheckoutInfo>;
+
+export const OrgProjectNode = z.object({
+  projectId: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  createdAt: Timestamp,
+  checkouts: z.array(OrgCheckoutInfo),
+});
+export type OrgProjectNode = z.infer<typeof OrgProjectNode>;
+
+export const OrgWorkspaceNode = z.object({
+  workspaceId: z.string(),
+  name: z.string(),
+  role: WorkspaceRole,
+  createdAt: Timestamp,
+  projects: z.array(OrgProjectNode),
+});
+export type OrgWorkspaceNode = z.infer<typeof OrgWorkspaceNode>;
+
+export const OrgTree = z.object({
+  workspaces: z.array(OrgWorkspaceNode),
+});
+export type OrgTree = z.infer<typeof OrgTree>;
+
+export const CheckoutCreateRequest = z.object({
+  machineId: MachineId,
+  path: z.string().min(1),
+  daemonProjectId: z.string().min(1).optional(),
+});
+export type CheckoutCreateRequest = z.infer<typeof CheckoutCreateRequest>;
+
+export const OrgEvent = z.object({
+  type: z.literal("org"),
+  change: z.enum([
+    "workspace.created", "workspace.removed",
+    "project.created", "project.removed",
+    "checkout.created", "checkout.removed",
+    "member.changed",
+  ]),
+  workspaceId: z.string(),
+  projectId: z.string().optional(),
+  checkoutId: z.string().optional(),
+});
+export type OrgEvent = z.infer<typeof OrgEvent>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
