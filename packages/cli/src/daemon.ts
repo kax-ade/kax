@@ -65,11 +65,14 @@ export async function startDaemon(
   const forwarders: RelayForwarder[] = [];
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
+  const bindings = options.relay && !options.host ? readBindings(defaultConfigDir()) : [];
   if (options.host) {
     host = options.host;
   } else {
     const handle = createSessionHostHandle({
       mirror: options.mirror,
+      // Path-based per-binding mirror routing needs a relay machine-checkouts endpoint.
+      mirrorBindingId: bindings[0]?.bindingId,
       stateDir: options.stateDir,
       worktreeRoot: options.worktreeRoot,
       adapterRegistry: options.adapterRegistry,
@@ -90,7 +93,6 @@ export async function startDaemon(
     await server.stop();
     throw err;
   }
-  const bindings = options.relay && manager ? readBindings(defaultConfigDir()) : [];
   if (bindings.length > 0 && manager) {
     const relayManager = manager;
     const peerFactory = await loadNodePeerFactory();
