@@ -1,7 +1,7 @@
 # CADRE User System — Design Spec
 
 **Date:** 2026-06-25
-**Status:** U1–U4 approved for implementation. **Extended 2026-06-25** (decisions D7–D9, a `ProjectCheckout` model in §3, design §8A/§8B, phases U5–U6) to fold in the general path picker and desktop workspace/project management — **extension pending review**.
+**Status:** Approved for implementation — phases **U1–U6**. (U1–U4: accounts, workspaces/projects, 4-layer RBAC, auth-key + device login. U5–U6 folded in 2026-06-25: the general path picker and desktop workspace/project/checkout management — decisions D7–D9, the `ProjectCheckout` model in §3, design §8A/§8B.) **This spec is self-contained**: §9 gives the build sequence + per-phase loop, §11 the repo orientation, §12 the open questions. A new session should be able to execute it end-to-end with only CLAUDE.md + DESIGN.md alongside.
 **Scope:** Production user/account system in `cadre-relay`: email/password register + login, email verification (configurable), Workspaces/Projects, 4-layer RBAC, auth-key daemon binding, browser device-auth flow, and login surfaces for CLI + desktop GUI. **Extension:** a daemon-backed filesystem **path picker** (`fs.listDir`/`fs.roots`) for local and remote machines, a **`ProjectCheckout`** (project↔machine↔path) model, the relay-routing fix that makes VCS/`fs` commands work over the relay, and the **desktop GUI** surfaces for managing workspaces, projects, checkouts, and sessions.
 **Location:** `packages/relay` (per DESIGN.md §4.6 — "user management + connection handling stay together in the relay"). `cadre-api` remains reserved for product features (task boards), not this.
 
@@ -373,7 +373,11 @@ client-local `workspaces` map in the store.
 - **U5 — Path picker + remote command routing (ext §8A; no auth dependency, can land early/in parallel):** `fs.listDir`/`fs.roots` protocol + `FsManager` + the relay-routing fix + `MultiMachineTransport` `fs.*` routing + the `PathPicker` component + the controller correlator + the optional `project.add`/`project.lifecycle` `requestId`. Tests + a GUI scenario (fake-FS responder) for screenshots/Playwright.
 - **U6 — Project checkouts + desktop org management (ext §8B; depends on U2 + U5):** `ProjectCheckout` model (extends the U2 schema) + relay `GET /org` & checkout CRUD + `org` live push + client `relay/org.ts` + an org store slice + the sidebar redesign (New project / Add checkout / Ungrouped) + spawn-within-checkout + the localStorage→relay migration. Tests + GUI scenarios.
 
-Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`, `danger-full-access`, `never` approval, cwd = repo root) and given the two-stage Claude review before being marked complete. Commits follow Conventional Commits, scope `relay`/`daemon`/`cli`/`desktop`/`protocol`, no AI co-author trailers.
+Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`, `danger-full-access`, `never` approval, cwd = repo root; continue threads with `mcp__codex__codex-reply`) and given the two-stage Claude review before being marked complete. Fall back to Claude implementer subagents only if the codex MCP errors persistently, and note the fallback. Commits follow Conventional Commits, scope `relay`/`daemon`/`cli`/`desktop`/`protocol`, no AI co-author trailers.
+
+**Recommended sequence.** Build **U5 first** — it has no auth dependency, unblocks all GUI work, and fixes a live relay-routing bug (§8A) — then **U1 → U2 → U3 → U4**, then **U6** (needs U2 + U5). Confirm at planning time.
+
+**Per-phase execution loop.** For each phase: (1) run `superpowers:writing-plans` against that phase's spec sections to produce a bite-sized task plan; (2) `superpowers:using-git-worktrees` for an isolated workspace, then `superpowers:executing-plans` to run it, dispatching each coding task to Codex (above); (3) for GUI phases (U4, U6) **see it render before claiming it works** — `pnpm --filter @cadre/client screenshots` (read the PNGs) and `pnpm --filter @cadre/client test:e2e` (scenarios in `packages/client/src/scenarios/registry.tsx`; see `docs/gui-dev-framework.md`); (4) typecheck + tests, two-stage Claude review (spec-compliance, then code-quality), commit, next phase. **Never write code before the plan is approved.**
 
 ## 10. Out of scope (this spec)
 - Append-only audit log (DESIGN.md §10) — separate effort.
@@ -452,3 +456,11 @@ U1 → scope `relay` (+ `protocol` for schemas); U2 → `relay` + `daemon` (+ `p
   Add checkout / Ungrouped, spawn-within-checkout). View/test via the GUI dev framework
   (`pnpm --filter @cadre/client screenshots` / `test:e2e`, scenarios in
   `src/scenarios/registry.tsx`).
+
+---
+
+## 12. Open questions to confirm with the user (resolve before the affected phase)
+- **Delete-checkout behavior (U6):** deleting a `ProjectCheckout` also issues a daemon `project.remove` (proposed default, to avoid orphan daemon-side registrations) vs. unbind-only. Decide at U6 planning.
+- **Email verification (U1):** `REQUIRE_EMAIL_VERIFICATION` stays `false` by default (D3); confirm whether SMTP is configured for the target environment (otherwise the `console` transport logs the link).
+- **`"local"` machineId under relay-fanout (U5/U6):** the picker routes by `machineId` like `project.add`; `"local"` reaches the local daemon in direct-connect mode but is not a connected client under relay-fanout — a pre-existing ambiguity, not resolved here.
+- **Spawn UX under checkouts (U6):** whether `SpawnFlow` requires choosing an existing checkout, or also allows an ad-hoc path via the picker that auto-creates one.
