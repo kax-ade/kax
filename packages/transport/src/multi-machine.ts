@@ -90,6 +90,8 @@ export class MultiMachineTransport implements SessionTransport {
         for (const client of this.clients.values()) client.send(command);
         return;
       case "project.add":
+      case "fs.listDir":
+      case "fs.roots":
         this.clients.get(command.machineId)?.send(command);
         return;
       case "project.list":
