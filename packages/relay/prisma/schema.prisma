@@ -22,6 +22,7 @@ model User {
   emailVerifs     EmailVerification[]
   workspaceMembers WorkspaceMember[]
   projectMembers   WorkspaceProjectMember[]
+  authKeys         AuthKey[]
 }
 
 model Machine {
@@ -130,6 +131,7 @@ model Workspace {
   projects  WorkspaceProject[]
   invites   WorkspaceInvite[]
   machines  Machine[]
+  authKeys  AuthKey[]
 }
 
 model WorkspaceMember {
@@ -176,6 +178,24 @@ model WorkspaceInvite {
   expiresAt       DateTime
   usedByUserId    String?
   createdAt       DateTime @default(now())
+
+  @@index([workspaceId])
+}
+
+model AuthKey {
+  id              String    @id @default(cuid())
+  tokenHash       String    @unique
+  workspaceId     String
+  workspace       Workspace @relation(fields: [workspaceId], references: [id])
+  createdByUserId String
+  createdBy       User      @relation(fields: [createdByUserId], references: [id])
+  role            String              // "owner" | "admin" | "member" | "viewer"
+  name            String
+  maxUses         Int       @default(1)   // 0 = unlimited
+  uses            Int       @default(0)
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
 
   @@index([workspaceId])
 }
