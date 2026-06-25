@@ -1,0 +1,155 @@
+import { useState, type ReactNode } from "react";
+import { Monitor, Plus } from "lucide-react";
+import { useController, useSessionState } from "../react/context.js";
+import { cn } from "../lib/utils.js";
+import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
+
+export function WorkspaceRail() {
+  const controller = useController();
+  const relayAccounts = useSessionState((s) => s.relayAccounts);
+  const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
+  const contexts = useSessionState((s) => s.contexts);
+  const active = useSessionState((s) => s.active);
+  const [addOpen, setAddOpen] = useState(false);
+  const localActive = active.contextId === "local";
+
+  return (
+    <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-card py-2 text-xs">
+      <RailButton
+        ariaLabel="local workspace"
+        active={localActive}
+        onClick={() => void controller.switchContext({ contextId: "local" })}
+      >
+        <Monitor className="h-4 w-4" aria-hidden />
+      </RailButton>
+
+      <div className="my-2 h-px w-8 bg-border" />
+
+      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto">
+        {relayAccounts.map((account) => (
+          <RelayGroup
+            key={account.relayUrl}
+            account={account}
+            pins={pinnedWorkspaces.filter((pin) => pin.relayUrl === account.relayUrl)}
+            active={active}
+            contexts={contexts}
+            onSwitch={(pin) => void controller.switchContext({ contextId: account.relayUrl, workspaceId: pin.workspaceId })}
+          />
+        ))}
+
+        <button
+          type="button"
+          aria-label="add workspace"
+          className="relative flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={() => setAddOpen((open) => !open)}
+        >
+          <Plus className="h-4 w-4" aria-hidden />
+        </button>
+        {addOpen ? <div className="px-1 text-center text-[10px] text-muted-foreground">add workspace</div> : null}
+      </div>
+
+      <div className="mt-auto pt-2">
+        <button
+          type="button"
+          aria-label="accounts"
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={() => undefined}
+        >
+          @
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function RelayGroup({
+  account,
+  pins,
+  active,
+  contexts,
+  onSwitch,
+}: {
+  account: PersistedRelayAccount;
+  pins: PinnedWorkspace[];
+  active: ActiveScope;
+  contexts: Map<string, RelayContext>;
+  onSwitch: (pin: PinnedWorkspace) => void;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-1">
+      <div className="max-w-full truncate px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+        {relayLabel(account.relayUrl)}
+      </div>
+      {pins.map((pin) => {
+        const name = workspaceName(contexts, pin);
+        const selected = active.contextId === account.relayUrl && active.workspaceId === pin.workspaceId;
+        return (
+          <RailButton
+            key={`${pin.relayUrl}:${pin.workspaceId}`}
+            ariaLabel={name}
+            active={selected}
+            onClick={() => onSwitch(pin)}
+          >
+            <span className="text-[11px] font-semibold">{initials(name)}</span>
+          </RailButton>
+        );
+      })}
+    </div>
+  );
+}
+
+function RailButton({
+  ariaLabel,
+  active,
+  onClick,
+  children,
+}: {
+  ariaLabel: string;
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="relative flex w-full justify-center">
+      {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary" aria-hidden /> : null}
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-current={active}
+        className={cn(
+          "flex h-10 w-10 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+          active && "bg-accent text-foreground ring-1 ring-primary",
+        )}
+        onClick={onClick}
+      >
+        {children}
+      </button>
+    </div>
+  );
+}
+
+function relayLabel(relayUrl: string): string {
+  try {
+    return new URL(relayUrl).host;
+  } catch {
+    return relayUrl;
+  }
+}
+
+function workspaceName(
+  contexts: Map<string, RelayContext>,
+  pin: PinnedWorkspace,
+): string {
+  return contexts
+    .get(pin.relayUrl)
+    ?.org
+    ?.workspaces
+    .find((workspace) => workspace.workspaceId === pin.workspaceId)
+    ?.name ?? pin.workspaceId;
+}
+
+function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const letters = words.slice(0, 2).map((word) => word[0]).join("");
+  return (letters || name.slice(0, 2)).toUpperCase();
+}
