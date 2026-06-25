@@ -296,6 +296,49 @@ describe("context pool + active projection", () => {
   });
 });
 
+describe("mutators target the active context", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("applies session lifecycle events to the active local context", () => {
+    const store = createSessionStore();
+
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+
+    expect(store.getState().sessions.get("s-1")).toBe(summary);
+    expect(store.getState().contexts.get("local")?.sessions.get("s-1")).toBe(summary);
+  });
+
+  it("sets org on the active relay context and projection", () => {
+    const store = createSessionStore();
+    const relay = emptyContext("relay", "https://relay.test");
+    const org: OrgTree = { workspaces: [] };
+
+    store.getState().upsertContext(relay);
+    store.getState().setActiveScope({ contextId: relay.contextId });
+    store.getState().setOrgTree(org);
+
+    expect(store.getState().org).toBe(org);
+    expect(store.getState().contexts.get(relay.contextId)?.org).toBe(org);
+  });
+
+  it("prunes a removed workspace from the active context org", () => {
+    const store = createSessionStore();
+    const org: OrgTree = {
+      workspaces: [
+        { workspaceId: "w-1", name: "One", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] },
+        { workspaceId: "w-2", name: "Two", role: "member", createdAt: "2026-06-25T00:00:00.000Z", projects: [] },
+      ],
+    };
+
+    store.getState().setOrgTree(org);
+    store.getState().applyOrgEvent({ type: "org", change: "workspace.removed", workspaceId: "w-1" });
+
+    expect(store.getState().org?.workspaces.map((workspace) => workspace.workspaceId)).toEqual(["w-2"]);
+    expect(store.getState().contexts.get("local")?.org?.workspaces.map((workspace) => workspace.workspaceId)).toEqual(["w-2"]);
+  });
+});
+
 describe("theme slice", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());

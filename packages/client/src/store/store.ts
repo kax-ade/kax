@@ -309,8 +309,17 @@ export function createSessionStore(): StoreApi<SessionState> {
     worktreeFiles: new Map(),
     activeSessionId: undefined,
 
-    setConnection: (state, error) => set({ connection: state, connectionError: error }),
-    setTransportMode: (transportMode) => set({ transportMode }),
+    setConnection: (state, error) => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        ctx.connection = state;
+        ctx.connectionError = error;
+      });
+    },
+    setTransportMode: (transportMode) => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        ctx.transportMode = transportMode;
+      });
+    },
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
@@ -369,46 +378,43 @@ export function createSessionStore(): StoreApi<SessionState> {
       reproject(set, contexts, active);
     },
     setActiveScope: (active) => set({ active, ...projectActive(get().contexts, active) }),
-    setMachines: (machines) => set({ machines: new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine])) }),
+    setMachines: (machines) => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        ctx.machines = new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine]));
+      });
+    },
     applyRegistryEvent: (event) =>
-      set((prev) => {
+      get().patchContext(get().active.contextId, (ctx) => {
         switch (event.type) {
           case "registry.machine.online": {
-            const machines = new Map(prev.machines);
-            machines.set(event.machine.machineId, event.machine);
-            return { machines };
+            ctx.machines.set(event.machine.machineId, event.machine);
+            break;
           }
           case "registry.machine.offline": {
-            const current = prev.machines.get(event.machineId);
-            if (!current) return {};
-            const machines = new Map(prev.machines);
-            machines.set(event.machineId, { ...current, online: false });
-            return { machines };
+            const current = ctx.machines.get(event.machineId);
+            if (!current) break;
+            ctx.machines.set(event.machineId, { ...current, online: false });
+            break;
           }
           case "registry.session.upsert":
           case "registry.session.removed":
-            return {};
+            break;
           default:
-            return {};
+            break;
         }
       }),
     removeMachineSessions: (machineId) =>
-      set((prev) => {
-        const droppedSessionIds = [...prev.sessions.values()]
+      get().patchContext(get().active.contextId, (ctx) => {
+        const droppedSessionIds = [...ctx.sessions.values()]
           .filter((session) => session.machineId === machineId)
           .map((session) => session.sessionId);
-        if (droppedSessionIds.length === 0) return {};
-        const sessions = new Map(prev.sessions);
-        const transcripts = new Map(prev.transcripts);
-        const presence = new Map(prev.presence);
-        const turns = new Map(prev.turns);
+        if (droppedSessionIds.length === 0) return;
         for (const sessionId of droppedSessionIds) {
-          sessions.delete(sessionId);
-          transcripts.delete(sessionId);
-          presence.delete(sessionId);
-          turns.delete(sessionId);
+          ctx.sessions.delete(sessionId);
+          ctx.transcripts.delete(sessionId);
+          ctx.presence.delete(sessionId);
+          ctx.turns.delete(sessionId);
         }
-        return { sessions, transcripts, presence, turns };
       }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
@@ -449,28 +455,56 @@ export function createSessionStore(): StoreApi<SessionState> {
     },
     setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
-    setOrgTree: (org) => set({ org }),
-    applyOrgEvent: () => set({ org: undefined }),
+    setOrgTree: (org) => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        ctx.org = org;
+      });
+    },
+    applyOrgEvent: (event) => {
+      get().patchContext(get().active.contextId, (ctx) => {
+        if (!ctx.org) return;
+        switch (event.change) {
+          case "workspace.removed":
+            ctx.org = { workspaces: ctx.org.workspaces.filter((workspace) => workspace.workspaceId !== event.workspaceId) };
+            break;
+          case "workspace.created":
+          case "project.created":
+          case "project.removed":
+          case "checkout.created":
+          case "checkout.removed":
+          case "member.changed":
+            ctx.orgStale = true;
+            break;
+          default:
+            break;
+        }
+      });
+    },
 
-    applyEvent: (event) =>
-      set((prev) => {
-        switch (event.type) {
-          case "session.list.result": {
-            const sessions = new Map(prev.sessions);
-            for (const s of event.sessions) sessions.set(s.sessionId, s);
-            return { sessions };
-          }
-          case "session.lifecycle": {
-            const sessions = new Map(prev.sessions);
-            sessions.set(event.sessionId, event.summary);
-            return { sessions };
-          }
-          case "project.list.result": {
+    applyEvent: (event) => {
+      switch (event.type) {
+        case "session.list.result": {
+          get().patchContext(get().active.contextId, (ctx) => {
+            for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
+          });
+          break;
+        }
+        case "session.lifecycle": {
+          get().patchContext(get().active.contextId, (ctx) => {
+            ctx.sessions.set(event.sessionId, event.summary);
+          });
+          break;
+        }
+        case "project.list.result": {
+          set(() => {
             const projects = new Map<string, ProjectInfo>();
             for (const p of event.projects) projects.set(p.projectId, p);
             return { projects };
-          }
-          case "project.lifecycle": {
+          });
+          break;
+        }
+        case "project.lifecycle": {
+          set((prev) => {
             const projects = new Map(prev.projects);
             if (event.change === "removed") {
               projects.delete(event.project.projectId);
@@ -485,13 +519,19 @@ export function createSessionStore(): StoreApi<SessionState> {
             }
             projects.set(event.project.projectId, event.project);
             return { projects };
-          }
-          case "worktree.list.result": {
+          });
+          break;
+        }
+        case "worktree.list.result": {
+          set((prev) => {
             const worktrees = new Map(prev.worktrees);
             worktrees.set(event.projectId, [...event.worktrees]);
             return { worktrees };
-          }
-          case "worktree.lifecycle": {
+          });
+          break;
+        }
+        case "worktree.lifecycle": {
+          set((prev) => {
             const worktrees = new Map(prev.worktrees);
             const list = [...(worktrees.get(event.worktree.projectId) ?? [])];
             const idx = list.findIndex((w) => w.worktreeId === event.worktree.worktreeId);
@@ -504,8 +544,11 @@ export function createSessionStore(): StoreApi<SessionState> {
             }
             worktrees.set(event.worktree.projectId, list);
             return { worktrees };
-          }
-          case "worktree.status": {
+          });
+          break;
+        }
+        case "worktree.status": {
+          set((prev) => {
             const worktreeStatuses = new Map(prev.worktreeStatuses);
             worktreeStatuses.set(event.worktreeId, event.status);
             if (event.files) {
@@ -514,26 +557,31 @@ export function createSessionStore(): StoreApi<SessionState> {
               return { worktreeStatuses, worktreeFiles };
             }
             return { worktreeStatuses };
-          }
-          case "session.event": {
-            const transcripts = new Map(prev.transcripts);
-            const current = transcripts.get(event.sessionId) ?? [];
-            transcripts.set(event.sessionId, insertBySeq(current, event));
-            return { transcripts };
-          }
-          case "presence": {
-            const presence = new Map(prev.presence);
-            presence.set(event.sessionId, event.viewers);
-            return { presence };
-          }
-          case "turn": {
-            const turns = new Map(prev.turns);
-            turns.set(event.sessionId, { holder: event.holder, expiresAt: event.expiresAt });
-            return { turns };
-          }
-          default:
-            return {};
+          });
+          break;
         }
-      }),
+        case "session.event": {
+          get().patchContext(get().active.contextId, (ctx) => {
+            const current = ctx.transcripts.get(event.sessionId) ?? [];
+            ctx.transcripts.set(event.sessionId, insertBySeq(current, event));
+          });
+          break;
+        }
+        case "presence": {
+          get().patchContext(get().active.contextId, (ctx) => {
+            ctx.presence.set(event.sessionId, event.viewers);
+          });
+          break;
+        }
+        case "turn": {
+          get().patchContext(get().active.contextId, (ctx) => {
+            ctx.turns.set(event.sessionId, { holder: event.holder, expiresAt: event.expiresAt });
+          });
+          break;
+        }
+        default:
+          break;
+      }
+    },
   }));
 }
