@@ -113,7 +113,8 @@ describe("relay e2e (0b full path)", () => {
     const machineDir = mkdtempSync(join(tmpdir(), "cadre-e2e-m-"));
     const paired = await runPair({ relayUrl, code: machineInvite.code, name: "e2e-box", configDir: machineDir });
     machineId = paired.machineId;
-    const relayConfig = JSON.parse(readFileSync(join(machineDir, "relay.json"), "utf8")) as {
+    const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
+      bindingId: string;
       publicKey: string;
       secretKey: string;
     };
@@ -121,6 +122,7 @@ describe("relay e2e (0b full path)", () => {
     forwarder = new RelayForwarder({
       relayUrl,
       machineId,
+      bindingId: relayConfig.bindingId,
       publicKey: relayConfig.publicKey,
       secretKey: relayConfig.secretKey,
       listSessions: host.listSessions,

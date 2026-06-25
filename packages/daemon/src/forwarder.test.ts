@@ -1,12 +1,16 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentAdapter, NormalizedEvent } from "@cadre/adapter";
+import { AsyncEventQueue } from "@cadre/adapter";
 import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
+import { AdapterRegistry } from "./registry.js";
 import { RelayForwarder } from "./forwarder.js";
+import { SessionManager } from "./manager.js";
 
 const SUMMARY: SessionSummary = {
   sessionId: "s-1", machineId: "m-local", vendor: "claude", cwd: "C:/work",
@@ -71,10 +75,23 @@ function makeFakePeer() {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; log?: (line: string) => void; capabilities?: () => Vendor[] } = {}) {
+function makeHarness(extra: {
+  bindingId?: string;
+  machineId?: string;
+  relayUrl?: string;
+  listSessions?: () => SessionSummary[];
+  onEvent?: (cb: (event: DaemonEventMsg) => void) => () => void;
+  handle?: (command: ClientCommandMsg, ctx: ReplyContext) => void;
+  peerFactory?: PeerFactory;
+  relayOnly?: boolean;
+  log?: (line: string) => void;
+  capabilities?: () => Vendor[];
+} = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
   const shareeKp = generateSigningKeyPair();
+  const relayUrl = extra.relayUrl ?? "http://relay.test";
+  const machineId = extra.machineId ?? "m-relay";
   const harnessShares: { machineId: string; userId: string; role: string; publicKey: string; displayName: string }[] = [];
   const roleCalls: { userId: string; role: string }[] = [];
   const nonce = b64(crypto.getRandomValues(new Uint8Array(32)));
@@ -88,10 +105,10 @@ function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; lo
     if (url.endsWith("/ice-servers")) {
       return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     }
-    if (url.endsWith("/machines/m-relay/shares")) {
+    if (url.endsWith(`/machines/${machineId}/shares`)) {
       return { ok: true, json: async () => harnessShares };
     }
-    if (url.endsWith("/machines/m-relay/owner")) {
+    if (url.endsWith(`/machines/${machineId}/owner`)) {
       expect(init?.headers?.authorization).toBe("Bearer jwt-token");
       return { ok: true, json: async () => ({ userId: "u-owner", publicKey: ownerKp.publicKey, displayName: "Owner" }) };
     }
@@ -102,11 +119,11 @@ function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; lo
   const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
   const injected: unknown[] = [];
   const forwarder = new RelayForwarder({
-    relayUrl: "http://relay.test", machineId: "m-relay",
+    relayUrl, machineId, bindingId: extra.bindingId ?? "binding-1",
     publicKey: machineKp.publicKey, secretKey: machineKp.secretKey,
-    listSessions: () => [SUMMARY],
-    onEvent: (cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); },
-    handle: (command, ctx) => handled.push({ command, ctx }),
+    listSessions: extra.listSessions ?? (() => [SUMMARY]),
+    onEvent: extra.onEvent ?? ((cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); }),
+    handle: extra.handle ?? ((command, ctx) => handled.push({ command, ctx })),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
     capabilities: extra.capabilities,
     emitExternalPresence: (msg) => injected.push(msg),
@@ -127,7 +144,126 @@ function makeHarness(extra: { peerFactory?: PeerFactory; relayOnly?: boolean; lo
   return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, shareeKp, harnessShares, roleCalls };
 }
 
+function openAdapter(): AgentAdapter {
+  return {
+    id: "open",
+    vendor: "claude",
+    capabilities: { interactiveApprovals: true },
+    async start() {
+      const queue = new AsyncEventQueue<NormalizedEvent>();
+      return {
+        events: queue,
+        async send() {},
+        async respondPermission() {},
+        async stop() { queue.close(); },
+      };
+    },
+  };
+}
+
+function seqIds(ids: string[]) {
+  let i = 0;
+  return () => ids[i++] ?? `extra-${i}`;
+}
+
 describe("RelayForwarder", () => {
+  it("advertises only sessions owned by each binding", async () => {
+    const registry = new AdapterRegistry();
+    registry.register(openAdapter());
+    const manager = new SessionManager({ registry, newId: seqIds(["s-b1", "s-b2"]), now: () => "T" });
+    manager.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/b1", args: { adapterId: "open" } },
+      { connectionId: "c-b1", bindingId: "b1", reply: () => {} } as ReplyContext & { bindingId: string },
+    );
+    manager.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/b2", args: { adapterId: "open" } },
+      { connectionId: "c-b2", bindingId: "b2", reply: () => {} } as ReplyContext & { bindingId: string },
+    );
+    await settle();
+
+    const h1 = makeHarness({
+      relayUrl: "http://relay-a.test",
+      machineId: "m-relay-a",
+      bindingId: "b1",
+      listSessions: () => manager.listSessionSummariesFor("b1"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+    const h2 = makeHarness({
+      relayUrl: "http://relay-b.test",
+      machineId: "m-relay-b",
+      bindingId: "b2",
+      listSessions: () => manager.listSessionSummariesFor("b2"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+
+    await h1.forwarder.start();
+    await h2.forwarder.start();
+
+    const hello1 = h1.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { sessions: { sessionId: string }[] };
+    const hello2 = h2.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { sessions: { sessionId: string }[] };
+    expect(hello1.sessions.map((session) => session.sessionId)).toEqual(["s-b1"]);
+    expect(hello2.sessions.map((session) => session.sessionId)).toEqual(["s-b2"]);
+
+    h1.forwarder.stop();
+    h2.forwarder.stop();
+    await manager.stopAll();
+  });
+
+  it("tags inbound spawned sessions with the forwarder's binding", async () => {
+    const registry = new AdapterRegistry();
+    registry.register(openAdapter());
+    const manager = new SessionManager({ registry, newId: seqIds(["s-inbound"]), now: () => "T" });
+    const h1 = makeHarness({
+      relayUrl: "http://relay-a.test",
+      machineId: "m-relay-a",
+      bindingId: "b1",
+      listSessions: () => manager.listSessionSummariesFor("b1"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+    const h2 = makeHarness({
+      relayUrl: "http://relay-b.test",
+      machineId: "m-relay-b",
+      bindingId: "b2",
+      listSessions: () => manager.listSessionSummariesFor("b2"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+
+    await h1.forwarder.start();
+    await h2.forwarder.start();
+    const machineKey = h2.openGrant(h2.grants().find((g) => g.scope === "machine")!)!;
+    const command: ClientCommandMsg = {
+      type: "session.spawn",
+      machineId: "m",
+      vendor: "claude",
+      cwd: "/b2-new",
+      args: { adapterId: "open" },
+    };
+    const sealed = secretboxSeal(JSON.stringify(command), machineKey);
+    h2.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay-b", ...sealed });
+    await settle();
+
+    expect(manager.listSessionSummariesFor("b1")).toEqual([]);
+    expect(manager.listSessionSummariesFor("b2").map((summary) => summary.sessionId)).toEqual(["s-inbound"]);
+    const b1Upserts = h1.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.session.upsert",
+    );
+    const b2Upserts = h2.socket.sent.filter(
+      (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.session.upsert",
+    );
+    expect(b1Upserts).toHaveLength(0);
+    expect(b2Upserts.map((m) => ((m.payload as { session: { sessionId: string } }).session.sessionId))).toEqual(["s-inbound"]);
+
+    h1.forwarder.stop();
+    h2.forwarder.stop();
+    await manager.stopAll();
+  });
+
   it("publishes machine + session grants and a sealed hello snapshot on connect", async () => {
     const h = makeHarness();
     await h.forwarder.start();
@@ -235,6 +371,7 @@ describe("RelayForwarder", () => {
     let captured: (() => Promise<string>) | undefined;
     const forwarder = new RelayForwarder({
       relayUrl: "http://relay.test", machineId: "m-relay",
+      bindingId: "binding-1",
       publicKey: h.machineKp.publicKey, secretKey: h.machineKp.secretKey,
       listSessions: () => [], onEvent: () => () => {}, handle: () => {},
       fetchImpl: h.fetchImpl as unknown as typeof fetch,
@@ -268,7 +405,7 @@ describe("RelayForwarder", () => {
     const after = h.socket.sent.filter(
       (m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.presence",
     );
-    expect(after).toHaveLength(before); // unchanged — guarded
+    expect(after).toHaveLength(before); // unchanged; guarded
   });
 
   it("injects inbound relay presence into the local broadcast", async () => {
@@ -312,7 +449,7 @@ describe("RelayForwarder", () => {
     const h = makeHarness();
     await h.forwarder.start();
     expect(h.grants().some((g) => g.granteeUserId === "u-late")).toBe(false);
-    // the socket "share" handler is synchronous — no settling needed
+    // the socket "share" handler is synchronous; no settling needed
     h.socket.emit("share", {
       machineId: "m-relay", userId: "u-late", role: "collaborator",
       publicKey: h.shareeKp.publicKey, displayName: "Late",

@@ -54,7 +54,8 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
   const makeMachine = async (name: string): Promise<MachineHarness> => {
     const dir = mkdtempSync(join(tmpdir(), `cadre-5b-${name}-`));
     const paired = await runPair({ relayUrl, code: await inviteMachine(), name, configDir: dir });
-    const relayConfig = JSON.parse(readFileSync(join(dir, "relay.json"), "utf8")) as {
+    const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
+      bindingId: string;
       publicKey: string;
       secretKey: string;
     };
@@ -66,9 +67,10 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
     const forwarder = new RelayForwarder({
       relayUrl,
       machineId: paired.machineId,
+      bindingId: relayConfig.bindingId,
       publicKey: relayConfig.publicKey,
       secretKey: relayConfig.secretKey,
-      listSessions: () => manager.listSessionSummaries(),
+      listSessions: () => manager.listSessionSummariesFor(relayConfig.bindingId),
       onEvent: (cb) => manager.onEvent(cb),
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),

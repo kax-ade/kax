@@ -15,6 +15,7 @@ import type { CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport
 export interface RelayForwarderOptions {
   relayUrl: string;
   machineId: string; // relay-assigned machine id (from `cadre pair`)
+  bindingId: string;
   publicKey: string; // base64 ed25519 (machine identity)
   secretKey: string; // base64 ed25519
   listSessions: () => SessionSummary[];
@@ -72,7 +73,7 @@ export class RelayForwarder {
   private readonly sessionKeys = new Map<string, string>();
   private owner?: MachineOwnerResponse;
   private identity?: CallerIdentity;
-  /** 3R: key grantees — owner + sharees. Map userId -> ed25519 publicKey (b64). */
+  /** 3R: key grantees: owner + sharees. Map userId -> ed25519 publicKey (b64). */
   private readonly grantees = new Map<string, string>();
   /** 3R: per-sender identities, keyed by relay-stamped senderUserId. Never evicted:
    *  bounded by grantees, and relay-side disconnects aren't signaled to the daemon. */
@@ -81,6 +82,7 @@ export class RelayForwarder {
   private readonly dataPaths = new Map<string, WebRTCDataPath>();
   private readonly signalBuses = new Map<string, SignalBus>();
   private restToken = "";
+  private readonly ownedSessionIds = new Set<string>();
 
   constructor(private readonly options: RelayForwarderOptions) {}
 
@@ -137,9 +139,12 @@ export class RelayForwarder {
       // each grant is published exactly once per connect.
       this.publishGrant("machine", undefined, this.machineKey);
       for (const [sessionId, key] of this.sessionKeys) this.publishGrant("session", sessionId, key);
-      const sessions = this.options.listSessions().map((summary) => this.toRegistrySession(summary));
+      const summaries = this.options.listSessions();
+      for (const summary of summaries) this.ownedSessionIds.add(summary.sessionId);
+      const sessions = summaries.map((summary) => this.toRegistrySession(summary));
       socket.emit("uplink", { type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [] });
       for (const presence of this.options.listLocalPresence?.() ?? []) {
+        if (!this.ownsSession(presence.sessionId)) continue;
         socket.emit("uplink", { type: "uplink.presence", sessionId: presence.sessionId, viewers: presence.viewers });
       }
     });
@@ -157,6 +162,9 @@ export class RelayForwarder {
     });
 
     this.unsubscribe = this.options.onEvent((event) => {
+      const sessionId = eventSessionId(event);
+      if (sessionId && !this.ownsSession(sessionId)) return;
+      if (!sessionId && event.type !== "session.list.result") return;
       if (event.type === "session.lifecycle") {
         socket.emit("uplink", { type: "uplink.session.upsert", session: this.toRegistrySession(event.summary) });
       }
@@ -192,6 +200,13 @@ export class RelayForwarder {
     this.sessionKeys.set(sessionId, key);
     this.publishGrant("session", sessionId, key);
     return key;
+  }
+
+  private ownsSession(sessionId: string): boolean {
+    if (this.ownedSessionIds.has(sessionId)) return true;
+    const owns = this.options.listSessions().some((summary) => summary.sessionId === sessionId);
+    if (owns) this.ownedSessionIds.add(sessionId);
+    return owns;
   }
 
   /** 3R: fetch the share list and admit any new grantees (idempotent; live push may be missed while disconnected). */
@@ -391,15 +406,21 @@ export class RelayForwarder {
     if (sender) {
       this.options.handle(command, {
         connectionId: `relay:${this.options.machineId}:${sender}`,
+        bindingId: this.options.bindingId,
         identity: this.identities.get(sender) ?? { userId: sender, name: sender },
         reply: (event) => this.sendEvent(event, sender),
-      });
+      } as ReplyContext & { bindingId: string });
       return;
     }
     this.options.handle(command, {
       connectionId: `relay:${this.options.machineId}`,
+      bindingId: this.options.bindingId,
       identity: this.identity,
       reply: (event) => this.sendEvent(event),
-    });
+    } as ReplyContext & { bindingId: string });
   }
+}
+
+function eventSessionId(event: DaemonEventMsg): string | undefined {
+  return "sessionId" in event ? event.sessionId : undefined;
 }
