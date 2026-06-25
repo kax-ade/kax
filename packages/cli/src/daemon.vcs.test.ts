@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { FakeAdapter } from "@cadre/adapter";
 import { TransportClient } from "@cadre/transport";
+import { RelayForwarder, type RelayForwarderOptions } from "cadred";
 import { startDaemon, type DaemonHandle } from "./daemon.js";
 import { createAdapterRegistry } from "./host.js";
 
@@ -90,6 +91,34 @@ describe("cadre up VCS wiring", () => {
     expect(session.summary.worktreeId).toBe(worktree.worktreeId);
     expect(session.summary.name).toBe("feat/test");
   });
+
+  it("relay forwarder routes project.add and fs.listDir to their managers (regression)", async () => {
+    // Spy on RelayForwarder.start so no socket is opened.
+    const start = vi.spyOn(RelayForwarder.prototype, "start").mockResolvedValue(undefined);
+    const configDir = mkdtempSync(join(tmpdir(), "cadre-up-"));
+    process.env.CADRE_CONFIG_DIR = configDir;
+    writeFileSync(join(configDir, "relay.json"), JSON.stringify({ relayUrl: "http://relay.test", machineId: "m-1", publicKey: "pk", secretKey: "sk" }));
+    const tmp = mkdtempSync(join(tmpdir(), "cadre-fs-"));
+    try {
+      const handle = await startDaemon({ port: 0, relay: true });
+      const forwarder = handle.forwarder!;
+      const opts = (forwarder as unknown as { options: RelayForwarderOptions }).options;
+      const replies: any[] = [];
+      const ctx = { connectionId: "c", reply: (e: any) => replies.push(e) };
+      // fs.listDir reaches FsManager:
+      await opts.handle({ type: "fs.listDir", machineId: "m-1", path: tmp, requestId: "r1" }, ctx);
+      await waitForReply(replies, "fs.listDir.result");
+      expect(replies.some((r) => r.type === "fs.listDir.result")).toBe(true);
+      // project.list reaches ProjectManager (even with no projects added):
+      await opts.handle({ type: "project.list" } as any, ctx);
+      await waitForReply(replies, "project.list.result");
+      expect(replies.some((r) => r.type === "project.list.result")).toBe(true);
+      await handle.stop();
+    } finally {
+      start.mockRestore();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 function initGitRepo(repo: string): void {
@@ -122,4 +151,11 @@ function waitForEvent<T extends DaemonEventMsg>(
       resolve(event);
     });
   });
+}
+
+async function waitForReply(replies: any[], type: string): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if (replies.some((reply) => reply.type === type)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }

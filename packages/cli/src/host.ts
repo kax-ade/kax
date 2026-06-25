@@ -4,6 +4,7 @@ import {
   AdapterRegistry,
   GitProvider,
   JsonProjectStore,
+  FsManager,
   MirrorDiscovery,
   NoneProvider,
   PerforceProvider,
@@ -55,6 +56,7 @@ export interface SessionHostHandle {
   availableVendors: () => Vendor[];
   discovery?: MirrorDiscovery;
   projectManager: ProjectManager;
+  fsManager: FsManager;
 }
 
 export function createSessionHost(options: SessionHostOptions = {}): SessionManager {
@@ -68,13 +70,14 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const vcs = createVcsRegistry();
   const store = new JsonProjectStore(statePath);
   const projectManager = new ProjectManager({ vcs, store, worktreeRoot });
+  const fsManager = new FsManager();
   const registry = options.adapterRegistry ?? createAdapterRegistry();
   const manager = new SessionManager({
     registry,
     resolveTarget: (target) => projectManager.resolveSpawnTarget(target),
   });
   const availableVendors = () => registry.availableVendors();
-  if (!options.mirror) return { manager, availableVendors, projectManager };
+  if (!options.mirror) return { manager, availableVendors, projectManager, fsManager };
   const discovery = new MirrorDiscovery({
     manager,
     machineId: options.machineId ?? "local",
@@ -83,5 +86,5 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
       { vendor: "codex", roots: [codexSessionsRoot()], locate: locateCodex, adapter: new CodexTailAdapter() },
     ],
   });
-  return { manager, availableVendors, discovery, projectManager };
+  return { manager, availableVendors, discovery, projectManager, fsManager };
 }
