@@ -11,6 +11,12 @@ import type {
   RelayStore,
   ShareRow,
   UserRow,
+  WorkspaceInviteRow,
+  WorkspaceMemberRow,
+  WorkspaceProjectMemberRow,
+  WorkspaceProjectRow,
+  WorkspaceRole,
+  WorkspaceRow,
 } from "./store.js";
 
 type PrismaUserRow = {
@@ -29,6 +35,7 @@ type PrismaMachineRow = {
   publicKey: string;
   name: string;
   ownerUserId: string;
+  workspaceId: string | null;
   lastSeenAt: Date;
 };
 
@@ -75,13 +82,19 @@ function toUser(user: PrismaUserRow): UserRow {
 }
 
 function toMachine(machine: PrismaMachineRow): MachineRow {
-  return {
+  const row: MachineRow = {
     id: machine.id,
     publicKey: machine.publicKey,
     name: machine.name,
     ownerUserId: machine.ownerUserId,
     lastSeenAt: machine.lastSeenAt.getTime(),
   };
+
+  if (machine.workspaceId !== null) {
+    row.workspaceId = machine.workspaceId;
+  }
+
+  return row;
 }
 
 function toInviteKind(kind: string): InviteRow["kind"] {
@@ -247,6 +260,100 @@ function toRefreshToken(row: PrismaRefreshTokenRow): RefreshTokenRow {
   return token;
 }
 
+type PrismaWorkspaceRow = {
+  id: string;
+  name: string;
+  createdAt: Date;
+};
+
+function toWorkspace(row: PrismaWorkspaceRow): WorkspaceRow {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+type PrismaWorkspaceMemberRow = {
+  workspaceId: string;
+  userId: string;
+  role: string;
+  createdAt: Date;
+};
+
+function toWorkspaceRole(role: string): WorkspaceRole {
+  if (role !== "owner" && role !== "admin" && role !== "member" && role !== "viewer") {
+    throw new Error(`unknown workspace role: ${role}`);
+  }
+  return role;
+}
+
+function toWorkspaceMember(row: PrismaWorkspaceMemberRow): WorkspaceMemberRow {
+  return {
+    workspaceId: row.workspaceId,
+    userId: row.userId,
+    role: toWorkspaceRole(row.role),
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+type PrismaWorkspaceProjectRow = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  createdAt: Date;
+};
+
+function toWorkspaceProject(row: PrismaWorkspaceProjectRow): WorkspaceProjectRow {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+type PrismaWorkspaceProjectMemberRow = {
+  projectId: string;
+  userId: string;
+  role: string;
+};
+
+function toWorkspaceProjectMember(row: PrismaWorkspaceProjectMemberRow): WorkspaceProjectMemberRow {
+  return {
+    projectId: row.projectId,
+    userId: row.userId,
+    role: toWorkspaceRole(row.role),
+  };
+}
+
+type PrismaWorkspaceInviteRow = {
+  code: string;
+  workspaceId: string;
+  role: string;
+  createdByUserId: string;
+  expiresAt: Date;
+  usedByUserId: string | null;
+  createdAt: Date;
+};
+
+function toWorkspaceInvite(row: PrismaWorkspaceInviteRow): WorkspaceInviteRow {
+  const invite: WorkspaceInviteRow = {
+    code: row.code,
+    workspaceId: row.workspaceId,
+    role: toWorkspaceRole(row.role),
+    createdByUserId: row.createdByUserId,
+    expiresAt: row.expiresAt.getTime(),
+    createdAt: row.createdAt.getTime(),
+  };
+
+  if (row.usedByUserId !== null) {
+    invite.usedByUserId = row.usedByUserId;
+  }
+
+  return invite;
+}
+
 export class PrismaRelayStore implements RelayStore {
   async upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow> {
     return toShare(await this.prisma.share.upsert({
@@ -387,12 +494,14 @@ export class PrismaRelayStore implements RelayStore {
     publicKey: string,
     name: string,
     ownerUserId: string,
+    workspaceId?: string,
   ): Promise<MachineRow> {
     const machine = await this.prisma.machine.create({
       data: {
         publicKey,
         name,
         ownerUserId,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
         lastSeenAt: new Date(),
       },
     });
@@ -512,14 +621,15 @@ export class PrismaRelayStore implements RelayStore {
 
   async upsertKeyGrant(grant: KeyGrant): Promise<void> {
     const where = {
-      machineId_scope_sessionId_granteeUserId: {
+      machineId_scope_sessionId_granteeUserId_granteeDeviceId: {
         machineId: grant.machineId, scope: grant.scope,
         sessionId: grant.sessionId ?? "", granteeUserId: grant.granteeUserId,
+        granteeDeviceId: "",
       },
     };
     const data = {
       machineId: grant.machineId, scope: grant.scope, sessionId: grant.sessionId ?? "",
-      granteeUserId: grant.granteeUserId, boxedKey: grant.boxedKey, nonce: grant.nonce,
+      granteeUserId: grant.granteeUserId, granteeDeviceId: "", boxedKey: grant.boxedKey, nonce: grant.nonce,
       senderPublicKey: grant.senderPublicKey,
     };
     await this.prisma.keyGrant.upsert({ where, create: data, update: data });
@@ -621,5 +731,263 @@ export class PrismaRelayStore implements RelayStore {
       });
       return toRefreshToken(updated);
     });
+  }
+
+  async createWorkspace(input: { name: string; ownerUserId: string }): Promise<WorkspaceRow> {
+    return await this.prisma.$transaction(async (tx) => {
+      const workspace = await tx.workspace.create({
+        data: { name: input.name },
+      });
+      await tx.workspaceMember.create({
+        data: {
+          workspaceId: workspace.id,
+          userId: input.ownerUserId,
+          role: "owner",
+        },
+      });
+      return toWorkspace(workspace);
+    });
+  }
+
+  async findWorkspace(workspaceId: string): Promise<WorkspaceRow | null> {
+    const row = await this.prisma.workspace.findUnique({ where: { id: workspaceId } });
+    return row ? toWorkspace(row) : null;
+  }
+
+  async listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]> {
+    const rows = await this.prisma.workspaceMember.findMany({
+      where: { userId },
+      include: { workspace: true },
+      orderBy: { createdAt: "asc" },
+    });
+    return rows.map((row) => ({
+      workspace: toWorkspace(row.workspace),
+      role: toWorkspaceRole(row.role),
+    }));
+  }
+
+  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow | null> {
+    const result = await this.prisma.workspace.updateMany({
+      where: { id: workspaceId },
+      data: { name },
+    });
+    if (result.count === 0) return null;
+    return await this.findWorkspace(workspaceId);
+  }
+
+  async deleteWorkspace(workspaceId: string): Promise<boolean> {
+    return await this.prisma.$transaction(async (tx) => {
+      const workspace = await tx.workspace.findUnique({
+        where: { id: workspaceId },
+        select: { id: true },
+      });
+      if (!workspace) return false;
+
+      const projects = await tx.workspaceProject.findMany({
+        where: { workspaceId },
+        select: { id: true },
+      });
+      const projectIds = projects.map((project) => project.id);
+
+      await tx.machine.updateMany({
+        where: { workspaceId },
+        data: { workspaceId: null },
+      });
+      if (projectIds.length > 0) {
+        await tx.session.updateMany({
+          where: { projectId: { in: projectIds } },
+          data: { projectId: null },
+        });
+        await tx.workspaceProjectMember.deleteMany({
+          where: { projectId: { in: projectIds } },
+        });
+      }
+      await tx.workspaceInvite.deleteMany({ where: { workspaceId } });
+      await tx.workspaceMember.deleteMany({ where: { workspaceId } });
+      await tx.workspaceProject.deleteMany({ where: { workspaceId } });
+      await tx.workspace.delete({ where: { id: workspaceId } });
+      return true;
+    });
+  }
+
+  async upsertWorkspaceMember(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow> {
+    return toWorkspaceMember(await this.prisma.workspaceMember.upsert({
+      where: {
+        workspaceId_userId: {
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+        },
+      },
+      create: input,
+      update: { role: input.role },
+    }));
+  }
+
+  async findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null> {
+    const row = await this.prisma.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+    });
+    return row ? toWorkspaceMember(row) : null;
+  }
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]> {
+    return (await this.prisma.workspaceMember.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toWorkspaceMember);
+  }
+
+  async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
+    const result = await this.prisma.workspaceMember.deleteMany({
+      where: { workspaceId, userId },
+    });
+    return result.count > 0;
+  }
+
+  async createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow> {
+    return toWorkspaceProject(await this.prisma.workspaceProject.create({
+      data: input,
+    }));
+  }
+
+  async findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null> {
+    const row = await this.prisma.workspaceProject.findUnique({ where: { id: projectId } });
+    return row ? toWorkspaceProject(row) : null;
+  }
+
+  async listWorkspaceProjects(workspaceId: string): Promise<WorkspaceProjectRow[]> {
+    return (await this.prisma.workspaceProject.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toWorkspaceProject);
+  }
+
+  async deleteWorkspaceProject(projectId: string): Promise<boolean> {
+    return await this.prisma.$transaction(async (tx) => {
+      const result = await tx.workspaceProject.findUnique({
+        where: { id: projectId },
+        select: { id: true },
+      });
+      if (!result) return false;
+      await tx.session.updateMany({
+        where: { projectId },
+        data: { projectId: null },
+      });
+      await tx.workspaceProjectMember.deleteMany({ where: { projectId } });
+      await tx.workspaceProject.delete({ where: { id: projectId } });
+      return true;
+    });
+  }
+
+  async upsertProjectMember(input: { projectId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceProjectMemberRow> {
+    return toWorkspaceProjectMember(await this.prisma.workspaceProjectMember.upsert({
+      where: {
+        projectId_userId: {
+          projectId: input.projectId,
+          userId: input.userId,
+        },
+      },
+      create: input,
+      update: { role: input.role },
+    }));
+  }
+
+  async findProjectMember(projectId: string, userId: string): Promise<WorkspaceProjectMemberRow | null> {
+    const row = await this.prisma.workspaceProjectMember.findUnique({
+      where: { projectId_userId: { projectId, userId } },
+    });
+    return row ? toWorkspaceProjectMember(row) : null;
+  }
+
+  async listProjectMembers(projectId: string): Promise<WorkspaceProjectMemberRow[]> {
+    return (await this.prisma.workspaceProjectMember.findMany({
+      where: { projectId },
+    })).map(toWorkspaceProjectMember);
+  }
+
+  async removeProjectMember(projectId: string, userId: string): Promise<boolean> {
+    const result = await this.prisma.workspaceProjectMember.deleteMany({
+      where: { projectId, userId },
+    });
+    return result.count > 0;
+  }
+
+  async createWorkspaceInvite(input: { workspaceId: string; role: WorkspaceRole; createdByUserId: string; expiresAt: number }): Promise<WorkspaceInviteRow> {
+    let lastUniqueError: Prisma.PrismaClientKnownRequestError | undefined;
+
+    for (let attempt = 0; attempt < INVITE_CODE_ATTEMPTS; attempt += 1) {
+      try {
+        return toWorkspaceInvite(await this.prisma.workspaceInvite.create({
+          data: {
+            code: generateInviteCode(),
+            workspaceId: input.workspaceId,
+            role: input.role,
+            createdByUserId: input.createdByUserId,
+            expiresAt: new Date(input.expiresAt),
+          },
+        }));
+      } catch (error) {
+        if (isPrismaKnownRequestError(error, "P2002")) {
+          lastUniqueError = error;
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw lastUniqueError ?? new Error("Unable to create unique workspace invite code");
+  }
+
+  async consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const result = await tx.workspaceInvite.updateMany({
+        where: {
+          code,
+          usedByUserId: null,
+          expiresAt: { gt: new Date(now) },
+        },
+        data: { usedByUserId: userId },
+      });
+
+      if (result.count === 0) {
+        return null;
+      }
+
+      const invite = await tx.workspaceInvite.findUnique({ where: { code } });
+      if (!invite) return null;
+
+      await tx.workspaceMember.upsert({
+        where: {
+          workspaceId_userId: {
+            workspaceId: invite.workspaceId,
+            userId,
+          },
+        },
+        create: {
+          workspaceId: invite.workspaceId,
+          userId,
+          role: invite.role,
+        },
+        update: { role: invite.role },
+      });
+
+      return toWorkspaceInvite(invite);
+    });
+  }
+
+  async setMachineWorkspace(machineId: string, workspaceId: string): Promise<MachineRow | null> {
+    const result = await this.prisma.machine.updateMany({
+      where: { id: machineId },
+      data: { workspaceId },
+    });
+    if (result.count === 0) return null;
+    return await this.findMachine(machineId);
+  }
+
+  async listMachinesInWorkspace(workspaceId: string): Promise<MachineRow[]> {
+    return (await this.prisma.machine.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toMachine);
   }
 }
