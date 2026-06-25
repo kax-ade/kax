@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId } from "./primitives.js";
+import { FsListDirResult, FsRootsResult } from "./fs.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 export const EventKind = z.enum([
@@ -109,7 +110,12 @@ export type TurnMsg = z.infer<typeof Turn>;
 export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
 
-export const ProjectLifecycle = z.object({ type: z.literal("project.lifecycle"), change: z.enum(["added", "removed", "health"]), project: ProjectInfo });
+export const ProjectLifecycle = z.object({
+  type: z.literal("project.lifecycle"),
+  change: z.enum(["added", "removed", "health"]),
+  project: ProjectInfo,
+  requestId: RequestId.optional(),
+});
 export type ProjectLifecycleMsg = z.infer<typeof ProjectLifecycle>;
 
 export const WorktreeListResult = z.object({ type: z.literal("worktree.list.result"), projectId: ProjectId, worktrees: z.array(WorktreeInfo) });
@@ -132,5 +138,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   WorktreeListResult,
   WorktreeLifecycle,
   WorktreeStatusEvent,
+  FsListDirResult,
+  FsRootsResult,
 ]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;

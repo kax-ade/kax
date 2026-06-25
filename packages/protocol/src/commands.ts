@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FsListDirCmd, FsRootsCmd } from "./fs.js";
 import {
   Vendor,
   SessionId,
@@ -105,7 +106,12 @@ export const RoleGrant = z.object({
 export type RoleGrantMsg = z.infer<typeof RoleGrant>;
 
 export const ProjectListCmd = z.object({ type: z.literal("project.list") });
-export const ProjectAddCmd = z.object({ type: z.literal("project.add"), machineId: MachineId, path: z.string().min(1) });
+export const ProjectAddCmd = z.object({
+  type: z.literal("project.add"),
+  machineId: MachineId,
+  path: z.string().min(1),
+  requestId: RequestId.optional(),
+});
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
 export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
@@ -136,5 +142,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   WorktreeRemoveCmd,
   WorktreeMergeCmd,
   WorktreeOpenReviewCmd,
+  FsListDirCmd,
+  FsRootsCmd,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;
