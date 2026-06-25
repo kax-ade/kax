@@ -1,7 +1,7 @@
 # Multi-Relay Workspaces — Design Spec
 
 **Date:** 2026-06-26
-**Status:** Approved for implementation
+**Status:** Implemented (W1–W4 landed on `main`, 2026-06-26). All four phases built via Codex with two-stage review; client 224 unit + 13 e2e, relay 147, daemon 160, cli 64 tests green. One documented deferral — see §9 (per-checkout mirror routing).
 **Scope:** Make the desktop client multi-relay with a Slack-style workspace rail; ship the same client as a relay-served web build (incl. live sessions); and generalize the daemon to hold multiple relay/workspace bindings. Built on top of the already-implemented user-system + org model (`Workspace > WorkspaceProject > ProjectCheckout`, accounts, devices, RBAC, auth keys, device-auth, `GET /org`).
 **Components touched:** `desktop` (`@cadre/client`), `relay` (`cadre-relay` static serving), `cadred` (`daemon`), `cli`, `protocol`, `transport`.
 
@@ -227,6 +227,7 @@ Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`,
 - Single-socket multiplexing across machines (Phase 6 scaling item; `MultiMachineTransport` keeps one socket per machine).
 - A relay "admin sees every workspace" view — the web dashboard shows the **logged-in user's** workspaces (membership), matching the desktop rail.
 - **Simultaneous all-relay liveness** (D9) — v1 keeps one live engine (active context). One engine per context with background fan-in of every pinned relay's event stream is a deliberate follow-on; the per-context store from W1 already supports it without rework.
+- **Per-checkout mirror routing** (W4) — v1 tags human-started mirrors to the daemon's *primary* binding (first), which prevents double-mirroring across bindings. True path-based per-binding routing (a mirror surfacing on the relay whose checkout owns its cwd) needs the daemon to learn its checkout paths from the relay, which requires a new **machine-scoped checkouts endpoint** (the daemon authenticates as a machine, not a user, so it cannot call the user-scoped `GET /org`). Deferred as that endpoint + per-binding scoped discovery.
 
 ---
 
