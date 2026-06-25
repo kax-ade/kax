@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -281,6 +281,36 @@ describe("WorkspaceSidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
     expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
+  });
+
+  it("omits the org workspace dropdown and renders the active workspace content", () => {
+    const store = createSessionStore();
+    const org: OrgTree = {
+      workspaces: [
+        {
+          workspaceId: "w-1",
+          name: "Core",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [{ projectId: "op-1", workspaceId: "w-1", name: "Core Project", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
+        },
+        {
+          workspaceId: "w-2",
+          name: "Side",
+          role: "member",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [{ projectId: "op-2", workspaceId: "w-2", name: "Side Project", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
+        },
+      ],
+    };
+    store.getState().setOrgTree(org);
+    store.getState().setActiveScope({ contextId: "local", workspaceId: "w-2" });
+
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByLabelText("active workspace")).toBeNull();
+    expect(screen.getByText("Side Project")).toBeDefined();
+    expect(screen.queryByText("Core Project")).toBeNull();
   });
 
   it("shows a Share button on a project hosted on a known relay machine", () => {
