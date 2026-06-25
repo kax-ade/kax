@@ -109,7 +109,6 @@ function OrgWorkspaceContents({
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const active = useSessionState((s) => s.activeSessionId);
   const activeScope = useSessionState((s) => s.active);
-  const setActiveScope = useSessionState((s) => s.setActiveScope);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [projectDialogWorkspace, setProjectDialogWorkspace] = useState<OrgWorkspaceNode | undefined>();
   const [checkoutProject, setCheckoutProject] = useState<OrgProjectNode | undefined>();
@@ -131,21 +130,7 @@ function OrgWorkspaceContents({
 
   return (
     <>
-      <div className="flex items-center gap-2 px-1 pb-2">
-        <Select
-          value={activeWorkspace?.workspaceId ?? "__none__"}
-          onValueChange={(v) => setActiveScope({ ...activeScope, workspaceId: v === "__none__" ? undefined : v })}
-        >
-          <SelectTrigger aria-label="active workspace" className="h-7 flex-1 text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {org.workspaces.length === 0 ? <SelectItem value="__none__">No workspaces</SelectItem> : null}
-            {org.workspaces.map((workspace) => (
-              <SelectItem key={workspace.workspaceId} value={workspace.workspaceId}>
-                {workspace.name} ({workspace.role})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <div className="flex justify-end px-1 pb-2">
         <Button
           variant="outline"
           size="icon"
