@@ -242,6 +242,146 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listMachinesInWorkspace("missing")).toEqual([]);
     });
   });
+
+  describe("RelayStore auth-key methods", () => {
+    it("creates and looks up auth keys by hash", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const expiresAt = Date.now() + 60_000;
+      const authKey = await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Laptop setup",
+        maxUses: 1,
+        expiresAt,
+      });
+      expect(authKey).toMatchObject({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Laptop setup",
+        maxUses: 1,
+        uses: 0,
+        expiresAt,
+      });
+      expect(authKey.createdAt).toEqual(expect.any(Number));
+      expect(await store.findAuthKeyByHash("hash-1")).toMatchObject({ id: authKey.id });
+      expect(await store.findAuthKeyByHash("missing")).toBeNull();
+    });
+
+    it("increments a single-use auth key once and rejects overflow", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const authKey = await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "One shot",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      expect(await store.incrementAuthKeyUses(authKey.id)).toMatchObject({ id: authKey.id, uses: 1 });
+      expect(await store.incrementAuthKeyUses(authKey.id)).toBeNull();
+      expect(await store.findAuthKeyByHash("hash-1")).toMatchObject({ id: authKey.id, uses: 1 });
+    });
+
+    it("allows unlimited auth-key use when maxUses is zero", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const authKey = await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Unlimited",
+        maxUses: 0,
+        expiresAt: Date.now() + 60_000,
+      });
+      for (let i = 1; i <= 5; i += 1) {
+        expect(await store.incrementAuthKeyUses(authKey.id)).toMatchObject({ id: authKey.id, uses: i });
+      }
+    });
+
+    it("rejects incrementing expired auth keys", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const authKey = await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Expired",
+        maxUses: 1,
+        expiresAt: Date.now() - 1,
+      });
+      expect(await store.incrementAuthKeyUses(authKey.id)).toBeNull();
+      expect(await store.findAuthKeyByHash("hash-1")).toMatchObject({ id: authKey.id, uses: 0 });
+    });
+
+    it("rejects incrementing revoked auth keys", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const authKey = await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Revoked",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      const revokedAt = Date.now();
+      expect(await store.revokeAuthKey(authKey.id, revokedAt)).toMatchObject({ id: authKey.id, revokedAt });
+      expect(await store.revokeAuthKey("missing", revokedAt)).toBeNull();
+      expect(await store.incrementAuthKeyUses(authKey.id)).toBeNull();
+    });
+
+    it("lists auth keys scoped to a workspace", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const otherWorkspace = await store.createWorkspace({ name: "Other", ownerUserId: owner.id });
+      await store.createAuthKey({
+        tokenHash: "hash-1",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "First",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      await store.createAuthKey({
+        tokenHash: "hash-2",
+        workspaceId: workspace.id,
+        createdByUserId: owner.id,
+        role: "viewer",
+        name: "Second",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      await store.createAuthKey({
+        tokenHash: "hash-3",
+        workspaceId: otherWorkspace.id,
+        createdByUserId: owner.id,
+        role: "member",
+        name: "Other",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+      const keys = await store.listAuthKeys(workspace.id);
+      expect(keys.map((key) => key.name).sort()).toEqual(["First", "Second"]);
+      expect(await store.listAuthKeys("missing")).toEqual([]);
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
@@ -253,7 +393,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });
