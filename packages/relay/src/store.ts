@@ -108,6 +108,20 @@ export type WorkspaceInviteRow = {
   createdAt: number;
 };
 
+export type AuthKeyRow = {
+  id: string;
+  tokenHash: string;
+  workspaceId: string;
+  createdByUserId: string;
+  role: WorkspaceRole;
+  name: string;
+  maxUses: number;
+  uses: number;
+  expiresAt: number;
+  revokedAt?: number;
+  createdAt: number;
+};
+
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
 
@@ -186,6 +200,19 @@ export interface RelayStore {
   consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null>;
   setMachineWorkspace(machineId: string, workspaceId: string): Promise<MachineRow | null>;
   listMachinesInWorkspace(workspaceId: string): Promise<MachineRow[]>;
+  createAuthKey(input: {
+    tokenHash: string;
+    workspaceId: string;
+    createdByUserId: string;
+    role: WorkspaceRole;
+    name: string;
+    maxUses: number;
+    expiresAt: number;
+  }): Promise<AuthKeyRow>;
+  findAuthKeyByHash(tokenHash: string): Promise<AuthKeyRow | null>;
+  listAuthKeys(workspaceId: string): Promise<AuthKeyRow[]>;
+  revokeAuthKey(id: string, now: number): Promise<AuthKeyRow | null>;
+  incrementAuthKeyUses(id: string): Promise<AuthKeyRow | null>;
 }
 
 export class InMemoryRelayStore implements RelayStore {
@@ -238,6 +265,7 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly workspaceProjects = new Map<string, WorkspaceProjectRow>();
   private readonly projectMembers = new Map<string, WorkspaceProjectMemberRow>();
   private readonly workspaceInvites = new Map<string, WorkspaceInviteRow>();
+  private readonly authKeys = new Map<string, AuthKeyRow>();
 
   private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
     return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
@@ -649,5 +677,63 @@ export class InMemoryRelayStore implements RelayStore {
     return [...this.machines.values()]
       .filter((row) => row.workspaceId === workspaceId)
       .map((row) => ({ ...row }));
+  }
+
+  async createAuthKey(input: {
+    tokenHash: string;
+    workspaceId: string;
+    createdByUserId: string;
+    role: WorkspaceRole;
+    name: string;
+    maxUses: number;
+    expiresAt: number;
+  }): Promise<AuthKeyRow> {
+    const row: AuthKeyRow = {
+      id: randomUUID(),
+      tokenHash: input.tokenHash,
+      workspaceId: input.workspaceId,
+      createdByUserId: input.createdByUserId,
+      role: input.role,
+      name: input.name,
+      maxUses: input.maxUses,
+      uses: 0,
+      expiresAt: input.expiresAt,
+      createdAt: Date.now(),
+    };
+    this.authKeys.set(row.id, row);
+    return { ...row };
+  }
+
+  async findAuthKeyByHash(tokenHash: string): Promise<AuthKeyRow | null> {
+    const row = [...this.authKeys.values()].find((authKey) => authKey.tokenHash === tokenHash);
+    return row ? { ...row } : null;
+  }
+
+  async listAuthKeys(workspaceId: string): Promise<AuthKeyRow[]> {
+    return [...this.authKeys.values()]
+      .filter((row) => row.workspaceId === workspaceId)
+      .map((row) => ({ ...row }));
+  }
+
+  async revokeAuthKey(id: string, now: number): Promise<AuthKeyRow | null> {
+    const row = this.authKeys.get(id);
+    if (!row) return null;
+    row.revokedAt = now;
+    return { ...row };
+  }
+
+  async incrementAuthKeyUses(id: string): Promise<AuthKeyRow | null> {
+    const row = this.authKeys.get(id);
+    if (
+      !row
+      || row.revokedAt !== undefined
+      || row.expiresAt <= Date.now()
+      || (row.maxUses !== 0 && row.uses >= row.maxUses)
+    ) {
+      return null;
+    }
+
+    row.uses += 1;
+    return { ...row };
   }
 }

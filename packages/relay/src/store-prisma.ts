@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import type {
+  AuthKeyRow,
   DeviceKind,
   DeviceRow,
   EmailVerificationRow,
@@ -359,6 +360,41 @@ function toWorkspaceInvite(row: PrismaWorkspaceInviteRow): WorkspaceInviteRow {
   }
 
   return invite;
+}
+
+type PrismaAuthKeyRow = {
+  id: string;
+  tokenHash: string;
+  workspaceId: string;
+  createdByUserId: string;
+  role: string;
+  name: string;
+  maxUses: number;
+  uses: number;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  createdAt: Date;
+};
+
+function toAuthKey(row: PrismaAuthKeyRow): AuthKeyRow {
+  const authKey: AuthKeyRow = {
+    id: row.id,
+    tokenHash: row.tokenHash,
+    workspaceId: row.workspaceId,
+    createdByUserId: row.createdByUserId,
+    role: toWorkspaceRole(row.role),
+    name: row.name,
+    maxUses: row.maxUses,
+    uses: row.uses,
+    expiresAt: row.expiresAt.getTime(),
+    createdAt: row.createdAt.getTime(),
+  };
+
+  if (row.revokedAt !== null) {
+    authKey.revokedAt = row.revokedAt.getTime();
+  }
+
+  return authKey;
 }
 
 export class PrismaRelayStore implements RelayStore {
@@ -1028,5 +1064,68 @@ export class PrismaRelayStore implements RelayStore {
       where: { workspaceId },
       orderBy: { createdAt: "asc" },
     })).map(toMachine);
+  }
+
+  async createAuthKey(input: {
+    tokenHash: string;
+    workspaceId: string;
+    createdByUserId: string;
+    role: WorkspaceRole;
+    name: string;
+    maxUses: number;
+    expiresAt: number;
+  }): Promise<AuthKeyRow> {
+    return toAuthKey(await this.prisma.authKey.create({
+      data: {
+        tokenHash: input.tokenHash,
+        workspaceId: input.workspaceId,
+        createdByUserId: input.createdByUserId,
+        role: input.role,
+        name: input.name,
+        maxUses: input.maxUses,
+        expiresAt: new Date(input.expiresAt),
+      },
+    }));
+  }
+
+  async findAuthKeyByHash(tokenHash: string): Promise<AuthKeyRow | null> {
+    const row = await this.prisma.authKey.findUnique({ where: { tokenHash } });
+    return row ? toAuthKey(row) : null;
+  }
+
+  async listAuthKeys(workspaceId: string): Promise<AuthKeyRow[]> {
+    return (await this.prisma.authKey.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toAuthKey);
+  }
+
+  async revokeAuthKey(id: string, now: number): Promise<AuthKeyRow | null> {
+    const result = await this.prisma.authKey.updateMany({
+      where: { id },
+      data: { revokedAt: new Date(now) },
+    });
+    if (result.count === 0) return null;
+    const row = await this.prisma.authKey.findUnique({ where: { id } });
+    return row ? toAuthKey(row) : null;
+  }
+
+  async incrementAuthKeyUses(id: string): Promise<AuthKeyRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.authKey.findUnique({ where: { id } });
+      if (
+        !row
+        || row.revokedAt !== null
+        || row.expiresAt.getTime() <= Date.now()
+        || (row.maxUses !== 0 && row.uses >= row.maxUses)
+      ) {
+        return null;
+      }
+
+      return toAuthKey(await tx.authKey.update({
+        where: { id },
+        data: { uses: row.uses + 1 },
+      }));
+    });
   }
 }
