@@ -350,6 +350,43 @@ export const EnrollMachineWithKeyResponse = z.object({
 });
 export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyResponse>;
 
+// ---- device auth flow (U4) ----
+export const DeviceAuthStartRequest = z.object({
+  deviceKind: DeviceKind,
+  devicePublicKey: z.string().min(1).optional(),
+});
+export type DeviceAuthStartRequest = z.infer<typeof DeviceAuthStartRequest>;
+
+export const DeviceAuthStartResponse = z.object({
+  deviceCode: z.string(),
+  userCode: z.string(),
+  verificationUrl: z.string(),
+  interval: z.number().int().positive(),
+  expiresAt: Timestamp,
+});
+export type DeviceAuthStartResponse = z.infer<typeof DeviceAuthStartResponse>;
+
+export const DeviceAuthPollRequest = z.object({ deviceCode: z.string().min(1) });
+export type DeviceAuthPollRequest = z.infer<typeof DeviceAuthPollRequest>;
+
+export const DeviceAuthPollPending = z.object({ status: z.literal("authorization_pending") });
+export const DeviceAuthPollDenied = z.object({ status: z.literal("denied") });
+export const DeviceAuthPollExpired = z.object({ status: z.literal("expired") });
+export const DeviceAuthPollOk = z.object({
+  status: z.literal("ok"),
+  token: z.string(),
+  refreshToken: z.string(),
+  userId: UserId,
+  deviceId: z.string().optional(),
+});
+export const DeviceAuthPollResponse = z.discriminatedUnion("status", [
+  DeviceAuthPollPending, DeviceAuthPollDenied, DeviceAuthPollExpired, DeviceAuthPollOk,
+]);
+export type DeviceAuthPollResponse = z.infer<typeof DeviceAuthPollResponse>;
+
+export const DeviceAuthApproveRequest = z.object({ userCode: z.string().min(1) });
+export type DeviceAuthApproveRequest = z.infer<typeof DeviceAuthApproveRequest>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,
