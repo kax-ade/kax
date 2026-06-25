@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
-import { isTauri } from "../../theme/tauriThemes.js";
+import { usePlatform } from "../../platform/context.js";
 
 export function AboutSettings() {
+  const platform = usePlatform();
   const [version, setVersion] = useState("dev");
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
@@ -11,10 +12,8 @@ export function AboutSettings() {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (!isTauri()) return;
       try {
-        const { getVersion } = await import("@tauri-apps/api/app");
-        const v = await getVersion();
+        const v = await platform.getAppVersion();
         if (!cancelled) setVersion(v);
       } catch {
         /* keep "dev" fallback */
@@ -22,7 +21,7 @@ export function AboutSettings() {
     }
     void load();
     return () => { cancelled = true; };
-  }, []);
+  }, [platform]);
 
   return (
     <div className="flex flex-col gap-3 text-sm">

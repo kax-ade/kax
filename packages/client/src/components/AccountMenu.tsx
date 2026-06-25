@@ -1,4 +1,5 @@
 import { ExternalLink, LogOut } from "lucide-react";
+import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import {
   DropdownMenu,
@@ -10,6 +11,7 @@ import {
 } from "./ui/dropdown-menu.js";
 
 export function AccountMenu() {
+  const platform = usePlatform();
   const controller = useController();
   const relayAccounts = useSessionState((s) => s.relayAccounts);
   const removeRelayAccount = useSessionState((s) => s.removeRelayAccount);
@@ -45,7 +47,7 @@ export function AccountMenu() {
               </DropdownMenuLabel>
               <DropdownMenuItem
                 aria-label={`open web dashboard ${host}`}
-                onSelect={() => window.open(account.relayUrl, "_blank")}
+                onSelect={() => platform.openExternal(account.relayUrl)}
               >
                 <ExternalLink aria-hidden />
                 Open web dashboard

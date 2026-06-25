@@ -1,19 +1,30 @@
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import type { IDockviewPanelProps, DockviewApi } from "dockview";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { EditorPanel } from "../components/EditorPanel.js";
+import type { FileSystem } from "../fs/types.js";
+import { usePlatform } from "../platform/context.js";
 import { useSessionState } from "../react/context.js";
-import { createLocalFileSystem } from "../fs/local.js";
 import { effectiveMode } from "../theme/bootstrap.js";
 import type { DockHost, DockPanelRef } from "./host.js";
 
 function FilePanelBody({ sessionId, path, onDirty }: { sessionId: string; path: string; onDirty: (d: boolean) => void }) {
+  const platform = usePlatform();
   const session = useSessionState((s) => s.sessions.get(sessionId));
   const themeMode = useSessionState((s) => s.themeMode);
   const prefersDark = typeof matchMedia !== "undefined" ? matchMedia("(prefers-color-scheme: dark)").matches : false;
   const mode = effectiveMode(themeMode, prefersDark);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const fs = useMemo(() => (session ? createLocalFileSystem(session.cwd) : null), [session?.cwd]);
+  const cwd = session?.cwd;
+  const [fs, setFs] = useState<FileSystem | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setFs(null);
+    if (!cwd) return () => { alive = false; };
+    platform.createLocalFileSystem(cwd)
+      .then((next) => { if (alive) setFs(next); })
+      .catch(() => { if (alive) setFs(null); });
+    return () => { alive = false; };
+  }, [platform, cwd]);
   if (!session || !fs) return <div className="p-3 text-sm text-muted-foreground">Session unavailable.</div>;
   return <EditorPanel fs={fs} path={path} mode={mode} onDirtyChange={onDirty} />;
 }

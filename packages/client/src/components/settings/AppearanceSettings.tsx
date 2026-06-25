@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../../react/context.js";
-import { exportTheme } from "../../theme/tauriThemes.js";
+import { usePlatform } from "../../platform/context.js";
 import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
 import { Button } from "../ui/button.js";
@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 const MODES: ThemeMode[] = ["light", "dark", "system"];
 
 export function AppearanceSettings() {
+  const platform = usePlatform();
   const themes = useSessionState(useShallow((s) => s.availableThemes.map((t) => [t.id, t.name] as const)));
   const themeId = useSessionState((s) => s.themeId);
   const mode = useSessionState((s) => s.themeMode);
@@ -65,7 +66,11 @@ export function AppearanceSettings() {
       </div>
 
       <div>
-        <Button variant="outline" size="sm" onClick={() => active && void exportTheme(active).catch(() => {})}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => active && void platform.exportTheme(active.id, JSON.stringify(active, null, 2)).catch(() => {})}
+        >
           Export theme
         </Button>
       </div>
