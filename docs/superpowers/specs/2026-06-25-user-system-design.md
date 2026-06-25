@@ -1,8 +1,8 @@
 # CADRE User System — Design Spec
 
 **Date:** 2026-06-25
-**Status:** Approved for implementation
-**Scope:** Production user/account system in `cadre-relay`: email/password register + login, email verification (configurable), Workspaces/Projects, 4-layer RBAC, auth-key daemon binding, browser device-auth flow, and login surfaces for CLI + desktop GUI.
+**Status:** U1–U4 approved for implementation. **Extended 2026-06-25** (decisions D7–D9, a `ProjectCheckout` model in §3, design §8A/§8B, phases U5–U6) to fold in the general path picker and desktop workspace/project management — **extension pending review**.
+**Scope:** Production user/account system in `cadre-relay`: email/password register + login, email verification (configurable), Workspaces/Projects, 4-layer RBAC, auth-key daemon binding, browser device-auth flow, and login surfaces for CLI + desktop GUI. **Extension:** a daemon-backed filesystem **path picker** (`fs.listDir`/`fs.roots`) for local and remote machines, a **`ProjectCheckout`** (project↔machine↔path) model, the relay-routing fix that makes VCS/`fs` commands work over the relay, and the **desktop GUI** surfaces for managing workspaces, projects, checkouts, and sessions.
 **Location:** `packages/relay` (per DESIGN.md §4.6 — "user management + connection handling stay together in the relay"). `cadre-api` remains reserved for product features (task boards), not this.
 
 ---
@@ -17,6 +17,9 @@
 | D4 | **Daemon/CLI login:** `cadre login` (interactive) uses a browser device-authorization flow (RFC 8628 style); `cadre login --key <auth-key>` (headless) binds via a workspace-scoped auth key. The daemon always ends holding its own ed25519 keypair + a workspace binding; subsequent auth uses the existing challenge/response. |
 | D5 | **ACL:** 4-layer RBAC — workspace → project → machine → session — resolved **most-specific-wins**. |
 | D6 | **Structure:** build in the relay as bounded modules (Approach A). Defer the `@cadre/auth` extraction until a second service needs it (YAGNI). |
+| D7 | **Path picker (ext):** one daemon-backed picker serves both local and remote machines via new `fs.listDir`/`fs.roots` daemon commands — no Tauri-only path. The relay forwarder is fixed to route `project.*`/`worktree.*`/`fs.*` through the composite host so they work over the relay (today they are silently dropped — a latent bug). See §8A. |
+| D8 | **Project location (ext):** a `ProjectCheckout {projectId, machineId, path, daemonProjectId}` supplies the project↔machine↔path link the base model omits, created via "Add checkout" using the picker. The same machine may be checked out more than once (two clones); a session runs within a checkout. A checkout is a *location*, not an ACL layer. See §8B. |
+| D9 | **Desktop org UX (ext):** the GUI gains workspace / project / checkout / session management (shadcn `Dialog`), replacing the legacy machine+path "Add project" form. The org tree is relay-synced across the user's devices. See §8B. |
 
 ---
 
@@ -68,6 +71,7 @@ model Session {
   id            String   @id
   machineId     String
   projectId     String?                    // NEW: session runs under a project (nullable for human-started)
+  checkoutId    String?                    // NEW (ext §8B): the specific ProjectCheckout / cwd this session runs in
   class         String
   status        String
   encryptedMeta String
@@ -129,6 +133,17 @@ model Project {
   name        String
   createdAt   DateTime @default(now())
   @@index([workspaceId])
+}
+
+model ProjectCheckout {          // ext §8B: where a project physically lives on a machine
+  id              String   @id @default(cuid())
+  projectId       String
+  machineId       String
+  path            String              // normalized (daemon-detected) checkout path, for display
+  daemonProjectId String?             // daemon-side ProjectInfo.projectId, set after project.add resolves
+  createdAt       DateTime @default(now())
+  @@index([projectId])
+  @@index([machineId])
 }
 
 model ProjectMember {           // per-project role override (layer 2)
@@ -268,12 +283,95 @@ Self-host operators with throwaway data may instead reset the DB; the migration 
 
 ---
 
+## 8A. Filesystem path picker & remote command routing (folded in)
+
+**Why:** the base model says a session runs on a machine under a project but never says *where*
+on disk. Selecting that path — on the local machine or a remote one — needs a filesystem
+browser. The daemon protocol has none today; and, separately, the relay forwarder drops the VCS
+commands that remote project management already needs.
+
+**Daemon protocol (`@cadre/protocol`)** — reuse the `RequestId` primitive:
+- Commands: `fs.listDir { machineId, path, requestId }`, `fs.roots { machineId, requestId }`.
+- Results: `fs.listDir.result { requestId, machineId, path, parent: string|null,
+  entries:{name,path,isDir}[], truncated?, error? }`;
+  `fs.roots.result { requestId, machineId, home, roots:{name,path}[], separator, error? }`.
+- `ProjectAddCmd` and `ProjectLifecycle(change:"added")` gain an **optional** `requestId` so a
+  client can correlate a `project.add` it issued with the resulting `ProjectInfo` (needed to
+  record `ProjectCheckout.daemonProjectId`). Optional ⇒ backward compatible.
+
+**Daemon `FsManager`** (`packages/daemon/src/fs/fs-manager.ts`, mirrors `ProjectManager`,
+replies via `ctx.reply`): `readdir(withFileTypes)`, symlinked-dir resolution via `stat`,
+dirs-first sort, absolute `path` per entry, `parent = dirname | null` at a root, ~2000-entry cap
+(`truncated` + `log`), `ENOENT`/`EACCES`/`ENOTDIR` → `error` (never throws across the boundary).
+`fs.roots`: `os.homedir()`, `path.sep`, Windows drives probed via `fs.access`, POSIX
+`[{name:"/",path:"/"}]`. I/O deps injectable for deterministic tests.
+
+**Relay-routing fix (`packages/cli`)** — *also a latent-bug fix.* Today `compositeHost` routes
+`project.*`/`worktree.*` to `ProjectManager` on the **local WebSocket** path, but the
+`RelayForwarder` is handed the bare `SessionManager.handle` (`daemon.ts:99`), which has no such
+cases — so over the relay those commands are **silently dropped** (adding/listing a project on a
+*remote* machine no-ops). Fix: pass the composite host's `handle` **and merged `onEvent`** to the
+forwarder, and extend the composite to also route `fs.*` to `FsManager`. Then `project.*`,
+`worktree.*`, and `fs.*` all work over the relay.
+
+**Transport (`@cadre/transport`)**: `MultiMachineTransport.send` routes `fs.listDir`/`fs.roots`
+to `clients.get(machineId)` (like `project.add`); results return via the existing `forward()`,
+correlated by `machineId` + `requestId`.
+
+**Client (`@cadre/client`)**: a controller correlator (`Map<requestId,…>`, ~10 s timeout,
+reject-on-disconnect) exposing `browseRoots(machineId)`, `browseDir(machineId, path)`, and
+`addDaemonProject(machineId, path)` (sends `project.add` with a `requestId`, resolves the matching
+`project.lifecycle`). A reusable **`PathPicker`** component built on the shadcn `Dialog` (as
+`ShareDialog`/`SpawnFlow` now are): props `{ machineId, select:"directory"|"file"|"both",
+initialPath?, onSelect, onCancel }`; clickable breadcrumb, drive/roots selector, dirs navigable,
+files greyed in directory mode, dotfile toggle, inline errors. Daemon-backed for **both** the
+local daemon and remote machines (one code path).
+
+## 8B. Project checkouts & desktop org management (folded in)
+
+**Model:** `ProjectCheckout` (§3) records that project *P* is checked out at `path` on machine *M*
+(`daemonProjectId` = the daemon-side `ProjectInfo`). Both ends live in the **same workspace** (the
+project's workspace; the machine's `workspaceId`). It adds **no** ACL layer — a session's access
+still resolves session → machine → project → workspace (§5).
+
+**Relay API (extends §4 / U2 REST):**
+- `GET /org` → the caller's workspace → project → checkout tree.
+- `POST /projects/:id/checkouts { machineId, path, daemonProjectId }` — caller is a workspace
+  member with ≥ `member` role and has access to `machineId`.
+- `DELETE /checkouts/:id` — also issues `project.remove` to the daemon to avoid orphan daemon-side
+  registrations (see open question).
+- Mutations emit an `org` event to the `user:{userId}` room (Redis-adapter aware) so the user's
+  other devices refetch. Client REST wrapper in `packages/client/src/relay/org.ts` (analog to
+  `relay/shares.ts`, bearer via `relayAuthenticate`).
+
+**Desktop GUI (`packages/client`):** replace `AddProjectRow` (the legacy machine+path form) with:
+- Workspace `<Select>` + **New workspace** (present) and **New project** (name only, under the
+  active workspace).
+- Per project: **Add checkout** → dialog with a machine `<Select>` (workspace machines) +
+  **Browse…** opening `PathPicker(machineId, "directory")` → `controller.addDaemonProject` →
+  `POST /projects/:id/checkouts`.
+- Render each checkout (machine badge + path) → its worktrees/sessions, joined from daemon
+  `WorktreeInfo`/`SessionSummary` by `(machineId, daemonProjectId)`; reuse the existing
+  `ProjectBlock` rendering per checkout.
+- A user-level **Ungrouped** bucket for sessions matching no checkout (and `projectId`-less
+  human-started sessions).
+- Spawn (existing `SpawnFlow`) targets a checkout's `daemonProjectId`; the new session records
+  `machineId` + `projectId` (+ `checkoutId`).
+- **Migration:** on first relay connect, convert any legacy client-local `workspaces`
+  (localStorage `projectRefs`) into relay workspaces/projects/checkouts, then clear the local
+  copy. Complements the server-data backfill in §8.
+
+The org tree is **relay-synced** (consistent across the user's devices), replacing the
+client-local `workspaces` map in the store.
+
 ## 9. Phasing (each phase = its own implementation plan)
 
 - **U1 — Accounts core:** User/Device models + migration scaffold, register/login/verify, argon2id, access+refresh tokens, `EmailTransport` (console+smtp), `REQUIRE_EMAIL_VERIFICATION` toggle, `/auth/devices`. Tests.
 - **U2 — Workspaces/Projects + 4-layer ACL:** Workspace/WorkspaceMember/Project/ProjectMember models, `machine.workspaceId` / `session.projectId`, workspace-scoped Invite, `effectiveRole` resolver, REST CRUD, relay + daemon enforcement wired to the resolver, the §8 migration. Tests.
 - **U3 — Auth keys + daemon bind:** AuthKey CRUD (create/list/revoke), enroll-via-key, `cadre login --key`, daemon persists binding, retire machine invites. Tests.
 - **U4 — Device flow + web UI + login surfaces:** DeviceAuthRequest model, device start/poll/approve endpoints, the `packages/relay/web` pages, `cadre login` browser flow, desktop GUI login screen (+ screenshots via the GUI dev framework). Tests.
+- **U5 — Path picker + remote command routing (ext §8A; no auth dependency, can land early/in parallel):** `fs.listDir`/`fs.roots` protocol + `FsManager` + the relay-routing fix + `MultiMachineTransport` `fs.*` routing + the `PathPicker` component + the controller correlator + the optional `project.add`/`project.lifecycle` `requestId`. Tests + a GUI scenario (fake-FS responder) for screenshots/Playwright.
+- **U6 — Project checkouts + desktop org management (ext §8B; depends on U2 + U5):** `ProjectCheckout` model (extends the U2 schema) + relay `GET /org` & checkout CRUD + `org` live push + client `relay/org.ts` + an org store slice + the sidebar redesign (New project / Add checkout / Ungrouped) + spawn-within-checkout + the localStorage→relay migration. Tests + GUI scenarios.
 
 Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`, `danger-full-access`, `never` approval, cwd = repo root) and given the two-stage Claude review before being marked complete. Commits follow Conventional Commits, scope `relay`/`daemon`/`cli`/`desktop`/`protocol`, no AI co-author trailers.
 
@@ -283,6 +381,9 @@ Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`,
 - Cross-workspace machine sharing (machine Shares stay within-workspace for now).
 - OAuth/SSO providers — the device flow + password covers v1; OIDC is a later add.
 - `@cadre/auth` extraction — deferred until `cadre-api` lands.
+- **(ext)** Per-session / ungrouped-session **sharing** (granular grants) — future; sessions stay shared at the machine layer.
+- **(ext)** **Re-binding a session to a different daemon/checkout** — future.
+- **(ext)** Native OS file dialog; file-content preview; mkdir/rename/delete in the picker; large-directory pagination UI; drag-to-reorder workspaces/projects; cross-workspace checkouts.
 
 ---
 
@@ -330,3 +431,24 @@ Request/response **zod schemas live in `packages/protocol/src/relay.ts`** (e.g. 
 
 ### 11.7 Suggested per-phase commit grouping
 U1 → scope `relay` (+ `protocol` for schemas); U2 → `relay` + `daemon` (+ `protocol`); U3 → `relay` + `cli` (+ `protocol`); U4 → `relay` + `desktop` + `cli`. Keep each bite-sized task its own commit per CLAUDE.md.
+
+### 11.8 Extension (U5/U6) orientation
+- **Protocol:** add `fs.listDir`/`fs.roots` + their results and the optional `project.add` /
+  `project.lifecycle` `requestId` in `packages/protocol/src` (`commands.ts` / `events.ts`, or a
+  new `fs.ts`); export from the package index. `RequestId` already exists in `primitives.ts`.
+- **Daemon:** `packages/daemon/src/fs/fs-manager.ts` (+ test); export in `index.ts`.
+- **CLI:** `packages/cli/src/daemon.ts` — route `fs.*` in `compositeHost` **and** hand the
+  composite `handle` + merged `onEvent` to the `RelayForwarder` (the relay-routing fix);
+  `host.ts` constructs the `FsManager`. Add a regression test proving `project.add` **and**
+  `fs.listDir` reach their managers over the relay-forwarder path.
+- **Transport:** `packages/transport/src/multi-machine.ts` — `fs.*` routing (+ test).
+- **Relay (U6):** `ProjectCheckout` model + migration; `getOrgTree` / checkout store methods in
+  **both** stores (the §11.1 two-store rule, with `store.test.ts` cases for both); `GET /org` +
+  checkout routes in `app.ts`; `org` push in `live.ts`; new request/response schemas in
+  `packages/protocol/src/relay.ts`.
+- **Client (U5/U6):** `components/PathPicker.tsx` (shadcn `Dialog`); controller
+  `browseDir`/`browseRoots`/`addDaemonProject` + correlator; `relay/org.ts`; an org store slice
+  replacing the localStorage `workspaces` map; the `WorkspaceSidebar` redesign (New project /
+  Add checkout / Ungrouped, spawn-within-checkout). View/test via the GUI dev framework
+  (`pnpm --filter @cadre/client screenshots` / `test:e2e`, scenarios in
+  `src/scenarios/registry.tsx`).
