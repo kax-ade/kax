@@ -5,6 +5,9 @@ import {
   AuthKeyCreateRequest,
   AuthChallengeRequest,
   AuthVerifyRequest,
+  DeviceAuthApproveRequest,
+  DeviceAuthPollRequest,
+  DeviceAuthStartRequest,
   DeviceRegisterRequest,
   EnrollMachineWithKeyRequest,
   InviteCreateRequest,
@@ -35,7 +38,7 @@ import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import type { AuthKeyRow, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -74,16 +77,29 @@ const FORBIDDEN = { error: "forbidden" } as const;
 const INVALID_INVITE = { error: "invalid invite" } as const;
 const INVALID_AUTH_KEY = { error: "invalid auth key" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
+const INVALID_REQUEST = { error: "invalid request" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
+const DEVICE_AUTH_TTL_MS = 600_000;
+const DEVICE_AUTH_INTERVAL_SECONDS = 5;
+const DEVICE_AUTH_USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 2_592_000;
 
 function hashBearerToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("base64url");
+}
+
+function generateDeviceAuthUserCode(): string {
+  const bytes = randomBytes(8);
+  let code = "";
+  for (const byte of bytes) {
+    code += DEVICE_AUTH_USER_CODE_ALPHABET[byte % DEVICE_AUTH_USER_CODE_ALPHABET.length]!;
+  }
+  return code;
 }
 
 function toDeviceInfo(device: DeviceRow) {
@@ -308,6 +324,114 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.revokeRefreshToken(hashBearerToken(parsed.data.refreshToken), Date.now());
+    return { ok: true };
+  });
+
+  app.post("/auth/device/start", async (request, reply) => {
+    const parsed = DeviceAuthStartRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const deviceCode = randomBytes(32).toString("base64url");
+    const deviceCodeHash = hashBearerToken(deviceCode);
+    const userCode = generateDeviceAuthUserCode();
+    const expiresAt = Date.now() + DEVICE_AUTH_TTL_MS;
+    await deps.store.createDeviceAuthRequest({
+      deviceCodeHash,
+      userCode,
+      deviceKind: parsed.data.deviceKind,
+      ...(parsed.data.devicePublicKey !== undefined ? { devicePublicKey: parsed.data.devicePublicKey } : {}),
+      expiresAt,
+    });
+
+    return {
+      deviceCode,
+      userCode,
+      verificationUrl: `${webBaseUrl}/device?user_code=${userCode}`,
+      interval: DEVICE_AUTH_INTERVAL_SECONDS,
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
+  });
+
+  app.post("/auth/device/poll", async (request, reply) => {
+    const parsed = DeviceAuthPollRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const now = Date.now();
+    const row = await deps.store.findDeviceAuthRequestByCodeHash(hashBearerToken(parsed.data.deviceCode));
+    if (row === null || row.expiresAt <= now) {
+      return { status: "expired" };
+    }
+    if (row.status === "denied") {
+      return { status: "denied" };
+    }
+    if (row.status === "approved") {
+      const consumed = await deps.store.consumeDeviceAuthRequest(row.id, now);
+      if (consumed === null || consumed.userId === undefined) {
+        return { status: "expired" };
+      }
+
+      let deviceId: string | undefined;
+      if (consumed.devicePublicKey !== undefined) {
+        const existing = await deps.store.findDeviceByPublicKey(consumed.devicePublicKey);
+        if (existing !== null && existing.userId === consumed.userId) {
+          deviceId = existing.id;
+        } else {
+          const device = await deps.store.createDevice({
+            userId: consumed.userId,
+            publicKey: consumed.devicePublicKey,
+            kind: consumed.deviceKind as DeviceKind,
+            name: "device",
+          });
+          deviceId = device.id;
+        }
+      }
+
+      const refreshToken = randomBytes(32).toString("base64url");
+      await deps.store.createRefreshToken({
+        tokenHash: hashBearerToken(refreshToken),
+        userId: consumed.userId,
+        deviceId,
+        expiresAt: now + refreshTokenTtlSeconds * 1000,
+      });
+
+      return {
+        status: "ok",
+        token: await deps.auth.issueToken({ kind: "user", id: consumed.userId }),
+        refreshToken,
+        userId: consumed.userId,
+        ...(deviceId !== undefined ? { deviceId } : {}),
+      };
+    }
+
+    return { status: "authorization_pending" };
+  });
+
+  app.post("/auth/device/approve", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      return sendUnauthorized(reply);
+    }
+
+    const parsed = DeviceAuthApproveRequest.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const now = Date.now();
+    const row = await deps.store.findDeviceAuthRequestByUserCode(parsed.data.userCode);
+    if (row === null || row.expiresAt <= now || row.status !== "pending") {
+      return reply.code(400).send(INVALID_REQUEST);
+    }
+
+    const approved = await deps.store.approveDeviceAuthRequest(row.id, principal.id, now);
+    if (approved === null) {
+      return reply.code(400).send(INVALID_REQUEST);
+    }
+
     return { ok: true };
   });
 
