@@ -30,9 +30,15 @@ export interface Controller {
   removeWorktree(worktreeId: string, deleteRef?: boolean): void;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
+  browseRoots(machineId: string): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string }>;
+  browseDir(machineId: string, path: string): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
+  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
 }
 
-export function createController(store: StoreApi<SessionState>, engine: Engine): Controller {
+export interface ControllerOptions { fsTimeoutMs?: number; }
+
+export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
+  const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
   let msgCounter = 0;
   let selectOnNextCreate = false;
   let fanoutTransport: MultiMachineTransport | undefined;
@@ -75,9 +81,37 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     }
   }
 
+  interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
+  const pendingFs = new Map<string, Pending<any>>();
+  const pendingAdd = new Map<string, Pending<any>>();
+  let reqCounter = 0;
+  const nextRequestId = () => `cli-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
+
+  function settleFs(requestId: string, payload: any) {
+    const entry = pendingFs.get(requestId);
+    if (!entry) return;
+    pendingFs.delete(requestId);
+    clearTimeout(entry.timer);
+    if (payload && typeof payload.error === "string") entry.reject(new Error(payload.error));
+    else entry.resolve(payload);
+  }
+  function settleAdd(requestId: string, payload: any) {
+    const entry = pendingAdd.get(requestId);
+    if (!entry) return;
+    pendingAdd.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(payload);
+  }
+
   engine.onEvent((event) => {
     store.getState().applyEvent(event);
     store.getState().setTransportMode(engine.transportInfo());
+    if (event.type === "fs.listDir.result" || event.type === "fs.roots.result") {
+      settleFs(event.requestId, event);
+    }
+    if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
+      settleAdd(event.requestId, event.project);
+    }
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
     }
@@ -225,6 +259,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine):
     },
     openReview(worktreeId) {
       engine.send({ type: "worktree.openReview", worktreeId });
+    },
+    browseRoots(machineId) {
+      return new Promise((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => { pendingFs.delete(requestId); reject(new Error(`fs.roots timeout: ${machineId}`)); }, fsTimeoutMs);
+        pendingFs.set(requestId, { resolve, reject, timer });
+        engine.send({ type: "fs.roots", machineId, requestId });
+      });
+    },
+    browseDir(machineId, path) {
+      return new Promise((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => { pendingFs.delete(requestId); reject(new Error(`fs.listDir timeout: ${path}`)); }, fsTimeoutMs);
+        pendingFs.set(requestId, { resolve, reject, timer });
+        engine.send({ type: "fs.listDir", machineId, path, requestId });
+      });
+    },
+    addDaemonProject(machineId, path) {
+      return new Promise((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => { pendingAdd.delete(requestId); reject(new Error(`project.add timeout: ${path}`)); }, fsTimeoutMs);
+        pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer });
+        engine.send({ type: "project.add", machineId, path, requestId });
+      });
     },
   };
 }

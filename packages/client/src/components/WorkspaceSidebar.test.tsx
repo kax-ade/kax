@@ -34,6 +34,9 @@ function noop(): Controller {
     removeWorktree: vi.fn(),
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
+    browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
+    browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
+    addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
   };
 }
 
