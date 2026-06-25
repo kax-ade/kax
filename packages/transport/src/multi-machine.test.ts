@@ -130,6 +130,21 @@ describe("MultiMachineTransport", () => {
     ]);
   });
 
+  it("routes fs.listDir/fs.roots to the addressed machine only", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0;
+    clients.get("b")!.sent.length = 0;
+
+    transport.send({ type: "fs.listDir", machineId: "a", path: "/", requestId: "r1" });
+    transport.send({ type: "fs.roots", machineId: "b", requestId: "r2" });
+
+    expect(clients.get("a")!.sent.some((c) => c.type === "fs.listDir")).toBe(true);
+    expect(clients.get("b")!.sent.some((c) => c.type === "fs.roots")).toBe(true);
+    expect(clients.get("a")!.sent.some((c) => c.type === "fs.roots")).toBe(false);
+  });
+
   it("tags events by source machine and uses that route for session commands", async () => {
     const { transport, clients } = makeTransport();
     const events: DaemonEventMsg[] = [];
