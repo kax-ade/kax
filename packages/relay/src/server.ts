@@ -8,6 +8,7 @@ import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
+import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -16,9 +17,18 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) {
   console.error("[relay] RELAY_JWT_SECRET (>=32 chars) is required");
   process.exit(1);
 }
+const REQUIRE_EMAIL_VERIFICATION = process.env.REQUIRE_EMAIL_VERIFICATION === "true";
+const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL ?? 3600);
+const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL ?? 2_592_000);
+const EMAIL_TRANSPORT = process.env.EMAIL_TRANSPORT ?? "console";
+const EMAIL_FROM = process.env.EMAIL_FROM ?? "cadre-relay@localhost";
+const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
 
 const store = new PrismaRelayStore(new PrismaClient());
-const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET));
+const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET), ACCESS_TOKEN_TTL_SECONDS);
+const email: EmailTransport = EMAIL_TRANSPORT === "smtp"
+  ? new SmtpEmailTransport({ url: process.env.SMTP_URL, from: EMAIL_FROM })
+  : new ConsoleEmailTransport();
 const online = new Set<string>();
 const capabilities = new Map<string, import("@cadre/protocol").Vendor[]>();
 const shareEvents = new EventEmitter();
@@ -34,6 +44,11 @@ if (redisUrl) {
 const app = await buildApp({
   store,
   auth,
+  email,
+  requireEmailVerification: REQUIRE_EMAIL_VERIFICATION,
+  accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
+  refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
+  webBaseUrl: WEB_BASE_URL,
   online,
   capabilities,
   presence,
