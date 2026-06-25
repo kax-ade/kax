@@ -264,6 +264,88 @@ describe("RelayForwarder", () => {
     await manager.stopAll();
   });
 
+  it("keeps multi-binding forwarders isolated through reconnect and teardown", async () => {
+    const registry = new AdapterRegistry();
+    registry.register(openAdapter());
+    const manager = new SessionManager({ registry, newId: seqIds(["s-b1", "s-b2"]), now: () => "T" });
+    const h1 = makeHarness({
+      relayUrl: "http://relay-a.test",
+      machineId: "m-relay-a",
+      bindingId: "b1",
+      listSessions: () => manager.listSessionSummariesFor("b1"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+    const h2 = makeHarness({
+      relayUrl: "http://relay-b.test",
+      machineId: "m-relay-b",
+      bindingId: "b2",
+      listSessions: () => manager.listSessionSummariesFor("b2"),
+      onEvent: (cb) => manager.onEvent(cb),
+      handle: (command, ctx) => manager.handle(command, ctx),
+    });
+    const upsertSessionIds = (h: typeof h1) => h.socket.sent
+      .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.session.upsert")
+      .map((m) => (m.payload as { session: { sessionId: string } }).session.sessionId);
+    const latestHelloSessionIds = (h: typeof h1) => {
+      const hello = h.socket.sent
+        .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")
+        .at(-1)!.payload as { sessions: { sessionId: string }[] };
+      return hello.sessions.map((session) => session.sessionId);
+    };
+    const spawnVia = (h: typeof h1, machineId: string, cwd: string) => {
+      const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+      const command: ClientCommandMsg = {
+        type: "session.spawn",
+        machineId: "m",
+        vendor: "claude",
+        cwd,
+        args: { adapterId: "open" },
+      };
+      const sealed = secretboxSeal(JSON.stringify(command), machineKey);
+      h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId, ...sealed });
+    };
+
+    try {
+      await h1.forwarder.start();
+      await h2.forwarder.start();
+
+      spawnVia(h1, "m-relay-a", "/b1");
+      spawnVia(h2, "m-relay-b", "/b2");
+      await settle();
+
+      expect(manager.listSessionSummariesFor("b1").map((summary) => summary.sessionId)).toEqual(["s-b1"]);
+      expect(manager.listSessionSummariesFor("b2").map((summary) => summary.sessionId)).toEqual(["s-b2"]);
+      expect(upsertSessionIds(h1)).toEqual(["s-b1"]);
+      expect(upsertSessionIds(h2)).toEqual(["s-b2"]);
+
+      h1.socket.connect();
+      h2.socket.connect();
+      await settle();
+      expect(latestHelloSessionIds(h1)).toEqual(["s-b1"]);
+      expect(latestHelloSessionIds(h2)).toEqual(["s-b2"]);
+
+      const h1UpsertsBefore = upsertSessionIds(h1).length;
+      const h2UpsertsBefore = upsertSessionIds(h2).length;
+      manager.markStatus("s-b1", "ended");
+      expect(upsertSessionIds(h1).slice(h1UpsertsBefore)).toEqual(["s-b1"]);
+      expect(upsertSessionIds(h2).slice(h2UpsertsBefore)).toEqual([]);
+
+      h1.forwarder.stop();
+      expect(h1.socket.connected).toBe(false);
+      expect(h2.socket.connected).toBe(true);
+      h2.socket.connect();
+      await settle();
+      expect(latestHelloSessionIds(h2)).toEqual(["s-b2"]);
+      expect(manager.listSessionSummariesFor("b2").map((summary) => summary.sessionId)).toEqual(["s-b2"]);
+      expect(manager.listSessionSummaries().map((summary) => summary.sessionId)).toContain("s-b2");
+    } finally {
+      h1.forwarder.stop();
+      h2.forwarder.stop();
+      await manager.stopAll();
+    }
+  });
+
   it("publishes machine + session grants and a sealed hello snapshot on connect", async () => {
     const h = makeHarness();
     await h.forwarder.start();
