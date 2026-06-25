@@ -527,6 +527,136 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "org-sidebar",
+    title: "Org Sidebar",
+    description: "Org tree with workspaces, projects, checkouts, and ungrouped sessions.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-core",
+          name: "Core",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [
+            {
+              projectId: "org-project-cadre",
+              workspaceId: "workspace-core",
+              name: "Cadre",
+              createdAt: "2026-06-25T00:00:00.000Z",
+              checkouts: [
+                {
+                  checkoutId: "checkout-cadre-studio",
+                  projectId: "org-project-cadre",
+                  machineId: "machine-studio",
+                  path: "C:/work/cadre",
+                  daemonProjectId: "daemon-cadre",
+                  createdAt: "2026-06-25T00:00:00.000Z",
+                },
+                {
+                  checkoutId: "checkout-cadre-laptop",
+                  projectId: "org-project-cadre",
+                  machineId: "machine-laptop",
+                  path: "D:/work/cadre",
+                  daemonProjectId: "daemon-cadre-laptop",
+                  createdAt: "2026-06-25T00:00:00.000Z",
+                },
+              ],
+            },
+            {
+              projectId: "org-project-relay",
+              workspaceId: "workspace-core",
+              name: "Relay",
+              createdAt: "2026-06-25T00:00:00.000Z",
+              checkouts: [
+                {
+                  checkoutId: "checkout-relay-studio",
+                  projectId: "org-project-relay",
+                  machineId: "machine-studio",
+                  path: "C:/work/cadre/packages/relay",
+                  daemonProjectId: "daemon-relay",
+                  createdAt: "2026-06-25T00:00:00.000Z",
+                },
+              ],
+            },
+          ],
+        }],
+      });
+      store.getState().setActiveWorkspace("workspace-core");
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [
+          {
+            projectId: "daemon-cadre",
+            machineId: "machine-studio",
+            name: "cadre",
+            path: "C:/work/cadre",
+            vcs: {
+              kind: "git",
+              refKind: "branch",
+              capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+            },
+            defaultRef: "main",
+            health: "ok",
+          },
+          {
+            projectId: "daemon-cadre-laptop",
+            machineId: "machine-laptop",
+            name: "cadre",
+            path: "D:/work/cadre",
+            vcs: {
+              kind: "git",
+              refKind: "branch",
+              capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: false, fileStatus: true, stage: true, needsConnection: false },
+            },
+            defaultRef: "main",
+            health: "ok",
+          },
+          {
+            projectId: "daemon-relay",
+            machineId: "machine-studio",
+            name: "relay",
+            path: "C:/work/cadre/packages/relay",
+            vcs: {
+              kind: "none",
+              refKind: "none",
+              capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+            },
+            health: "ok",
+          },
+        ],
+      });
+      store.getState().applyEvent({
+        type: "worktree.list.result",
+        projectId: "daemon-cadre",
+        worktrees: [
+          { worktreeId: "org-wt-main", projectId: "daemon-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-25T09:00:00.000Z" },
+          { worktreeId: "org-wt-u6", projectId: "daemon-cadre", ref: "feat/u6", path: "C:/work/cadre-u6", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-25T11:00:00.000Z" },
+        ],
+      });
+      seedSession(store, claudeSession("session-org-u6", "C:/work/cadre-u6", {
+        machineId: "machine-studio",
+        projectId: "daemon-cadre",
+        worktreeId: "org-wt-u6",
+        name: "Implement org sidebar",
+      }), { active: true });
+      seedSession(store, claudeSession("session-org-relay", "C:/work/cadre/packages/relay", {
+        machineId: "machine-studio",
+        projectId: "daemon-relay",
+        vendor: "codex",
+        name: "Relay cleanup",
+      }));
+      seedSession(store, claudeSession("session-org-ungrouped", "C:/scratch", {
+        machineId: "machine-laptop",
+        projectId: undefined,
+        vendor: "codex",
+        name: "Scratch task",
+      }));
+      return renderApp(store, controller);
+    },
+  },
+  {
     id: "login-panel",
     title: "Login Panel",
     description: "Desktop browser device-flow login with a fake relay responder.",
