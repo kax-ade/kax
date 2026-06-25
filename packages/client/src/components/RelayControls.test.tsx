@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { createSessionStore } from "../store/store.js";
+import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
 import { AppProvider } from "../react/context.js";
 import { RelayControls } from "./RelayControls.js";
 import type { Controller } from "../store/controller.js";
@@ -12,6 +13,7 @@ function noopController(overrides: Partial<Controller> = {}): Controller {
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
+    switchContext: vi.fn(async () => {}),
     spawn: vi.fn(),
     spawnTo: vi.fn(),
     openSession: vi.fn(),
@@ -56,6 +58,12 @@ function renderWith(
   );
 }
 
+function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
+}
+
 describe("RelayControls", () => {
   beforeEach(() => localStorage.clear());
 
@@ -68,7 +76,7 @@ describe("RelayControls", () => {
     fireEvent.change(screen.getByPlaceholderText(/invite code/i), { target: { value: "AB12CD34EF" } });
     fireEvent.change(screen.getByPlaceholderText(/display name/i), { target: { value: "Yihao" } });
     fireEvent.click(screen.getByText(/^join$/i));
-    await waitFor(() => expect(store.getState().relayUser?.userId).toBe("u-9"));
+    await waitFor(() => expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u-9"));
     expect(enroll).toHaveBeenCalledWith(
       "http://relay.test/enroll/user",
       expect.objectContaining({ method: "POST" }),
@@ -77,7 +85,7 @@ describe("RelayControls", () => {
 
   it("shows the machine roster, capability chips, and connects fanout", async () => {
     const store = createSessionStore();
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
     store.getState().setMachines([
       { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: ["claude"] },
       { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString(), capabilities: ["codex"] },
@@ -96,7 +104,7 @@ describe("RelayControls", () => {
   it("toggles the share panel for a machine", async () => {
     const kp = generateSigningKeyPair();
     const store = createSessionStore();
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y" });
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y" });
     store.getState().setMachines([{ machineId: "m-1", name: "box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith("/auth/challenge")) return { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: b64(new Uint8Array(32)) }) };

@@ -133,3 +133,13 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     transcripts: context.transcripts,
   };
 }
+
+export function selectActiveRelayAccount(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  relayAccounts: PersistedRelayAccount[];
+}): PersistedRelayAccount | undefined {
+  const context = state.contexts.get(state.active.contextId);
+  if (!context || context.kind !== "relay") return undefined;
+  return state.relayAccounts.find((account) => account.relayUrl === state.active.contextId);
+}

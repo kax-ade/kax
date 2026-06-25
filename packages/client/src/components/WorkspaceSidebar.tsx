@@ -14,6 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import type { Controller } from "../store/controller.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import type {
   MachineInfo,
   OrgCheckoutInfo,
@@ -67,39 +68,14 @@ function LegacyWorkspaceContents({ onOpenSession, children }: { onOpenSession: (
   const worktreeStatuses = useSessionState(useShallow((s) => s.worktreeStatuses));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const active = useSessionState((s) => s.activeSessionId);
-  const workspaces = useSessionState(useShallow((s) => s.workspaces));
-  const activeWorkspaceId = useSessionState((s) => s.activeWorkspaceId);
-  const setActiveWorkspace = useSessionState((s) => s.setActiveWorkspace);
-  const createWorkspace = useSessionState((s) => s.createWorkspace);
 
-  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
-  const visibleProjects = activeWorkspace
-    ? projects.filter((p) => activeWorkspace.projectRefs.some((r) => r.projectId === p.projectId && r.machineId === p.machineId))
-    : projects;
+  // W2: replaced by workspace rail
   const { sessionsByProject, sessionsByWorktree } = groupSessions(sessions);
 
   return (
     <>
-      <div className="flex items-center gap-2 px-1 pb-2">
-        <Select value={activeWorkspaceId ?? "__all__"} onValueChange={(v) => setActiveWorkspace(v === "__all__" ? undefined : v)}>
-          <SelectTrigger aria-label="active workspace" className="h-7 flex-1 text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="__all__">All projects</SelectItem>
-            {workspaces.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label="new workspace"
-          className="h-7 w-7"
-          onClick={() => createWorkspace(`Workspace ${workspaces.length + 1}`)}
-        >
-          +
-        </Button>
-      </div>
       <AddProjectRow />
-      {visibleProjects.map((project) => (
+      {projects.map((project) => (
         <ProjectBlock
           key={`${project.machineId}:${project.projectId}`}
           project={project}
@@ -132,13 +108,13 @@ function OrgWorkspaceContents({
   const worktreeStatuses = useSessionState(useShallow((s) => s.worktreeStatuses));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const active = useSessionState((s) => s.activeSessionId);
-  const activeWorkspaceId = useSessionState((s) => s.activeWorkspaceId);
-  const setActiveWorkspace = useSessionState((s) => s.setActiveWorkspace);
+  const activeScope = useSessionState((s) => s.active);
+  const setActiveScope = useSessionState((s) => s.setActiveScope);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [projectDialogWorkspace, setProjectDialogWorkspace] = useState<OrgWorkspaceNode | undefined>();
   const [checkoutProject, setCheckoutProject] = useState<OrgProjectNode | undefined>();
 
-  const activeWorkspace = org.workspaces.find((w) => w.workspaceId === activeWorkspaceId) ?? org.workspaces[0];
+  const activeWorkspace = org.workspaces.find((w) => w.workspaceId === activeScope.workspaceId) ?? org.workspaces[0];
   const checkoutKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const workspace of org.workspaces) {
@@ -158,7 +134,7 @@ function OrgWorkspaceContents({
       <div className="flex items-center gap-2 px-1 pb-2">
         <Select
           value={activeWorkspace?.workspaceId ?? "__none__"}
-          onValueChange={(v) => setActiveWorkspace(v === "__none__" ? undefined : v)}
+          onValueChange={(v) => setActiveScope({ ...activeScope, workspaceId: v === "__none__" ? undefined : v })}
         >
           <SelectTrigger aria-label="active workspace" className="h-7 flex-1 text-xs"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -609,8 +585,8 @@ function ProjectBlock({
   const projectKind = hasIsolation ? `${project.vcs.kind} - ${project.vcs.refKind}` : "folder";
   const machine = useSessionState((s) => s.machines.get(project.machineId));
   const machineKnown = useSessionState((s) => s.machines.has(project.machineId));
-  const relayUser = useSessionState((s) => s.relayUser);
-  const canShare = !!relayUser && project.machineId !== "local" && machineKnown;
+  const activeAccount = useSessionState(selectActiveRelayAccount);
+  const canShare = !!activeAccount && project.machineId !== "local" && machineKnown;
   const machineOffline = !!machine && !machine.online;
   const [flowOpen, setFlowOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);

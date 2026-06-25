@@ -3,9 +3,16 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { ConnectionSettings } from "./ConnectionSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
+import { selectActiveRelayAccount, type PersistedRelayAccount } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";
 
 const noop = () => ({}) as unknown as Controller;
+
+function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
+}
 
 describe("ConnectionSettings", () => {
   beforeEach(() => localStorage.clear());
@@ -24,9 +31,9 @@ describe("ConnectionSettings", () => {
     const store = createSessionStore();
     const { rerender } = render(<AppProvider value={{ store, controller: noop() }}><ConnectionSettings /></AppProvider>);
     expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
-    store.getState().setRelayUser({ relayUrl: "http://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" });
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" });
     rerender(<AppProvider value={{ store, controller: noop() }}><ConnectionSettings /></AppProvider>);
     fireEvent.click(screen.getByLabelText(/relay-only/i));
-    expect(store.getState().relayUser?.relayOnly).toBe(true);
+    expect(selectActiveRelayAccount(store.getState())?.relayOnly).toBe(true);
   });
 });

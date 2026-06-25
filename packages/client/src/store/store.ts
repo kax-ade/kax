@@ -30,18 +30,9 @@ import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 
 export type { ConnectionState } from "./context.js";
 
-export interface ProjectRef { machineId: string; projectId: string }
-export interface Workspace { id: string; name: string; projectRefs: ProjectRef[] }
-
 export interface KeyBindings { navBack: string; navForward: string }
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
-
-export interface OrgState {
-  org: OrgTree | undefined;
-  setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
-  applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
-}
 
 export interface RelayUser {
   relayUrl: string;
@@ -56,7 +47,6 @@ export interface SessionState {
   daemonUrl: string;
   userId: string;
   name: string;
-  relayUser?: RelayUser;
   relayAccounts: PersistedRelayAccount[];
   pinnedWorkspaces: PinnedWorkspace[];
   contexts: Map<ContextId, RelayContext>;
@@ -79,9 +69,6 @@ export interface SessionState {
   fonts: FontSelection;
   availableThemes: Theme[];
   dockLayout?: unknown;
-  workspaces: Workspace[];
-  activeWorkspaceId?: string;
-  legacyMigratedAt?: number;
   keybindings: KeyBindings;
   org: OrgTree | undefined;
 
@@ -91,9 +78,9 @@ export interface SessionState {
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setName(name: string): void;
-  setRelayUser(user: RelayUser | undefined): void;
   addRelayAccount(account: PersistedRelayAccount): void;
   removeRelayAccount(relayUrl: string): void;
+  ensureContextForAccount(account: PersistedRelayAccount): void;
   pinWorkspace(pin: PinnedWorkspace): void;
   unpinWorkspace(pin: PinnedWorkspace): void;
   upsertContext(ctx: RelayContext): void;
@@ -110,13 +97,6 @@ export interface SessionState {
   setDockLayout(layout: unknown): void;
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
-  createWorkspace(name: string): string;
-  renameWorkspace(id: string, name: string): void;
-  deleteWorkspace(id: string): void;
-  assignProject(ref: ProjectRef, workspaceId: string | null): void;
-  setLegacyWorkspaces(workspaces: Workspace[]): void;
-  setLegacyMigratedAt(timestamp: number): void;
-  setActiveWorkspace(id: string | undefined): void;
   setKeybindings(bindings: KeyBindings): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
@@ -128,45 +108,13 @@ interface PersistedSettings {
   daemonUrl: string;
   userId: string;
   name: string;
-  relayUser?: RelayUser;
   relayAccounts: PersistedRelayAccount[];
   pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
   dockLayout?: unknown;
-  workspaces: Workspace[];
-  legacyMigratedAt?: number;
   keybindings: KeyBindings;
-}
-
-function isProjectRef(value: unknown): value is ProjectRef {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return typeof candidate.machineId === "string" && typeof candidate.projectId === "string";
-}
-
-function migrateWorkspaces(value: unknown): Workspace[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((entry) => {
-    const workspace = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
-    return {
-      id: typeof workspace.id === "string" ? workspace.id : "",
-      name: typeof workspace.name === "string" ? workspace.name : "",
-      projectRefs: Array.isArray(workspace.projectRefs) ? workspace.projectRefs.filter(isProjectRef) : [],
-    };
-  });
-}
-
-function isRelayUser(value: unknown): value is RelayUser {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
-  return typeof candidate.relayUrl === "string"
-    && typeof candidate.userId === "string"
-    && typeof candidate.publicKey === "string"
-    && typeof candidate.secretKey === "string"
-    && typeof candidate.displayName === "string"
-    && (candidate.relayOnly === undefined || typeof candidate.relayOnly === "boolean");
 }
 
 function loadSettings(): PersistedSettings {
@@ -180,32 +128,22 @@ function loadSettings(): PersistedSettings {
     fonts: DEFAULT_FONTS,
     relayAccounts: [],
     pinnedWorkspaces: [],
-    workspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "workspaces" | "relayAccounts" | "pinnedWorkspaces" | "relayUser">> & {
+    const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "relayAccounts" | "pinnedWorkspaces">> & {
       pinnedWorkspaces?: unknown;
       relayAccounts?: unknown;
       relayUser?: unknown;
       workspaces?: unknown;
+      legacyMigratedAt?: unknown;
     };
-    const legacyRelayUser = isRelayUser(parsed.relayUser) ? parsed.relayUser : undefined;
     const relayAccounts = Array.isArray(parsed.relayAccounts)
       ? parsed.relayAccounts as PersistedRelayAccount[]
-      : legacyRelayUser
-        ? [{
-            relayUrl: legacyRelayUser.relayUrl,
-            userId: legacyRelayUser.userId,
-            publicKey: legacyRelayUser.publicKey,
-            secretKey: legacyRelayUser.secretKey,
-            displayName: legacyRelayUser.displayName,
-            relayOnly: legacyRelayUser.relayOnly,
-          }]
-        : [];
+      : [];
     const pinnedWorkspaces = Array.isArray(parsed.pinnedWorkspaces)
       ? parsed.pinnedWorkspaces as PinnedWorkspace[]
       : [];
@@ -214,20 +152,15 @@ function loadSettings(): PersistedSettings {
       relayAccounts: _parsedRelayAccounts,
       relayUser: _parsedRelayUser,
       workspaces: _parsedWorkspaces,
+      legacyMigratedAt: _parsedLegacyMigratedAt,
       ...persistedFields
     } = parsed;
-    const settings: PersistedSettings = {
+    return {
       ...fallback,
       ...persistedFields,
       relayAccounts,
       pinnedWorkspaces,
-      workspaces: migrateWorkspaces(parsed.workspaces),
     };
-    delete settings.relayUser;
-    if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
-      saveSettings(settings);
-    }
-    return settings;
   } catch {
     return fallback;
   }
@@ -254,8 +187,6 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     themeMode: s.themeMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
-    workspaces: s.workspaces,
-    legacyMigratedAt: s.legacyMigratedAt,
     keybindings: s.keybindings,
   };
 }
@@ -288,7 +219,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
     name: initial.name,
-    relayUser: undefined,
     relayAccounts: initial.relayAccounts,
     pinnedWorkspaces: initial.pinnedWorkspaces,
     contexts,
@@ -297,11 +227,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     themeMode: initial.themeMode,
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
-    workspaces: initial.workspaces,
-    legacyMigratedAt: initial.legacyMigratedAt,
     keybindings: initial.keybindings,
     ...activeProjection,
-    activeWorkspaceId: undefined,
     availableThemes: [],
     activeSessionId: undefined,
 
@@ -320,7 +247,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
-    setRelayUser: (relayUser) => { set({ relayUser }); saveSettings(currentSettings(get)); },
     addRelayAccount: (account) => {
       set((s) => ({ relayAccounts: [...s.relayAccounts.filter((existing) => existing.relayUrl !== account.relayUrl), account] }));
       saveSettings(currentSettings(get));
@@ -331,6 +257,21 @@ export function createSessionStore(): StoreApi<SessionState> {
         pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.relayUrl !== relayUrl),
       }));
       saveSettings(currentSettings(get));
+    },
+    ensureContextForAccount: (account) => {
+      const current = get();
+      if (current.contexts.has(account.relayUrl)) return;
+      const context = emptyContext("relay", account.relayUrl);
+      context.identity = {
+        userId: account.userId,
+        publicKey: account.publicKey,
+        secretKey: account.secretKey,
+        displayName: account.displayName,
+        relayOnly: account.relayOnly,
+      };
+      const contexts = new Map(current.contexts);
+      contexts.set(account.relayUrl, context);
+      reproject(set, contexts, current.active);
     },
     pinWorkspace: (pin) => {
       if (!get().pinnedWorkspaces.some((existing) => existing.relayUrl === pin.relayUrl && existing.workspaceId === pin.workspaceId)) {
@@ -422,38 +363,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
-    createWorkspace: (name) => {
-      const id = `ws-${Math.random().toString(36).slice(2, 9)}`;
-      set((s) => ({ workspaces: [...s.workspaces, { id, name, projectRefs: [] }] }));
-      saveSettings(currentSettings(get));
-      return id;
-    },
-    renameWorkspace: (id, name) => {
-      set((s) => ({ workspaces: s.workspaces.map((w) => (w.id === id ? { ...w, name } : w)) }));
-      saveSettings(currentSettings(get));
-    },
-    deleteWorkspace: (id) => {
-      set((s) => ({ workspaces: s.workspaces.filter((w) => w.id !== id) }));
-      saveSettings(currentSettings(get));
-    },
-    assignProject: (ref, workspaceId) => {
-      set((s) => ({
-        workspaces: s.workspaces.map((w) => {
-          const without = w.projectRefs.filter((r) => !(r.machineId === ref.machineId && r.projectId === ref.projectId));
-          return w.id === workspaceId ? { ...w, projectRefs: [...without, ref] } : { ...w, projectRefs: without };
-        }),
-      }));
-      saveSettings(currentSettings(get));
-    },
-    setLegacyWorkspaces: (workspaces) => {
-      set({ workspaces });
-      saveSettings(currentSettings(get));
-    },
-    setLegacyMigratedAt: (legacyMigratedAt) => {
-      set({ legacyMigratedAt });
-      saveSettings(currentSettings(get));
-    },
-    setActiveWorkspace: (id) => set({ activeWorkspaceId: id }),
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {

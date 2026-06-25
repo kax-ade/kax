@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
-import { emptyContext } from "./context.js";
+import { emptyContext, selectActiveRelayAccount } from "./context.js";
 import { createSessionStore } from "./store.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { DEFAULT_FONTS } from "../theme/fonts.js";
@@ -179,17 +179,20 @@ describe("relay state", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("sets the relay user and applies registry events", () => {
+  it("selects the active relay account and applies registry events", () => {
     const store = createSessionStore();
-    store.getState().setRelayUser({
+    const account = {
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
       secretKey: "sk",
       displayName: "Yihao",
-    });
-    expect(store.getState().relayUser?.userId).toBe("u-1");
-    expect(createSessionStore().getState().relayUser).toBeUndefined();
+    };
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: account.relayUrl });
+    expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u-1");
+    expect(store.getState().contexts.get(account.relayUrl)?.kind).toBe("relay");
 
     store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     store.getState().applyRegistryEvent({ type: "registry.machine.offline", machineId: "m-1" });
@@ -226,7 +229,7 @@ describe("multi-relay settings", () => {
     expect(restored.getState().pinnedWorkspaces).toEqual([pin]);
   });
 
-  it("migrates a legacy relayUser into relayAccounts[0]", () => {
+  it("ignores legacy relayUser and does not write it back", () => {
     const legacy = {
       relayUrl: "https://relay.test",
       userId: "u-1",
@@ -238,10 +241,11 @@ describe("multi-relay settings", () => {
     localStorage.setItem("cadre.settings", JSON.stringify({ relayUser: legacy }));
 
     const store = createSessionStore();
+    store.getState().setName("Yihao");
 
-    expect(store.getState().relayAccounts).toEqual([legacy]);
+    expect(store.getState().relayAccounts).toEqual([]);
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
-    expect(persisted.relayAccounts).toEqual([legacy]);
+    expect(persisted.relayAccounts).toEqual([]);
     expect(persisted.relayUser).toBeUndefined();
   });
 });
@@ -514,46 +518,6 @@ describe("project + worktree slice", () => {
     store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [worktree] });
     store.getState().applyEvent({ type: "worktree.status", worktreeId: "w-1", status: { state: "dirty", changedFiles: 3 } });
     expect(store.getState().worktreeStatuses.get("w-1")?.changedFiles).toBe(3);
-  });
-});
-
-describe("workspaces slice", () => {
-  beforeEach(() => localStorage.clear());
-  afterEach(() => localStorage.clear());
-
-  it("creates, renames, assigns projects, unassigns, deletes, and persists", () => {
-    const store = createSessionStore();
-    expect(store.getState().workspaces).toEqual([]);
-
-    const id = store.getState().createWorkspace("Backend");
-    expect(store.getState().workspaces[0]).toMatchObject({ id, name: "Backend", projectRefs: [] });
-
-    store.getState().renameWorkspace(id, "API");
-    expect(store.getState().workspaces[0].name).toBe("API");
-
-    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, id);
-    expect(store.getState().workspaces[0].projectRefs).toEqual([{ machineId: "m-1", projectId: "p-1" }]);
-
-    const id2 = store.getState().createWorkspace("Scratch");
-    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, id2);
-    expect(store.getState().workspaces.find((w) => w.id === id)?.projectRefs).toEqual([]);
-    expect(store.getState().workspaces.find((w) => w.id === id2)?.projectRefs).toEqual([{ machineId: "m-1", projectId: "p-1" }]);
-
-    store.getState().assignProject({ machineId: "m-1", projectId: "p-1" }, null);
-    expect(store.getState().workspaces.every((w) => w.projectRefs.length === 0)).toBe(true);
-
-    expect(createSessionStore().getState().workspaces.map((w) => w.name)).toEqual(["API", "Scratch"]);
-
-    store.getState().deleteWorkspace(id);
-    expect(store.getState().workspaces.map((w) => w.name)).toEqual(["Scratch"]);
-  });
-
-  it("migrates legacy persisted workspaces (drops sessionIds, ensures projectRefs)", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
-      workspaces: [{ id: "old", name: "Legacy", sessionIds: ["s-1", "s-2"] }],
-    }));
-    const ws = createSessionStore().getState().workspaces;
-    expect(ws).toEqual([{ id: "old", name: "Legacy", projectRefs: [] }]);
   });
 });
 

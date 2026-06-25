@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { useController, useSessionState } from "../react/context.js";
+import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
 import { SharePanel } from "./SharePanel.js";
 import { Button } from "./ui/button.js";
 import { Label } from "./ui/label.js";
@@ -9,9 +10,11 @@ import { Switch } from "./ui/switch.js";
 
 /** Relay onboarding + machine roster. fetchImpl is a test seam. */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
-  const relayUser = useSessionState((s) => s.relayUser);
+  const account = useSessionState(selectActiveRelayAccount);
   const machines = useSessionState((s) => s.machines);
-  const setRelayUser = useSessionState((s) => s.setRelayUser);
+  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
+  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+  const setActiveScope = useSessionState((s) => s.setActiveScope);
   const controller = useController();
   const [relayUrl, setRelayUrl] = useState("");
   const [code, setCode] = useState("");
@@ -32,7 +35,10 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       });
       if (!res.ok) throw new Error(`enroll failed (${res.status})`);
       const { userId } = (await res.json()) as { userId: string };
-      setRelayUser({ relayUrl: url, userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey, displayName });
+      const account: PersistedRelayAccount = { relayUrl: url, userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey, displayName };
+      addRelayAccount(account);
+      ensureContextForAccount(account);
+      setActiveScope({ contextId: account.relayUrl });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -44,13 +50,17 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
         <Button type="button" variant="outline" size="sm">Relay</Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
-        {relayUser ? (
+        {account ? (
           <>
             <div className="flex items-center gap-2">
               <Switch
                 id="relay-controls-relay-only"
-                checked={relayUser.relayOnly ?? false}
-                onCheckedChange={(checked) => setRelayUser({ ...relayUser, relayOnly: checked })}
+                checked={account.relayOnly ?? false}
+                onCheckedChange={(checked) => {
+                  const next = { ...account, relayOnly: checked };
+                  addRelayAccount(next);
+                  ensureContextForAccount(next);
+                }}
                 aria-label="relay-only (hide IP from peers)"
               />
               <Label htmlFor="relay-controls-relay-only" className="text-xs text-muted-foreground">

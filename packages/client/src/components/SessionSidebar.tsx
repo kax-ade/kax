@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import { cn } from "../lib/utils.js";
 import { SessionSpawnControls } from "./SessionSpawnControls.js";
 
@@ -13,12 +14,12 @@ export function SessionSidebar() {
   const controller = useController();
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const machines = useSessionState((s) => s.machines);
-  const relayUser = useSessionState((s) => s.relayUser);
+  const account = useSessionState(selectActiveRelayAccount);
   const active = useSessionState((s) => s.activeSessionId);
 
   return (
     <div className="w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2">
-      <SessionSpawnControls controller={controller} relayUser={relayUser} machines={machines} />
+      <SessionSpawnControls controller={controller} relayAccount={account} machines={machines} />
       <ul className="space-y-0.5">
         {sessions.map((s) => {
           const machineName = machines.get(s.machineId)?.name ?? s.machineId;

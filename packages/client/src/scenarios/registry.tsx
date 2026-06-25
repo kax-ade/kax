@@ -70,6 +70,12 @@ const MACHINES = [
   machine("machine-lab", "Offline Lab Box", false, ["claude"]),
 ];
 
+function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser = RELAY_USER): void {
+  store.getState().addRelayAccount(account);
+  store.getState().ensureContextForAccount(account);
+  store.getState().setActiveScope({ contextId: account.relayUrl });
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   const mock = new MockSessionTransport();
@@ -78,18 +84,14 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const controller = createController(store, engine);
   const state = store.getState();
 
-  state.setRelayUser(undefined);
   state.setDaemonUrl("ws://127.0.0.1:7878");
   state.setUserId("gui-scenario");
   state.setName("Scenario User");
   state.setConnection(options.connection ?? "connected");
   state.setActiveSession(undefined);
-  state.setActiveWorkspace(undefined);
+  state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
   state.setKeybindings(DEFAULT_KEYBINDINGS);
-  for (const workspace of store.getState().workspaces) {
-    store.getState().deleteWorkspace(workspace.id);
-  }
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
   state.setThemeMode(options.themeMode ?? "dark");
@@ -210,7 +212,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Connected app shell with P2P transport privacy indicator.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected" });
-      store.getState().setRelayUser(RELAY_USER);
+      activateRelayAccount(store);
       store.getState().setTransportMode({ mode: "p2p", relayOnly: true });
       return renderApp(store, controller);
     },
@@ -308,7 +310,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Sessions spread across online machines with relay spawn controls.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      store.getState().setRelayUser(RELAY_USER);
+      activateRelayAccount(store);
       seedMachines(store, MACHINES);
       seedSession(store, claudeSession("session-studio", "C:/work/cadre", { machineId: "machine-studio", lastSeq: 2 }), {
         active: true,
@@ -357,7 +359,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Relay machine picker open with online status and capability chips.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      store.getState().setRelayUser(RELAY_USER);
+      activateRelayAccount(store);
       seedMachines(store, MACHINES);
       return renderComponent(
         store,
@@ -412,7 +414,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Owner-side machine share panel with current shares and users.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      store.getState().setRelayUser(RELAY_USER);
+      activateRelayAccount(store);
       seedMachines(store, MACHINES);
       return renderComponent(
         store,
@@ -467,7 +469,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Settings modal open on Connection with relay-only toggle and transport.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      store.getState().setRelayUser(RELAY_USER);
+      activateRelayAccount(store);
       store.getState().setTransportMode({ mode: "relay", relayOnly: true });
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
@@ -583,7 +585,7 @@ export const SCENARIOS: Scenario[] = [
           ],
         }],
       });
-      store.getState().setActiveWorkspace("workspace-core");
+      store.getState().setActiveScope({ ...store.getState().active, workspaceId: "workspace-core" });
       store.getState().applyEvent({
         type: "project.list.result",
         projects: [
