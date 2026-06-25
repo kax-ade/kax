@@ -379,6 +379,8 @@ Per CLAUDE.md, each phase's coding tasks are dispatched to **Codex** (`gpt-5.5`,
 
 **Per-phase execution loop.** For each phase: (1) run `superpowers:writing-plans` against that phase's spec sections to produce a bite-sized task plan; (2) `superpowers:using-git-worktrees` for an isolated workspace, then `superpowers:executing-plans` to run it, dispatching each coding task to Codex (above); (3) for GUI phases (U4, U6) **see it render before claiming it works** — `pnpm --filter @cadre/client screenshots` (read the PNGs) and `pnpm --filter @cadre/client test:e2e` (scenarios in `packages/client/src/scenarios/registry.tsx`; see `docs/gui-dev-framework.md`); (4) typecheck + tests, two-stage Claude review (spec-compliance, then code-quality), commit, next phase. **Never write code before the plan is approved.**
 
+**Autonomous (full-auto) mode.** When running unattended (no human in the loop): replace every "wait for plan approval" / "confirm with the user" gate with a Claude **self-review against this spec** — review the generated plan against the relevant spec sections, accept it if faithful, then proceed; keep the two-stage code review of every Codex diff. Use the **§12 defaults** for all decisions. **Gate each commit on `pnpm -r typecheck` + the phase's tests passing** (and GUI phases additionally on a clean `test:e2e`), not on human sign-off. Loop phase → phase in the recommended order until all six are implemented and the full suite is green. Re-read this spec + `git log` to resume after any context reset. **Halt and write a status report only on a true external blocker** — the Codex MCP unreachable, no `DATABASE_URL` for Prisma migrations, or a missing secret/credential — never to ask a preference.
+
 ## 10. Out of scope (this spec)
 - Append-only audit log (DESIGN.md §10) — separate effort.
 - OS-account isolation for collaborators (DESIGN.md §10).
@@ -459,8 +461,9 @@ U1 → scope `relay` (+ `protocol` for schemas); U2 → `relay` + `daemon` (+ `p
 
 ---
 
-## 12. Open questions to confirm with the user (resolve before the affected phase)
-- **Delete-checkout behavior (U6):** deleting a `ProjectCheckout` also issues a daemon `project.remove` (proposed default, to avoid orphan daemon-side registrations) vs. unbind-only. Decide at U6 planning.
-- **Email verification (U1):** `REQUIRE_EMAIL_VERIFICATION` stays `false` by default (D3); confirm whether SMTP is configured for the target environment (otherwise the `console` transport logs the link).
-- **`"local"` machineId under relay-fanout (U5/U6):** the picker routes by `machineId` like `project.add`; `"local"` reaches the local daemon in direct-connect mode but is not a connected client under relay-fanout — a pre-existing ambiguity, not resolved here.
-- **Spawn UX under checkouts (U6):** whether `SpawnFlow` requires choosing an existing checkout, or also allows an ad-hoc path via the picker that auto-creates one.
+## 12. Decisions for autonomous execution (defaults — a human in the loop may override)
+These were open questions; for unattended/full-auto runs apply these defaults and proceed without asking:
+- **Delete-checkout (U6):** deleting a `ProjectCheckout` **also** issues a daemon `project.remove` (no orphan daemon-side registrations).
+- **Email verification (U1):** `REQUIRE_EMAIL_VERIFICATION=false`, `EMAIL_TRANSPORT=console` (no SMTP assumed); the console transport logs the verification link.
+- **`"local"` machineId (U5/U6):** `"local"` means the direct-connect local daemon; under relay-fanout it is simply not offered. No special handling.
+- **Spawn UX (U6):** `SpawnFlow` lists existing checkouts **and** offers a "browse new path…" action that auto-creates a checkout, then spawns.
