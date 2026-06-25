@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
+import { WorkspaceRail } from "./WorkspaceRail.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 import { SettingsModal } from "./SettingsModal.js";
 import { MachineOverview } from "./MachineOverview.js";
@@ -50,6 +51,7 @@ export function AppShell() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
+        <WorkspaceRail />
         <WorkspaceSidebar
           onOpenSession={(id) => controller.openSession(id)}
           onOpenSettings={() => setSettingsOpen(true)}
