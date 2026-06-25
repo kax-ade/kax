@@ -51,7 +51,7 @@ describe("SharePanel", () => {
     const fetchImpl = fakeFetch({
       "/users": () => ({
         body: [
-          { userId: "u-1", displayName: "Owner", online: true }, // self — excluded from the picker
+          { userId: "u-1", displayName: "Owner", online: true }, // self - excluded from the picker
           { userId: "u-2", displayName: "Bea", online: true },
           { userId: "u-3", displayName: "Cal", online: false },
         ],
@@ -66,7 +66,7 @@ describe("SharePanel", () => {
       },
     });
     renderPanel(storeWithUser(), fetchImpl);
-    await screen.findByText(/bea — observer/i); // existing share row
+    await screen.findByText(/bea - observer/i); // existing share row
 
     const userSelect = screen.getByLabelText(/share with/i) as HTMLSelectElement;
     expect([...userSelect.options].map((o) => o.value)).toEqual(["u-2", "u-3"]); // no self
@@ -76,7 +76,7 @@ describe("SharePanel", () => {
 
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(JSON.parse(posts[0]!)).toEqual({ userId: "u-3", role: "collaborator" });
-    await screen.findByText(/cal — collaborator/i); // list refreshed with the new share
+    await screen.findByText(/cal - collaborator/i); // list refreshed with the new share
   });
 
   it("non-owner: renders the not-owner message and no form", async () => {

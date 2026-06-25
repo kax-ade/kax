@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Crown, Eye, Key } from "lucide-react";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
 import { MessageInput } from "./MessageInput.js";
@@ -25,7 +26,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
-  const leaseSuffix = holder && turn?.expiresAt ? ` \u00b7 lease until ${formatLease(turn.expiresAt)}` : "";
+  const leaseSuffix = holder && turn?.expiresAt ? ` - lease until ${formatLease(turn.expiresAt)}` : "";
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
   const [mode, setMode] = useState<"chat" | "diff">("chat");
 
@@ -83,12 +84,12 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
             return (
               <span key={v.userId} className="inline-flex items-center gap-1">
                 <span
-                  title={`${v.name} — ${role}`}
+                  title={`${v.name} - ${role}`}
                   className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
                 >
                   {v.name.slice(0, 2).toUpperCase()}
                 </span>
-                <span>{role === "owner" ? "★" : role === "observer" ? "👁" : ""}</span>
+                {role === "owner" ? <Crown className="h-3 w-3" aria-label="owner" /> : role === "observer" ? <Eye className="h-3 w-3" aria-label="observer" /> : null}
                 {v.verified === true ? (
                   <span aria-label="verified" title="relay-verified" className="text-[10px] text-ok">
                     {"\u2713"}
@@ -116,9 +117,9 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
       {!readOnly && status === "running" ? (
         <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           {holder ? (
-            <span>🔑 {holderText}{leaseSuffix}</span>
+            <span><Key className="inline h-3 w-3" aria-hidden /> {holderText}{leaseSuffix}</span>
           ) : (
-            <span>🔑 Keyboard free</span>
+            <span><Key className="inline h-3 w-3" aria-hidden /> Keyboard free</span>
           )}
           {iHoldIt ? (
             <button
@@ -150,15 +151,15 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
           />
         ) : status !== "running" ? (
           <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Session ended — decision no longer applicable.
+            Session ended - decision no longer applicable.
           </div>
         ) : readOnly ? (
           <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Read-only mirror — permission decisions are made where this session was started.
+            Read-only mirror - permission decisions are made where this session was started.
           </div>
         ) : isObserver ? (
           <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Observer role — approvals are made by collaborators or the owner.
+            Observer role - approvals are made by collaborators or the owner.
           </div>
         ) : (
           <PermissionPrompt

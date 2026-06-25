@@ -46,13 +46,13 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
 
   if (!relayUser) return null;
   if (notOwner) return <p className="px-2 py-1 text-xs text-muted-foreground">only this machine's owner can manage shares</p>;
-  if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading…</p>;
+  if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading...</p>;
 
   return (
     <div className="ml-4 flex flex-col gap-1 border-l border-border py-1 pl-2">
       {shares.map((s) => (
         <span key={s.userId} className="text-xs text-muted-foreground">
-          {s.displayName} — {s.role}
+          {s.displayName} - {s.role}
         </span>
       ))}
       {users.length === 0 ? (
@@ -74,7 +74,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
             >
               {users.map((user) => (
                 <option key={user.userId} value={user.userId}>
-                  {user.online ? "●" : "○"} {user.displayName}
+                  {user.online ? "online" : "offline"} - {user.displayName}
                 </option>
               ))}
             </select>
