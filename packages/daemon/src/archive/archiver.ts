@@ -1,0 +1,238 @@
+import { open, stat } from "node:fs/promises";
+import {
+  b64,
+  b64decode,
+  boxSeal,
+  convertPublicKey,
+  convertSecretKey,
+  generateSigningKeyPair,
+  secretboxSeal,
+} from "@cadre/crypto";
+import type {
+  ArchiveCreateRequest,
+  ArchiveInfo,
+  ArchiveKeyWrapPostRequest,
+  ArchiveVendor,
+  ChunkConfirmRequest,
+  ChunkRegisterRequest,
+  ChunkRegisterResponse,
+} from "@cadre/protocol";
+import { ArchiveHttpError } from "./client.js";
+
+export const FLUSH_PERIOD_MS = 10_000;
+export const FLUSH_SIZE_THRESHOLD = 256 * 1024;
+export const MAX_CONSECUTIVE_FAILURES = 5;
+
+export interface ArchiveClientLike {
+  createArchive(body: ArchiveCreateRequest): Promise<ArchiveInfo>;
+  findArchive(sessionId: string): Promise<ArchiveInfo | null>;
+  patchStatus(sessionId: string, body: { status: "active" | "complete" | "failed" }): Promise<ArchiveInfo>;
+  registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse>;
+  confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void>;
+  postKeyWrap(sessionId: string, body: ArchiveKeyWrapPostRequest): Promise<void>;
+  putObject(putUrl: string, ciphertext: Uint8Array): Promise<void>;
+}
+
+export interface ArchiverDeps {
+  client: ArchiveClientLike;
+  readBytes: (path: string, from: number, to: number) => Promise<Uint8Array>;
+  statSize: (path: string) => Promise<number>;
+  now: () => number;
+}
+
+export interface ArchiverInit {
+  sessionId: string;
+  workspaceId: string;
+  ownerUserId: string;
+  vendor: ArchiveVendor;
+  transcriptPath: string;
+  sessionKey: string;
+  parentSessionId?: string;
+}
+
+export interface ArchiverState {
+  archive?: ArchiveInfo;
+  lastOffset: number;
+  nextIndex: number;
+  keyId: number;
+  consecutiveFailures: number;
+  status: "active" | "disabled" | "failed" | "complete";
+}
+
+export async function statSize(path: string): Promise<number> {
+  return (await stat(path)).size;
+}
+
+export async function readBytes(path: string, from: number, to: number): Promise<Uint8Array> {
+  const length = Math.max(0, to - from);
+  if (length === 0) return new Uint8Array(0);
+  const fh = await open(path, "r");
+  try {
+    const buffer = new Uint8Array(length);
+    const { bytesRead } = await fh.read(buffer, 0, length, from);
+    return bytesRead === buffer.length ? buffer : buffer.slice(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+export class SessionArchiver {
+  private state?: ArchiverState;
+  private timer?: ReturnType<typeof setInterval>;
+  private inFlight = false;
+
+  constructor(private readonly init: ArchiverInit, private readonly deps: ArchiverDeps) {}
+
+  async start(): Promise<void> {
+    if (this.state !== undefined) return;
+
+    let archive: ArchiveInfo;
+    try {
+      const existing = await this.deps.client.findArchive(this.init.sessionId);
+      archive = existing ?? await this.deps.client.createArchive(this.createArchiveBody());
+    } catch (err) {
+      if (err instanceof ArchiveHttpError && (err.status === 403 || err.status === 412)) {
+        this.state = this.disabledState();
+        return;
+      }
+      throw err;
+    }
+
+    this.state = {
+      archive,
+      lastOffset: archive.totalBytes,
+      nextIndex: archive.chunkCount,
+      keyId: 0,
+      consecutiveFailures: 0,
+      status: "active",
+    };
+
+    await this.postKeyWraps(archive);
+    this.timer = setInterval(() => { void this.tick(); }, FLUSH_PERIOD_MS);
+  }
+
+  stop(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  async finalize(): Promise<void> {
+    this.stop();
+    if (this.state === undefined || this.state.status !== "active") return;
+    await this.tick();
+    if (this.state.status !== "active") return;
+    try {
+      await this.deps.client.patchStatus(this.init.sessionId, { status: "complete" });
+      this.state.status = "complete";
+    } catch {
+      // Leave active; a future daemon run can resume and finalize.
+    }
+  }
+
+  async pokeOnSize(currentSize?: number): Promise<void> {
+    if (this.state === undefined || this.state.status !== "active") return;
+    const size = currentSize ?? await this.deps.statSize(this.init.transcriptPath);
+    if (size - this.state.lastOffset < FLUSH_SIZE_THRESHOLD) return;
+    await this.tick();
+  }
+
+  async tick(): Promise<void> {
+    if (this.inFlight) return;
+    await this.flush();
+  }
+
+  private createArchiveBody(): ArchiveCreateRequest {
+    const body: ArchiveCreateRequest = {
+      sessionId: this.init.sessionId,
+      workspaceId: this.init.workspaceId,
+      ownerUserId: this.init.ownerUserId,
+      vendor: this.init.vendor,
+    };
+    if (this.init.parentSessionId !== undefined) body.parentSessionId = this.init.parentSessionId;
+    return body;
+  }
+
+  private async postKeyWraps(archive: ArchiveInfo): Promise<void> {
+    if (archive.ownerRecoveryPublicKey !== null) {
+      await this.postKeyWrap(archive.ownerRecoveryPublicKey, "owner");
+    }
+    if (archive.orgRecoveryPublicKey !== null) {
+      await this.postKeyWrap(archive.orgRecoveryPublicKey, "org");
+    }
+  }
+
+  private async postKeyWrap(recipientPublicKey: string, recipient: "owner" | "org"): Promise<void> {
+    const recipientCurve = convertPublicKey(recipientPublicKey);
+    if (recipientCurve === null) return;
+    const eph = generateSigningKeyPair();
+    const sealed = boxSeal(this.init.sessionKey, recipientCurve, convertSecretKey(eph.secretKey));
+    await this.deps.client.postKeyWrap(this.init.sessionId, {
+      keyId: 0,
+      recipient,
+      boxed: sealed.ciphertext,
+      nonce: sealed.nonce,
+      senderPublicKey: eph.publicKey,
+    });
+  }
+
+  private async flush(): Promise<void> {
+    if (this.state === undefined || this.state.status !== "active") return;
+    this.inFlight = true;
+    try {
+      const size = await this.deps.statSize(this.init.transcriptPath);
+      if (size <= this.state.lastOffset) return;
+
+      const from = this.state.lastOffset;
+      const delta = await this.deps.readBytes(this.init.transcriptPath, from, size);
+      if (delta.byteLength === 0) return;
+
+      const sealed = secretboxSeal(b64(delta), this.init.sessionKey);
+      const cipherBytes = b64decode(sealed.ciphertext);
+      const index = this.state.nextIndex;
+      const keyId = this.state.keyId;
+      const registered = await this.deps.client.registerChunk(this.init.sessionId, { index, keyId });
+      await this.deps.client.putObject(registered.putUrl, cipherBytes);
+      await this.deps.client.confirmChunk(this.init.sessionId, index, {
+        nonce: sealed.nonce,
+        size: delta.byteLength,
+      });
+
+      this.state.lastOffset = from + delta.byteLength;
+      this.state.nextIndex = index + 1;
+      this.state.consecutiveFailures = 0;
+    } catch (err) {
+      await this.handleFlushError(err);
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  private async handleFlushError(err: unknown): Promise<void> {
+    if (this.state === undefined || this.state.status !== "active") return;
+    this.state.consecutiveFailures += 1;
+    if (err instanceof ArchiveHttpError && err.status === 403) {
+      this.state.status = "disabled";
+      return;
+    }
+    if (this.state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      this.state.status = "failed";
+      try {
+        await this.deps.client.patchStatus(this.init.sessionId, { status: "failed" });
+      } catch {
+        // Session archiving is best-effort; the live session continues.
+      }
+    }
+  }
+
+  private disabledState(): ArchiverState {
+    return {
+      lastOffset: 0,
+      nextIndex: 0,
+      keyId: 0,
+      consecutiveFailures: 0,
+      status: "disabled",
+    };
+  }
+}
