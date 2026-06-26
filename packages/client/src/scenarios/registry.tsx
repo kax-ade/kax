@@ -14,6 +14,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
+import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
 import { MachineOverview } from "../components/MachineOverview.js";
 import { LoginPanel } from "../components/LoginPanel.js";
@@ -406,6 +407,55 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
+      );
+    },
+  },
+  {
+    id: "fork-session",
+    title: "Fork Session",
+    description: "Archive fork dialog resealing a session key to a target machine.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const fixture = archivedScenarioFixture();
+      const studioKey = generateSigningKeyPair();
+      const laptopKey = generateSigningKeyPair();
+      activateRelayAccount(store, fixture.account);
+      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const forkFetch: typeof fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        const method = init?.method?.toUpperCase() ?? "GET";
+        if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+          return jsonResponse(fixture.contents);
+        }
+        if (url.pathname === "/machines/machine-studio/key-grants" && method === "POST") {
+          return jsonResponse({ ok: true });
+        }
+        if (url.pathname === "/machines/machine-laptop/key-grants" && method === "POST") {
+          return jsonResponse({ ok: true });
+        }
+        if (url.pathname === `/archives/${fixture.sessionId}/fork` && method === "POST") {
+          const body = JSON.parse(String(init?.body)) as { newSessionId: string };
+          return jsonResponse({ newSessionId: body.newSessionId, archiveId: `archive-${body.newSessionId}` });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <ForkSessionDialog
+          sessionId={fixture.sessionId}
+          cwd="C:/work/cadre"
+          targetMachines={[
+            { machineId: "machine-studio", name: "Studio Workstation", publicKey: studioKey.publicKey, online: true },
+            { machineId: "machine-laptop", name: "Travel Laptop", publicKey: laptopKey.publicKey, online: true },
+          ]}
+          newSessionId={() => "session-fork-scenario"}
+          onClose={() => undefined}
+          fetchImpl={forkFetch}
+        />,
       );
     },
   },

@@ -37,7 +37,7 @@ export class ArchiveReadError extends Error {
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
   if (contents.unwrap === null) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
 
-  const sessionKey = unwrapSessionKey(contents.unwrap, inputs);
+  const sessionKey = unwrapArchiveSessionKey(contents, inputs);
   const fetchImpl = inputs.fetchImpl ?? fetch;
   const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
   const parts: Uint8Array[] = [];
@@ -87,6 +87,11 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
   }
 
   return { events, rawJsonl, bytesRead };
+}
+
+export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, inputs: DecryptInputs): string {
+  if (contents.unwrap === null) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
+  return unwrapSessionKey(contents.unwrap, inputs);
 }
 
 function unwrapSessionKey(unwrap: NonNullable<ArchiveContentsResponse["unwrap"]>, inputs: DecryptInputs): string {
