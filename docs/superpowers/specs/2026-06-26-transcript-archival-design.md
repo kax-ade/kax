@@ -1,7 +1,7 @@
 # CADRE Transcript Archival & Recovery — Design Spec
 
 **Date:** 2026-06-26
-**Status:** Design — approved through brainstorming; awaiting spec review before planning.
+**Status:** Design — approved through brainstorming; libraries + auto-execution defaults pinned (§15); ready for per-phase planning.
 **Scope:** Durable, end-to-end-encrypted archival of session transcripts to server-side
 object storage so that a session survives the loss of the daemon machine that ran it. Covers:
 **offline history** (read a past session from any authorized device even when the origin daemon
@@ -12,8 +12,11 @@ retention, and failure handling.
 **Location:** `packages/relay` (control plane + object-store integration), `packages/daemon`
 (archiver + fork-restore), `packages/client` (read + fork UX), `packages/protocol` (schemas),
 `packages/crypto` (key helpers). New infra: **MinIO** (S3-compatible object store).
-**Phase:** DESIGN.md **Phase 6 (hardening / SaaS prep)**. Hard prerequisite: the **User System
-(U1–U6)** — see `docs/superpowers/specs/2026-06-25-user-system-design.md`.
+**Phase:** DESIGN.md **Phase 6 (hardening / SaaS prep)**. Builds on the **already-landed User
+System (U1–U6)** — accounts, `Device` + per-device keypairs, workspaces, the `effectiveRole`
+resolver, device-auth flow — see `docs/superpowers/specs/2026-06-25-user-system-design.md`. This
+spec **extends that code in place** (it is not gated on new User-System work); the only genuinely
+new account-level primitive is the per-user recovery key (T1).
 
 ---
 
@@ -31,6 +34,8 @@ retention, and failure handling.
 | A8 | **Recovery key is user-based, not workspace-based.** No workspace-wide skeleton key. Each session's `K_s` is sealed to the **session owner's** recovery public key. The blast radius of a compromised device is one user's sessions (plus what was explicitly shared to them). |
 | A9 | **Recovery mechanisms:** **A (self-recovery code)** is baseline for every user; the workspace selects **B (per-user guardians)** or **C (org threshold key)** — or neither — via a `recoveryMode` setting. Both B and C are implemented. |
 | A10 | **Revocation (v1):** policy revocation (delete the per-session `KeyGrant` + ACL) + short pre-signed-URL TTL + an **epoch-ready manifest** (chunks carry a `keyId`). Cryptographic **key rotation on revoke** (T7) is a designed-for fast-follow, not v1. |
+| A11 | **Libraries pinned:** object store client = **`@aws-sdk/client-s3`** + `@aws-sdk/s3-request-presigner` (relay only — daemons/clients use plain `fetch()` against pre-signed URLs); Shamir = **`shamir-secret-sharing`** (browser-safe, runs client-side in the Tauri webview); recovery-code KDF = **`@node-rs/argon2`** (already a relay dep). |
+| A12 | **Built on landed code:** the User System (U1–U6) is already implemented; this spec **extends it in place** (no new User-System phase is a precondition). The whole feature is intended to run in **autonomous mode** end-to-end — §15 fixes every default so no phase stalls on a human gate. |
 
 ---
 
@@ -345,14 +350,24 @@ secret.
 
 ## 11. Dependencies & new libraries
 
-- **Hard prerequisite — User System (U1–U6)** (`2026-06-25-user-system-design.md`): **U1** accounts +
-  `Device` + per-device keypairs; **U2** workspaces + `effectiveRole`; **U4** device-auth flow (the
-  hook for syncing `USK` to a newly enrolled device).
-- **MinIO** (self-host) / S3 (cloud) — S3-compatible client in the relay (e.g. `@aws-sdk/client-s3` +
-  pre-signed URL helper, or `minio` SDK; decide at T2 planning).
-- **Shamir Secret Sharing** library (mechanisms B and C) — a small, audited SSS implementation over
-  GF(256); decide at T6 planning.
-- **Argon2 KDF** for the recovery code — reuse `@node-rs/argon2` (U1).
+**Landed code this extends (verified present, not pending):**
+- **U1** — accounts + `Device` model + per-device keypairs (`packages/relay/prisma/schema.prisma`;
+  `@node-rs/argon2` already a relay dependency).
+- **U2** — workspaces + the `effectiveRole` resolver (`packages/relay/src/effective-role.ts`, wired
+  into `live.ts`/`app.ts` and daemon `manager.ts`).
+- **U4** — device-auth flow (`DeviceAuthRequest`) — the hook for syncing `USK` to a newly enrolled
+  device.
+- **Phase 2 takeover** — `packages/daemon/src/manager.ts` (+ `takeover.e2e.test.ts`,
+  `codex-takeover.e2e.test.ts`) — the boundary at which a mirror becomes archivable.
+
+**New libraries (pinned — see A11):**
+- **`@aws-sdk/client-s3`** + **`@aws-sdk/s3-request-presigner`** — S3-compatible object-store client.
+  Declared in `packages/relay/package.json` **only**; daemons and clients never import it (they
+  `fetch()` the pre-signed URLs). Same code path for MinIO (self-host) and S3 (cloud).
+- **`shamir-secret-sharing`** — browser-safe SSS (Uint8Array, GF(256)) for mechanisms B and C; split
+  and reconstruct run client-side in the Tauri webview, so it ships in the client/shared layer
+  alongside `@cadre/crypto`, not only the relay.
+- **`@node-rs/argon2`** — recovery-code KDF (mechanism A); already a relay dependency from U1.
 
 ---
 
@@ -415,3 +430,60 @@ encrypted payloads only when a workspace opts in; it can decrypt none of them*.
 - **Non-S3 backends** (GCS / Azure) — S3-compatible (MinIO) only for v1.
 - An **opt-in printed recovery code for org-less workspaces beyond mechanism A**, and
   **share-to-teammate-for-redundancy** patterns — noted future softeners, not v1.
+
+---
+
+## 15. Decisions for autonomous execution (defaults — a human in the loop may override)
+
+The feature is intended to run **fully autonomously across T1–T7** (the same full-auto pattern as
+User System §9). Apply these defaults and proceed without asking; the per-phase loop is:
+`writing-plans` against the phase's sections → self-review the plan against this spec → dispatch
+coding tasks to **Codex** (`gpt-5.5`, `danger-full-access`, `never` approval, `cwd` = repo root) →
+two-stage Claude review of every diff → gate each commit on `pnpm -r typecheck` + the phase's tests
+(GUI phases T4/T6 additionally on a clean `pnpm --filter @cadre/client test:e2e`). Halt only on a
+true external blocker (Codex MCP unreachable; no `DATABASE_URL` for migrations; no object-store
+credentials for T2+ live tests) — never to ask a preference.
+
+### 15.1 Pinned parameters
+- **Libraries:** per A11 — `@aws-sdk/client-s3` (+ presigner) on the relay; `shamir-secret-sharing`
+  client-side; `@node-rs/argon2` for the recovery-code KDF.
+- **Cadence:** flush a chunk every **10 s OR 256 KiB**, whichever comes first; always a final flush on
+  session end.
+- **Pre-signed URL TTL:** **300 s** (`ARCHIVE_URL_TTL`, configurable).
+- **Shamir thresholds:** B (guardians) default **2-of-3** per user; C (org key) default **3-of-5**
+  across admin devices — both configurable at provisioning.
+- **Retention:** `archiveRetentionDays` default **0** (keep forever).
+- **Setting defaults:** `archiveEnabled = false`, `recoveryMode = "none"` (opt-in; implementing all
+  mechanisms does not enable them).
+- **MinIO:** bucket `cadre-archives`; env on the relay — `S3_ENDPOINT`, `S3_REGION`,
+  `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `ARCHIVE_URL_TTL` (read in
+  `packages/relay/src/server.ts`, threaded through `AppDeps`).
+
+### 15.2 Repo orientation (where each phase works)
+- **Schema / store (every relay phase):** edit `packages/relay/prisma/schema.prisma`, then
+  `prisma:generate` + `prisma migrate dev`. Honor the **two-store rule** (User System §11.1): each
+  new method goes in the `RelayStore` interface and **both** `store.ts` (`InMemoryRelayStore`) and
+  `store-prisma.ts`, with `store.test.ts` cases passing against both.
+- **T1 (recovery key):** `packages/relay/src/app.ts` (provision/recover endpoints),
+  `packages/crypto/src/index.ts` (add Argon2-KDF wrap helper), client device-auth enrollment in
+  `packages/client` (generate `(UPK,USK)` + recovery code; seal `USK` to new devices). Protocol
+  schemas in `packages/protocol/src/relay.ts`.
+- **T2 (storage + control plane):** new `packages/relay/src/archive/` (store methods + pre-signed URL
+  service + GC sweep); routes in `app.ts`; env/deps in `server.ts`.
+- **T3 (daemon archiver):** new `packages/daemon/src/archive/` reusing the size-delta tail machinery
+  from `packages/daemon/src/mirror-discovery.ts`; wire into session spawn in
+  `packages/daemon/src/manager.ts` and the takeover path; seal via `@cadre/crypto`.
+- **T4 (read):** read endpoint in `app.ts`; client decrypt+concat+normalize using the existing tail
+  adapters (`packages/adapter/src/claude-tail`, `codex-tail`); GUI surfaces in `packages/client`
+  (view via the GUI dev framework — `pnpm --filter @cadre/client screenshots` / `test:e2e`,
+  scenarios in `src/scenarios/registry.tsx`).
+- **T5 (fork-resume):** `fork` endpoint + daemon restore-and-`--resume` in
+  `packages/daemon/src/manager.ts` (vendor path reconstruction via the tail-`locate` modules);
+  client "fork to machine" UX.
+- **T6 (org recovery B+C):** `shamir-secret-sharing` in the client/shared layer; `RecoveryShare` /
+  `OrgRecoveryShare` store + endpoints; `recoveryMode` workspace setting + recovery UI.
+- **T7 (rotation):** rotate `K_s` on revoke; the `keyId` epoch fields exist from T2 so no migration.
+- **DESIGN.md (do in T2, the first payload-retaining phase):** apply the §13 carve-out.
+
+Commits follow Conventional Commits, scopes `relay`/`daemon`/`cli`/`desktop`/`protocol` (+ `crypto`,
+`security`), no AI co-author trailers.
