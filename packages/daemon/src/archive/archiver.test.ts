@@ -80,6 +80,34 @@ describe("SessionArchiver", () => {
     archiver.stop();
   });
 
+  it("includes parentSessionId when creating a forked archive", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo());
+    client.postKeyWrap.mockResolvedValue(undefined);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S-child",
+        machineId: "M",
+        workspaceId: "W",
+        ownerUserId: "U",
+        vendor: "claude",
+        transcriptPath: "/tmp/jsonl",
+        sessionKey: generateSymmetricKey(),
+        parentSessionId: "S-parent",
+      },
+      { client, readBytes: async () => new Uint8Array(0), statSize: async () => 0, now: () => 0 },
+    );
+
+    await archiver.start();
+
+    expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "S-child",
+      parentSessionId: "S-parent",
+    }));
+    archiver.stop();
+  });
+
   it("disables itself if create returns 412 for a missing recovery key", async () => {
     const client = makeClientMock();
     client.findArchive.mockResolvedValue(null);
