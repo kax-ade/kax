@@ -306,6 +306,7 @@ All daemons/clients connect outbound only. No inbound ports, no port-forwarding.
 This is remote code execution as a feature. Treat every "send" as authorizing command execution on someone's machine.
 
 - **E2E encryption** — per-session symmetric keys; relay/TURN see only ciphertext (Happy model: tweetnacl, field-level encrypted metadata). QR/device-pairing for key exchange.
+- **Encrypted transcript archival (opt-in, Phase 6)** — a **deliberate, bounded carve-out** to the otherwise-locked rule that the relay carries only *transient* ciphertext + metadata: when a workspace opts in, session transcripts are *durably retained* in object storage, but as **ciphertext only** — the relay/store holds no key it can open. Each session key is sealed to a **per-user recovery key** (no workspace-wide skeleton key), with self / guardian / org-threshold recovery. The zero-knowledge property w.r.t. the infrastructure is preserved; only the *retention* changes. See `docs/superpowers/specs/2026-06-26-transcript-archival-design.md`.
 - **AuthN** — public-key challenge/response for both humans and machines (Ory Hydra for OIDC at SaaS scale).
 - **AuthZ** — per-machine and per-session capability grants; roles from §7.
 - **Audit log** — every message, approval, and spawn attributed and recorded (append-only).
@@ -323,7 +324,7 @@ This is remote code execution as a feature. Treat every "send" as authorizing co
 | 3. Multi-human | Presence, attributed shared-queue send, turn-lock, approval routing (+ HumanLayer async fallback). Decomposed into subsystems **3a** identity+presence+attribution, **3b** turn-lock, **3c** multi-viewer approval+audit, **3d** roles, **3e** async fallback — see `docs/superpowers/specs/2026-06-09-phase3-multihuman-overview.md`. | clay (co-presence), HumanLayer |
 | 4. P2P transport ✅ | Session frames ride WebRTC data channels (mycelium dropped after the spike); relay demoted to signaling + TURN issuance for the data path; socket.io frame forwarding retained as the reliability floor. | (build) |
 | 5. Multi-machine fan-out ✅ | Many cadred daemons advertise capabilities; client lists/opens sessions across machines (daemon↔daemon links deferred — not needed for client fan-out). | Multica (routing), Orca (fleet UX) |
-| 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC. | Happy (E2E), Ory Hydra |
+| 6. Hardening / SaaS prep | Audit log, role enforcement, multi-tenant readiness, OIDC, opt-in **encrypted transcript archival** (DR + offline history + fork-resume; `docs/superpowers/specs/2026-06-26-transcript-archival-design.md`). | Happy (E2E), Ory Hydra |
 
 **Progress:** Phase **1a is done** — `@cadre/protocol`, `@cadre/adapter` (Claude Agent SDK + Codex codex-sdk + Codex app-server), `cadred`, `@cadre/transport` (local WebSocket), and the `cadre` CLI (`up` + `spawn`), with an end-to-end test proving the full loop. We deliberately built the engine before Phase 0 (relay), since the local-WebSocket transport lets the engine run standalone; the relay lands when the multi-machine/multi-human story (Phases 3/5) needs it.
 
