@@ -13,6 +13,7 @@ import {
   DeviceRegisterRequest,
   EnrollMachineWithKeyRequest,
   InviteCreateRequest,
+  KeyGrant,
   LoginRequest,
   LogoutRequest,
   OrgProjectCreateRequest,
@@ -1357,6 +1358,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       (machine.ownerUserId === principal.id || (await deps.store.findShare(machine.id, principal.id)) !== null);
     if (!machine || !allowed) return sendUnauthorized(reply);
     return await deps.store.listKeyGrants(id, principal.id);
+  });
+
+  app.post("/machines/:id/key-grants", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const { id } = request.params as { id: string };
+    const parsed = KeyGrant.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+    const grant = parsed.data;
+    if (grant.machineId !== id) return reply.code(400).send(BAD_REQUEST);
+    const machine = await deps.store.findMachine(id);
+    if (machine === null) return reply.code(404).send(NOT_FOUND);
+    if (machine.workspaceId === undefined) return reply.code(403).send(FORBIDDEN);
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: machine.workspaceId });
+    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    const canPostForGrantee = principal.id === grant.granteeUserId || role === "owner" || role === "admin";
+    if (!canPostForGrantee) return reply.code(403).send(FORBIDDEN);
+    await deps.store.upsertKeyGrant(grant);
+    return { ok: true };
   });
 
   app.get("/machines/:id/owner", async (request, reply) => {

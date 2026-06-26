@@ -458,4 +458,103 @@ describe("relay app", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toHaveLength(1);
   });
+
+  it("lets a workspace member post their own machine key grant", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const machine = await store.createMachine("pk-target", "box", admin.id, workspace.id);
+    const memberKp = nacl.sign.keyPair();
+    const member = await store.createUser(b64(memberKp.publicKey), "Member");
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    const memberToken = await authenticate(app, memberKp);
+
+    const grant = {
+      scope: "session",
+      machineId: machine.id,
+      sessionId: "session-1",
+      granteeUserId: member.id,
+      boxedKey: "boxed",
+      nonce: "nonce",
+      senderPublicKey: "sender",
+    };
+    const res = await app.inject({
+      method: "POST",
+      url: `/machines/${machine.id}/key-grants`,
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: grant,
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(await store.listKeyGrants(machine.id, member.id)).toEqual([grant]);
+  });
+
+  it("rejects key grant posts from non-members", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const machine = await store.createMachine("pk-target", "box", admin.id, workspace.id);
+    const strangerKp = nacl.sign.keyPair();
+    const stranger = await store.createUser(b64(strangerKp.publicKey), "Stranger");
+    const strangerToken = await authenticate(app, strangerKp);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/machines/${machine.id}/key-grants`,
+      headers: { authorization: `Bearer ${strangerToken}` },
+      payload: {
+        scope: "session",
+        machineId: machine.id,
+        sessionId: "session-1",
+        granteeUserId: stranger.id,
+        boxedKey: "boxed",
+        nonce: "nonce",
+        senderPublicKey: "sender",
+      },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(await store.listKeyGrants(machine.id, stranger.id)).toEqual([]);
+  });
+
+  it("rejects key grant posts for a different grantee unless the caller is admin", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const machine = await store.createMachine("pk-target", "box", admin.id, workspace.id);
+    const memberKp = nacl.sign.keyPair();
+    const member = await store.createUser(b64(memberKp.publicKey), "Member");
+    const other = await store.createUser("pk-other", "Other");
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    const memberToken = await authenticate(app, memberKp);
+
+    const grant = {
+      scope: "session",
+      machineId: machine.id,
+      sessionId: "session-1",
+      granteeUserId: other.id,
+      boxedKey: "boxed",
+      nonce: "nonce",
+      senderPublicKey: "sender",
+    };
+    const memberRes = await app.inject({
+      method: "POST",
+      url: `/machines/${machine.id}/key-grants`,
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: grant,
+    });
+
+    expect(memberRes.statusCode).toBe(403);
+    expect(await store.listKeyGrants(machine.id, other.id)).toEqual([]);
+
+    const adminRes = await app.inject({
+      method: "POST",
+      url: `/machines/${machine.id}/key-grants`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: grant,
+    });
+
+    expect(adminRes.statusCode).toBe(200);
+    expect(await store.listKeyGrants(machine.id, other.id)).toEqual([grant]);
+  });
 });
