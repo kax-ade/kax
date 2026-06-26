@@ -144,14 +144,69 @@ model RefreshToken {
 }
 
 model Workspace {
-  id        String            @id @default(cuid())
-  name      String
-  createdAt DateTime          @default(now())
-  members   WorkspaceMember[]
-  projects  WorkspaceProject[]
-  invites   WorkspaceInvite[]
-  machines  Machine[]
-  authKeys  AuthKey[]
+  id                    String            @id @default(cuid())
+  name                  String
+  createdAt             DateTime          @default(now())
+  members               WorkspaceMember[]
+  projects              WorkspaceProject[]
+  invites               WorkspaceInvite[]
+  machines              Machine[]
+  authKeys              AuthKey[]
+  archiveEnabled        Boolean           @default(false)
+  archiveRetentionDays  Int               @default(0)
+  recoveryMode          String            @default("none")    // "none" | "guardians" | "org-key"
+  orgRecoveryPublicKey  String?
+  archives              SessionArchive[]
+}
+
+model SessionArchive {
+  id              String   @id @default(cuid())
+  sessionId       String   @unique
+  workspaceId     String
+  workspace       Workspace @relation(fields: [workspaceId], references: [id])
+  ownerUserId     String
+  vendor          String                          // "claude" | "codex"
+  status          String                          // "active" | "complete" | "failed"
+  chunkCount      Int      @default(0)
+  totalBytes      BigInt   @default(0)
+  parentSessionId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  chunks   ArchiveChunk[]
+  keyWraps ArchiveKeyWrap[]
+
+  @@index([workspaceId])
+  @@index([ownerUserId])
+}
+
+model ArchiveChunk {
+  archiveId String
+  index     Int
+  keyId     Int      @default(0)
+  objectKey String
+  nonce     String   @default("")
+  size      Int      @default(0)
+  confirmed Boolean  @default(false)
+  createdAt DateTime @default(now())
+  confirmedAt DateTime?
+  archive   SessionArchive @relation(fields: [archiveId], references: [id], onDelete: Cascade)
+
+  @@id([archiveId, index])
+  @@index([archiveId, confirmed])
+}
+
+model ArchiveKeyWrap {
+  archiveId       String
+  keyId           Int    @default(0)
+  recipient       String                          // "owner" | "org"
+  boxed           String
+  nonce           String
+  senderPublicKey String
+  createdAt       DateTime @default(now())
+  archive         SessionArchive @relation(fields: [archiveId], references: [id], onDelete: Cascade)
+
+  @@id([archiveId, keyId, recipient])
 }
 
 model WorkspaceMember {
