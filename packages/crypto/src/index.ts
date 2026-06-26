@@ -1,5 +1,6 @@
 import nacl from "tweetnacl";
 import ed2curve from "ed2curve";
+import { argon2id } from "hash-wasm";
 
 // Browser-safe codecs: no Buffer, no node:crypto. btoa/atob are global in
 // browsers and Node >= 16.
@@ -90,4 +91,50 @@ export function boxOpen(sealed: Sealed, senderCurvePublicKeyB64: string, recipie
   } catch {
     return null;
   }
+}
+
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const RECOVERY_GROUPS = 4;
+const RECOVERY_GROUP_LEN = 4;
+
+export interface RecoveryCodeWrap {
+  salt: string;
+  nonce: string;
+  ciphertext: string;
+}
+
+export function generateRecoveryCode(): string {
+  const need = RECOVERY_GROUPS * RECOVERY_GROUP_LEN;
+  const bytes = nacl.randomBytes(need);
+  let out = "";
+  for (let i = 0; i < need; i += 1) {
+    if (i > 0 && i % RECOVERY_GROUP_LEN === 0) out += "-";
+    out += RECOVERY_ALPHABET[bytes[i]! % RECOVERY_ALPHABET.length];
+  }
+  return out;
+}
+
+export async function deriveRecoveryKey(code: string, saltB64: string): Promise<string> {
+  const hash = await argon2id({
+    password: code.replace(/-/g, ""),
+    salt: b64decode(saltB64),
+    parallelism: 1,
+    iterations: 3,
+    memorySize: 65536,
+    hashLength: nacl.secretbox.keyLength,
+    outputType: "binary",
+  });
+  return b64(hash);
+}
+
+export async function sealWithRecoveryCode(secretB64: string, code: string): Promise<RecoveryCodeWrap> {
+  const saltB64 = b64(nacl.randomBytes(16));
+  const key = await deriveRecoveryKey(code, saltB64);
+  const sealed = secretboxSeal(secretB64, key);
+  return { salt: saltB64, nonce: sealed.nonce, ciphertext: sealed.ciphertext };
+}
+
+export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string): Promise<string | null> {
+  const key = await deriveRecoveryKey(code, wrap.salt);
+  return secretboxOpen({ nonce: wrap.nonce, ciphertext: wrap.ciphertext }, key);
 }

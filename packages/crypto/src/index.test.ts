@@ -4,6 +4,10 @@ import {
   generateSigningKeyPair, signDetached, verifyDetached,
   convertPublicKey, convertSecretKey,
   generateSymmetricKey, secretboxSeal, secretboxOpen, boxSeal, boxOpen,
+  generateRecoveryCode,
+  deriveRecoveryKey,
+  sealWithRecoveryCode,
+  openWithRecoveryCode,
 } from "./index.js";
 
 describe("codecs", () => {
@@ -72,5 +76,32 @@ describe("box (key grants)", () => {
     const invalid = new Uint8Array(32);
     invalid[0] = 2; // y = 2 is not on the ed25519 curve
     expect(convertPublicKey(b64(invalid))).toBeNull();
+  });
+});
+
+describe("recovery code KDF", () => {
+  it("generates a code that is grouped, uppercase, base32-ish", () => {
+    const code = generateRecoveryCode();
+    expect(code).toMatch(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
+    expect(generateRecoveryCode()).not.toEqual(code);
+  });
+
+  it("derives a stable 32-byte key from (code, salt)", async () => {
+    const salt = "c2FsdHNhbHRzYWx0c2E=";
+    const k1 = await deriveRecoveryKey("ABCD-EFGH-JKLM-NPQR", salt);
+    const k2 = await deriveRecoveryKey("ABCD-EFGH-JKLM-NPQR", salt);
+    expect(k1).toEqual(k2);
+    expect(k1).not.toEqual(await deriveRecoveryKey("ABCD-EFGH-JKLM-NPQS", salt));
+  });
+
+  it("round-trips a secret through the code wrap", async () => {
+    const usk = generateSymmetricKey();
+    const code = generateRecoveryCode();
+    const wrap = await sealWithRecoveryCode(usk, code);
+    expect(wrap.salt).toBeTruthy();
+    expect(wrap.nonce).toBeTruthy();
+    expect(wrap.ciphertext).toBeTruthy();
+    expect(await openWithRecoveryCode(wrap, code)).toEqual(usk);
+    expect(await openWithRecoveryCode(wrap, generateRecoveryCode())).toBeNull();
   });
 });
