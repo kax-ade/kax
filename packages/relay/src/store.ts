@@ -65,6 +65,30 @@ export type UserRecoveryWrapRow = {
   createdAt: number;
 };
 
+export type RecoveryShareRow = {
+  id: string;
+  userId: string;
+  guardianDeviceId: string;
+  threshold: number;
+  totalShares: number;
+  sealedShare: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: number;
+};
+
+export type OrgRecoveryShareRow = {
+  id: string;
+  workspaceId: string;
+  adminDeviceId: string;
+  threshold: number;
+  totalShares: number;
+  sealedShare: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: number;
+};
+
 export type SessionArchiveStatus = "active" | "complete" | "failed";
 export type ArchiveVendor = "claude" | "codex";
 export type ArchiveKeyWrapRecipient = "owner" | "org";
@@ -249,6 +273,21 @@ export interface RelayStore {
   upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow>;
   findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null>;
   listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]>;
+  createRecoveryShare(input: { userId: string; guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<RecoveryShareRow>;
+  replaceRecoveryShares(userId: string, shares: { guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[]): Promise<RecoveryShareRow[]>;
+  listRecoveryShares(userId: string): Promise<RecoveryShareRow[]>;
+  findRecoveryShareForDevice(userId: string, guardianDeviceId: string): Promise<RecoveryShareRow | null>;
+  deleteRecoveryShare(id: string): Promise<boolean>;
+  createOrgRecoveryShare(input: { workspaceId: string; adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<OrgRecoveryShareRow>;
+  provisionOrgRecovery(input: {
+    workspaceId: string;
+    orgRecoveryPublicKey: string;
+    shares: { adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[];
+  }): Promise<{ workspace: WorkspaceRow; shares: OrgRecoveryShareRow[] } | null>;
+  clearOrgRecovery(workspaceId: string): Promise<WorkspaceRow | null>;
+  listOrgRecoveryShares(workspaceId: string): Promise<OrgRecoveryShareRow[]>;
+  findOrgRecoveryShareForDevice(workspaceId: string, adminDeviceId: string): Promise<OrgRecoveryShareRow | null>;
+  deleteOrgRecoveryShare(id: string): Promise<boolean>;
   // ---- T2 archive ----
   updateWorkspaceArchiveSettings(input: {
     workspaceId: string;
@@ -422,6 +461,8 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly keyGrants = new Map<string, KeyGrant>();
   private readonly devices = new Map<string, DeviceRow>();
   private readonly recoveryWraps = new Map<string, UserRecoveryWrapRow>();
+  private readonly recoveryShares = new Map<string, RecoveryShareRow>();
+  private readonly orgRecoveryShares = new Map<string, OrgRecoveryShareRow>();
   private readonly archives = new Map<string, SessionArchiveRow>();
   private readonly archivesBySession = new Map<string, string>();
   private readonly archiveChunks = new Map<string, ArchiveChunkRow>();
@@ -671,6 +712,93 @@ export class InMemoryRelayStore implements RelayStore {
 
   async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
     return [...this.recoveryWraps.values()].filter((r) => r.userId === userId).map((r) => ({ ...r }));
+  }
+
+  async createRecoveryShare(input: { userId: string; guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<RecoveryShareRow> {
+    const row: RecoveryShareRow = { id: randomUUID(), ...input, createdAt: Date.now() };
+    this.recoveryShares.set(row.id, row);
+    return { ...row };
+  }
+
+  async replaceRecoveryShares(userId: string, shares: { guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[]): Promise<RecoveryShareRow[]> {
+    for (const [id, share] of this.recoveryShares) {
+      if (share.userId === userId) this.recoveryShares.delete(id);
+    }
+    const rows = shares.map((share) => {
+      const row: RecoveryShareRow = { id: randomUUID(), userId, ...share, createdAt: Date.now() };
+      this.recoveryShares.set(row.id, row);
+      return { ...row };
+    });
+    return rows;
+  }
+
+  async listRecoveryShares(userId: string): Promise<RecoveryShareRow[]> {
+    return [...this.recoveryShares.values()]
+      .filter((share) => share.userId === userId)
+      .map((share) => ({ ...share }));
+  }
+
+  async findRecoveryShareForDevice(userId: string, guardianDeviceId: string): Promise<RecoveryShareRow | null> {
+    const row = [...this.recoveryShares.values()]
+      .find((share) => share.userId === userId && share.guardianDeviceId === guardianDeviceId);
+    return row ? { ...row } : null;
+  }
+
+  async deleteRecoveryShare(id: string): Promise<boolean> {
+    return this.recoveryShares.delete(id);
+  }
+
+  async createOrgRecoveryShare(input: { workspaceId: string; adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<OrgRecoveryShareRow> {
+    const row: OrgRecoveryShareRow = { id: randomUUID(), ...input, createdAt: Date.now() };
+    this.orgRecoveryShares.set(row.id, row);
+    return { ...row };
+  }
+
+  async provisionOrgRecovery(input: {
+    workspaceId: string;
+    orgRecoveryPublicKey: string;
+    shares: { adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[];
+  }): Promise<{ workspace: WorkspaceRow; shares: OrgRecoveryShareRow[] } | null> {
+    const workspace = this.workspaces.get(input.workspaceId);
+    if (!workspace) return null;
+    workspace.recoveryMode = "org-key";
+    workspace.orgRecoveryPublicKey = input.orgRecoveryPublicKey;
+    for (const [id, share] of this.orgRecoveryShares) {
+      if (share.workspaceId === input.workspaceId) this.orgRecoveryShares.delete(id);
+    }
+    const shares = input.shares.map((share) => {
+      const row: OrgRecoveryShareRow = { id: randomUUID(), workspaceId: input.workspaceId, ...share, createdAt: Date.now() };
+      this.orgRecoveryShares.set(row.id, row);
+      return { ...row };
+    });
+    return { workspace: { ...workspace }, shares };
+  }
+
+  async clearOrgRecovery(workspaceId: string): Promise<WorkspaceRow | null> {
+    const workspace = this.workspaces.get(workspaceId);
+    if (!workspace) return null;
+    workspace.recoveryMode = "none";
+    delete workspace.orgRecoveryPublicKey;
+    for (const [id, share] of this.orgRecoveryShares) {
+      if (share.workspaceId === workspaceId) this.orgRecoveryShares.delete(id);
+    }
+    return { ...workspace };
+  }
+
+  async listOrgRecoveryShares(workspaceId: string): Promise<OrgRecoveryShareRow[]> {
+    return [...this.orgRecoveryShares.values()]
+      .filter((share) => share.workspaceId === workspaceId)
+      .map((share) => ({ ...share }));
+  }
+
+  async findOrgRecoveryShareForDevice(workspaceId: string, adminDeviceId: string): Promise<OrgRecoveryShareRow | null> {
+    const row = [...this.orgRecoveryShares.values()]
+      .find((share) => share.workspaceId === workspaceId && share.adminDeviceId === adminDeviceId);
+    return row ? { ...row } : null;
+  }
+
+  async deleteOrgRecoveryShare(id: string): Promise<boolean> {
+    return this.orgRecoveryShares.delete(id);
   }
 
   async updateWorkspaceArchiveSettings(input: {
