@@ -10,6 +10,7 @@ import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
+import { S3ArchiveStorage } from "./archive/s3.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const JWT_SECRET = process.env.RELAY_JWT_SECRET;
@@ -26,6 +27,30 @@ const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
 const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url).pathname;
 
 const store = new PrismaRelayStore(new PrismaClient());
+let archive: S3ArchiveStorage | undefined;
+const s3Endpoint = process.env.S3_ENDPOINT;
+const s3AccessKey = process.env.S3_ACCESS_KEY_ID;
+const s3Secret = process.env.S3_SECRET_ACCESS_KEY;
+const s3Bucket = process.env.S3_BUCKET;
+const s3Region = process.env.S3_REGION ?? "us-east-1";
+const archiveTtl = Number(process.env.ARCHIVE_URL_TTL ?? 300);
+if (s3AccessKey && s3Secret && s3Bucket) {
+  archive = new S3ArchiveStorage({
+    endpoint: s3Endpoint,
+    region: s3Region,
+    accessKeyId: s3AccessKey,
+    secretAccessKey: s3Secret,
+    bucket: s3Bucket,
+    urlTtlSeconds: archiveTtl,
+  });
+  try {
+    await archive.validate();
+    console.log(`[relay] archive storage ready (bucket=${s3Bucket})`);
+  } catch (err) {
+    console.error("[relay] archive storage validation failed:", err);
+    archive = undefined;
+  }
+}
 const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET), ACCESS_TOKEN_TTL_SECONDS);
 const email: EmailTransport = EMAIL_TRANSPORT === "smtp"
   ? new SmtpEmailTransport({ url: process.env.SMTP_URL, from: EMAIL_FROM })
@@ -57,6 +82,7 @@ const app = await buildApp({
   presence,
   shareEvents,
   orgEvents,
+  archive,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
   iceConfig: {
