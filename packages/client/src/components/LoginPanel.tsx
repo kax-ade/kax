@@ -1,12 +1,22 @@
 import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
+import type { RecoveryStatusResponse } from "@cadre/protocol";
+import { Copy } from "lucide-react";
 import type { PersistedRelayAccount } from "../store/context.js";
 import { useSessionState } from "../react/context.js";
+import { buildProvisioning, recoverUskFromCode, sealUskForDevice } from "../crypto/recovery.js";
+import {
+  getRecoveryCodeWrap,
+  getRecoveryStatus,
+  postRecoveryWrap,
+  provisionRecovery,
+} from "../relay/recovery.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 
 type LoginStatus = "idle" | "awaiting" | "success" | "error";
+type RecoveryMode = "none" | "new-code" | "recover";
 
 interface DeviceStartResponse {
   deviceCode: string;
@@ -21,6 +31,17 @@ type DevicePollResponse =
   | { status: "denied" }
   | { status: "expired" }
   | { status: "ok"; token: string; refreshToken: string; userId: string; deviceId?: string };
+
+interface DeviceInfoResponse {
+  deviceId: string;
+  publicKey: string;
+  revokedAt?: string | null;
+}
+
+async function readError(response: Response, fallback: string): Promise<string> {
+  const body = (await response.json().catch(() => ({}))) as { error?: string };
+  return body.error ?? fallback;
+}
 
 export function LoginPanel({
   defaultRelayUrl,
@@ -46,6 +67,16 @@ export function LoginPanel({
   const [status, setStatus] = useState<LoginStatus>("idle");
   const [error, setError] = useState("");
   const [loggedInUserId, setLoggedInUserId] = useState("");
+  const [pendingAccount, setPendingAccount] = useState<PersistedRelayAccount>();
+  const [pendingToken, setPendingToken] = useState("");
+  const [recoveryMode, setRecoveryMode] = useState<RecoveryMode>("none");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
+  const [showRecoveryForm, setShowRecoveryForm] = useState(false);
+  const [recoveryInput, setRecoveryInput] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recovering, setRecovering] = useState(false);
+  const [lastRecoveryStatus, setLastRecoveryStatus] = useState<RecoveryStatusResponse>();
 
   const doFetch = fetchImpl ?? fetch;
   const wait = delayMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -56,9 +87,161 @@ export function LoginPanel({
     setActiveScope({ contextId: account.relayUrl });
   });
 
-  async function readError(response: Response, fallback: string): Promise<string> {
-    const body = (await response.json().catch(() => ({}))) as { error?: string };
-    return body.error ?? fallback;
+  async function fetchDevices(url: string, token: string): Promise<DeviceInfoResponse[]> {
+    const res = await doFetch(`${url}/auth/devices`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      throw new Error(await readError(res, `getting devices failed (${res.status})`));
+    }
+    return (await res.json()) as DeviceInfoResponse[];
+  }
+
+  async function fulfilMissingWraps(
+    account: PersistedRelayAccount,
+    token: string,
+    recoveryStatus: RecoveryStatusResponse,
+    includeCurrentDevice: boolean,
+  ): Promise<void> {
+    if (!account.usk || !account.recoverySecretKey || !recoveryStatus.recoveryPublicKey) return;
+
+    const missingDeviceIds = recoveryStatus.devicesMissingWrap.filter((deviceId) =>
+      includeCurrentDevice || deviceId !== account.deviceId,
+    );
+    if (missingDeviceIds.length === 0) return;
+
+    const devices = await fetchDevices(account.relayUrl, token);
+    const devicesById = new Map(devices.filter((device) => device.revokedAt == null).map((device) => [device.deviceId, device]));
+    const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
+    for (const deviceId of missingDeviceIds) {
+      const device = devicesById.get(deviceId);
+      if (!device) throw new Error(`device ${deviceId} missing from recovery device list`);
+      const wrap = sealUskForDevice(
+        account.usk,
+        account.recoverySecretKey,
+        device.deviceId,
+        device.publicKey,
+        recoveryStatus.recoveryPublicKey,
+      );
+      await postRecoveryWrap(account.relayUrl, identity, wrap, doFetch);
+    }
+  }
+
+  function finishLogin(account = pendingAccount): void {
+    if (!account) return;
+    completeLogin(account);
+    setPendingAccount(undefined);
+    setPendingToken("");
+    setRecoveryMode("none");
+    setRecoveryCode("");
+    setCopyStatus("");
+    setShowRecoveryForm(false);
+    setRecoveryInput("");
+    setRecoveryError("");
+    setLastRecoveryStatus(undefined);
+  }
+
+  async function ensureRecovery(url: string, token: string, account: PersistedRelayAccount): Promise<void> {
+    const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
+    const recoveryStatus = await getRecoveryStatus(url, identity, doFetch);
+    setLastRecoveryStatus(recoveryStatus);
+    setPendingToken(token);
+
+    if (!recoveryStatus.provisioned) {
+      const material = await buildProvisioning({
+        deviceId: account.deviceId ?? "",
+        devicePublicKey: account.publicKey,
+        deviceSecretKey: account.secretKey,
+      });
+      const accountWithRecovery: PersistedRelayAccount = {
+        ...account,
+        usk: material.usk,
+        recoverySecretKey: material.recoverySecretKey,
+        recoveryPublicKey: material.recoveryPublicKey,
+      };
+      await provisionRecovery(url, identity, {
+        recoveryPublicKey: material.recoveryPublicKey,
+        recoveryCodeWrap: material.recoveryCodeWrap,
+        deviceWraps: [material.deviceWrap],
+      }, doFetch);
+
+      addRelayAccount(accountWithRecovery);
+      setPendingAccount(accountWithRecovery);
+      setRecoveryCode(material.recoveryCode);
+      setRecoveryMode("new-code");
+      setStatus("success");
+      return;
+    }
+
+    const accountWithRecoveryPublicKey: PersistedRelayAccount = recoveryStatus.recoveryPublicKey
+      ? { ...account, recoveryPublicKey: recoveryStatus.recoveryPublicKey }
+      : account;
+    if (accountWithRecoveryPublicKey.usk && accountWithRecoveryPublicKey.recoverySecretKey) {
+      await fulfilMissingWraps(accountWithRecoveryPublicKey, token, recoveryStatus, false);
+      setStatus("success");
+      finishLogin(accountWithRecoveryPublicKey);
+      return;
+    }
+
+    setPendingAccount(accountWithRecoveryPublicKey);
+    setRecoveryMode("recover");
+    setStatus("success");
+  }
+
+  async function copyRecoveryCode(): Promise<void> {
+    if (!recoveryCode) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setCopyStatus("copy unavailable");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(recoveryCode);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("copy failed");
+    }
+  }
+
+  async function recoverWithCode(): Promise<void> {
+    if (!pendingAccount || !pendingToken) return;
+    const code = recoveryInput.trim();
+    if (!code) return;
+
+    setRecovering(true);
+    setRecoveryError("");
+    let completed = false;
+    try {
+      const identity = {
+        userId: pendingAccount.userId,
+        publicKey: pendingAccount.publicKey,
+        secretKey: pendingAccount.secretKey,
+      };
+      const wrap = await getRecoveryCodeWrap(pendingAccount.relayUrl, identity, doFetch);
+      if (wrap === null) {
+        throw new Error("recovery is not provisioned");
+      }
+      const usk = await recoverUskFromCode({ recoveryCodeWrap: wrap.recoveryCodeWrap }, code);
+      if (usk === null) {
+        setRecoveryError("incorrect recovery code");
+        return;
+      }
+
+      const accountWithUsk: PersistedRelayAccount = {
+        ...pendingAccount,
+        usk,
+        recoverySecretKey: usk,
+        recoveryPublicKey: wrap.recoveryPublicKey,
+      };
+      const recoveryStatus = lastRecoveryStatus ?? await getRecoveryStatus(pendingAccount.relayUrl, identity, doFetch);
+      await fulfilMissingWraps(accountWithUsk, pendingToken, recoveryStatus, true);
+      completed = true;
+      setRecovering(false);
+      finishLogin(accountWithUsk);
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!completed) setRecovering(false);
+    }
   }
 
   async function signIn(): Promise<void> {
@@ -74,6 +257,15 @@ export function LoginPanel({
     setUserCode("");
     setVerificationUrl("");
     setLoggedInUserId("");
+    setPendingAccount(undefined);
+    setPendingToken("");
+    setRecoveryMode("none");
+    setRecoveryCode("");
+    setCopyStatus("");
+    setShowRecoveryForm(false);
+    setRecoveryInput("");
+    setRecoveryError("");
+    setLastRecoveryStatus(undefined);
 
     try {
       const keyPair = generateSigningKeyPair();
@@ -121,18 +313,21 @@ export function LoginPanel({
         if (!deviceRes.ok) {
           throw new Error(await readError(deviceRes, `device registration failed (${deviceRes.status})`));
         }
+        const device = (await deviceRes.json()) as DeviceInfoResponse;
+        const deviceId = device.deviceId ?? poll.deviceId;
+        if (!deviceId) throw new Error("device registration did not return a device id");
 
         const account: PersistedRelayAccount = {
           relayUrl: url,
           userId: poll.userId,
           publicKey: keyPair.publicKey,
           secretKey: keyPair.secretKey,
+          deviceId,
           displayName: poll.userId,
           refreshToken: poll.refreshToken,
         };
-        completeLogin(account);
         setLoggedInUserId(poll.userId);
-        setStatus("success");
+        await ensureRecovery(url, poll.token, account);
         return;
       }
 
@@ -191,7 +386,82 @@ export function LoginPanel({
         ) : null}
 
         {status === "success" ? (
-          <p className="mt-6 text-sm text-ok">logged in as {loggedInUserId}</p>
+          <div className="mt-6 grid gap-4">
+            <p className="text-sm text-ok">logged in as {loggedInUserId}</p>
+
+            {recoveryMode === "new-code" && recoveryCode ? (
+              <div className="grid gap-3 rounded-md border border-border bg-background p-4" role="status" aria-live="polite">
+                <div>
+                  <h2 className="text-sm font-semibold">Save this recovery code</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Save this recovery code. It&apos;s the only way to recover your sessions if you lose all devices.
+                  </p>
+                </div>
+                <p className="select-all rounded-md border border-border bg-card px-3 py-2 font-mono text-lg font-semibold tracking-widest">
+                  {recoveryCode}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={() => void copyRecoveryCode()} aria-label="copy recovery code">
+                    <Copy aria-hidden />
+                    Copy
+                  </Button>
+                  <Button type="button" onClick={() => finishLogin()}>
+                    I saved it
+                  </Button>
+                </div>
+                {copyStatus ? <p className="text-xs text-muted-foreground">{copyStatus}</p> : null}
+              </div>
+            ) : null}
+
+            {recoveryMode === "recover" ? (
+              <div className="grid gap-3 rounded-md border border-border bg-background p-4">
+                <div>
+                  <h2 className="text-sm font-semibold">Recover this device</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    This account already has a recovery key. Use your recovery code to unlock recovery on this device.
+                  </p>
+                </div>
+                {!showRecoveryForm ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" onClick={() => setShowRecoveryForm(true)}>
+                      Recover with code
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => finishLogin()}>
+                      Continue without recovery
+                    </Button>
+                  </div>
+                ) : (
+                  <form
+                    className="grid gap-3"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void recoverWithCode();
+                    }}
+                  >
+                    <div className="grid gap-2">
+                      <Label htmlFor="login-panel-recovery-code">Recovery code</Label>
+                      <Input
+                        id="login-panel-recovery-code"
+                        aria-label="recovery code"
+                        value={recoveryInput}
+                        placeholder="ABCD-EFGH-JKLM-NPQR"
+                        onChange={(event) => setRecoveryInput(event.target.value.toUpperCase())}
+                      />
+                    </div>
+                    {recoveryError ? <p className="text-sm text-destructive">{recoveryError}</p> : null}
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="submit" disabled={recovering || !recoveryInput.trim()}>
+                        {recovering ? "Recovering..." : "Recover"}
+                      </Button>
+                      <Button type="button" variant="outline" onClick={() => finishLogin()}>
+                        Continue without recovery
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </section>

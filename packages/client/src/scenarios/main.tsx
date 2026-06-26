@@ -41,7 +41,7 @@ async function markReady(): Promise<void> {
   await Promise.resolve();
   await nextFrame();
   await nextFrame();
-  for (let attempts = 0; attempts < 60 && document.querySelector("[data-scenario-loading]"); attempts += 1) {
+  for (let attempts = 0; attempts < 240 && document.querySelector("[data-scenario-loading]"); attempts += 1) {
     await nextFrame();
   }
   document.documentElement.setAttribute("data-scenario-ready", "true");

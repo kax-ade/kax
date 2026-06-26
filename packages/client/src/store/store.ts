@@ -291,6 +291,10 @@ export function createSessionStore(): StoreApi<SessionState> {
         publicKey: account.publicKey,
         secretKey: account.secretKey,
         displayName: account.displayName,
+        deviceId: account.deviceId,
+        usk: account.usk,
+        recoverySecretKey: account.recoverySecretKey,
+        recoveryPublicKey: account.recoveryPublicKey,
         relayOnly: account.relayOnly,
       };
       const contexts = new Map(current.contexts);
