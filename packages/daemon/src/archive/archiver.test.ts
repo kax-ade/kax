@@ -9,6 +9,7 @@ import {
 import type { ArchiveInfo } from "@cadre/protocol";
 import { ArchiveHttpError } from "./client.js";
 import { FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE_FAILURES, SessionArchiver } from "./archiver.js";
+import { SessionKeyStore } from "./key-store.js";
 
 function makeClientMock() {
   return {
@@ -32,6 +33,7 @@ function archiveInfo(overrides: Partial<ArchiveInfo> = {}): ArchiveInfo {
     ownerUserId: "U",
     vendor: "claude",
     status: "active",
+    currentKeyId: 0,
     chunkCount: 0,
     totalBytes: 0,
     createdAt: 0,
@@ -156,7 +158,7 @@ describe("SessionArchiver", () => {
     bytes = new Uint8Array(FLUSH_SIZE_THRESHOLD).fill(7);
     size = bytes.length;
     await archiver.pokeOnSize(size);
-    expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0, keyId: 0 });
+    expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0 });
     expect(client.putObject).toHaveBeenCalledWith("http://m/u", expect.any(Uint8Array));
     expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining({ size: bytes.length }));
     const registerOrder = client.registerChunk.mock.invocationCallOrder[0]!;
@@ -166,6 +168,81 @@ describe("SessionArchiver", () => {
     expect(putOrder).toBeLessThan(confirmOrder);
     await archiver.pokeOnSize(size);
     expect(client.registerChunk).toHaveBeenCalledTimes(1);
+    archiver.stop();
+  });
+
+  it("rotates K_s for future chunks while old chunks remain decryptable with the old key", async () => {
+    const client = makeClientMock();
+    const owner = generateSigningKeyPair();
+    const org = generateSigningKeyPair();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo({
+      ownerRecoveryPublicKey: owner.publicKey,
+      orgRecoveryPublicKey: org.publicKey,
+    }));
+    client.postKeyWrap.mockResolvedValue(undefined);
+    client.registerChunk.mockImplementation((_sessionId: string, body: { index: number }) =>
+      Promise.resolve({ index: body.index, objectKey: `k${body.index}`, putUrl: `http://m/${body.index}`, ttlSeconds: 300 }));
+    client.putObject.mockResolvedValue(undefined);
+    client.confirmChunk.mockResolvedValue(undefined);
+
+    const oldKey = generateSymmetricKey();
+    const sessionKeyStore = new SessionKeyStore();
+    sessionKeyStore.set("S", oldKey);
+    const rotated: { sessionId: string; key: string }[] = [];
+    const first = new Uint8Array(FLUSH_SIZE_THRESHOLD).fill(1);
+    const second = new Uint8Array(FLUSH_SIZE_THRESHOLD).fill(2);
+    let bytes = new Uint8Array(0);
+    let size = 0;
+
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S",
+        machineId: "M",
+        workspaceId: "W",
+        ownerUserId: "U",
+        vendor: "claude",
+        transcriptPath: "/tmp/jsonl",
+        sessionKey: oldKey,
+      },
+      {
+        client,
+        sessionKeyStore,
+        onSessionKeyRotated: (sessionId, key) => rotated.push({ sessionId, key }),
+        readBytes: async (_p, from, to) => bytes.slice(from, to),
+        statSize: async () => size,
+        now: () => 0,
+      },
+    );
+
+    await archiver.start();
+    bytes = first;
+    size = bytes.length;
+    await archiver.pokeOnSize(size);
+    const firstCipher = client.putObject.mock.calls[0]![1] as Uint8Array;
+    const firstNonce = client.confirmChunk.mock.calls[0]![2].nonce;
+    expect(secretboxOpen({ nonce: firstNonce, ciphertext: b64(firstCipher) }, oldKey)).toBe(b64(first));
+
+    await archiver.rotateKey(1);
+    const newKey = sessionKeyStore.get("S")!;
+    expect(newKey).not.toBe(oldKey);
+    expect(rotated).toEqual([{ sessionId: "S", key: newKey }]);
+    expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "owner", keyId: 1 }));
+    expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "org", keyId: 1 }));
+
+    const combined = new Uint8Array(first.length + second.length);
+    combined.set(first);
+    combined.set(second, first.length);
+    bytes = combined;
+    size = combined.length;
+    await archiver.pokeOnSize(size);
+
+    expect(client.registerChunk).toHaveBeenNthCalledWith(1, "S", { index: 0 });
+    expect(client.registerChunk).toHaveBeenNthCalledWith(2, "S", { index: 1 });
+    const secondCipher = client.putObject.mock.calls[1]![1] as Uint8Array;
+    const secondNonce = client.confirmChunk.mock.calls[1]![2].nonce;
+    expect(secretboxOpen({ nonce: secondNonce, ciphertext: b64(secondCipher) }, oldKey)).toBeNull();
+    expect(secretboxOpen({ nonce: secondNonce, ciphertext: b64(secondCipher) }, newKey)).toBe(b64(second));
     archiver.stop();
   });
 

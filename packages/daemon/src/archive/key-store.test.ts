@@ -22,6 +22,16 @@ describe("SessionKeyStore", () => {
     expect(() => s.set("S1", "OTHER")).toThrow();
   });
 
+  it("replaces an existing key only through rotate", () => {
+    const s = new SessionKeyStore();
+    s.set("S1", "K1");
+
+    s.rotate("S1", "K2");
+
+    expect(s.get("S1")).toBe("K2");
+    expect(() => s.set("S1", "K3")).toThrow();
+  });
+
   it("drops a key on end and entries snapshot reflects state", () => {
     const s = new SessionKeyStore();
     s.ensure("A");

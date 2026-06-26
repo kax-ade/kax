@@ -6,6 +6,7 @@ import {
   convertPublicKey,
   convertSecretKey,
   generateSigningKeyPair,
+  generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
 import type {
@@ -19,6 +20,7 @@ import type {
   ChunkRegisterResponse,
 } from "@cadre/protocol";
 import { ArchiveHttpError } from "./client.js";
+import type { SessionKeyStore } from "./key-store.js";
 
 export const FLUSH_PERIOD_MS = 10_000;
 export const FLUSH_SIZE_THRESHOLD = 256 * 1024;
@@ -37,6 +39,8 @@ export interface ArchiveClientLike {
 
 export interface ArchiverDeps {
   client: ArchiveClientLike;
+  sessionKeyStore?: SessionKeyStore;
+  onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
   readBytes: (path: string, from: number, to: number) => Promise<Uint8Array>;
   statSize: (path: string) => Promise<number>;
   now: () => number;
@@ -105,12 +109,12 @@ export class SessionArchiver {
       archive,
       lastOffset: archive.totalBytes,
       nextIndex: archive.chunkCount,
-      keyId: 0,
+      keyId: archive.currentKeyId,
       consecutiveFailures: 0,
       status: "active",
     };
 
-    await this.postKeyWraps(archive);
+    await this.postKeyWraps(archive, this.init.sessionKey, 0);
     this.timer = setInterval(() => { void this.tick(); }, FLUSH_PERIOD_MS);
   }
 
@@ -146,6 +150,19 @@ export class SessionArchiver {
     await this.flush();
   }
 
+  async rotateKey(newKeyId: number): Promise<void> {
+    if (this.state === undefined || this.state.status !== "active") return;
+    if (newKeyId <= this.state.keyId) return;
+    if (this.currentFlush !== undefined) await this.currentFlush;
+
+    const newSessionKey = generateSymmetricKey();
+    this.deps.sessionKeyStore?.rotate(this.init.sessionId, newSessionKey);
+    await this.postKeyWraps(this.state.archive!, newSessionKey, newKeyId);
+    this.state.keyId = newKeyId;
+    this.init.sessionKey = newSessionKey;
+    await this.deps.onSessionKeyRotated?.(this.init.sessionId, newSessionKey);
+  }
+
   private createArchiveBody(): ArchiveCreateRequest {
     const body: ArchiveCreateRequest = {
       sessionId: this.init.sessionId,
@@ -158,22 +175,22 @@ export class SessionArchiver {
     return body;
   }
 
-  private async postKeyWraps(archive: ArchiveInfo): Promise<void> {
+  private async postKeyWraps(archive: ArchiveInfo, sessionKey: string, keyId: number): Promise<void> {
     if (archive.ownerRecoveryPublicKey !== null) {
-      await this.postKeyWrap(archive.ownerRecoveryPublicKey, "owner");
+      await this.postKeyWrap(archive.ownerRecoveryPublicKey, "owner", sessionKey, keyId);
     }
     if (archive.orgRecoveryPublicKey !== null) {
-      await this.postKeyWrap(archive.orgRecoveryPublicKey, "org");
+      await this.postKeyWrap(archive.orgRecoveryPublicKey, "org", sessionKey, keyId);
     }
   }
 
-  private async postKeyWrap(recipientPublicKey: string, recipient: "owner" | "org"): Promise<void> {
+  private async postKeyWrap(recipientPublicKey: string, recipient: "owner" | "org", sessionKey: string, keyId: number): Promise<void> {
     const recipientCurve = convertPublicKey(recipientPublicKey);
     if (recipientCurve === null) return;
     const eph = generateSigningKeyPair();
-    const sealed = boxSeal(this.init.sessionKey, recipientCurve, convertSecretKey(eph.secretKey));
+    const sealed = boxSeal(sessionKey, recipientCurve, convertSecretKey(eph.secretKey));
     await this.deps.client.postKeyWrap(this.init.sessionId, {
-      keyId: 0,
+      keyId,
       recipient,
       boxed: sealed.ciphertext,
       nonce: sealed.nonce,
@@ -210,8 +227,7 @@ export class SessionArchiver {
       const sealed = secretboxSeal(b64(delta), this.init.sessionKey);
       const cipherBytes = b64decode(sealed.ciphertext);
       const index = state.nextIndex;
-      const keyId = state.keyId;
-      const registered = await this.deps.client.registerChunk(this.init.sessionId, { index, keyId });
+      const registered = await this.deps.client.registerChunk(this.init.sessionId, { index });
       await this.deps.client.putObject(registered.putUrl, cipherBytes);
       await this.deps.client.confirmChunk(this.init.sessionId, index, {
         nonce: sealed.nonce,

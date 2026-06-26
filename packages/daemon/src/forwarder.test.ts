@@ -4,7 +4,7 @@ import type { AgentAdapter, NormalizedEvent } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
 import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
-  generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
+  generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
@@ -121,6 +121,7 @@ function makeHarness(extra: {
   const lifecycle = new EventEmitter();
   const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
   const injected: unknown[] = [];
+  const sessionKeyStore = new SessionKeyStore();
   const forwarder = new RelayForwarder({
     relayUrl, machineId, bindingId: extra.bindingId ?? "binding-1",
     publicKey: machineKp.publicKey, secretKey: machineKp.secretKey,
@@ -138,7 +139,7 @@ function makeHarness(extra: {
     peerFactory: extra.peerFactory,
     relayOnly: extra.relayOnly,
     log: extra.log,
-    sessionKeyStore: new SessionKeyStore(),
+    sessionKeyStore,
   });
   const openGrant = (grant: KeyGrant): string | null =>
     boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
@@ -147,7 +148,7 @@ function makeHarness(extra: {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, shareeKp, harnessShares, roleCalls };
+  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, shareeKp, harnessShares, roleCalls, sessionKeyStore };
 }
 
 function openAdapter(): AgentAdapter {
@@ -552,6 +553,30 @@ describe("RelayForwarder", () => {
       publicKey: h.shareeKp.publicKey, displayName: "Evil",
     });
     expect(h.grants().some((g) => g.granteeUserId === "u-evil")).toBe(false);
+  });
+
+  it("re-publishes a rotated session key only to current relay sharees", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    const staleKp = generateSigningKeyPair();
+    h.socket.emit("share", {
+      machineId: "m-relay", userId: "u-stale", role: "collaborator",
+      publicKey: staleKp.publicKey, displayName: "Stale",
+    });
+    expect(h.grants().some((g) => g.granteeUserId === "u-stale")).toBe(true);
+    h.harnessShares.push({
+      machineId: "m-relay", userId: "u-active", role: "collaborator",
+      publicKey: h.shareeKp.publicKey, displayName: "Active",
+    });
+
+    const rotatedKey = generateSymmetricKey();
+    h.sessionKeyStore.rotate("s-1", rotatedKey);
+    const before = h.grants().length;
+    await h.forwarder.republishSessionKey("s-1", rotatedKey);
+
+    const republished = h.grants().slice(before).filter((grant) => grant.scope === "session");
+    expect(republished.map((grant) => grant.granteeUserId).sort()).toEqual(["u-active", "u-owner"]);
+    expect(republished.some((grant) => grant.granteeUserId === "u-stale")).toBe(false);
   });
 
   it("dispatches session.fork socket events to the manager hook", async () => {

@@ -43,6 +43,7 @@ function archiveInfo(overrides: Partial<ArchiveInfo> = {}): ArchiveInfo {
     ownerUserId: "u-owner",
     vendor: "claude",
     status: "active",
+    currentKeyId: 0,
     chunkCount: 0,
     totalBytes: 0,
     createdAt: 0,
@@ -186,6 +187,48 @@ describe("SessionManager archive wiring", () => {
 
     await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "app-1", machineId: "m-1" })));
     expect(locateTranscript).toHaveBeenCalledWith("claude", "app-1", undefined);
+    await manager.stopAll();
+  });
+
+  it("handles session.rotate-key by rotating the active archiver and notifying the forwarder hook", async () => {
+    const registry = new AdapterRegistry();
+    registry.register(openAdapter());
+    const client = archiveClient();
+    const sessionKeyStore = new SessionKeyStore();
+    const rotated: { sessionId: string; key: string }[] = [];
+    const manager = new SessionManager({
+      registry,
+      newId: () => "s-1",
+      now: () => "T",
+      sessionKeyStore,
+      onSessionKeyRotated: (sessionId, key) => rotated.push({ sessionId, key }),
+      archive: {
+        client,
+        locateTranscript: () => Promise.resolve(tempTranscript()),
+        ownerUserIdFor: () => Promise.resolve("u-owner"),
+        workspaceIdFor: () => Promise.resolve("w-1"),
+      },
+    });
+
+    manager.handle(
+      { type: "session.spawn", machineId: "m-1", vendor: "claude", cwd: "/x", args: { adapterId: "open" } },
+      { connectionId: "c-1", identity: { userId: "u-owner", name: "Owner" }, reply: () => {} },
+    );
+    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalled());
+    const oldKey = sessionKeyStore.get("s-1");
+
+    await manager.handleSessionRotateKey({
+      type: "session.rotate-key",
+      sessionId: "s-1",
+      archiveId: "A1",
+      newKeyId: 1,
+    });
+
+    const newKey = sessionKeyStore.get("s-1");
+    expect(newKey).toBeDefined();
+    expect(newKey).not.toBe(oldKey);
+    expect(client.postKeyWrap).toHaveBeenCalledWith("s-1", expect.objectContaining({ keyId: 1, recipient: "owner" }));
+    expect(rotated).toEqual([{ sessionId: "s-1", key: newKey }]);
     await manager.stopAll();
   });
 });

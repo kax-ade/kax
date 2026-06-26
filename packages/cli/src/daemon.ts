@@ -91,6 +91,9 @@ export async function startDaemon(
       worktreeRoot: options.worktreeRoot,
       adapterRegistry: options.adapterRegistry,
       sessionKeyStore,
+      onSessionKeyRotated: (sessionId, newKey) => {
+        for (const forwarder of forwarders) void forwarder.republishSessionKey(sessionId, newKey);
+      },
     };
     if (archive !== undefined) hostOptions.archive = archive;
     const handle = createSessionHostHandle(hostOptions);
@@ -133,6 +136,9 @@ export async function startDaemon(
             machineSecretKey: binding.secretKey,
             bindingId: binding.bindingId,
           });
+        },
+        handleSessionRotateKey: (event) => {
+          void relayManager.handleSessionRotateKey(event);
         },
         peerFactory,
         relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),

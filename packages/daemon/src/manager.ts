@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionForkEvent, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
@@ -32,6 +32,7 @@ export interface SessionManagerDeps {
   sessionKeyStore?: SessionKeyStore;
   archive?: SessionManagerArchiveDeps;
   restoreForkTranscript?: RestoreForkTranscript;
+  onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
 }
 
 export interface SessionForkContext {
@@ -68,6 +69,7 @@ export class SessionManager {
   private readonly sessionKeyStore: SessionKeyStore;
   private readonly archive?: SessionManagerArchiveDeps;
   private readonly restoreForkTranscript: RestoreForkTranscript;
+  private readonly onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
   private readonly archivers = new Map<string, SessionArchiver>();
   private readonly archiverStarts = new Map<string, Promise<void>>();
   private readonly archiverFinalizes = new Map<string, Promise<void>>();
@@ -103,6 +105,7 @@ export class SessionManager {
     this.sessionKeyStore = deps.sessionKeyStore ?? new SessionKeyStore();
     this.archive = deps.archive;
     this.restoreForkTranscript = deps.restoreForkTranscript ?? defaultRestoreForkTranscript;
+    this.onSessionKeyRotated = deps.onSessionKeyRotated;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -506,6 +509,12 @@ export class SessionManager {
     }
   }
 
+  async handleSessionRotateKey(event: SessionRotateKeyEvent): Promise<void> {
+    const archiver = this.archivers.get(event.sessionId);
+    if (archiver === undefined) return;
+    await archiver.rotateKey(event.newKeyId);
+  }
+
   /** 0c: current local viewer lists (the same data the 3a presence events carry). */
   listLocalPresence(): PresenceMsg[] {
     const sessionIds = new Set<string>();
@@ -802,7 +811,14 @@ export class SessionManager {
         sessionKey,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
       },
-      { client: this.archive.client, readBytes, statSize, now: () => Date.now() },
+      {
+        client: this.archive.client,
+        sessionKeyStore: this.sessionKeyStore,
+        onSessionKeyRotated: this.onSessionKeyRotated,
+        readBytes,
+        statSize,
+        now: () => Date.now(),
+      },
     );
     this.archivers.set(summary.sessionId, archiver);
     try {

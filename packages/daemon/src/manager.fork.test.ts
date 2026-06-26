@@ -42,6 +42,7 @@ function archiveInfo(overrides: Partial<ArchiveInfo> = {}): ArchiveInfo {
     ownerUserId: "u-owner",
     vendor: "claude",
     status: "active",
+    currentKeyId: 0,
     chunkCount: 0,
     totalBytes: 0,
     createdAt: 0,
