@@ -530,7 +530,6 @@ export type ArchiveRotateKeyResponse = z.infer<typeof ArchiveRotateKeyResponse>;
 
 export const ChunkRegisterRequest = z.object({
   index: z.number().int().nonnegative(),
-  keyId: z.number().int().nonnegative().default(0),
 });
 export type ChunkRegisterRequest = z.infer<typeof ChunkRegisterRequest>;
 
