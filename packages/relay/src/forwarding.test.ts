@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
+import { EventEmitter } from "node:events";
 import { Server } from "socket.io";
 import { io as ioc, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { KeyGrant, RelayFrame } from "@cadre/protocol";
+import type { KeyGrant, RelayFrame, SessionForkEvent } from "@cadre/protocol";
 import { RelayAuth } from "./auth.js";
 import { canRead } from "./effective-role.js";
 import { attachLive } from "./live.js";
@@ -16,6 +17,7 @@ describe("relay forwarding", () => {
   let io: Server;
   let store: InMemoryRelayStore;
   let auth: RelayAuth;
+  let shareEvents: EventEmitter;
   let port: number;
   let machineId: string;
   let ownerId: string;
@@ -40,6 +42,7 @@ describe("relay forwarding", () => {
   beforeEach(async () => {
     store = new InMemoryRelayStore();
     auth = new RelayAuth(SECRET);
+    shareEvents = new EventEmitter();
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");
     ownerId = admin!.id;
     strangerId = (await store.createUser("pk-stranger", "Stranger")).id;
@@ -50,7 +53,7 @@ describe("relay forwarding", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence: new InMemoryPresenceTracker() });
+    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence: new InMemoryPresenceTracker(), shareEvents });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
@@ -210,5 +213,24 @@ describe("relay forwarding", () => {
     });
     await settle();
     expect(await store.listKeyGrants("someone-else", ownerId)).toHaveLength(0);
+  });
+
+  it("forwards session.fork events to the target machine uplink", async () => {
+    const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+    await once(machine, "connect");
+    const event: SessionForkEvent = {
+      type: "session.fork",
+      archiveSessionId: "s-archive",
+      newSessionId: "s-new",
+      parentSessionId: "s-archive",
+      vendor: "claude",
+      cwd: "C:\\repo",
+      workspaceId: "w-1",
+    };
+
+    const seen = once<SessionForkEvent>(machine, "session.fork");
+    shareEvents.emit("session.fork", { machineId, event });
+
+    expect(await seen).toEqual(event);
   });
 });

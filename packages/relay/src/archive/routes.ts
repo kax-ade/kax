@@ -1,14 +1,18 @@
 import {
   ArchiveCreateRequest,
+  ArchiveForkRequest,
   ArchiveKeyWrapPostRequest,
   ArchiveStatusPatch,
   ChunkConfirmRequest,
   ChunkRegisterRequest,
   WorkspaceArchiveSettingsRequest,
   type ArchiveChunkEntry,
+  type ArchiveForkResponse,
   type ArchiveInfo,
+  type SessionForkEvent,
   type ArchiveUnwrapMaterial,
 } from "@cadre/protocol";
+import type { EventEmitter } from "node:events";
 import type { FastifyInstance } from "fastify";
 import { readUserPrincipal, sendUnauthorized } from "../app-helpers.js";
 import type { RelayAuth } from "../auth.js";
@@ -23,11 +27,14 @@ const ARCHIVE_DISABLED = { error: "archive disabled for workspace" } as const;
 const OWNER_NO_RECOVERY = { error: "session owner has no recovery key" } as const;
 const STORAGE_UNCONFIGURED = { error: "archive storage not configured" } as const;
 const ORG_KEY_REQUIRES_OPK = { error: "org-key mode requires orgRecoveryPublicKey" } as const;
+const TARGET_MACHINE_NOT_IN_ARCHIVE_WORKSPACE = { error: "target machine not in archive workspace" } as const;
+const NEW_SESSION_ID_ALREADY_IN_USE = { error: "newSessionId already in use" } as const;
 
 interface Deps {
   store: RelayStore;
   auth: RelayAuth;
   archive?: ArchiveStorage;
+  shareEvents?: EventEmitter;
 }
 
 function toArchiveInfo(row: SessionArchiveRow, ownerUpk: string | null, orgUpk: string | null): ArchiveInfo {
@@ -126,6 +133,48 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const ownerRec = await deps.store.getUserRecoveryKey(row.ownerUserId);
     const ws = await deps.store.findWorkspace(row.workspaceId);
     return toArchiveInfo(row, ownerRec?.recoveryPublicKey ?? null, ws?.orgRecoveryPublicKey ?? null);
+  });
+
+  app.post("/archives/:sessionId/fork", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const { sessionId } = request.params as { sessionId: string };
+    const parsed = ArchiveForkRequest.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+    const archive = await deps.store.findSessionArchive(sessionId);
+    if (archive === null) return reply.code(404).send(NOT_FOUND);
+    const targetMachine = await deps.store.findMachine(parsed.data.targetMachineId);
+    if (targetMachine === null || targetMachine.workspaceId !== archive.workspaceId) {
+      return reply.code(400).send(TARGET_MACHINE_NOT_IN_ARCHIVE_WORKSPACE);
+    }
+    const sourceRole = await effectiveRole(deps.store, principal.id, { workspaceId: archive.workspaceId, sessionId });
+    if (!canRead(sourceRole)) return reply.code(403).send(FORBIDDEN);
+    const targetRole = await effectiveRole(deps.store, principal.id, { workspaceId: targetMachine.workspaceId });
+    if (!canWrite(targetRole)) return reply.code(403).send(FORBIDDEN);
+
+    const [collidingSession, collidingArchive] = await Promise.all([
+      deps.store.findSession(parsed.data.newSessionId),
+      deps.store.findSessionArchive(parsed.data.newSessionId),
+    ]);
+    if (collidingSession !== null || collidingArchive !== null) {
+      return reply.code(409).send(NEW_SESSION_ID_ALREADY_IN_USE);
+    }
+
+    const event = {
+      type: "session.fork",
+      archiveSessionId: sessionId,
+      newSessionId: parsed.data.newSessionId,
+      parentSessionId: sessionId,
+      vendor: archive.vendor,
+      cwd: parsed.data.cwd,
+      workspaceId: archive.workspaceId,
+    } satisfies SessionForkEvent;
+    deps.shareEvents?.emit("session.fork", { machineId: targetMachine.id, event });
+
+    return {
+      newSessionId: parsed.data.newSessionId,
+      archiveId: archive.id,
+    } satisfies ArchiveForkResponse;
   });
 
   app.patch("/archives/:sessionId", async (request, reply) => {
