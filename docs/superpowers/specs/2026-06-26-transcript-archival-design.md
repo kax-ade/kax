@@ -34,7 +34,7 @@ new account-level primitive is the per-user recovery key (T1).
 | A8 | **Recovery key is user-based, not workspace-based.** No workspace-wide skeleton key. Each session's `K_s` is sealed to the **session owner's** recovery public key. The blast radius of a compromised device is one user's sessions (plus what was explicitly shared to them). |
 | A9 | **Recovery mechanisms:** **A (self-recovery code)** is baseline for every user; the workspace selects **B (per-user guardians)** or **C (org threshold key)** — or neither — via a `recoveryMode` setting. Both B and C are implemented. |
 | A10 | **Revocation (v1):** policy revocation (delete the per-session `KeyGrant` + ACL) + short pre-signed-URL TTL + an **epoch-ready manifest** (chunks carry a `keyId`). Cryptographic **key rotation on revoke** (T7) is a designed-for fast-follow, not v1. |
-| A11 | **Libraries pinned:** object store client = **`@aws-sdk/client-s3`** + `@aws-sdk/s3-request-presigner` (relay only — daemons/clients use plain `fetch()` against pre-signed URLs); Shamir = **`shamir-secret-sharing`** (browser-safe, runs client-side in the Tauri webview); recovery-code KDF = **`@node-rs/argon2`** (already a relay dep). |
+| A11 | **Libraries pinned:** object store client = **`@aws-sdk/client-s3`** + `@aws-sdk/s3-request-presigner` (relay only — daemons/clients use plain `fetch()` against pre-signed URLs); Shamir = **`shamir-secret-sharing`** (browser-safe, runs client-side in the Tauri webview); recovery-code KDF = **`hash-wasm`** Argon2id (browser-safe — the KDF runs **client-side**, since the recovery code never reaches the relay). `@node-rs/argon2` stays for **server-side password** hashing only (it is native Node, not webview-safe). |
 | A12 | **Built on landed code:** the User System (U1–U6) is already implemented; this spec **extends it in place** (no new User-System phase is a precondition). The whole feature is intended to run in **autonomous mode** end-to-end — §15 fixes every default so no phase stalls on a human gate. |
 
 ---
@@ -446,7 +446,8 @@ credentials for T2+ live tests) — never to ask a preference.
 
 ### 15.1 Pinned parameters
 - **Libraries:** per A11 — `@aws-sdk/client-s3` (+ presigner) on the relay; `shamir-secret-sharing`
-  client-side; `@node-rs/argon2` for the recovery-code KDF.
+  client-side; **`hash-wasm`** Argon2id for the client-side recovery-code KDF (`@node-rs/argon2`
+  stays for server-side password hashing only).
 - **Cadence:** flush a chunk every **10 s OR 256 KiB**, whichever comes first; always a final flush on
   session end.
 - **Pre-signed URL TTL:** **300 s** (`ARCHIVE_URL_TTL`, configurable).
