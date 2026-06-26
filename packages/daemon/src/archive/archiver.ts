@@ -79,7 +79,7 @@ export async function readBytes(path: string, from: number, to: number): Promise
 export class SessionArchiver {
   private state?: ArchiverState;
   private timer?: ReturnType<typeof setInterval>;
-  private inFlight = false;
+  private currentFlush: Promise<void> | undefined;
 
   constructor(private readonly init: ArchiverInit, private readonly deps: ArchiverDeps) {}
 
@@ -120,8 +120,9 @@ export class SessionArchiver {
 
   async finalize(): Promise<void> {
     this.stop();
+    if (this.currentFlush !== undefined) await this.currentFlush;
     if (this.state === undefined || this.state.status !== "active") return;
-    await this.tick();
+    await this.flush();
     if (this.state.status !== "active") return;
     try {
       await this.deps.client.patchStatus(this.init.sessionId, { status: "complete" });
@@ -139,7 +140,6 @@ export class SessionArchiver {
   }
 
   async tick(): Promise<void> {
-    if (this.inFlight) return;
     await this.flush();
   }
 
@@ -178,20 +178,35 @@ export class SessionArchiver {
   }
 
   private async flush(): Promise<void> {
+    if (this.currentFlush !== undefined) {
+      await this.currentFlush;
+      return;
+    }
     if (this.state === undefined || this.state.status !== "active") return;
-    this.inFlight = true;
+    const run = this.flushOnce();
+    this.currentFlush = run;
+    try {
+      await run;
+    } finally {
+      if (this.currentFlush === run) this.currentFlush = undefined;
+    }
+  }
+
+  private async flushOnce(): Promise<void> {
+    const state = this.state;
+    if (state === undefined || state.status !== "active") return;
     try {
       const size = await this.deps.statSize(this.init.transcriptPath);
-      if (size <= this.state.lastOffset) return;
+      if (size <= state.lastOffset) return;
 
-      const from = this.state.lastOffset;
+      const from = state.lastOffset;
       const delta = await this.deps.readBytes(this.init.transcriptPath, from, size);
       if (delta.byteLength === 0) return;
 
       const sealed = secretboxSeal(b64(delta), this.init.sessionKey);
       const cipherBytes = b64decode(sealed.ciphertext);
-      const index = this.state.nextIndex;
-      const keyId = this.state.keyId;
+      const index = state.nextIndex;
+      const keyId = state.keyId;
       const registered = await this.deps.client.registerChunk(this.init.sessionId, { index, keyId });
       await this.deps.client.putObject(registered.putUrl, cipherBytes);
       await this.deps.client.confirmChunk(this.init.sessionId, index, {
@@ -199,13 +214,11 @@ export class SessionArchiver {
         size: delta.byteLength,
       });
 
-      this.state.lastOffset = from + delta.byteLength;
-      this.state.nextIndex = index + 1;
-      this.state.consecutiveFailures = 0;
+      state.lastOffset = from + delta.byteLength;
+      state.nextIndex = index + 1;
+      state.consecutiveFailures = 0;
     } catch (err) {
       await this.handleFlushError(err);
-    } finally {
-      this.inFlight = false;
     }
   }
 

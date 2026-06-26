@@ -825,3 +825,7 @@ Update the T3 task; T4 (read path) is now unblocked.
 **Halt conditions:** Codex MCP unreachable, missing `DATABASE_URL` (only for the optional E2E gate). MinIO down: skip the live E2E; unit tests are sufficient gates for T3.
 
 **Open follow-up:** the spec's `pokeOnSize` API is laid in but not subscribed; T4 (or later) wires a real tail-event source if size-threshold flushes are needed in practice. The 10s tick alone meets §15.1's "10 s OR 256 KiB" cadence floor.
+
+## Known limitations
+
+- M3: Codex multi-rollout sessions are still tailed as a single transcript path in T3. This is intentionally deferred to T5 fork-resume, where rollout switching should rotate the archived path when a new rollout starts.

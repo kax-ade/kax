@@ -48,6 +48,8 @@ export async function locateTranscriptById(vendor: Vendor, sessionId: string, ve
   const targetId = vendorSessionId ?? sessionId;
   const roots = vendor === "claude" ? [claudeProjectsRoot()] : [codexSessionsRoot()];
   const locate = vendor === "claude" ? locateClaude : locateCodex;
+  // Codex multi-rollout sessions can continue in a new JSONL file; T3 tails only this single path.
+  // T5 fork-resume should rotate the archive path when a new rollout starts.
   for (const root of roots) {
     for (const path of await jsonlFiles(root)) {
       const name = basename(path);
