@@ -14,10 +14,13 @@ model User {
   email           String?   @unique
   passwordHash    String?
   emailVerifiedAt DateTime?
+  recoveryPublicKey String?
+  recoveryCodeWrap  String?   // JSON {salt,nonce,ciphertext} — relay can't open
   createdAt       DateTime  @default(now())
   machines        Machine[]
   invites         Invite[]
   devices         Device[]
+  recoveryWraps   UserRecoveryWrap[]
   refreshTokens   RefreshToken[]
   emailVerifs     EmailVerification[]
   workspaceMembers WorkspaceMember[]
@@ -102,6 +105,19 @@ model Device {
   lastSeenAt DateTime @default(now())
   revokedAt  DateTime?
 
+  @@index([userId])
+}
+
+model UserRecoveryWrap {
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  deviceId        String
+  boxed           String   // box(USK -> device curve pub)
+  nonce           String
+  senderPublicKey String   // ed25519 pub of the device that sealed it
+  createdAt       DateTime @default(now())
+
+  @@id([userId, deviceId])
   @@index([userId])
 }
 
