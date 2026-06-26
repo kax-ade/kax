@@ -257,6 +257,61 @@ describe("relay app", () => {
     expect(res.statusCode).toBe(401);
   });
 
+  describe("recovery key endpoints", () => {
+    it("provisions once, reports status, serves code-wrap", async () => {
+      const user = await store.createUserWithPassword({ email: "rk@e.co", passwordHash: "h", displayName: "RK" });
+      const token = await auth.issueToken({ kind: "user", id: user.id });
+      const dev = await store.createDevice({ userId: user.id, publicKey: "edpk", kind: "desktop", name: "D" });
+
+      const provision = await app.inject({
+        method: "POST", url: "/auth/recovery/provision",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          recoveryPublicKey: "UPK",
+          recoveryCodeWrap: '{"salt":"s","nonce":"n","ciphertext":"c"}',
+          deviceWraps: [{ deviceId: dev.id, boxed: "b", nonce: "n", senderPublicKey: "edpk" }],
+        },
+      });
+      expect(provision.statusCode).toBe(200);
+
+      const status = await app.inject({ method: "GET", url: "/auth/recovery/status", headers: { authorization: `Bearer ${token}` } });
+      expect(status.json()).toMatchObject({ provisioned: true, recoveryPublicKey: "UPK", devicesMissingWrap: [] });
+
+      const reprovision = await app.inject({
+        method: "POST", url: "/auth/recovery/provision",
+        headers: { authorization: `Bearer ${token}` },
+        payload: { recoveryPublicKey: "UPK2", recoveryCodeWrap: "x", deviceWraps: [] },
+      });
+      expect(reprovision.statusCode).toBe(409);
+
+      const codeWrap = await app.inject({ method: "GET", url: "/auth/recovery/code-wrap", headers: { authorization: `Bearer ${token}` } });
+      expect(codeWrap.json()).toMatchObject({ recoveryPublicKey: "UPK", recoveryCodeWrap: '{"salt":"s","nonce":"n","ciphertext":"c"}' });
+    });
+
+    it("reports a sibling device missing its wrap, then fulfils it", async () => {
+      const user = await store.createUserWithPassword({ email: "sib@e.co", passwordHash: "h", displayName: "S" });
+      const token = await auth.issueToken({ kind: "user", id: user.id });
+      const d1 = await store.createDevice({ userId: user.id, publicKey: "ed1", kind: "desktop", name: "D1" });
+      const d2 = await store.createDevice({ userId: user.id, publicKey: "ed2", kind: "cli", name: "D2" });
+      await app.inject({ method: "POST", url: "/auth/recovery/provision", headers: { authorization: `Bearer ${token}` },
+        payload: { recoveryPublicKey: "UPK", recoveryCodeWrap: "w", deviceWraps: [{ deviceId: d1.id, boxed: "b1", nonce: "n1", senderPublicKey: "ed1" }] } });
+
+      const status = await app.inject({ method: "GET", url: "/auth/recovery/status", headers: { authorization: `Bearer ${token}` } });
+      expect(status.json().devicesMissingWrap).toEqual([d2.id]);
+
+      const fulfil = await app.inject({ method: "POST", url: "/auth/recovery/wrap", headers: { authorization: `Bearer ${token}` },
+        payload: { deviceId: d2.id, boxed: "b2", nonce: "n2", senderPublicKey: "ed1" } });
+      expect(fulfil.statusCode).toBe(200);
+
+      const wrap = await app.inject({ method: "GET", url: `/auth/recovery/wrap/${d2.id}`, headers: { authorization: `Bearer ${token}` } });
+      expect(wrap.json()).toMatchObject({ recoveryPublicKey: "UPK", boxed: "b2", nonce: "n2", senderPublicKey: "ed1" });
+    });
+
+    it("401s without a user bearer token", async () => {
+      expect((await app.inject({ method: "GET", url: "/auth/recovery/status" })).statusCode).toBe(401);
+    });
+  });
+
   it("serves the static web bundle with SPA fallbacks and preserves API routes", async () => {
     const webRoot = mkdtempSync(join(tmpdir(), "cadre-relay-web-"));
     const marker = "cadre-web-bundle-marker";
