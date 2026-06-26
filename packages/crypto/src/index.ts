@@ -1,6 +1,7 @@
 import nacl from "tweetnacl";
 import ed2curve from "ed2curve";
 import { argon2id } from "hash-wasm";
+import { split, combine } from "shamir-secret-sharing";
 
 // Browser-safe codecs: no Buffer, no node:crypto. btoa/atob are global in
 // browsers and Node >= 16.
@@ -54,6 +55,18 @@ export function convertSecretKey(edSecretKeyB64: string): string {
 
 export function generateSymmetricKey(): string {
   return b64(nacl.randomBytes(nacl.secretbox.keyLength));
+}
+
+/** Split a 32-byte secret (b64) into total shares, any threshold of which can reconstruct it. */
+export async function splitShares(secretB64: string, threshold: number, total: number): Promise<string[]> {
+  const shares = await split(b64decode(secretB64), total, threshold);
+  return shares.map((share) => b64(share));
+}
+
+/** Combine threshold or more shares (b64) into the original secret (b64). */
+export async function combineShares(shareBytesB64: string[]): Promise<string> {
+  const shares = shareBytesB64.map((share) => b64decode(share));
+  return b64(await combine(shares));
 }
 
 export function secretboxSeal(plaintextUtf8: string, keyB64: string): Sealed {

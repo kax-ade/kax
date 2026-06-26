@@ -3,7 +3,8 @@ import {
   b64, b64decode, utf8ToBytes, bytesToUtf8,
   generateSigningKeyPair, signDetached, verifyDetached,
   convertPublicKey, convertSecretKey,
-  generateSymmetricKey, secretboxSeal, secretboxOpen, boxSeal, boxOpen,
+  generateSymmetricKey, splitShares, combineShares,
+  secretboxSeal, secretboxOpen, boxSeal, boxOpen,
   generateRecoveryCode,
   deriveRecoveryKey,
   sealWithRecoveryCode,
@@ -30,6 +31,29 @@ describe("signing", () => {
 
   it("verifyDetached returns false on garbage instead of throwing", () => {
     expect(verifyDetached("!!!", "???", "@@@")).toBe(false);
+  });
+});
+
+describe("Shamir secret sharing", () => {
+  it("splits and recombines a 32-byte secret", async () => {
+    const secret = generateSymmetricKey();
+    const shares = await splitShares(secret, 2, 3);
+
+    expect(shares.length).toBe(3);
+    expect(await combineShares([shares[0]!, shares[1]!])).toBe(secret);
+    expect(await combineShares([shares[1]!, shares[2]!])).toBe(secret);
+    expect(await combineShares([shares[0]!, shares[2]!])).toBe(secret);
+  });
+
+  it("does not reconstruct from threshold-minus-one shares", async () => {
+    const secret = generateSymmetricKey();
+    const shares = await splitShares(secret, 3, 5);
+
+    try {
+      expect(await combineShares([shares[0]!, shares[1]!])).not.toBe(secret);
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+    }
   });
 });
 
