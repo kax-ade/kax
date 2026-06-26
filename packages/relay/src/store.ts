@@ -74,6 +74,7 @@ export type SessionArchiveRow = {
   sessionId: string;
   workspaceId: string;
   ownerUserId: string;
+  machineId?: string;
   vendor: ArchiveVendor;
   status: SessionArchiveStatus;
   chunkCount: number;
@@ -261,6 +262,7 @@ export interface RelayStore {
     sessionId: string;
     workspaceId: string;
     ownerUserId: string;
+    machineId?: string;
     vendor: ArchiveVendor;
     parentSessionId?: string;
   }): Promise<SessionArchiveRow>;
@@ -694,6 +696,7 @@ export class InMemoryRelayStore implements RelayStore {
     sessionId: string;
     workspaceId: string;
     ownerUserId: string;
+    machineId?: string;
     vendor: ArchiveVendor;
     parentSessionId?: string;
   }): Promise<SessionArchiveRow> {
@@ -707,6 +710,7 @@ export class InMemoryRelayStore implements RelayStore {
       sessionId: input.sessionId,
       workspaceId: input.workspaceId,
       ownerUserId: input.ownerUserId,
+      ...(input.machineId !== undefined ? { machineId: input.machineId } : {}),
       vendor: input.vendor,
       status: "active",
       chunkCount: 0,

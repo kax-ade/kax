@@ -6,7 +6,7 @@ import { TranscriptView } from "./TranscriptView.js";
 import { ArchiveReadError, readArchive } from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount, type ContextIdentity, type PersistedRelayAccount } from "../store/context.js";
+import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
 
 interface Props {
   sessionId: string;
@@ -86,7 +86,7 @@ function loadLocalKeys(account: ArchiveAccount | undefined): { uskB64?: string; 
 function selectArchiveAccount(state: Parameters<typeof selectActiveRelayAccount>[0]): ArchiveAccount | undefined {
   const account = selectActiveRelayAccount(state);
   if (!account) return undefined;
-  const identity = state.contexts.get(state.active.contextId)?.identity as ContextIdentity | undefined;
+  const identity = state.contexts.get(state.active.contextId)?.identity;
   const out: ArchiveAccount = { ...account };
   if (identity?.accessToken !== undefined) out.accessToken = identity.accessToken;
   if (out.usk === undefined && identity?.usk !== undefined) out.usk = identity.usk;

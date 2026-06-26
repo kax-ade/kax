@@ -64,6 +64,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -73,7 +74,7 @@ describe("SessionArchiver", () => {
       { client, readBytes: async () => new Uint8Array(0), statSize: async () => 0, now: () => 0 },
     );
     await archiver.start();
-    expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "S", vendor: "claude" }));
+    expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "S", machineId: "M", vendor: "claude" }));
     expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "owner" }));
     archiver.stop();
   });
@@ -85,6 +86,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -112,6 +114,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -157,6 +160,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -191,6 +195,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -218,6 +223,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",
@@ -257,6 +263,7 @@ describe("SessionArchiver", () => {
     const archiver = new SessionArchiver(
       {
         sessionId: "S",
+        machineId: "M",
         workspaceId: "W",
         ownerUserId: "U",
         vendor: "claude",

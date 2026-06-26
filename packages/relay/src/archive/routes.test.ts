@@ -526,6 +526,68 @@ describe("archive routes", () => {
       });
     });
 
+    it("returns grant unwrap after the live session row is removed when the archive has machineId", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const owner = await createUser(ctx.store, "contents-gc-owner@example.com", "Owner");
+      const sharee = await createUser(ctx.store, "contents-gc-sharee@example.com", "Sharee");
+      const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+      await ctx.store.setUserRecoveryKey({ userId: owner.id, recoveryPublicKey: "UPK", recoveryCodeWrap: "{}" });
+      await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: sharee.id, role: "viewer" });
+      await ctx.store.upsertSession({
+        sessionId: "S-contents-gc",
+        machineId: "machine-gc",
+        class: "app-managed",
+        status: "ended",
+        encryptedMeta: "meta",
+        updatedAt: new Date().toISOString(),
+      });
+
+      const created = await app.inject({
+        method: "POST",
+        url: "/archives",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+        payload: {
+          sessionId: "S-contents-gc",
+          workspaceId: workspace.id,
+          ownerUserId: owner.id,
+          vendor: "claude",
+          machineId: "machine-gc",
+        },
+      });
+      expect(created.statusCode).toBe(200);
+      expect(created.json()).toMatchObject({ sessionId: "S-contents-gc", machineId: "machine-gc" });
+
+      const archive = await ctx.store.findSessionArchive("S-contents-gc");
+      expect(archive).not.toBeNull();
+      await ctx.store.registerArchiveChunk({ archiveId: archive!.id, index: 0, keyId: 0, objectKey: "chunk-gc" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive!.id, index: 0, nonce: "nonce-gc", size: 12 });
+      await ctx.store.upsertKeyGrant({
+        scope: "session",
+        machineId: "machine-gc",
+        sessionId: "S-contents-gc",
+        granteeUserId: sharee.id,
+        boxedKey: "boxed-gc",
+        nonce: "grant-nonce-gc",
+        senderPublicKey: "grant-sender-gc",
+      });
+      await ctx.store.removeSession("S-contents-gc");
+      expect(await ctx.store.findSession("S-contents-gc")).toBeNull();
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-gc/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, sharee.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        chunks: [{ index: 0, keyId: 0, nonce: "nonce-gc", size: 12, getUrl: "https://archive.test/chunk-gc?get=1" }],
+        unwrap: { kind: "grant", boxed: "boxed-gc", nonce: "grant-nonce-gc", senderPublicKey: "grant-sender-gc" },
+      });
+    });
+
     it("returns unwrap=null when caller has viewer role but no key material", async () => {
       const ctx = await buildTestApp();
       app = ctx.app;

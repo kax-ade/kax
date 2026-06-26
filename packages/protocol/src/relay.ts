@@ -438,6 +438,7 @@ export const ArchiveCreateRequest = z.object({
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
   ownerUserId: z.string().min(1),
+  machineId: z.string().optional(),
   vendor: ArchiveVendorSchema,
   parentSessionId: z.string().optional(),
 });
@@ -448,6 +449,7 @@ export const ArchiveInfo = z.object({
   sessionId: z.string(),
   workspaceId: z.string(),
   ownerUserId: z.string(),
+  machineId: z.string().optional(),
   vendor: ArchiveVendorSchema,
   status: ArchiveStatusSchema,
   chunkCount: z.number(),

@@ -45,6 +45,7 @@ function toArchiveInfo(row: SessionArchiveRow, ownerUpk: string | null, orgUpk: 
     ownerRecoveryPublicKey: ownerUpk,
     orgRecoveryPublicKey: orgUpk,
   };
+  if (row.machineId !== undefined) out.machineId = row.machineId;
   if (row.parentSessionId !== undefined) out.parentSessionId = row.parentSessionId;
   return out;
 }
@@ -92,7 +93,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (principal === null) return sendUnauthorized(reply);
     const parsed = ArchiveCreateRequest.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
-    const { sessionId, workspaceId, ownerUserId, vendor, parentSessionId } = parsed.data;
+    const { sessionId, workspaceId, ownerUserId, machineId, vendor, parentSessionId } = parsed.data;
     const ws = await deps.store.findWorkspace(workspaceId);
     if (ws === null) return reply.code(404).send(NOT_FOUND);
     if (ws.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
@@ -103,7 +104,14 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const ownerRec = await deps.store.getUserRecoveryKey(ownerUserId);
     if (ownerRec === null) return reply.code(412).send(OWNER_NO_RECOVERY);
 
-    const row = await deps.store.createSessionArchive({ sessionId, workspaceId, ownerUserId, vendor, ...(parentSessionId !== undefined ? { parentSessionId } : {}) });
+    const row = await deps.store.createSessionArchive({
+      sessionId,
+      workspaceId,
+      ownerUserId,
+      ...(machineId !== undefined ? { machineId } : {}),
+      vendor,
+      ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+    });
     return toArchiveInfo(row, ownerRec.recoveryPublicKey, ws.orgRecoveryPublicKey ?? null);
   });
 
@@ -232,9 +240,14 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
         };
       }
     } else {
-      const reg = await deps.store.findSession(sessionId);
-      if (reg !== null) {
-        const grants = await deps.store.listKeyGrants(reg.machineId, principal.id);
+      let machineId = row.machineId;
+      if (machineId === undefined) {
+        // Legacy archives may predate persisted archive.machineId; keep the fallback,
+        // but new archives must not depend on live Session rows per spec §9.1.
+        machineId = (await deps.store.findSession(sessionId))?.machineId;
+      }
+      if (machineId !== undefined) {
+        const grants = await deps.store.listKeyGrants(machineId, principal.id);
         const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === sessionId) ?? null;
         if (grant !== null) {
           unwrap = {
