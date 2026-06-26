@@ -506,12 +506,22 @@ export const ArchiveKeyWrapPostRequest = z.object({
 });
 export type ArchiveKeyWrapPostRequest = z.infer<typeof ArchiveKeyWrapPostRequest>;
 
-export const WorkspaceArchiveSettingsRequest = z.object({
-  archiveEnabled: z.boolean().optional(),
-  archiveRetentionDays: z.number().int().nonnegative().optional(),
-  recoveryMode: z.enum(["none", "guardians", "org-key"]).optional(),
-  orgRecoveryPublicKey: z.string().min(1).nullable().optional(),
-});
+export const WorkspaceArchiveSettingsRequest = z
+  .object({
+    archiveEnabled: z.boolean().optional(),
+    archiveRetentionDays: z.number().int().nonnegative().optional(),
+    recoveryMode: z.enum(["none", "guardians", "org-key"]).optional(),
+    orgRecoveryPublicKey: z.string().min(1).nullable().optional(),
+  })
+  .superRefine((settings, ctx) => {
+    if (settings.recoveryMode !== "org-key") return;
+    if (typeof settings.orgRecoveryPublicKey === "string" && settings.orgRecoveryPublicKey.trim().length > 0) return;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["orgRecoveryPublicKey"],
+      message: "org-key mode requires orgRecoveryPublicKey",
+    });
+  });
 export type WorkspaceArchiveSettingsRequest = z.infer<typeof WorkspaceArchiveSettingsRequest>;
 
 // ---- org tree + checkouts (U6) ----
