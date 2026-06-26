@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { createAdapterRegistry, createSessionHostHandle, claudeProjectsRoot, codexSessionsRoot } from "./host.js";
+import { createAdapterRegistry, createSessionHostHandle, claudeProjectsRoot, codexSessionsRoot, claudeProjectHashFor } from "./host.js";
 
 describe("createAdapterRegistry", () => {
   it("registers the three real adapters with correct ids and capabilities", () => {
@@ -32,6 +32,13 @@ describe("claudeProjectsRoot", () => {
     const root = claudeProjectsRoot();
     expect(root.startsWith(homedir())).toBe(true);
     expect(root.endsWith(join(".claude", "projects"))).toBe(true);
+  });
+});
+
+describe("claudeProjectHashFor", () => {
+  it("matches Claude project directory names for Windows paths", () => {
+    expect(claudeProjectHashFor("C:\\Users\\ADMIN")).toBe("C--Users-ADMIN");
+    expect(claudeProjectHashFor("C:\\foo.bar/baz")).toBe("C--foo-bar-baz");
   });
 });
 

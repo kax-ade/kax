@@ -40,6 +40,12 @@ export function claudeProjectsRoot(): string {
   return join(homedir(), ".claude", "projects");
 }
 
+/** Claude maps a cwd to a project directory by replacing `[:\\/]` with `-` and dots with `-`.
+ *  Example: `C:\Users\ADMIN` -> `C--Users-ADMIN` (the colon + backslash collapse via the rule). */
+export function claudeProjectHashFor(cwd: string): string {
+  return cwd.replace(/[:\\/.]/g, "-");
+}
+
 export function codexSessionsRoot(): string {
   return join(homedir(), ".codex", "sessions");
 }
