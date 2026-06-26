@@ -60,7 +60,7 @@ export interface AppDeps {
   accessTokenTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
   webBaseUrl?: string;
-  /** 3R: app emits "share" (MachineShareInfo) here; the live layer forwards to the machine uplink. */
+  /** 3R/T5: app emits "share" and "session.fork" here; the live layer forwards to the machine uplink. */
   shareEvents?: EventEmitter;
   /** U6: app emits org tree invalidation events here; the live layer forwards to user rooms. */
   orgEvents?: EventEmitter;
@@ -564,7 +564,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return key;
   });
 
-  await registerArchiveRoutes(app, { store: deps.store, auth: deps.auth, archive: deps.archive });
+  await registerArchiveRoutes(app, { store: deps.store, auth: deps.auth, archive: deps.archive, shareEvents: deps.shareEvents });
 
   app.post("/auth/challenge", async (request, reply) => {
     const parsed = AuthChallengeRequest.safeParse(request.body);

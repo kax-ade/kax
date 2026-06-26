@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { RelayAuth } from "../auth.js";
@@ -26,19 +27,22 @@ async function buildTestApp(archive: FakeArchiveStorage | null = new FakeArchive
   app: FastifyInstance;
   store: InMemoryRelayStore;
   auth: RelayAuth;
+  shareEvents: EventEmitter;
 }> {
   const store = new InMemoryRelayStore();
   const auth = new RelayAuth(SECRET);
+  const shareEvents = new EventEmitter();
   const app = await buildApp({
     store,
     auth,
     archive: archive ?? undefined,
+    shareEvents,
     presence: new InMemoryPresenceTracker(),
     online: new Set(),
     capabilities: new Map(),
     inviteTtlMs: 900_000,
   });
-  return { app, store, auth };
+  return { app, store, auth, shareEvents };
 }
 
 async function tokenFor(auth: RelayAuth, userId: string): Promise<string> {
@@ -60,6 +64,22 @@ async function createEnabledArchive(ctx: TestContext, sessionId: string) {
 
 function keyWrapPayload(recipient: "owner" | "org") {
   return { keyId: 0, recipient, boxed: "boxed", nonce: "nonce", senderPublicKey: "SPK" };
+}
+
+async function createForkFixture(ctx: TestContext) {
+  const owner = await createUser(ctx.store, "fork-owner@example.com", "Owner");
+  const member = await createUser(ctx.store, "fork-member@example.com", "Member");
+  const outsider = await createUser(ctx.store, "fork-outsider@example.com", "Outsider");
+  const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+  await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+  const machine = await ctx.store.createMachine("pk-target", "target", owner.id, workspace.id);
+  const archive = await ctx.store.createSessionArchive({
+    sessionId: "S-fork-source",
+    workspaceId: workspace.id,
+    ownerUserId: owner.id,
+    vendor: "claude",
+  });
+  return { owner, member, outsider, workspace, machine, archive };
 }
 
 describe("archive routes", () => {
@@ -453,6 +473,128 @@ describe("archive routes", () => {
     });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: "bad request" });
+  });
+
+  describe("POST /archives/:sessionId/fork", () => {
+    it("emits a session.fork event for a workspace member and target machine in the same workspace", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { member, workspace, machine, archive } = await createForkFixture(ctx);
+      const pushed: unknown[] = [];
+      ctx.shareEvents.on("session.fork", (payload) => pushed.push(payload));
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-fork-source/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+        payload: { targetMachineId: machine.id, newSessionId: "S-fork-new", cwd: "C:\\repo" },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ newSessionId: "S-fork-new", archiveId: archive.id });
+      expect(pushed).toEqual([{
+        machineId: machine.id,
+        event: {
+          type: "session.fork",
+          archiveSessionId: "S-fork-source",
+          newSessionId: "S-fork-new",
+          parentSessionId: "S-fork-source",
+          vendor: "claude",
+          cwd: "C:\\repo",
+          workspaceId: workspace.id,
+        },
+      }]);
+    });
+
+    it("rejects fork requests from non-members", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { outsider, machine } = await createForkFixture(ctx);
+      const pushed: unknown[] = [];
+      ctx.shareEvents.on("session.fork", (payload) => pushed.push(payload));
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-fork-source/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+        payload: { targetMachineId: machine.id, newSessionId: "S-fork-new" },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(pushed).toEqual([]);
+    });
+
+    it("rejects target machines in a different workspace", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { member, owner } = await createForkFixture(ctx);
+      const otherWorkspace = await ctx.store.createWorkspace({ name: "Other", ownerUserId: owner.id });
+      const otherMachine = await ctx.store.createMachine("pk-other-target", "other-target", owner.id, otherWorkspace.id);
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-fork-source/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+        payload: { targetMachineId: otherMachine.id, newSessionId: "S-fork-new" },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "target machine not in archive workspace" });
+    });
+
+    it("returns 404 when the source archive does not exist", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const user = await createUser(ctx.store, "fork-missing@example.com", "Missing");
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-missing/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, user.id)}` },
+        payload: { targetMachineId: "machine-any", newSessionId: "S-fork-new" },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "not found" });
+    });
+
+    it("rejects new session ids that collide with live sessions or existing archives", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { member, workspace, machine, owner } = await createForkFixture(ctx);
+      await ctx.store.upsertSession({
+        sessionId: "S-existing-live",
+        machineId: machine.id,
+        class: "app-managed",
+        status: "running",
+        encryptedMeta: "meta",
+        updatedAt: new Date().toISOString(),
+      });
+      await ctx.store.createSessionArchive({
+        sessionId: "S-existing-archive",
+        workspaceId: workspace.id,
+        ownerUserId: owner.id,
+        vendor: "codex",
+      });
+
+      const liveCollision = await app.inject({
+        method: "POST",
+        url: "/archives/S-fork-source/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+        payload: { targetMachineId: machine.id, newSessionId: "S-existing-live" },
+      });
+      expect(liveCollision.statusCode).toBe(409);
+      expect(liveCollision.json()).toEqual({ error: "newSessionId already in use" });
+
+      const archiveCollision = await app.inject({
+        method: "POST",
+        url: "/archives/S-fork-source/fork",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+        payload: { targetMachineId: machine.id, newSessionId: "S-existing-archive" },
+      });
+      expect(archiveCollision.statusCode).toBe(409);
+      expect(archiveCollision.json()).toEqual({ error: "newSessionId already in use" });
+    });
   });
 
   describe("GET /archives/:sessionId/contents", () => {

@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type Vendor } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type SessionForkEvent, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
@@ -12,7 +12,7 @@ export type LiveDeps = {
   online: Set<string>;
   capabilities: Map<string, Vendor[]>;
   presence: PresenceTracker;
-  /** 3R: REST share creations arrive here; forwarded to the owning machine's uplink room. */
+  /** 3R/T5: REST share creations and session.fork requests arrive here; forwarded to the target machine's uplink room. */
   shareEvents?: EventEmitter;
   /** U6: REST org mutations arrive here; forwarded to affected user rooms. */
   orgEvents?: EventEmitter;
@@ -76,6 +76,14 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   deps.shareEvents?.on("share", (share: { machineId: string }) => {
     try {
       io.to(`uplink:${share.machineId}`).emit("share", share);
+    } catch {
+      // never throw into the emitting REST route
+    }
+  });
+
+  deps.shareEvents?.on("session.fork", ({ machineId, event }: { machineId: string; event: SessionForkEvent }) => {
+    try {
+      io.to(`uplink:${machineId}`).emit("session.fork", event);
     } catch {
       // never throw into the emitting REST route
     }
