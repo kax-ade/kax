@@ -301,6 +301,7 @@ type PrismaSessionArchiveRow = {
   machineId: string | null;
   vendor: string;
   status: string;
+  currentKeyId: number;
   chunkCount: number;
   totalBytes: bigint;
   parentSessionId: string | null;
@@ -316,6 +317,7 @@ function toSessionArchive(row: PrismaSessionArchiveRow): SessionArchiveRow {
     ownerUserId: row.ownerUserId,
     vendor: row.vendor as ArchiveVendor,
     status: row.status as SessionArchiveStatus,
+    currentKeyId: row.currentKeyId,
     chunkCount: row.chunkCount,
     totalBytes: Number(row.totalBytes),
     createdAt: row.createdAt.getTime(),
@@ -1171,6 +1173,19 @@ export class PrismaRelayStore implements RelayStore {
     });
     if (result.count === 0) return null;
     return await this.findSessionArchiveById(archiveId);
+  }
+
+  async incrementArchiveKeyId(archiveId: string): Promise<number | null> {
+    try {
+      const row = await this.prisma.sessionArchive.update({
+        where: { id: archiveId },
+        data: { currentKeyId: { increment: 1 } },
+      });
+      return row.currentKeyId;
+    } catch (error) {
+      if (!isPrismaKnownRequestError(error, "P2025")) throw error;
+      return null;
+    }
   }
 
   async listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]> {
