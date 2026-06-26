@@ -1,8 +1,9 @@
-import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
+import { relayAuthenticate, TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
 import type { Vendor } from "@cadre/protocol";
-import { createSessionHostHandle } from "./host.js";
+import { createSessionHostHandle, locateTranscriptById } from "./host.js";
 import type { ClientCommandMsg } from "@cadre/protocol";
 import {
+  ArchiveClient,
   RelayForwarder,
   SessionKeyStore,
   type AdapterRegistry,
@@ -10,8 +11,9 @@ import {
   type MirrorDiscovery,
   type ProjectManager,
   type SessionManager,
+  type SessionManagerArchiveDeps,
 } from "cadred";
-import { defaultConfigDir, readBindings } from "./pair.js";
+import { defaultConfigDir, type Binding, readBindings, readUserConfig, type UserConfig } from "./pair.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
 async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
@@ -73,19 +75,25 @@ export async function startDaemon(
   const forwarders: RelayForwarder[] = [];
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
-  const bindings = options.relay && !options.host ? readBindings(defaultConfigDir()) : [];
+  const configDir = defaultConfigDir();
+  const bindings = options.relay && !options.host ? readBindings(configDir) : [];
+  const userConfig = options.relay && !options.host ? readUserConfig(configDir) : null;
   const sessionKeyStore = new SessionKeyStore();
+  const archive = await archiveDepsFor(bindings, userConfig);
   if (options.host) {
     host = options.host;
   } else {
-    const handle = createSessionHostHandle({
+    const hostOptions: Parameters<typeof createSessionHostHandle>[0] = {
       mirror: options.mirror,
       // Path-based per-binding mirror routing needs a relay machine-checkouts endpoint.
       mirrorBindingId: bindings[0]?.bindingId,
       stateDir: options.stateDir,
       worktreeRoot: options.worktreeRoot,
       adapterRegistry: options.adapterRegistry,
-    });
+      sessionKeyStore,
+    };
+    if (archive !== undefined) hostOptions.archive = archive;
+    const handle = createSessionHostHandle(hostOptions);
     host = handle.manager;
     manager = handle.manager;
     discovery = handle.discovery;
@@ -139,6 +147,27 @@ export async function startDaemon(
       await manager?.stopAll();
       await server.stop();
     },
+  };
+}
+
+async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Promise<SessionManagerArchiveDeps | undefined> {
+  if (bindings.length !== 1 || user === null) return undefined;
+  const [binding] = bindings;
+  if (binding === undefined || binding.workspaceId.length === 0 || binding.relayUrl !== user.relayUrl) return undefined;
+  let token: string;
+  try {
+    token = await relayAuthenticate(user.relayUrl, user.publicKey, user.secretKey);
+  } catch {
+    return undefined;
+  }
+  const client = new ArchiveClient({ baseUrl: binding.relayUrl, token });
+  const matchesBinding = (machineId: string, bindingId?: string): boolean =>
+    bindingId !== undefined ? bindingId === binding.bindingId : machineId === binding.machineId;
+  return {
+    client,
+    locateTranscript: locateTranscriptById,
+    ownerUserIdFor: async (machineId, bindingId) => matchesBinding(machineId, bindingId) ? user.userId : null,
+    workspaceIdFor: async (machineId, bindingId) => matchesBinding(machineId, bindingId) ? binding.workspaceId : null,
   };
 }
 
