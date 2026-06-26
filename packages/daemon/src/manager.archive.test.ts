@@ -201,7 +201,9 @@ describe("SessionManager archive wiring", () => {
       newId: () => "s-1",
       now: () => "T",
       sessionKeyStore,
-      onSessionKeyRotated: (sessionId, key) => rotated.push({ sessionId, key }),
+      onSessionKeyRotated: (sessionId, key) => {
+        rotated.push({ sessionId, key });
+      },
       archive: {
         client,
         locateTranscript: () => Promise.resolve(tempTranscript()),

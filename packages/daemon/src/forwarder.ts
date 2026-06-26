@@ -2,7 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
-  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionRotateKeyEvent, type SessionSummary, type Vendor,
+  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
 import { RelayFrame, Presence, MachineShareInfo, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
 import {
