@@ -494,6 +494,30 @@ export const ChunkInfo = z.object({
 });
 export type ChunkInfo = z.infer<typeof ChunkInfo>;
 
+// ---- archive read (T4) ----
+export const ArchiveChunkEntry = z.object({
+  index: z.number(),
+  keyId: z.number(),
+  nonce: z.string(),
+  size: z.number(),
+  getUrl: z.string().url(),
+});
+export type ArchiveChunkEntry = z.infer<typeof ArchiveChunkEntry>;
+
+export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("owner"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
+  z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string() }),
+]);
+export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
+
+export const ArchiveContentsResponse = z.object({
+  archive: ArchiveInfo,
+  chunks: z.array(ArchiveChunkEntry),
+  unwrap: ArchiveUnwrapMaterial.nullable(),
+  urlTtlSeconds: z.number(),
+});
+export type ArchiveContentsResponse = z.infer<typeof ArchiveContentsResponse>;
+
 export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
 export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;
 
