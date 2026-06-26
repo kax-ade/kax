@@ -2,9 +2,9 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
-  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
+  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionRotateKeyEvent, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineShareInfo, SessionForkEvent, SignalMessage } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineShareInfo, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
@@ -34,6 +34,8 @@ export interface RelayForwarderOptions {
   setDefaultRole?: (userId: string, role: ShareRole) => void;
   /** T5: relay-pushed fork-resume event for this machine. */
   handleSessionFork?: (event: SessionForkEvent) => void;
+  /** T7: relay-pushed archive key rotation event for a local session. */
+  handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
   fetchImpl?: typeof fetch;
   /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
   socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
@@ -169,6 +171,11 @@ export class RelayForwarder {
       const parsed = SessionForkEvent.safeParse(raw);
       if (!parsed.success) return;
       this.options.handleSessionFork?.(parsed.data);
+    });
+    socket.on("session.rotate-key", (raw: unknown) => {
+      const parsed = SessionRotateKeyEvent.safeParse(raw);
+      if (!parsed.success) return;
+      this.options.handleSessionRotateKey?.(parsed.data);
     });
 
     this.unsubscribe = this.options.onEvent((event) => {

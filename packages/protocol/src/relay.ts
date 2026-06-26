@@ -518,6 +518,16 @@ export const ArchiveStatusPatch = z.object({
 });
 export type ArchiveStatusPatch = z.infer<typeof ArchiveStatusPatch>;
 
+export const ArchiveRotateKeyRequest = z.object({
+  reason: z.string().optional(),
+});
+export type ArchiveRotateKeyRequest = z.infer<typeof ArchiveRotateKeyRequest>;
+
+export const ArchiveRotateKeyResponse = z.object({
+  newKeyId: z.number(),
+});
+export type ArchiveRotateKeyResponse = z.infer<typeof ArchiveRotateKeyResponse>;
+
 export const ChunkRegisterRequest = z.object({
   index: z.number().int().nonnegative(),
   keyId: z.number().int().nonnegative().default(0),
@@ -595,6 +605,14 @@ export const SessionForkEvent = z.object({
   workspaceId: z.string(),
 });
 export type SessionForkEvent = z.infer<typeof SessionForkEvent>;
+
+export const SessionRotateKeyEvent = z.object({
+  type: z.literal("session.rotate-key"),
+  sessionId: z.string(),
+  archiveId: z.string(),
+  newKeyId: z.number(),
+});
+export type SessionRotateKeyEvent = z.infer<typeof SessionRotateKeyEvent>;
 
 export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
 export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;

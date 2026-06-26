@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type SessionForkEvent, type Vendor } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
@@ -84,6 +84,14 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   deps.shareEvents?.on("session.fork", ({ machineId, event }: { machineId: string; event: SessionForkEvent }) => {
     try {
       io.to(`uplink:${machineId}`).emit("session.fork", event);
+    } catch {
+      // never throw into the emitting REST route
+    }
+  });
+
+  deps.shareEvents?.on("session.rotate-key", ({ machineId, event }: { machineId: string; event: SessionRotateKeyEvent }) => {
+    try {
+      io.to(`uplink:${machineId}`).emit("session.rotate-key", event);
     } catch {
       // never throw into the emitting REST route
     }

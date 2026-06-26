@@ -6,7 +6,7 @@ import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionSummary, Vendor } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { AdapterRegistry } from "./registry.js";
@@ -88,6 +88,7 @@ function makeHarness(extra: {
   log?: (line: string) => void;
   capabilities?: () => Vendor[];
   handleSessionFork?: (event: SessionForkEvent) => void;
+  handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
 } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
@@ -131,6 +132,7 @@ function makeHarness(extra: {
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
     handleSessionFork: extra.handleSessionFork,
+    handleSessionRotateKey: extra.handleSessionRotateKey,
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
     peerFactory: extra.peerFactory,
@@ -570,6 +572,23 @@ describe("RelayForwarder", () => {
     h.socket.emit("session.fork", { ...event, type: "wrong" });
 
     expect(forks).toEqual([event]);
+  });
+
+  it("dispatches session.rotate-key socket events to the manager hook", async () => {
+    const rotations: SessionRotateKeyEvent[] = [];
+    const h = makeHarness({ handleSessionRotateKey: (event) => rotations.push(event) });
+    await h.forwarder.start();
+    const event: SessionRotateKeyEvent = {
+      type: "session.rotate-key",
+      sessionId: "s-1",
+      archiveId: "a-1",
+      newKeyId: 1,
+    };
+
+    h.socket.emit("session.rotate-key", event);
+    h.socket.emit("session.rotate-key", { ...event, type: "wrong" });
+
+    expect(rotations).toEqual([event]);
   });
 
   it("demuxes senders by relay-stamped id; identities do not clobber (3R)", async () => {
