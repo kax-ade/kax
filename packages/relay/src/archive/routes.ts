@@ -47,6 +47,7 @@ function toArchiveInfo(row: SessionArchiveRow, ownerUpk: string | null, orgUpk: 
     ownerUserId: row.ownerUserId,
     vendor: row.vendor,
     status: row.status,
+    currentKeyId: row.currentKeyId,
     chunkCount: row.chunkCount,
     totalBytes: row.totalBytes,
     createdAt: row.createdAt,

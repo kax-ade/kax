@@ -210,6 +210,14 @@ export class RelayForwarder {
     this.socket?.disconnect();
   }
 
+  async republishSessionKey(sessionId: string, key?: string): Promise<void> {
+    await this.refreshGranteesFromRelay();
+    if (!this.ownsSession(sessionId)) return;
+    const sessionKey = key ?? this.options.sessionKeyStore.get(sessionId);
+    if (sessionKey === undefined) return;
+    this.publishGrant("session", sessionId, sessionKey);
+  }
+
   private ensureSessionKey(sessionId: string): string {
     const existing = this.options.sessionKeyStore.get(sessionId);
     if (existing !== undefined) return existing;
@@ -227,16 +235,36 @@ export class RelayForwarder {
 
   /** 3R: fetch the share list and admit any new grantees (idempotent; live push may be missed while disconnected). */
   private async syncShares(): Promise<void> {
+    const shares = await this.fetchShares();
+    if (shares === null) return;
+    for (const share of shares) this.admitSharee(share);
+  }
+
+  private async refreshGranteesFromRelay(): Promise<void> {
+    const shares = await this.fetchShares();
+    if (shares === null) return;
+    const next = new Map<string, string>();
+    if (this.owner !== undefined) next.set(this.owner.userId, this.owner.publicKey);
+    for (const share of shares) {
+      this.options.setDefaultRole?.(share.userId, share.role);
+      next.set(share.userId, share.publicKey);
+    }
+    this.grantees.clear();
+    for (const [userId, publicKey] of next) this.grantees.set(userId, publicKey);
+  }
+
+  private async fetchShares(): Promise<MachineShareInfo[] | null> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/shares`, {
       headers: { authorization: `Bearer ${this.restToken}` },
     });
-    if (!res.ok) return; // older relay: sharing simply stays off
+    if (!res.ok) return null; // older relay: sharing simply stays off
+    const shares: MachineShareInfo[] = [];
     for (const raw of (await res.json()) as unknown[]) {
       const parsed = MachineShareInfo.safeParse(raw);
-      if (!parsed.success || parsed.data.machineId !== this.options.machineId) continue;
-      this.admitSharee(parsed.data);
+      if (parsed.success && parsed.data.machineId === this.options.machineId) shares.push(parsed.data);
     }
+    return shares;
   }
 
   /** Register a sharee, push their role to the manager, and publish all current keys to them. */

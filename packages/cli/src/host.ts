@@ -79,6 +79,7 @@ export interface SessionHostOptions {
   adapterRegistry?: AdapterRegistry;
   sessionKeyStore?: SessionKeyStore;
   archive?: SessionManagerArchiveDeps;
+  onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
 }
 
 export interface SessionHostHandle {
@@ -108,6 +109,7 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   };
   if (options.sessionKeyStore !== undefined) managerDeps.sessionKeyStore = options.sessionKeyStore;
   if (options.archive !== undefined) managerDeps.archive = options.archive;
+  if (options.onSessionKeyRotated !== undefined) managerDeps.onSessionKeyRotated = options.onSessionKeyRotated;
   const manager = new SessionManager(managerDeps);
   const availableVendors = () => registry.availableVendors();
   if (!options.mirror) return { manager, availableVendors, projectManager, fsManager };

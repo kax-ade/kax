@@ -25,6 +25,10 @@ export class SessionKeyStore {
     this.keys.set(sessionId, key);
   }
 
+  rotate(sessionId: string, key: string): void {
+    this.keys.set(sessionId, key);
+  }
+
   drop(sessionId: string): void {
     this.keys.delete(sessionId);
   }

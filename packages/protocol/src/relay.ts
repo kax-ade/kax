@@ -503,6 +503,7 @@ export const ArchiveInfo = z.object({
   machineId: z.string().optional(),
   vendor: ArchiveVendorSchema,
   status: ArchiveStatusSchema,
+  currentKeyId: z.number().default(0),
   chunkCount: z.number(),
   totalBytes: z.number(),
   parentSessionId: z.string().optional(),
