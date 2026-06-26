@@ -499,7 +499,7 @@ describe("archive routes", () => {
         class: "app-managed",
         status: "ended",
         encryptedMeta: "meta",
-        updatedAt: Date.now(),
+        updatedAt: new Date().toISOString(),
       });
       await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 2, keyId: 0, objectKey: "chunk-grant" });
       await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 2, nonce: "nonce-grant", size: 64 });
