@@ -27,6 +27,8 @@ Build a system where:
 | v1 client | Desktop (Win / macOS / Linux) | Single desktop client first; mobile/web later |
 | Trust | Zero-trust direction | E2E encryption; relay sees only ciphertext + routing metadata |
 
+**Carve-out (Phase 6 transcript archival, T2 onward):** workspaces may opt into durable, end-to-end-encrypted archival. The relay/MinIO retain `secretbox(K_s)` ciphertext + metadata (manifest, chunk index/size, vendor, parent session). They hold no key they can open: `K_s` is sealed only to authorized humans, the session owner's `UPK`, optionally `OPK` for org recovery, and to shared device key grants. This is opt-in (`archiveEnabled`), per-workspace, and bounded; the live-only "relay never retains payloads" decision holds for everything else. See `docs/superpowers/specs/2026-06-26-transcript-archival-design.md` section 13.
+
 ### Out of scope for v1
 
 - Mobile / web clients (architecture leaves room; not built first).
