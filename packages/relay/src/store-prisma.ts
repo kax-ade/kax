@@ -13,6 +13,7 @@ import type {
   RefreshTokenRow,
   RelayStore,
   ShareRow,
+  UserRecoveryWrapRow,
   UserRow,
   WorkspaceInviteRow,
   WorkspaceProjectCheckoutRow,
@@ -30,6 +31,8 @@ type PrismaUserRow = {
   email: string | null;
   passwordHash: string | null;
   emailVerifiedAt: Date | null;
+  recoveryPublicKey: string | null;
+  recoveryCodeWrap: string | null;
   createdAt: Date;
   devices?: {
     publicKey: string;
@@ -84,6 +87,8 @@ function toUser(user: PrismaUserRow): UserRow {
   if (user.emailVerifiedAt !== null) {
     row.emailVerifiedAt = user.emailVerifiedAt.getTime();
   }
+  if (user.recoveryPublicKey !== null) row.recoveryPublicKey = user.recoveryPublicKey;
+  if (user.recoveryCodeWrap !== null) row.recoveryCodeWrap = user.recoveryCodeWrap;
   const device = user.devices?.find((d) => d.revokedAt === null);
   if (device) {
     row.publicKey = device.publicKey;
@@ -221,6 +226,11 @@ function toDevice(row: PrismaDeviceRow): DeviceRow {
   }
 
   return device;
+}
+
+type PrismaUserRecoveryWrapRow = { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string; createdAt: Date };
+function toUserRecoveryWrap(row: PrismaUserRecoveryWrapRow): UserRecoveryWrapRow {
+  return { userId: row.userId, deviceId: row.deviceId, boxed: row.boxed, nonce: row.nonce, senderPublicKey: row.senderPublicKey, createdAt: row.createdAt.getTime() };
 }
 
 type PrismaEmailVerificationRow = {
@@ -818,6 +828,38 @@ export class PrismaRelayStore implements RelayStore {
       where: { id: deviceId },
       data: { revokedAt: new Date(now) },
     }));
+  }
+
+  async setUserRecoveryKey(input: { userId: string; recoveryPublicKey: string; recoveryCodeWrap: string }): Promise<UserRow | null> {
+    const result = await this.prisma.user.updateMany({
+      where: { id: input.userId },
+      data: { recoveryPublicKey: input.recoveryPublicKey, recoveryCodeWrap: input.recoveryCodeWrap },
+    });
+    if (result.count === 0) return null;
+    return await this.findUserById(input.userId);
+  }
+
+  async getUserRecoveryKey(userId: string): Promise<{ recoveryPublicKey: string; recoveryCodeWrap: string } | null> {
+    const row = await this.prisma.user.findUnique({ where: { id: userId }, select: { recoveryPublicKey: true, recoveryCodeWrap: true } });
+    if (!row || row.recoveryPublicKey === null || row.recoveryCodeWrap === null) return null;
+    return { recoveryPublicKey: row.recoveryPublicKey, recoveryCodeWrap: row.recoveryCodeWrap };
+  }
+
+  async upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow> {
+    return toUserRecoveryWrap(await this.prisma.userRecoveryWrap.upsert({
+      where: { userId_deviceId: { userId: input.userId, deviceId: input.deviceId } },
+      create: input,
+      update: { boxed: input.boxed, nonce: input.nonce, senderPublicKey: input.senderPublicKey },
+    }));
+  }
+
+  async findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null> {
+    const row = await this.prisma.userRecoveryWrap.findUnique({ where: { userId_deviceId: { userId, deviceId } } });
+    return row ? toUserRecoveryWrap(row) : null;
+  }
+
+  async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
+    return (await this.prisma.userRecoveryWrap.findMany({ where: { userId } })).map(toUserRecoveryWrap);
   }
 
   async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {

@@ -10,6 +10,8 @@ export type UserRow = {
   email?: string;
   passwordHash?: string;
   emailVerifiedAt?: number;
+  recoveryPublicKey?: string;
+  recoveryCodeWrap?: string;
   createdAt?: number;
 };
 
@@ -52,6 +54,15 @@ export type DeviceRow = {
   createdAt: number;
   lastSeenAt: number;
   revokedAt?: number;
+};
+
+export type UserRecoveryWrapRow = {
+  userId: string;
+  deviceId: string;
+  boxed: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: number;
 };
 
 export type EmailVerificationRow = {
@@ -188,6 +199,11 @@ export interface RelayStore {
   findDeviceByPublicKey(publicKey: string): Promise<DeviceRow | null>;
   listDevices(userId: string): Promise<DeviceRow[]>;
   revokeDevice(deviceId: string, now: number): Promise<DeviceRow | null>;
+  setUserRecoveryKey(input: { userId: string; recoveryPublicKey: string; recoveryCodeWrap: string }): Promise<UserRow | null>;
+  getUserRecoveryKey(userId: string): Promise<{ recoveryPublicKey: string; recoveryCodeWrap: string } | null>;
+  upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow>;
+  findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null>;
+  listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]>;
   createEmailVerification(input: {
     tokenHash: string;
     userId: string;
@@ -261,6 +277,10 @@ export class InMemoryRelayStore implements RelayStore {
     return `${machineId}\0${userId}`;
   }
 
+  private static recoveryWrapKey(userId: string, deviceId: string): string {
+    return `${userId}\0${deviceId}`;
+  }
+
   private static workspaceMemberKey(workspaceId: string, userId: string): string {
     return `${workspaceId}\0${userId}`;
   }
@@ -299,6 +319,7 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly sessions = new Map<string, RegistrySession>();
   private readonly keyGrants = new Map<string, KeyGrant>();
   private readonly devices = new Map<string, DeviceRow>();
+  private readonly recoveryWraps = new Map<string, UserRecoveryWrapRow>();
   private readonly emailVerifications = new Map<string, EmailVerificationRow>();
   private readonly refreshTokens = new Map<string, RefreshTokenRow>();
   private readonly workspaces = new Map<string, WorkspaceRow>();
@@ -511,6 +532,39 @@ export class InMemoryRelayStore implements RelayStore {
     if (!row) return null;
     row.revokedAt = now;
     return { ...row };
+  }
+
+  async setUserRecoveryKey(input: { userId: string; recoveryPublicKey: string; recoveryCodeWrap: string }): Promise<UserRow | null> {
+    const user = this.users.get(input.userId) as (UserRow & { recoveryPublicKey?: string; recoveryCodeWrap?: string }) | undefined;
+    if (!user) return null;
+    user.recoveryPublicKey = input.recoveryPublicKey;
+    user.recoveryCodeWrap = input.recoveryCodeWrap;
+    return this.copyUser(user);
+  }
+
+  async getUserRecoveryKey(userId: string): Promise<{ recoveryPublicKey: string; recoveryCodeWrap: string } | null> {
+    const user = this.users.get(userId) as (UserRow & { recoveryPublicKey?: string; recoveryCodeWrap?: string }) | undefined;
+    if (!user || user.recoveryPublicKey === undefined || user.recoveryCodeWrap === undefined) return null;
+    return { recoveryPublicKey: user.recoveryPublicKey, recoveryCodeWrap: user.recoveryCodeWrap };
+  }
+
+  async upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow> {
+    const key = InMemoryRelayStore.recoveryWrapKey(input.userId, input.deviceId);
+    const existing = this.recoveryWraps.get(key);
+    const row: UserRecoveryWrapRow = existing
+      ? { ...existing, boxed: input.boxed, nonce: input.nonce, senderPublicKey: input.senderPublicKey }
+      : { ...input, createdAt: Date.now() };
+    this.recoveryWraps.set(key, row);
+    return { ...row };
+  }
+
+  async findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null> {
+    const row = this.recoveryWraps.get(InMemoryRelayStore.recoveryWrapKey(userId, deviceId));
+    return row ? { ...row } : null;
+  }
+
+  async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
+    return [...this.recoveryWraps.values()].filter((r) => r.userId === userId).map((r) => ({ ...r }));
   }
 
   async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {
