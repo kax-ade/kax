@@ -8,6 +8,7 @@ const archive = {
   ownerUserId: "u-1",
   vendor: "claude",
   status: "complete",
+  currentKeyId: 0,
   chunkCount: 1,
   totalBytes: 25,
   createdAt: 1,
