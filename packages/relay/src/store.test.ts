@@ -593,6 +593,95 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.consumeDeviceAuthRequest(request.id, now + 1)).toBeNull();
     });
   });
+
+  describe("archive control plane", () => {
+    it("updates workspace archive settings (partial)", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "o@e.co", passwordHash: "h", displayName: "O" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const r1 = await store.updateWorkspaceArchiveSettings({ workspaceId: ws.id, archiveEnabled: true });
+      expect(r1?.archiveEnabled).toBe(true);
+      const r2 = await store.updateWorkspaceArchiveSettings({ workspaceId: ws.id, recoveryMode: "org-key", orgRecoveryPublicKey: "OPK" });
+      expect(r2?.recoveryMode).toBe("org-key");
+      expect(r2?.orgRecoveryPublicKey).toBe("OPK");
+      const r3 = await store.updateWorkspaceArchiveSettings({ workspaceId: ws.id, orgRecoveryPublicKey: null });
+      expect(r3?.orgRecoveryPublicKey).toBeUndefined();
+      expect(await store.updateWorkspaceArchiveSettings({ workspaceId: "missing", archiveEnabled: true })).toBeNull();
+    });
+
+    it("creates a session archive idempotently and updates status", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "u@e.co", passwordHash: "h", displayName: "U" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S1", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      expect(a.status).toBe("active");
+      const again = await store.createSessionArchive({ sessionId: "S1", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      expect(again.id).toBe(a.id);
+      expect(await store.findSessionArchive("S1")).toMatchObject({ id: a.id });
+      expect(await store.updateSessionArchiveStatus(a.id, "complete")).toMatchObject({ status: "complete" });
+      expect(await store.listSessionArchivesByWorkspace(ws.id)).toHaveLength(1);
+    });
+
+    it("registers + confirms chunks (idempotent register, idempotent confirm, accumulates counters)", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "x@e.co", passwordHash: "h", displayName: "X" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S2", workspaceId: ws.id, ownerUserId: owner.id, vendor: "codex" });
+
+      const c1 = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "ws/W/sess/S2/0-0.bin" });
+      const c1b = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "x" });
+      expect(c1.objectKey).toBe(c1b.objectKey);
+      expect(c1.confirmed).toBe(false);
+
+      expect(await store.confirmArchiveChunk({ archiveId: a.id, index: 0, nonce: "n0", size: 100 })).toMatchObject({ confirmed: true, size: 100 });
+      expect(await store.confirmArchiveChunk({ archiveId: a.id, index: 0, nonce: "n0", size: 100 })).toMatchObject({ confirmed: true });
+
+      const fresh = await store.findSessionArchiveById(a.id);
+      expect(fresh?.chunkCount).toBe(1);
+      expect(fresh?.totalBytes).toBe(100);
+
+      expect(await store.confirmArchiveChunk({ archiveId: a.id, index: 99, nonce: "x", size: 1 })).toBeNull();
+    });
+
+    it("lists unconfirmed chunks older than a cutoff", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "g@e.co", passwordHash: "h", displayName: "G" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S3", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "k0" });
+      await store.registerArchiveChunk({ archiveId: a.id, index: 1, keyId: 0, objectKey: "k1" });
+      await store.confirmArchiveChunk({ archiveId: a.id, index: 1, nonce: "n", size: 10 });
+      const future = Date.now() + 60_000;
+      const stale = await store.listUnconfirmedChunksOlderThan(future);
+      expect(stale.map((c) => c.index)).toEqual([0]);
+    });
+
+    it("upserts and lists archive key wraps (owner + org)", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "k@e.co", passwordHash: "h", displayName: "K" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S4", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      await store.upsertArchiveKeyWrap({ archiveId: a.id, keyId: 0, recipient: "owner", boxed: "bO", nonce: "nO", senderPublicKey: "spk" });
+      await store.upsertArchiveKeyWrap({ archiveId: a.id, keyId: 0, recipient: "org", boxed: "bX", nonce: "nX", senderPublicKey: "spk" });
+      expect(await store.findArchiveKeyWrap(a.id, "owner", 0)).toMatchObject({ boxed: "bO" });
+      expect((await store.listArchiveKeyWraps(a.id)).length).toBe(2);
+      await store.upsertArchiveKeyWrap({ archiveId: a.id, keyId: 0, recipient: "owner", boxed: "bO2", nonce: "nO2", senderPublicKey: "spk2" });
+      expect(await store.findArchiveKeyWrap(a.id, "owner", 0)).toMatchObject({ boxed: "bO2" });
+    });
+
+    it("delete cascades chunks + wraps", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "d@e.co", passwordHash: "h", displayName: "D" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S5", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "k" });
+      await store.upsertArchiveKeyWrap({ archiveId: a.id, keyId: 0, recipient: "owner", boxed: "b", nonce: "n", senderPublicKey: "s" });
+      expect(await store.deleteSessionArchive(a.id)).toBe(true);
+      expect(await store.findSessionArchiveById(a.id)).toBeNull();
+      expect(await store.listArchiveChunks(a.id)).toEqual([]);
+      expect(await store.listArchiveKeyWraps(a.id)).toEqual([]);
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
@@ -604,7 +693,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });
