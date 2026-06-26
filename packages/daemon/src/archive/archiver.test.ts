@@ -208,7 +208,9 @@ describe("SessionArchiver", () => {
       {
         client,
         sessionKeyStore,
-        onSessionKeyRotated: (sessionId, key) => rotated.push({ sessionId, key }),
+        onSessionKeyRotated: (sessionId, key) => {
+          rotated.push({ sessionId, key });
+        },
         readBytes: async (_p, from, to) => bytes.slice(from, to),
         statSize: async () => size,
         now: () => 0,
