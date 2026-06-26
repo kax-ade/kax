@@ -4,7 +4,7 @@ import {
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineShareInfo, SignalMessage } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineShareInfo, SessionForkEvent, SignalMessage } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
@@ -32,6 +32,8 @@ export interface RelayForwarderOptions {
   emitExternalPresence?: (msg: PresenceMsg) => void;
   /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
   setDefaultRole?: (userId: string, role: ShareRole) => void;
+  /** T5: relay-pushed fork-resume event for this machine. */
+  handleSessionFork?: (event: SessionForkEvent) => void;
   fetchImpl?: typeof fetch;
   /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
   socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
@@ -162,6 +164,11 @@ export class RelayForwarder {
       const parsed = MachineShareInfo.safeParse(raw);
       if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
       this.admitSharee(parsed.data);
+    });
+    socket.on("session.fork", (raw: unknown) => {
+      const parsed = SessionForkEvent.safeParse(raw);
+      if (!parsed.success) return;
+      this.options.handleSessionFork?.(parsed.data);
     });
 
     this.unsubscribe = this.options.onEvent((event) => {

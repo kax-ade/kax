@@ -6,7 +6,7 @@ import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary, Vendor } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { AdapterRegistry } from "./registry.js";
@@ -87,6 +87,7 @@ function makeHarness(extra: {
   relayOnly?: boolean;
   log?: (line: string) => void;
   capabilities?: () => Vendor[];
+  handleSessionFork?: (event: SessionForkEvent) => void;
 } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
@@ -129,6 +130,7 @@ function makeHarness(extra: {
     capabilities: extra.capabilities,
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
+    handleSessionFork: extra.handleSessionFork,
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: () => socket as never,
     peerFactory: extra.peerFactory,
@@ -548,6 +550,26 @@ describe("RelayForwarder", () => {
       publicKey: h.shareeKp.publicKey, displayName: "Evil",
     });
     expect(h.grants().some((g) => g.granteeUserId === "u-evil")).toBe(false);
+  });
+
+  it("dispatches session.fork socket events to the manager hook", async () => {
+    const forks: SessionForkEvent[] = [];
+    const h = makeHarness({ handleSessionFork: (event) => forks.push(event) });
+    await h.forwarder.start();
+    const event: SessionForkEvent = {
+      type: "session.fork",
+      archiveSessionId: "s-old",
+      newSessionId: "s-new",
+      parentSessionId: "s-old",
+      vendor: "claude",
+      cwd: "C:\\repo",
+      workspaceId: "w-1",
+    };
+
+    h.socket.emit("session.fork", event);
+    h.socket.emit("session.fork", { ...event, type: "wrong" });
+
+    expect(forks).toEqual([event]);
   });
 
   it("demuxes senders by relay-stamped id; identities do not clobber (3R)", async () => {

@@ -262,6 +262,13 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row === null) return reply.code(404).send(NOT_FOUND);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canRead(role)) return reply.code(403).send(FORBIDDEN);
+    const query = request.query as { grantMachineId?: string; grantSessionId?: string };
+    const grantMachineId = typeof query.grantMachineId === "string" && query.grantMachineId.length > 0
+      ? query.grantMachineId
+      : undefined;
+    const grantSessionId = typeof query.grantSessionId === "string" && query.grantSessionId.length > 0
+      ? query.grantSessionId
+      : undefined;
 
     const chunks = (await deps.store.listArchiveChunks(row.id)).filter((chunk) => chunk.confirmed);
     const presigned: ArchiveChunkEntry[] = [];
@@ -277,7 +284,19 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     }
 
     let unwrap: ArchiveUnwrapMaterial | null = null;
-    if (principal.id === row.ownerUserId) {
+    if (grantMachineId !== undefined && grantSessionId !== undefined) {
+      const grants = await deps.store.listKeyGrants(grantMachineId, principal.id);
+      const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === grantSessionId) ?? null;
+      if (grant !== null) {
+        unwrap = {
+          kind: "grant",
+          boxed: grant.boxedKey,
+          nonce: grant.nonce,
+          senderPublicKey: grant.senderPublicKey,
+        };
+      }
+    }
+    if (unwrap === null && principal.id === row.ownerUserId) {
       const ownerWrap = await deps.store.findArchiveKeyWrap(row.id, "owner", 0);
       if (ownerWrap !== null) {
         unwrap = {
@@ -288,7 +307,8 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
           keyId: ownerWrap.keyId,
         };
       }
-    } else {
+    }
+    if (unwrap === null) {
       let machineId = row.machineId;
       if (machineId === undefined) {
         // Legacy archives may predate persisted archive.machineId; keep the fallback,

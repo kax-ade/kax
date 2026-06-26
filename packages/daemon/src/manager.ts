@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionForkEvent, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { type ArchiveClientLike, readBytes, SessionArchiver, statSize } from "./archive/archiver.js";
+import { restoreForkTranscript as defaultRestoreForkTranscript, type RestoreForkTranscript } from "./archive/fork.js";
 
 export type DaemonEventHandler = (event: DaemonEventMsg) => void;
 export type ResolveSpawnTargetResult = { cwd: string; projectId: string; worktreeId?: string; ref?: string };
@@ -30,6 +31,13 @@ export interface SessionManagerDeps {
   resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
   sessionKeyStore?: SessionKeyStore;
   archive?: SessionManagerArchiveDeps;
+  restoreForkTranscript?: RestoreForkTranscript;
+}
+
+export interface SessionForkContext {
+  machineId: string;
+  machineSecretKey: string;
+  bindingId?: string;
 }
 
 export class SessionManager {
@@ -59,6 +67,7 @@ export class SessionManager {
   private readonly resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
   private readonly sessionKeyStore: SessionKeyStore;
   private readonly archive?: SessionManagerArchiveDeps;
+  private readonly restoreForkTranscript: RestoreForkTranscript;
   private readonly archivers = new Map<string, SessionArchiver>();
   private readonly archiverStarts = new Map<string, Promise<void>>();
   private readonly archiverFinalizes = new Map<string, Promise<void>>();
@@ -93,6 +102,7 @@ export class SessionManager {
     this.resolveTarget = deps.resolveTarget;
     this.sessionKeyStore = deps.sessionKeyStore ?? new SessionKeyStore();
     this.archive = deps.archive;
+    this.restoreForkTranscript = deps.restoreForkTranscript ?? defaultRestoreForkTranscript;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -275,6 +285,7 @@ export class SessionManager {
       name?: string;
       bindingId?: string;
       ownerUserId?: string;
+      parentSessionId?: string;
     },
   ): Promise<void> {
     try {
@@ -300,7 +311,7 @@ export class SessionManager {
         worktreeId: p.worktreeId,
       };
       this.register(sessionId, summary, agentSession, p.bindingId);
-      this.launchArchiverFor(summary, agentSession.vendorSessionId, p.ownerUserId);
+      this.launchArchiverFor(summary, agentSession.vendorSessionId, p.ownerUserId, p.parentSessionId);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
@@ -456,6 +467,43 @@ export class SessionManager {
   /** 0c: relay-merged presence injected by the RelayForwarder; rebroadcast to local clients. */
   emitExternalPresence(msg: PresenceMsg): void {
     this.emit(msg);
+  }
+
+  async handleSessionFork(event: SessionForkEvent, ctx: SessionForkContext): Promise<void> {
+    if (this.sessions.has(event.newSessionId) || this.summaries.has(event.newSessionId)) return;
+    if (this.archive === undefined) {
+      this.emitError(event.newSessionId, "archive fork requires archive client");
+      return;
+    }
+    if (!event.cwd) {
+      this.emitError(event.newSessionId, "fork restore requires cwd");
+      return;
+    }
+    const adapter = this.registry.resolve(event.vendor);
+    if (!adapter) {
+      this.emitError(event.newSessionId, `no ${event.vendor} adapter available`);
+      return;
+    }
+    try {
+      await this.restoreForkTranscript(event, {
+        client: this.archive.client,
+        machineId: ctx.machineId,
+        machineSecretKey: ctx.machineSecretKey,
+      });
+      const args: Record<string, unknown> = event.vendor === "claude"
+        ? { resume: event.newSessionId, forkSession: true, sessionId: event.newSessionId }
+        : { resumeThreadId: event.newSessionId };
+      await this.startManaged(event.newSessionId, adapter, {
+        machineId: ctx.machineId,
+        vendor: event.vendor,
+        cwd: event.cwd,
+        args,
+        bindingId: ctx.bindingId,
+        parentSessionId: event.parentSessionId,
+      });
+    } catch (err) {
+      this.emitError(event.newSessionId, err instanceof Error ? err.message : String(err));
+    }
   }
 
   /** 0c: current local viewer lists (the same data the 3a presence events carry). */
@@ -727,7 +775,12 @@ export class SessionManager {
     this.contactChannel?.cancel?.(requestId);
   }
 
-  private async startArchiverFor(summary: SessionSummary, vendorSessionId: string | undefined, ownerUserIdHint: string | undefined): Promise<void> {
+  private async startArchiverFor(
+    summary: SessionSummary,
+    vendorSessionId: string | undefined,
+    ownerUserIdHint: string | undefined,
+    parentSessionId?: string,
+  ): Promise<void> {
     if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) return;
     const bindingId = this.sessionBindings.get(summary.sessionId);
     const transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, vendorSessionId);
@@ -747,6 +800,7 @@ export class SessionManager {
         vendor: summary.vendor,
         transcriptPath,
         sessionKey,
+        ...(parentSessionId !== undefined ? { parentSessionId } : {}),
       },
       { client: this.archive.client, readBytes, statSize, now: () => Date.now() },
     );
@@ -765,8 +819,13 @@ export class SessionManager {
     }
   }
 
-  private launchArchiverFor(summary: SessionSummary, vendorSessionId: string | undefined, ownerUserId: string | undefined): void {
-    const started = this.startArchiverFor(summary, vendorSessionId, ownerUserId)
+  private launchArchiverFor(
+    summary: SessionSummary,
+    vendorSessionId: string | undefined,
+    ownerUserId: string | undefined,
+    parentSessionId?: string,
+  ): void {
+    const started = this.startArchiverFor(summary, vendorSessionId, ownerUserId, parentSessionId)
       .catch((err) => {
         console.warn("[daemon] archiver start failed:", err);
       })
