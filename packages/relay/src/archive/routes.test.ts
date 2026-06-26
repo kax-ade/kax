@@ -454,4 +454,144 @@ describe("archive routes", () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: "bad request" });
   });
+
+  describe("GET /archives/:sessionId/contents", () => {
+    it("returns chunks + owner unwrap for the archive's owner", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { owner, workspace, archive } = await createEnabledArchive(ctx, "S-contents-owner");
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "chunk-0" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "nonce-0", size: 42 });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 1, keyId: 0, objectKey: "chunk-1" });
+      await ctx.store.upsertArchiveKeyWrap({
+        archiveId: archive.id,
+        keyId: 0,
+        recipient: "owner",
+        boxed: "boxed-owner",
+        nonce: "wrap-nonce",
+        senderPublicKey: "sender-pub",
+      });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-owner/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        archive: { sessionId: "S-contents-owner", workspaceId: workspace.id, ownerUserId: owner.id },
+        chunks: [{ index: 0, keyId: 0, nonce: "nonce-0", size: 42, getUrl: "https://archive.test/chunk-0?get=1" }],
+        unwrap: { kind: "owner", boxed: "boxed-owner", nonce: "wrap-nonce", senderPublicKey: "sender-pub", keyId: 0 },
+        urlTtlSeconds: 123,
+      });
+    });
+
+    it("returns chunks + grant unwrap for a shared device", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { workspace, archive } = await createEnabledArchive(ctx, "S-contents-grant");
+      const sharee = await createUser(ctx.store, "contents-sharee@example.com", "Sharee");
+      await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: sharee.id, role: "viewer" });
+      await ctx.store.upsertSession({
+        sessionId: "S-contents-grant",
+        machineId: "machine-1",
+        class: "app-managed",
+        status: "ended",
+        encryptedMeta: "meta",
+        updatedAt: Date.now(),
+      });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 2, keyId: 0, objectKey: "chunk-grant" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 2, nonce: "nonce-grant", size: 64 });
+      await ctx.store.upsertKeyGrant({
+        scope: "session",
+        machineId: "machine-1",
+        sessionId: "S-contents-grant",
+        granteeUserId: sharee.id,
+        boxedKey: "boxed-grant",
+        nonce: "grant-nonce",
+        senderPublicKey: "grant-sender",
+      });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-grant/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, sharee.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        chunks: [{ index: 2, keyId: 0, nonce: "nonce-grant", size: 64, getUrl: "https://archive.test/chunk-grant?get=1" }],
+        unwrap: { kind: "grant", boxed: "boxed-grant", nonce: "grant-nonce", senderPublicKey: "grant-sender" },
+      });
+    });
+
+    it("returns unwrap=null when caller has viewer role but no key material", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { workspace, archive } = await createEnabledArchive(ctx, "S-contents-no-key");
+      const viewer = await createUser(ctx.store, "contents-viewer@example.com", "Viewer");
+      await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: viewer.id, role: "viewer" });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "chunk-viewer" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "nonce-viewer", size: 7 });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-no-key/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, viewer.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        chunks: [{ index: 0, keyId: 0, nonce: "nonce-viewer", size: 7, getUrl: "https://archive.test/chunk-viewer?get=1" }],
+        unwrap: null,
+      });
+    });
+
+    it("returns 403 to a non-member of the workspace", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      await createEnabledArchive(ctx, "S-contents-denied");
+      const outsider = await createUser(ctx.store, "contents-outsider@example.com", "Outsider");
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-denied/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: "forbidden" });
+    });
+
+    it("returns 404 when the archive does not exist", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const owner = await createUser(ctx.store, "contents-missing@example.com", "Missing");
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-missing/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "not found" });
+    });
+
+    it("returns 409 when storage is unconfigured", async () => {
+      const ctx = await buildTestApp(null);
+      app = ctx.app;
+      const { owner } = await createEnabledArchive(ctx, "S-contents-no-storage");
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-no-storage/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({ error: "archive storage not configured" });
+    });
+  });
 });

@@ -5,7 +5,9 @@ import {
   ChunkConfirmRequest,
   ChunkRegisterRequest,
   WorkspaceArchiveSettingsRequest,
+  type ArchiveChunkEntry,
   type ArchiveInfo,
+  type ArchiveUnwrapMaterial,
 } from "@cadre/protocol";
 import type { FastifyInstance } from "fastify";
 import { readUserPrincipal, sendUnauthorized } from "../app-helpers.js";
@@ -192,5 +194,62 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (parsed.data.recipient === "org" && !canManage(role)) return reply.code(403).send(FORBIDDEN);
     await deps.store.upsertArchiveKeyWrap({ archiveId: row.id, ...parsed.data });
     return { ok: true };
+  });
+
+  app.get("/archives/:sessionId/contents", async (request, reply) => {
+    if (deps.archive === undefined) return reply.code(409).send(STORAGE_UNCONFIGURED);
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const { sessionId } = request.params as { sessionId: string };
+    const row = await deps.store.findSessionArchive(sessionId);
+    if (row === null) return reply.code(404).send(NOT_FOUND);
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
+    if (!canRead(role)) return reply.code(403).send(FORBIDDEN);
+
+    const chunks = (await deps.store.listArchiveChunks(row.id)).filter((chunk) => chunk.confirmed);
+    const presigned: ArchiveChunkEntry[] = [];
+    for (const chunk of chunks) {
+      const getUrl = await deps.archive.presignGet(chunk.objectKey);
+      presigned.push({
+        index: chunk.index,
+        keyId: chunk.keyId,
+        nonce: chunk.nonce,
+        size: chunk.size,
+        getUrl,
+      });
+    }
+
+    let unwrap: ArchiveUnwrapMaterial | null = null;
+    if (principal.id === row.ownerUserId) {
+      const ownerWrap = await deps.store.findArchiveKeyWrap(row.id, "owner", 0);
+      if (ownerWrap !== null) {
+        unwrap = {
+          kind: "owner",
+          boxed: ownerWrap.boxed,
+          nonce: ownerWrap.nonce,
+          senderPublicKey: ownerWrap.senderPublicKey,
+          keyId: ownerWrap.keyId,
+        };
+      }
+    } else {
+      const reg = await deps.store.findSession(sessionId);
+      if (reg !== null) {
+        const grants = await deps.store.listKeyGrants(reg.machineId, principal.id);
+        const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === sessionId) ?? null;
+        if (grant !== null) {
+          unwrap = {
+            kind: "grant",
+            boxed: grant.boxedKey,
+            nonce: grant.nonce,
+            senderPublicKey: grant.senderPublicKey,
+          };
+        }
+      }
+    }
+
+    const ownerRec = await deps.store.getUserRecoveryKey(row.ownerUserId);
+    const ws = await deps.store.findWorkspace(row.workspaceId);
+    const archive = toArchiveInfo(row, ownerRec?.recoveryPublicKey ?? null, ws?.orgRecoveryPublicKey ?? null);
+    return { archive, chunks: presigned, unwrap, urlTtlSeconds: deps.archive.urlTtlSeconds };
   });
 }
