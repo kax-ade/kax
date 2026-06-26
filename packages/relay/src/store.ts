@@ -101,6 +101,7 @@ export type SessionArchiveRow = {
   machineId?: string;
   vendor: ArchiveVendor;
   status: SessionArchiveStatus;
+  currentKeyId: number;
   chunkCount: number;
   totalBytes: number;
   parentSessionId?: string;
@@ -308,6 +309,7 @@ export interface RelayStore {
   findSessionArchive(sessionId: string): Promise<SessionArchiveRow | null>;
   findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null>;
   updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null>;
+  incrementArchiveKeyId(archiveId: string): Promise<number | null>;
   listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]>;
   deleteSessionArchive(archiveId: string): Promise<boolean>;
 
@@ -841,6 +843,7 @@ export class InMemoryRelayStore implements RelayStore {
       ...(input.machineId !== undefined ? { machineId: input.machineId } : {}),
       vendor: input.vendor,
       status: "active",
+      currentKeyId: 0,
       chunkCount: 0,
       totalBytes: 0,
       createdAt: now,
@@ -868,6 +871,14 @@ export class InMemoryRelayStore implements RelayStore {
     row.status = status;
     row.updatedAt = Date.now();
     return { ...row };
+  }
+
+  async incrementArchiveKeyId(archiveId: string): Promise<number | null> {
+    const row = this.archives.get(archiveId);
+    if (!row) return null;
+    row.currentKeyId += 1;
+    row.updatedAt = Date.now();
+    return row.currentKeyId;
   }
 
   async listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]> {

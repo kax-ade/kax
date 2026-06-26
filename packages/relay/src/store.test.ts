@@ -733,11 +733,24 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
       const a = await store.createSessionArchive({ sessionId: "S1", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
       expect(a.status).toBe("active");
+      expect(a.currentKeyId).toBe(0);
       const again = await store.createSessionArchive({ sessionId: "S1", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
       expect(again.id).toBe(a.id);
+      expect(again.currentKeyId).toBe(0);
       expect(await store.findSessionArchive("S1")).toMatchObject({ id: a.id });
       expect(await store.updateSessionArchiveStatus(a.id, "complete")).toMatchObject({ status: "complete" });
       expect(await store.listSessionArchivesByWorkspace(ws.id)).toHaveLength(1);
+    });
+
+    it("increments the archive key epoch on the archive row", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "epoch@e.co", passwordHash: "h", displayName: "Epoch" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const archive = await store.createSessionArchive({ sessionId: "S-epoch", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+
+      expect(await store.incrementArchiveKeyId(archive.id)).toBe(1);
+      expect(await store.findSessionArchiveById(archive.id)).toMatchObject({ currentKeyId: 1 });
+      expect(await store.incrementArchiveKeyId("missing")).toBeNull();
     });
 
     it("persists machine id on a session archive when supplied", async () => {

@@ -198,6 +198,7 @@ model SessionArchive {
   machineId       String?
   vendor          String                          // "claude" | "codex"
   status          String                          // "active" | "complete" | "failed"
+  currentKeyId    Int      @default(0)
   chunkCount      Int      @default(0)
   totalBytes      BigInt   @default(0)
   parentSessionId String?
