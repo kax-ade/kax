@@ -11,6 +11,7 @@ import {
 } from "@cadre/crypto";
 import { WebRTCDataPath } from "@cadre/transport";
 import type { CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import { SessionKeyStore } from "./archive/key-store.js";
 
 export interface RelayForwarderOptions {
   relayUrl: string;
@@ -42,6 +43,7 @@ export interface RelayForwarderOptions {
   relayOnly?: boolean;
   /** 4c: structured telemetry sink. Default: console.error. */
   log?: (line: string) => void;
+  sessionKeyStore: SessionKeyStore;
 }
 
 /** Buffers signals until the data path subscribes (the answerer is created asynchronously). */
@@ -70,7 +72,6 @@ export class RelayForwarder {
   private socket?: Socket;
   private unsubscribe?: () => void;
   private machineKey = "";
-  private readonly sessionKeys = new Map<string, string>();
   private owner?: MachineOwnerResponse;
   private identity?: CallerIdentity;
   /** 3R: key grantees: owner + sharees. Map userId -> ed25519 publicKey (b64). */
@@ -138,9 +139,11 @@ export class RelayForwarder {
       // snapshot. toRegistrySession() creates-and-publishes any keys that don't exist yet, so
       // each grant is published exactly once per connect.
       this.publishGrant("machine", undefined, this.machineKey);
-      for (const [sessionId, key] of this.sessionKeys) this.publishGrant("session", sessionId, key);
       const summaries = this.options.listSessions();
       for (const summary of summaries) this.ownedSessionIds.add(summary.sessionId);
+      for (const [sessionId, key] of this.options.sessionKeyStore.entries()) {
+        if (this.ownsSession(sessionId)) this.publishGrant("session", sessionId, key);
+      }
       const sessions = summaries.map((summary) => this.toRegistrySession(summary));
       socket.emit("uplink", { type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [] });
       for (const presence of this.options.listLocalPresence?.() ?? []) {
@@ -194,10 +197,9 @@ export class RelayForwarder {
   }
 
   private ensureSessionKey(sessionId: string): string {
-    const existing = this.sessionKeys.get(sessionId);
-    if (existing) return existing;
-    const key = generateSymmetricKey();
-    this.sessionKeys.set(sessionId, key);
+    const existing = this.options.sessionKeyStore.get(sessionId);
+    if (existing !== undefined) return existing;
+    const key = this.options.sessionKeyStore.ensure(sessionId);
     this.publishGrant("session", sessionId, key);
     return key;
   }
@@ -229,7 +231,8 @@ export class RelayForwarder {
     if (this.grantees.get(share.userId) === share.publicKey) return; // already granted
     this.grantees.set(share.userId, share.publicKey);
     this.publishGrantTo(share.userId, share.publicKey, "machine", undefined, this.machineKey);
-    for (const [sessionId, key] of this.sessionKeys) {
+    for (const [sessionId, key] of this.options.sessionKeyStore.entries()) {
+      if (!this.ownsSession(sessionId)) continue;
       this.publishGrantTo(share.userId, share.publicKey, "session", sessionId, key);
     }
   }
@@ -389,7 +392,7 @@ export class RelayForwarder {
   }
 
   private dispatchFrame(frame: RelayFrame, sender: string | undefined): void {
-    const key = frame.scope === "machine" ? this.machineKey : this.sessionKeys.get(frame.sessionId ?? "");
+    const key = frame.scope === "machine" ? this.machineKey : this.options.sessionKeyStore.get(frame.sessionId ?? "");
     if (!key) return;
     const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
     if (plain === null) return;

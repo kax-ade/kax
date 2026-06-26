@@ -2,7 +2,15 @@ import { TransportServer, type PeerFactory, type SessionHost } from "@cadre/tran
 import type { Vendor } from "@cadre/protocol";
 import { createSessionHostHandle } from "./host.js";
 import type { ClientCommandMsg } from "@cadre/protocol";
-import { RelayForwarder, type AdapterRegistry, type FsManager, type MirrorDiscovery, type ProjectManager, type SessionManager } from "cadred";
+import {
+  RelayForwarder,
+  SessionKeyStore,
+  type AdapterRegistry,
+  type FsManager,
+  type MirrorDiscovery,
+  type ProjectManager,
+  type SessionManager,
+} from "cadred";
 import { defaultConfigDir, readBindings } from "./pair.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
@@ -66,6 +74,7 @@ export async function startDaemon(
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
   const bindings = options.relay && !options.host ? readBindings(defaultConfigDir()) : [];
+  const sessionKeyStore = new SessionKeyStore();
   if (options.host) {
     host = options.host;
   } else {
@@ -112,6 +121,7 @@ export async function startDaemon(
         setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
         peerFactory,
         relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
+        sessionKeyStore,
       });
       forwarders.push(forwarder);
       forwarder.start().catch((err) => {

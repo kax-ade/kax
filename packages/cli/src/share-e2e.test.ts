@@ -11,7 +11,7 @@ import { FakeAdapter } from "@cadre/adapter";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
-import { AdapterRegistry, RelayForwarder, SessionManager } from "cadred";
+import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { runLogin, runPair } from "./pair.js";
 
@@ -94,6 +94,7 @@ describe("share e2e (3R two users, real manager)", () => {
       onEvent: (cb) => manager.onEvent(cb),
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
+      sessionKeyStore: new SessionKeyStore(),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(machineId)).toBe(true));
