@@ -778,8 +778,41 @@ describe("archive routes", () => {
       expect(res.json()).toMatchObject({
         archive: { sessionId: "S-contents-owner", workspaceId: workspace.id, ownerUserId: owner.id },
         chunks: [{ index: 0, keyId: 0, nonce: "nonce-0", size: 42, getUrl: "https://archive.test/chunk-0?get=1" }],
-        unwrap: { kind: "owner", boxed: "boxed-owner", nonce: "wrap-nonce", senderPublicKey: "sender-pub", keyId: 0 },
+        unwraps: [{ kind: "owner", boxed: "boxed-owner", nonce: "wrap-nonce", senderPublicKey: "sender-pub", keyId: 0 }],
         urlTtlSeconds: 123,
+      });
+    });
+
+    it("returns chunks and owner unwraps ordered by key epoch then index", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { owner, archive } = await createEnabledArchive(ctx, "S-contents-epochs");
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "chunk-0-0" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "nonce-0-0", size: 10 });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 2, keyId: 1, objectKey: "chunk-1-2" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 2, nonce: "nonce-1-2", size: 12 });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 1, keyId: 1, objectKey: "chunk-1-1" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 1, nonce: "nonce-1-1", size: 11 });
+      await ctx.store.upsertArchiveKeyWrap({ archiveId: archive.id, keyId: 0, recipient: "owner", boxed: "boxed-0", nonce: "wrap-0", senderPublicKey: "sender-0" });
+      await ctx.store.upsertArchiveKeyWrap({ archiveId: archive.id, keyId: 1, recipient: "owner", boxed: "boxed-1", nonce: "wrap-1", senderPublicKey: "sender-1" });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-contents-epochs/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        chunks: [
+          { index: 0, keyId: 0, getUrl: "https://archive.test/chunk-0-0?get=1" },
+          { index: 1, keyId: 1, getUrl: "https://archive.test/chunk-1-1?get=1" },
+          { index: 2, keyId: 1, getUrl: "https://archive.test/chunk-1-2?get=1" },
+        ],
+        unwraps: [
+          { kind: "owner", keyId: 0, boxed: "boxed-0" },
+          { kind: "owner", keyId: 1, boxed: "boxed-1" },
+        ],
       });
     });
 
@@ -817,7 +850,7 @@ describe("archive routes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
         chunks: [{ index: 0, keyId: 0, nonce: "nonce-fork", size: 42, getUrl: "https://archive.test/chunk-fork?get=1" }],
-        unwrap: { kind: "grant", boxed: "boxed-fork-grant", nonce: "fork-grant-nonce", senderPublicKey: "fork-grant-sender" },
+        unwraps: [{ kind: "grant", boxed: "boxed-fork-grant", nonce: "fork-grant-nonce", senderPublicKey: "fork-grant-sender", keyId: 0 }],
       });
     });
 
@@ -856,7 +889,7 @@ describe("archive routes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
         chunks: [{ index: 2, keyId: 0, nonce: "nonce-grant", size: 64, getUrl: "https://archive.test/chunk-grant?get=1" }],
-        unwrap: { kind: "grant", boxed: "boxed-grant", nonce: "grant-nonce", senderPublicKey: "grant-sender" },
+        unwraps: [{ kind: "grant", boxed: "boxed-grant", nonce: "grant-nonce", senderPublicKey: "grant-sender", keyId: 0 }],
       });
     });
 
@@ -918,11 +951,11 @@ describe("archive routes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
         chunks: [{ index: 0, keyId: 0, nonce: "nonce-gc", size: 12, getUrl: "https://archive.test/chunk-gc?get=1" }],
-        unwrap: { kind: "grant", boxed: "boxed-gc", nonce: "grant-nonce-gc", senderPublicKey: "grant-sender-gc" },
+        unwraps: [{ kind: "grant", boxed: "boxed-gc", nonce: "grant-nonce-gc", senderPublicKey: "grant-sender-gc", keyId: 0 }],
       });
     });
 
-    it("returns unwrap=null when caller has viewer role but no key material", async () => {
+    it("returns unwraps=[] when caller has viewer role but no key material", async () => {
       const ctx = await buildTestApp();
       app = ctx.app;
       const { workspace, archive } = await createEnabledArchive(ctx, "S-contents-no-key");
@@ -940,7 +973,7 @@ describe("archive routes", () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
         chunks: [{ index: 0, keyId: 0, nonce: "nonce-viewer", size: 7, getUrl: "https://archive.test/chunk-viewer?get=1" }],
-        unwrap: null,
+        unwraps: [],
       });
     });
 

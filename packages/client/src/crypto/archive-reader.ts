@@ -35,9 +35,7 @@ export class ArchiveReadError extends Error {
 }
 
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
-  if (contents.unwrap === null) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
-
-  const sessionKey = unwrapArchiveSessionKey(contents, inputs);
+  const sessionKeys = unwrapArchiveSessionKeys(contents, inputs);
   const fetchImpl = inputs.fetchImpl ?? fetch;
   const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
   const parts: Uint8Array[] = [];
@@ -56,6 +54,10 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
 
     let deltaBytes: Uint8Array;
     try {
+      const sessionKey = sessionKeys.get(chunk.keyId);
+      if (sessionKey === undefined) {
+        throw new ArchiveReadError("no-key", `no unwrap material for keyId ${chunk.keyId}`);
+      }
       const cipherBytes = new Uint8Array(await res.arrayBuffer());
       const plaintextB64 = secretboxOpen({ nonce: chunk.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
       if (plaintextB64 === null) {
@@ -90,11 +92,22 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
 }
 
 export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, inputs: DecryptInputs): string {
-  if (contents.unwrap === null) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
-  return unwrapSessionKey(contents.unwrap, inputs);
+  const keys = unwrapArchiveSessionKeys(contents, inputs);
+  const first = [...keys.entries()].sort(([a], [b]) => a - b)[0];
+  if (first === undefined) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
+  return first[1];
 }
 
-function unwrapSessionKey(unwrap: NonNullable<ArchiveContentsResponse["unwrap"]>, inputs: DecryptInputs): string {
+export function unwrapArchiveSessionKeys(contents: ArchiveContentsResponse, inputs: DecryptInputs): Map<number, string> {
+  if (contents.unwraps.length === 0) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
+  const keys = new Map<number, string>();
+  for (const unwrap of contents.unwraps) {
+    keys.set(unwrap.keyId, unwrapSessionKey(unwrap, inputs));
+  }
+  return keys;
+}
+
+function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], inputs: DecryptInputs): string {
   const senderPub = convertPublicKey(unwrap.senderPublicKey);
   if (senderPub === null) throw new ArchiveReadError("decrypt-failed", "invalid sender public key");
 

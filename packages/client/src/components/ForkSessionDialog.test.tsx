@@ -45,6 +45,7 @@ function ownerContents(sessionKey: string, account: PersistedRelayAccount): Arch
       ownerUserId: account.userId,
       vendor: "claude",
       status: "complete",
+      currentKeyId: 0,
       chunkCount: 0,
       totalBytes: 0,
       createdAt: 1,
@@ -53,13 +54,13 @@ function ownerContents(sessionKey: string, account: PersistedRelayAccount): Arch
       orgRecoveryPublicKey: null,
     },
     chunks: [],
-    unwrap: {
+    unwraps: [{
       kind: "owner",
       boxed: sealed.ciphertext,
       nonce: sealed.nonce,
       senderPublicKey: sender.publicKey,
       keyId: 0,
-    },
+    }],
     urlTtlSeconds: 60,
   };
 }

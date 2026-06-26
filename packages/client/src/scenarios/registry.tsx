@@ -323,6 +323,7 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
         ownerUserId: account.userId,
         vendor: "claude",
         status: "complete",
+        currentKeyId: 0,
         chunkCount: 1,
         totalBytes: deltaBytes.byteLength,
         createdAt: now,
@@ -331,13 +332,13 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
         orgRecoveryPublicKey: null,
       },
       chunks: [{ index: 0, keyId: 0, nonce: sealedChunk.nonce, size: deltaBytes.byteLength, getUrl }],
-      unwrap: {
+      unwraps: [{
         kind: "owner",
         boxed: sealedKey.ciphertext,
         nonce: sealedKey.nonce,
         senderPublicKey: sender.publicKey,
         keyId: 0,
-      },
+      }],
       urlTtlSeconds: 60,
     },
   };
