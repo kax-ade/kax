@@ -427,6 +427,57 @@ export const RecoveryCodeWrapResponse = z.object({
 });
 export type RecoveryCodeWrapResponse = z.infer<typeof RecoveryCodeWrapResponse>;
 
+// ---- recovery shares (T6, mechanisms B + C) ----
+export const RecoveryShareProvisionRequest = z.object({
+  userId: z.string().min(1),
+  threshold: z.number().int().min(2),
+  totalShares: z.number().int().min(2),
+  shares: z.array(z.object({
+    guardianDeviceId: z.string().min(1),
+    sealedShare: z.string().min(1),
+    nonce: z.string().min(1),
+    senderPublicKey: z.string().min(1),
+  })).min(2),
+});
+export type RecoveryShareProvisionRequest = z.infer<typeof RecoveryShareProvisionRequest>;
+
+export const RecoveryShareInfo = z.object({
+  id: z.string(),
+  userId: z.string(),
+  guardianDeviceId: z.string(),
+  threshold: z.number(),
+  totalShares: z.number(),
+  sealedShare: z.string(),
+  nonce: z.string(),
+  senderPublicKey: z.string(),
+});
+export type RecoveryShareInfo = z.infer<typeof RecoveryShareInfo>;
+
+export const OrgRecoveryProvisionRequest = z.object({
+  orgRecoveryPublicKey: z.string().min(1),
+  threshold: z.number().int().min(2),
+  totalShares: z.number().int().min(2),
+  shares: z.array(z.object({
+    adminDeviceId: z.string().min(1),
+    sealedShare: z.string().min(1),
+    nonce: z.string().min(1),
+    senderPublicKey: z.string().min(1),
+  })).min(2),
+});
+export type OrgRecoveryProvisionRequest = z.infer<typeof OrgRecoveryProvisionRequest>;
+
+export const OrgRecoveryShareInfo = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  adminDeviceId: z.string(),
+  threshold: z.number(),
+  totalShares: z.number(),
+  sealedShare: z.string(),
+  nonce: z.string(),
+  senderPublicKey: z.string(),
+});
+export type OrgRecoveryShareInfo = z.infer<typeof OrgRecoveryShareInfo>;
+
 // ---- archive (T2) ----
 export const ArchiveVendorSchema = z.enum(["claude", "codex"]);
 export type ArchiveVendor = z.infer<typeof ArchiveVendorSchema>;

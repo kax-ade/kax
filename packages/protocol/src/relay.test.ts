@@ -21,7 +21,11 @@ import {
   OrgEvent,
   OrgTree,
   OrgProjectInfo,
+  OrgRecoveryProvisionRequest,
+  OrgRecoveryShareInfo,
   RegisterRequest,
+  RecoveryShareInfo,
+  RecoveryShareProvisionRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
   MachineShareInfo,
   ShareCreateRequest,
@@ -230,6 +234,55 @@ describe("U4 device auth schemas", () => {
   it("validates device auth approve requests", () => {
     expect(DeviceAuthApproveRequest.parse({ userCode: "ABCD-EFGH" })).toEqual({ userCode: "ABCD-EFGH" });
     expect(DeviceAuthApproveRequest.safeParse({ userCode: "" }).success).toBe(false);
+  });
+});
+
+describe("T6 recovery share schemas", () => {
+  it("validates guardian and org recovery share provision payloads", () => {
+    const guardian = {
+      userId: "u-1",
+      threshold: 2,
+      totalShares: 3,
+      shares: [
+        { guardianDeviceId: "d-1", sealedShare: "s1", nonce: "n1", senderPublicKey: "spk1" },
+        { guardianDeviceId: "d-2", sealedShare: "s2", nonce: "n2", senderPublicKey: "spk2" },
+      ],
+    };
+    expect(RecoveryShareProvisionRequest.parse(guardian)).toEqual(guardian);
+    expect(RecoveryShareProvisionRequest.safeParse({ ...guardian, threshold: 1 }).success).toBe(false);
+    expect(RecoveryShareProvisionRequest.safeParse({ ...guardian, shares: [guardian.shares[0]] }).success).toBe(false);
+    expect(RecoveryShareInfo.parse({
+      id: "rs-1",
+      userId: "u-1",
+      guardianDeviceId: "d-1",
+      threshold: 2,
+      totalShares: 3,
+      sealedShare: "s1",
+      nonce: "n1",
+      senderPublicKey: "spk1",
+    })).toMatchObject({ id: "rs-1", guardianDeviceId: "d-1" });
+
+    const org = {
+      orgRecoveryPublicKey: "OPK",
+      threshold: 3,
+      totalShares: 5,
+      shares: [
+        { adminDeviceId: "d-1", sealedShare: "s1", nonce: "n1", senderPublicKey: "spk1" },
+        { adminDeviceId: "d-2", sealedShare: "s2", nonce: "n2", senderPublicKey: "spk2" },
+      ],
+    };
+    expect(OrgRecoveryProvisionRequest.parse(org)).toEqual(org);
+    expect(OrgRecoveryProvisionRequest.safeParse({ ...org, orgRecoveryPublicKey: "" }).success).toBe(false);
+    expect(OrgRecoveryShareInfo.parse({
+      id: "ors-1",
+      workspaceId: "w-1",
+      adminDeviceId: "d-1",
+      threshold: 3,
+      totalShares: 5,
+      sealedShare: "s1",
+      nonce: "n1",
+      senderPublicKey: "spk1",
+    })).toMatchObject({ id: "ors-1", adminDeviceId: "d-1" });
   });
 });
 
