@@ -244,8 +244,9 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
-    const objectKey = deps.archive.objectKeyFor({ workspaceId: row.workspaceId, sessionId, keyId: parsed.data.keyId, index: parsed.data.index });
-    const chunk = await deps.store.registerArchiveChunk({ archiveId: row.id, index: parsed.data.index, keyId: parsed.data.keyId, objectKey });
+    const keyId = row.currentKeyId;
+    const objectKey = deps.archive.objectKeyFor({ workspaceId: row.workspaceId, sessionId, keyId, index: parsed.data.index });
+    const chunk = await deps.store.registerArchiveChunk({ archiveId: row.id, index: parsed.data.index, keyId, objectKey });
     const putUrl = await deps.archive.presignPut(chunk.objectKey);
     return { index: chunk.index, objectKey: chunk.objectKey, putUrl, ttlSeconds: deps.archive.urlTtlSeconds };
   });

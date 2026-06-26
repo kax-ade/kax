@@ -192,7 +192,7 @@ describe("archive routes", () => {
       method: "POST",
       url: "/archives/S-chunk/chunks",
       headers: { authorization: `Bearer ${token}` },
-      payload: { index: 7, keyId: 0 },
+      payload: { index: 7 },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
@@ -201,6 +201,34 @@ describe("archive routes", () => {
       ttlSeconds: 123,
     });
     expect(res.json().putUrl).toContain(`ws/${workspace.id}/sess/S-chunk/0-7.bin`);
+  });
+
+  it("registers chunks using the archive's current key id instead of client input", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await ctx.store.createUserWithPassword({ email: "chunk-epoch@example.com", passwordHash: "h", displayName: "Chunk Epoch" });
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    const archive = await ctx.store.createSessionArchive({ sessionId: "S-chunk-epoch", workspaceId: workspace.id, ownerUserId: owner.id, vendor: "claude" });
+    await ctx.store.incrementArchiveKeyId(archive.id);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/archives/S-chunk-epoch/chunks",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { index: 3, keyId: 0 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      index: 3,
+      objectKey: `ws/${workspace.id}/sess/S-chunk-epoch/1-3.bin`,
+    });
+    expect(await ctx.store.listArchiveChunks(archive.id)).toMatchObject([{
+      index: 3,
+      keyId: 1,
+      objectKey: `ws/${workspace.id}/sess/S-chunk-epoch/1-3.bin`,
+    }]);
   });
 
   it("confirms a chunk and increments archive counters", async () => {
@@ -278,7 +306,7 @@ describe("archive routes", () => {
       method: "POST",
       url: "/archives/S-no-storage-chunk/chunks",
       headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
-      payload: { index: 0, keyId: 0 },
+      payload: { index: 0 },
     });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: "archive storage not configured" });
@@ -422,7 +450,7 @@ describe("archive routes", () => {
       method: "POST",
       url: "/archives/S-disabled-after-create/chunks",
       headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
-      payload: { index: 0, keyId: 0 },
+      payload: { index: 0 },
     });
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: "archive disabled for workspace" });
