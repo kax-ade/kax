@@ -2,6 +2,10 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import type {
+  ArchiveChunkRow,
+  ArchiveKeyWrapRecipient,
+  ArchiveKeyWrapRow,
+  ArchiveVendor,
   AuthKeyRow,
   DeviceKind,
   DeviceAuthRequestRow,
@@ -12,6 +16,8 @@ import type {
   MachineRow,
   RefreshTokenRow,
   RelayStore,
+  SessionArchiveRow,
+  SessionArchiveStatus,
   ShareRow,
   UserRecoveryWrapRow,
   UserRow,
@@ -233,6 +239,86 @@ function toUserRecoveryWrap(row: PrismaUserRecoveryWrapRow): UserRecoveryWrapRow
   return { userId: row.userId, deviceId: row.deviceId, boxed: row.boxed, nonce: row.nonce, senderPublicKey: row.senderPublicKey, createdAt: row.createdAt.getTime() };
 }
 
+type PrismaSessionArchiveRow = {
+  id: string;
+  sessionId: string;
+  workspaceId: string;
+  ownerUserId: string;
+  vendor: string;
+  status: string;
+  chunkCount: number;
+  totalBytes: bigint;
+  parentSessionId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+function toSessionArchive(row: PrismaSessionArchiveRow): SessionArchiveRow {
+  const archive: SessionArchiveRow = {
+    id: row.id,
+    sessionId: row.sessionId,
+    workspaceId: row.workspaceId,
+    ownerUserId: row.ownerUserId,
+    vendor: row.vendor as ArchiveVendor,
+    status: row.status as SessionArchiveStatus,
+    chunkCount: row.chunkCount,
+    totalBytes: Number(row.totalBytes),
+    createdAt: row.createdAt.getTime(),
+    updatedAt: row.updatedAt.getTime(),
+  };
+  if (row.parentSessionId !== null) archive.parentSessionId = row.parentSessionId;
+  return archive;
+}
+
+type PrismaArchiveChunkRow = {
+  archiveId: string;
+  index: number;
+  keyId: number;
+  objectKey: string;
+  nonce: string;
+  size: number;
+  confirmed: boolean;
+  createdAt: Date;
+  confirmedAt: Date | null;
+};
+
+function toArchiveChunk(row: PrismaArchiveChunkRow): ArchiveChunkRow {
+  const chunk: ArchiveChunkRow = {
+    archiveId: row.archiveId,
+    index: row.index,
+    keyId: row.keyId,
+    objectKey: row.objectKey,
+    nonce: row.nonce,
+    size: row.size,
+    confirmed: row.confirmed,
+    createdAt: row.createdAt.getTime(),
+  };
+  if (row.confirmedAt !== null) chunk.confirmedAt = row.confirmedAt.getTime();
+  return chunk;
+}
+
+type PrismaArchiveKeyWrapRow = {
+  archiveId: string;
+  keyId: number;
+  recipient: string;
+  boxed: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: Date;
+};
+
+function toArchiveKeyWrap(row: PrismaArchiveKeyWrapRow): ArchiveKeyWrapRow {
+  return {
+    archiveId: row.archiveId,
+    keyId: row.keyId,
+    recipient: row.recipient as ArchiveKeyWrapRecipient,
+    boxed: row.boxed,
+    nonce: row.nonce,
+    senderPublicKey: row.senderPublicKey,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
 type PrismaEmailVerificationRow = {
   tokenHash: string;
   userId: string;
@@ -285,14 +371,25 @@ type PrismaWorkspaceRow = {
   id: string;
   name: string;
   createdAt: Date;
+  archiveEnabled: boolean;
+  archiveRetentionDays: number;
+  recoveryMode: string;
+  orgRecoveryPublicKey: string | null;
 };
 
 function toWorkspace(row: PrismaWorkspaceRow): WorkspaceRow {
-  return {
+  const workspace: WorkspaceRow = {
     id: row.id,
     name: row.name,
     createdAt: row.createdAt.getTime(),
+    archiveEnabled: row.archiveEnabled,
+    archiveRetentionDays: row.archiveRetentionDays,
+    recoveryMode: row.recoveryMode as WorkspaceRow["recoveryMode"],
   };
+  if (row.orgRecoveryPublicKey !== null) {
+    workspace.orgRecoveryPublicKey = row.orgRecoveryPublicKey;
+  }
+  return workspace;
 }
 
 type PrismaWorkspaceMemberRow = {
@@ -860,6 +957,205 @@ export class PrismaRelayStore implements RelayStore {
 
   async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
     return (await this.prisma.userRecoveryWrap.findMany({ where: { userId } })).map(toUserRecoveryWrap);
+  }
+
+  async updateWorkspaceArchiveSettings(input: {
+    workspaceId: string;
+    archiveEnabled?: boolean;
+    archiveRetentionDays?: number;
+    recoveryMode?: "none" | "guardians" | "org-key";
+    orgRecoveryPublicKey?: string | null;
+  }): Promise<WorkspaceRow | null> {
+    const data: Prisma.WorkspaceUpdateInput = {};
+    if (input.archiveEnabled !== undefined) data.archiveEnabled = input.archiveEnabled;
+    if (input.archiveRetentionDays !== undefined) data.archiveRetentionDays = input.archiveRetentionDays;
+    if (input.recoveryMode !== undefined) data.recoveryMode = input.recoveryMode;
+    if (input.orgRecoveryPublicKey !== undefined) data.orgRecoveryPublicKey = input.orgRecoveryPublicKey;
+    const result = await this.prisma.workspace.updateMany({ where: { id: input.workspaceId }, data });
+    if (result.count === 0) return null;
+    return await this.findWorkspace(input.workspaceId);
+  }
+
+  async createSessionArchive(input: {
+    sessionId: string;
+    workspaceId: string;
+    ownerUserId: string;
+    vendor: ArchiveVendor;
+    parentSessionId?: string;
+  }): Promise<SessionArchiveRow> {
+    try {
+      return toSessionArchive(await this.prisma.sessionArchive.create({
+        data: {
+          sessionId: input.sessionId,
+          workspaceId: input.workspaceId,
+          ownerUserId: input.ownerUserId,
+          vendor: input.vendor,
+          status: "active",
+          ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+        },
+      }));
+    } catch (error) {
+      if (!isPrismaKnownRequestError(error, "P2002")) throw error;
+      const existing = await this.findSessionArchive(input.sessionId);
+      if (existing !== null) return existing;
+      throw error;
+    }
+  }
+
+  async findSessionArchive(sessionId: string): Promise<SessionArchiveRow | null> {
+    const row = await this.prisma.sessionArchive.findUnique({ where: { sessionId } });
+    return row ? toSessionArchive(row) : null;
+  }
+
+  async findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null> {
+    const row = await this.prisma.sessionArchive.findUnique({ where: { id: archiveId } });
+    return row ? toSessionArchive(row) : null;
+  }
+
+  async updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null> {
+    const result = await this.prisma.sessionArchive.updateMany({
+      where: { id: archiveId },
+      data: { status },
+    });
+    if (result.count === 0) return null;
+    return await this.findSessionArchiveById(archiveId);
+  }
+
+  async listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]> {
+    return (await this.prisma.sessionArchive.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toSessionArchive);
+  }
+
+  async deleteSessionArchive(archiveId: string): Promise<boolean> {
+    const result = await this.prisma.sessionArchive.deleteMany({ where: { id: archiveId } });
+    return result.count > 0;
+  }
+
+  async registerArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    keyId: number;
+    objectKey: string;
+  }): Promise<ArchiveChunkRow> {
+    try {
+      return toArchiveChunk(await this.prisma.archiveChunk.create({
+        data: {
+          archiveId: input.archiveId,
+          index: input.index,
+          keyId: input.keyId,
+          objectKey: input.objectKey,
+        },
+      }));
+    } catch (error) {
+      if (!isPrismaKnownRequestError(error, "P2002")) throw error;
+      const existing = await this.prisma.archiveChunk.findUnique({
+        where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
+      });
+      if (existing !== null) return toArchiveChunk(existing);
+      throw error;
+    }
+  }
+
+  async confirmArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    nonce: string;
+    size: number;
+  }): Promise<ArchiveChunkRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const confirmedAt = new Date();
+      const result = await tx.archiveChunk.updateMany({
+        where: {
+          archiveId: input.archiveId,
+          index: input.index,
+          confirmed: false,
+        },
+        data: {
+          nonce: input.nonce,
+          size: input.size,
+          confirmed: true,
+          confirmedAt,
+        },
+      });
+      if (result.count > 0) {
+        await tx.sessionArchive.update({
+          where: { id: input.archiveId },
+          data: {
+            chunkCount: { increment: 1 },
+            totalBytes: { increment: input.size },
+          },
+        });
+      }
+      const row = await tx.archiveChunk.findUnique({
+        where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
+      });
+      return row ? toArchiveChunk(row) : null;
+    });
+  }
+
+  async listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]> {
+    return (await this.prisma.archiveChunk.findMany({
+      where: { archiveId },
+      orderBy: { index: "asc" },
+    })).map(toArchiveChunk);
+  }
+
+  async listUnconfirmedChunksOlderThan(cutoffMs: number): Promise<ArchiveChunkRow[]> {
+    return (await this.prisma.archiveChunk.findMany({
+      where: {
+        confirmed: false,
+        createdAt: { lt: new Date(cutoffMs) },
+      },
+      orderBy: { createdAt: "asc" },
+    })).map(toArchiveChunk);
+  }
+
+  async deleteArchiveChunk(archiveId: string, index: number): Promise<boolean> {
+    const result = await this.prisma.archiveChunk.deleteMany({
+      where: { archiveId, index },
+    });
+    return result.count > 0;
+  }
+
+  async upsertArchiveKeyWrap(input: {
+    archiveId: string;
+    keyId: number;
+    recipient: ArchiveKeyWrapRecipient;
+    boxed: string;
+    nonce: string;
+    senderPublicKey: string;
+  }): Promise<ArchiveKeyWrapRow> {
+    return toArchiveKeyWrap(await this.prisma.archiveKeyWrap.upsert({
+      where: {
+        archiveId_keyId_recipient: {
+          archiveId: input.archiveId,
+          keyId: input.keyId,
+          recipient: input.recipient,
+        },
+      },
+      create: input,
+      update: {
+        boxed: input.boxed,
+        nonce: input.nonce,
+        senderPublicKey: input.senderPublicKey,
+      },
+    }));
+  }
+
+  async listArchiveKeyWraps(archiveId: string): Promise<ArchiveKeyWrapRow[]> {
+    return (await this.prisma.archiveKeyWrap.findMany({
+      where: { archiveId },
+      orderBy: [{ keyId: "asc" }, { recipient: "asc" }],
+    })).map(toArchiveKeyWrap);
+  }
+
+  async findArchiveKeyWrap(archiveId: string, recipient: ArchiveKeyWrapRecipient, keyId: number): Promise<ArchiveKeyWrapRow | null> {
+    const row = await this.prisma.archiveKeyWrap.findUnique({
+      where: { archiveId_keyId_recipient: { archiveId, keyId, recipient } },
+    });
+    return row ? toArchiveKeyWrap(row) : null;
   }
 
   async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {

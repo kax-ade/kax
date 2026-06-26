@@ -65,6 +65,46 @@ export type UserRecoveryWrapRow = {
   createdAt: number;
 };
 
+export type SessionArchiveStatus = "active" | "complete" | "failed";
+export type ArchiveVendor = "claude" | "codex";
+export type ArchiveKeyWrapRecipient = "owner" | "org";
+
+export type SessionArchiveRow = {
+  id: string;
+  sessionId: string;
+  workspaceId: string;
+  ownerUserId: string;
+  vendor: ArchiveVendor;
+  status: SessionArchiveStatus;
+  chunkCount: number;
+  totalBytes: number;
+  parentSessionId?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ArchiveChunkRow = {
+  archiveId: string;
+  index: number;
+  keyId: number;
+  objectKey: string;
+  nonce: string;
+  size: number;
+  confirmed: boolean;
+  createdAt: number;
+  confirmedAt?: number;
+};
+
+export type ArchiveKeyWrapRow = {
+  archiveId: string;
+  keyId: number;
+  recipient: ArchiveKeyWrapRecipient;
+  boxed: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: number;
+};
+
 export type EmailVerificationRow = {
   tokenHash: string;
   userId: string;
@@ -87,6 +127,10 @@ export type WorkspaceRow = {
   id: string;
   name: string;
   createdAt: number;
+  archiveEnabled?: boolean;
+  archiveRetentionDays?: number;
+  recoveryMode?: "none" | "guardians" | "org-key";
+  orgRecoveryPublicKey?: string;
 };
 
 export type WorkspaceMemberRow = {
@@ -204,6 +248,54 @@ export interface RelayStore {
   upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow>;
   findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null>;
   listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]>;
+  // ---- T2 archive ----
+  updateWorkspaceArchiveSettings(input: {
+    workspaceId: string;
+    archiveEnabled?: boolean;
+    archiveRetentionDays?: number;
+    recoveryMode?: "none" | "guardians" | "org-key";
+    orgRecoveryPublicKey?: string | null;
+  }): Promise<WorkspaceRow | null>;
+
+  createSessionArchive(input: {
+    sessionId: string;
+    workspaceId: string;
+    ownerUserId: string;
+    vendor: ArchiveVendor;
+    parentSessionId?: string;
+  }): Promise<SessionArchiveRow>;
+  findSessionArchive(sessionId: string): Promise<SessionArchiveRow | null>;
+  findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null>;
+  updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null>;
+  listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]>;
+  deleteSessionArchive(archiveId: string): Promise<boolean>;
+
+  registerArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    keyId: number;
+    objectKey: string;
+  }): Promise<ArchiveChunkRow>;
+  confirmArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    nonce: string;
+    size: number;
+  }): Promise<ArchiveChunkRow | null>;
+  listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]>;
+  listUnconfirmedChunksOlderThan(cutoffMs: number): Promise<ArchiveChunkRow[]>;
+  deleteArchiveChunk(archiveId: string, index: number): Promise<boolean>;
+
+  upsertArchiveKeyWrap(input: {
+    archiveId: string;
+    keyId: number;
+    recipient: ArchiveKeyWrapRecipient;
+    boxed: string;
+    nonce: string;
+    senderPublicKey: string;
+  }): Promise<ArchiveKeyWrapRow>;
+  listArchiveKeyWraps(archiveId: string): Promise<ArchiveKeyWrapRow[]>;
+  findArchiveKeyWrap(archiveId: string, recipient: ArchiveKeyWrapRecipient, keyId: number): Promise<ArchiveKeyWrapRow | null>;
   createEmailVerification(input: {
     tokenHash: string;
     userId: string;
@@ -281,6 +373,14 @@ export class InMemoryRelayStore implements RelayStore {
     return `${userId}\0${deviceId}`;
   }
 
+  private static chunkKey(archiveId: string, index: number): string {
+    return `${archiveId}\0${index}`;
+  }
+
+  private static keyWrapKey(archiveId: string, keyId: number, recipient: string): string {
+    return `${archiveId}\0${keyId}\0${recipient}`;
+  }
+
   private static workspaceMemberKey(workspaceId: string, userId: string): string {
     return `${workspaceId}\0${userId}`;
   }
@@ -320,6 +420,10 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly keyGrants = new Map<string, KeyGrant>();
   private readonly devices = new Map<string, DeviceRow>();
   private readonly recoveryWraps = new Map<string, UserRecoveryWrapRow>();
+  private readonly archives = new Map<string, SessionArchiveRow>();
+  private readonly archivesBySession = new Map<string, string>();
+  private readonly archiveChunks = new Map<string, ArchiveChunkRow>();
+  private readonly archiveKeyWraps = new Map<string, ArchiveKeyWrapRow>();
   private readonly emailVerifications = new Map<string, EmailVerificationRow>();
   private readonly refreshTokens = new Map<string, RefreshTokenRow>();
   private readonly workspaces = new Map<string, WorkspaceRow>();
@@ -565,6 +669,185 @@ export class InMemoryRelayStore implements RelayStore {
 
   async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
     return [...this.recoveryWraps.values()].filter((r) => r.userId === userId).map((r) => ({ ...r }));
+  }
+
+  async updateWorkspaceArchiveSettings(input: {
+    workspaceId: string;
+    archiveEnabled?: boolean;
+    archiveRetentionDays?: number;
+    recoveryMode?: "none" | "guardians" | "org-key";
+    orgRecoveryPublicKey?: string | null;
+  }): Promise<WorkspaceRow | null> {
+    const ws = this.workspaces.get(input.workspaceId);
+    if (!ws) return null;
+    if (input.archiveEnabled !== undefined) ws.archiveEnabled = input.archiveEnabled;
+    if (input.archiveRetentionDays !== undefined) ws.archiveRetentionDays = input.archiveRetentionDays;
+    if (input.recoveryMode !== undefined) ws.recoveryMode = input.recoveryMode;
+    if (input.orgRecoveryPublicKey !== undefined) {
+      if (input.orgRecoveryPublicKey === null) delete ws.orgRecoveryPublicKey;
+      else ws.orgRecoveryPublicKey = input.orgRecoveryPublicKey;
+    }
+    return { ...ws };
+  }
+
+  async createSessionArchive(input: {
+    sessionId: string;
+    workspaceId: string;
+    ownerUserId: string;
+    vendor: ArchiveVendor;
+    parentSessionId?: string;
+  }): Promise<SessionArchiveRow> {
+    const existingId = this.archivesBySession.get(input.sessionId);
+    if (existingId !== undefined) {
+      return { ...this.archives.get(existingId)! };
+    }
+    const now = Date.now();
+    const row: SessionArchiveRow = {
+      id: randomUUID(),
+      sessionId: input.sessionId,
+      workspaceId: input.workspaceId,
+      ownerUserId: input.ownerUserId,
+      vendor: input.vendor,
+      status: "active",
+      chunkCount: 0,
+      totalBytes: 0,
+      createdAt: now,
+      updatedAt: now,
+      ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),
+    };
+    this.archives.set(row.id, row);
+    this.archivesBySession.set(row.sessionId, row.id);
+    return { ...row };
+  }
+
+  async findSessionArchive(sessionId: string): Promise<SessionArchiveRow | null> {
+    const id = this.archivesBySession.get(sessionId);
+    return id ? { ...this.archives.get(id)! } : null;
+  }
+
+  async findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null> {
+    const row = this.archives.get(archiveId);
+    return row ? { ...row } : null;
+  }
+
+  async updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null> {
+    const row = this.archives.get(archiveId);
+    if (!row) return null;
+    row.status = status;
+    row.updatedAt = Date.now();
+    return { ...row };
+  }
+
+  async listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]> {
+    return [...this.archives.values()]
+      .filter((archive) => archive.workspaceId === workspaceId)
+      .map((archive) => ({ ...archive }));
+  }
+
+  async deleteSessionArchive(archiveId: string): Promise<boolean> {
+    const row = this.archives.get(archiveId);
+    if (!row) return false;
+    this.archives.delete(archiveId);
+    this.archivesBySession.delete(row.sessionId);
+    for (const key of [...this.archiveChunks.keys()]) {
+      if (key.startsWith(`${archiveId}\0`)) this.archiveChunks.delete(key);
+    }
+    for (const key of [...this.archiveKeyWraps.keys()]) {
+      if (key.startsWith(`${archiveId}\0`)) this.archiveKeyWraps.delete(key);
+    }
+    return true;
+  }
+
+  async registerArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    keyId: number;
+    objectKey: string;
+  }): Promise<ArchiveChunkRow> {
+    const key = InMemoryRelayStore.chunkKey(input.archiveId, input.index);
+    const existing = this.archiveChunks.get(key);
+    if (existing) return { ...existing };
+    const row: ArchiveChunkRow = {
+      archiveId: input.archiveId,
+      index: input.index,
+      keyId: input.keyId,
+      objectKey: input.objectKey,
+      nonce: "",
+      size: 0,
+      confirmed: false,
+      createdAt: Date.now(),
+    };
+    this.archiveChunks.set(key, row);
+    return { ...row };
+  }
+
+  async confirmArchiveChunk(input: {
+    archiveId: string;
+    index: number;
+    nonce: string;
+    size: number;
+  }): Promise<ArchiveChunkRow | null> {
+    const key = InMemoryRelayStore.chunkKey(input.archiveId, input.index);
+    const row = this.archiveChunks.get(key);
+    if (!row) return null;
+    if (row.confirmed) return { ...row };
+    row.nonce = input.nonce;
+    row.size = input.size;
+    row.confirmed = true;
+    row.confirmedAt = Date.now();
+    const archive = this.archives.get(input.archiveId);
+    if (archive) {
+      archive.chunkCount += 1;
+      archive.totalBytes += input.size;
+      archive.updatedAt = Date.now();
+    }
+    return { ...row };
+  }
+
+  async listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]> {
+    return [...this.archiveChunks.values()]
+      .filter((chunk) => chunk.archiveId === archiveId)
+      .sort((a, b) => a.index - b.index)
+      .map((chunk) => ({ ...chunk }));
+  }
+
+  async listUnconfirmedChunksOlderThan(cutoffMs: number): Promise<ArchiveChunkRow[]> {
+    return [...this.archiveChunks.values()]
+      .filter((chunk) => !chunk.confirmed && chunk.createdAt < cutoffMs)
+      .map((chunk) => ({ ...chunk }));
+  }
+
+  async deleteArchiveChunk(archiveId: string, index: number): Promise<boolean> {
+    const key = InMemoryRelayStore.chunkKey(archiveId, index);
+    return this.archiveChunks.delete(key);
+  }
+
+  async upsertArchiveKeyWrap(input: {
+    archiveId: string;
+    keyId: number;
+    recipient: ArchiveKeyWrapRecipient;
+    boxed: string;
+    nonce: string;
+    senderPublicKey: string;
+  }): Promise<ArchiveKeyWrapRow> {
+    const key = InMemoryRelayStore.keyWrapKey(input.archiveId, input.keyId, input.recipient);
+    const existing = this.archiveKeyWraps.get(key);
+    const row: ArchiveKeyWrapRow = existing
+      ? { ...existing, boxed: input.boxed, nonce: input.nonce, senderPublicKey: input.senderPublicKey }
+      : { ...input, createdAt: Date.now() };
+    this.archiveKeyWraps.set(key, row);
+    return { ...row };
+  }
+
+  async listArchiveKeyWraps(archiveId: string): Promise<ArchiveKeyWrapRow[]> {
+    return [...this.archiveKeyWraps.values()]
+      .filter((wrap) => wrap.archiveId === archiveId)
+      .map((wrap) => ({ ...wrap }));
+  }
+
+  async findArchiveKeyWrap(archiveId: string, recipient: ArchiveKeyWrapRecipient, keyId: number): Promise<ArchiveKeyWrapRow | null> {
+    const row = this.archiveKeyWraps.get(InMemoryRelayStore.keyWrapKey(archiveId, keyId, recipient));
+    return row ? { ...row } : null;
   }
 
   async createEmailVerification(input: { tokenHash: string; userId: string; expiresAt: number }): Promise<EmailVerificationRow> {
