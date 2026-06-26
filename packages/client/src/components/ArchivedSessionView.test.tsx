@@ -23,6 +23,7 @@ const contents = {
     ownerUserId: "u-1",
     vendor: "claude",
     status: "complete",
+    currentKeyId: 0,
     chunkCount: 1,
     totalBytes: 10,
     createdAt: 1,
@@ -31,7 +32,7 @@ const contents = {
     orgRecoveryPublicKey: null,
   },
   chunks: [],
-  unwrap: null,
+  unwraps: [],
   urlTtlSeconds: 60,
 } satisfies ArchiveContentsResponse;
 

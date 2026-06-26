@@ -37,23 +37,30 @@ export async function downloadAndDecrypt(
   machineSecretKeyB64: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Uint8Array> {
-  if (contents.unwrap === null || contents.unwrap.kind !== "grant") {
+  const grantUnwraps = contents.unwraps.filter((unwrap) => unwrap.kind === "grant");
+  if (grantUnwraps.length === 0) {
     throw new Error("daemon fork requires a grant unwrap");
   }
-  const senderPub = convertPublicKey(contents.unwrap.senderPublicKey);
-  if (senderPub === null) throw new Error("invalid sender public key");
   let recipientSec: string;
   try {
     recipientSec = convertSecretKey(machineSecretKeyB64);
   } catch {
     throw new Error("invalid machine secret key");
   }
-  const sessionKey = boxOpen({ ciphertext: contents.unwrap.boxed, nonce: contents.unwrap.nonce }, senderPub, recipientSec);
-  if (sessionKey === null) throw new Error("grant unwrap failed");
+  const sessionKeys = new Map<number, string>();
+  for (const unwrap of grantUnwraps) {
+    const senderPub = convertPublicKey(unwrap.senderPublicKey);
+    if (senderPub === null) throw new Error("invalid sender public key");
+    const sessionKey = boxOpen({ ciphertext: unwrap.boxed, nonce: unwrap.nonce }, senderPub, recipientSec);
+    if (sessionKey === null) throw new Error("grant unwrap failed");
+    sessionKeys.set(unwrap.keyId, sessionKey);
+  }
 
   const sorted = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
   const parts: Uint8Array[] = [];
   for (const chunk of sorted) {
+    const sessionKey = sessionKeys.get(chunk.keyId);
+    if (sessionKey === undefined) throw new Error(`chunk ${chunk.keyId}:${chunk.index} has no grant unwrap`);
     const res = await fetchImpl(chunk.getUrl);
     if (!res.ok) throw new Error(`chunk ${chunk.keyId}:${chunk.index} returned ${res.status}`);
     const cipherBytes = new Uint8Array(await res.arrayBuffer());

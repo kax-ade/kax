@@ -32,6 +32,7 @@ function archiveBase(vendor: "claude" | "codex"): ArchiveContentsResponse["archi
     ownerUserId: "u-1",
     vendor,
     status: "complete",
+    currentKeyId: 0,
     chunkCount: 1,
     totalBytes: 0,
     createdAt: 1,
@@ -41,10 +42,10 @@ function archiveBase(vendor: "claude" | "codex"): ArchiveContentsResponse["archi
   };
 }
 
-function sealChunk(input: { bytes: Uint8Array; sessionKey: string; index: number; getUrl: string }) {
+function sealChunk(input: { bytes: Uint8Array; sessionKey: string; index: number; getUrl: string; keyId?: number }) {
   const sealed = secretboxSeal(b64(input.bytes), input.sessionKey);
   return {
-    entry: { index: input.index, keyId: 0, nonce: sealed.nonce, size: input.bytes.byteLength, getUrl: input.getUrl },
+    entry: { index: input.index, keyId: input.keyId ?? 0, nonce: sealed.nonce, size: input.bytes.byteLength, getUrl: input.getUrl },
     cipherBytes: b64decode(sealed.ciphertext),
   };
 }
@@ -61,20 +62,20 @@ function fakeFetch(chunks: Record<string, Uint8Array>, failures: Record<string, 
   }) as unknown as typeof fetch;
 }
 
-function ownerWrap(sessionKey: string, recoveryPublicKey: string) {
+function ownerWrap(sessionKey: string, recoveryPublicKey: string, keyId = 0) {
   const sender = generateSigningKeyPair();
   const recipientCurve = convertPublicKey(recoveryPublicKey);
   if (recipientCurve === null) throw new Error("bad recovery public key");
   const sealed = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
-  return { kind: "owner" as const, boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey, keyId: 0 };
+  return { kind: "owner" as const, boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey, keyId };
 }
 
-function grantWrap(sessionKey: string, devicePublicKey: string) {
+function grantWrap(sessionKey: string, devicePublicKey: string, keyId = 0) {
   const sender = generateSigningKeyPair();
   const recipientCurve = convertPublicKey(devicePublicKey);
   if (recipientCurve === null) throw new Error("bad device public key");
   const sealed = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
-  return { kind: "grant" as const, boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey };
+  return { kind: "grant" as const, boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey, keyId };
 }
 
 describe("ArchiveReader", () => {
@@ -87,7 +88,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), ownerRecoveryPublicKey: provisioning.recoveryPublicKey, totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
-      unwrap: ownerWrap(sessionKey, provisioning.recoveryPublicKey),
+      unwraps: [ownerWrap(sessionKey, provisioning.recoveryPublicKey)],
       urlTtlSeconds: 60,
     };
 
@@ -109,7 +110,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("codex"), totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
-      unwrap: grantWrap(sessionKey, device.publicKey),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
       urlTtlSeconds: 60,
     };
 
@@ -126,7 +127,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: archiveBase("claude"),
       chunks: [],
-      unwrap: null,
+      unwraps: [],
       urlTtlSeconds: 60,
     };
 
@@ -142,7 +143,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("claude"), totalBytes: rawBytes.byteLength },
       chunks: [second.entry, first.entry],
-      unwrap: grantWrap(sessionKey, device.publicKey),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
       urlTtlSeconds: 60,
     };
 
@@ -158,6 +159,36 @@ describe("ArchiveReader", () => {
     expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "hello archive" } }]);
   });
 
+  it("decrypts mixed key epochs with the matching unwrap for each chunk", async () => {
+    const device = generateSigningKeyPair();
+    const key0 = generateSymmetricKey();
+    const key1 = generateSymmetricKey();
+    const firstBytes = new TextEncoder().encode("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"old\"}}\n");
+    const secondBytes = new TextEncoder().encode("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"new\"}}\n");
+    const first = sealChunk({ bytes: firstBytes, sessionKey: key0, index: 0, keyId: 0, getUrl: "https://minio.test/e0" });
+    const second = sealChunk({ bytes: secondBytes, sessionKey: key1, index: 0, keyId: 1, getUrl: "https://minio.test/e1" });
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("codex"), currentKeyId: 1, chunkCount: 2, totalBytes: firstBytes.byteLength + secondBytes.byteLength },
+      chunks: [second.entry, first.entry],
+      unwraps: [grantWrap(key1, device.publicKey, 1), grantWrap(key0, device.publicKey, 0)],
+      urlTtlSeconds: 60,
+    };
+
+    const result = await readArchive(contents, {
+      deviceSecretKeyB64: device.secretKey,
+      fetchImpl: fakeFetch({
+        "https://minio.test/e0": first.cipherBytes,
+        "https://minio.test/e1": second.cipherBytes,
+      }),
+    });
+
+    expect(result.rawJsonl).toBe(`${new TextDecoder().decode(firstBytes)}${new TextDecoder().decode(secondBytes)}`);
+    expect(result.events).toEqual([
+      { kind: "assistant_text", data: { text: "old" } },
+      { kind: "assistant_text", data: { text: "new" } },
+    ]);
+  });
+
   it("throws decrypt-failed when the key wrap has been tampered with", async () => {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
@@ -167,7 +198,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: archiveBase("claude"),
       chunks: [chunk.entry],
-      unwrap: { ...wrap, boxed: b64(new Uint8Array(24)) },
+      unwraps: [{ ...wrap, boxed: b64(new Uint8Array(24)) }],
       urlTtlSeconds: 60,
     };
 
@@ -183,7 +214,7 @@ describe("ArchiveReader", () => {
     const contents: ArchiveContentsResponse = {
       archive: archiveBase("claude"),
       chunks: [],
-      unwrap: grantWrap(sessionKey, device.publicKey),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
       urlTtlSeconds: 60,
     };
 

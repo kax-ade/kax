@@ -21,6 +21,7 @@ function archiveContents(overrides: Partial<ArchiveContentsResponse> = {}): Arch
       ownerUserId: "u-1",
       vendor: "claude",
       status: "complete",
+      currentKeyId: 0,
       chunkCount: 0,
       totalBytes: 0,
       createdAt: 0,
@@ -29,7 +30,7 @@ function archiveContents(overrides: Partial<ArchiveContentsResponse> = {}): Arch
       orgRecoveryPublicKey: null,
     },
     chunks: [],
-    unwrap: null,
+    unwraps: [],
     urlTtlSeconds: 60,
     ...overrides,
   };
@@ -60,11 +61,48 @@ describe("downloadAndDecrypt", () => {
         { index: 1, keyId: 0, nonce: sealedSecond.nonce, size: second.byteLength, getUrl: "https://archive.test/second" },
         { index: 0, keyId: 0, nonce: sealedFirst.nonce, size: first.byteLength, getUrl: "https://archive.test/first" },
       ],
-      unwrap: { kind: "grant", boxed: grant.ciphertext, nonce: grant.nonce, senderPublicKey: sender.publicKey },
+      unwraps: [{ kind: "grant", boxed: grant.ciphertext, nonce: grant.nonce, senderPublicKey: sender.publicKey, keyId: 0 }],
     }), machine.secretKey, fetchImpl);
 
     expect(new TextDecoder().decode(bytes)).toBe("{\"one\":1}\n{\"two\":2}\n");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens one grant unwrap per key epoch", async () => {
+    const machine = generateSigningKeyPair();
+    const sender0 = generateSigningKeyPair();
+    const sender1 = generateSigningKeyPair();
+    const key0 = generateSymmetricKey();
+    const key1 = generateSymmetricKey();
+    const grant0 = boxSeal(key0, convertPublicKey(machine.publicKey)!, convertSecretKey(sender0.secretKey));
+    const grant1 = boxSeal(key1, convertPublicKey(machine.publicKey)!, convertSecretKey(sender1.secretKey));
+    const first = new TextEncoder().encode("{\"old\":true}\n");
+    const second = new TextEncoder().encode("{\"new\":true}\n");
+    const sealedFirst = secretboxSeal(b64(first), key0);
+    const sealedSecond = secretboxSeal(b64(second), key1);
+    const chunks = new Map<string, Uint8Array>([
+      ["https://archive.test/old", b64decode(sealedFirst.ciphertext)],
+      ["https://archive.test/new", b64decode(sealedSecond.ciphertext)],
+    ]);
+    const fetchImpl = vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => chunks.get(url)!.buffer,
+    })) as unknown as typeof fetch;
+
+    const bytes = await downloadAndDecrypt(archiveContents({
+      archive: { ...archiveContents().archive, currentKeyId: 1, chunkCount: 2 },
+      chunks: [
+        { index: 1, keyId: 1, nonce: sealedSecond.nonce, size: second.byteLength, getUrl: "https://archive.test/new" },
+        { index: 0, keyId: 0, nonce: sealedFirst.nonce, size: first.byteLength, getUrl: "https://archive.test/old" },
+      ],
+      unwraps: [
+        { kind: "grant", boxed: grant1.ciphertext, nonce: grant1.nonce, senderPublicKey: sender1.publicKey, keyId: 1 },
+        { kind: "grant", boxed: grant0.ciphertext, nonce: grant0.nonce, senderPublicKey: sender0.publicKey, keyId: 0 },
+      ],
+    }), machine.secretKey, fetchImpl);
+
+    expect(new TextDecoder().decode(bytes)).toBe("{\"old\":true}\n{\"new\":true}\n");
   });
 
   it("throws cleanly when a chunk fetch fails", async () => {
@@ -76,7 +114,7 @@ describe("downloadAndDecrypt", () => {
 
     await expect(downloadAndDecrypt(archiveContents({
       chunks: [{ index: 0, keyId: 0, nonce: "nonce", size: 1, getUrl: "https://archive.test/down" }],
-      unwrap: { kind: "grant", boxed: grant.ciphertext, nonce: grant.nonce, senderPublicKey: sender.publicKey },
+      unwraps: [{ kind: "grant", boxed: grant.ciphertext, nonce: grant.nonce, senderPublicKey: sender.publicKey, keyId: 0 }],
     }), machine.secretKey, fetchImpl)).rejects.toThrow("chunk 0:0 returned 503");
   });
 

@@ -818,6 +818,22 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(stale.map((c) => c.index)).toEqual([0]);
     });
 
+    it("lists archive chunks ordered by key epoch then index", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "chunk-order@e.co", passwordHash: "h", displayName: "Chunk Order" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const archive = await store.createSessionArchive({ sessionId: "S-order", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+      await store.registerArchiveChunk({ archiveId: archive.id, index: 2, keyId: 1, objectKey: "k1-2" });
+      await store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "k0-0" });
+      await store.registerArchiveChunk({ archiveId: archive.id, index: 1, keyId: 1, objectKey: "k1-1" });
+
+      expect((await store.listArchiveChunks(archive.id)).map((chunk) => [chunk.keyId, chunk.index])).toEqual([
+        [0, 0],
+        [1, 1],
+        [1, 2],
+      ]);
+    });
+
     it("upserts and lists archive key wraps (owner + org)", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "k@e.co", passwordHash: "h", displayName: "K" });

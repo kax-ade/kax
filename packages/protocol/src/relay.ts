@@ -569,14 +569,14 @@ export type ArchiveChunkEntry = z.infer<typeof ArchiveChunkEntry>;
 
 export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("owner"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
-  z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string() }),
+  z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
 ]);
 export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
 
 export const ArchiveContentsResponse = z.object({
   archive: ArchiveInfo,
   chunks: z.array(ArchiveChunkEntry),
-  unwrap: ArchiveUnwrapMaterial.nullable(),
+  unwraps: z.array(ArchiveUnwrapMaterial),
   urlTtlSeconds: z.number(),
 });
 export type ArchiveContentsResponse = z.infer<typeof ArchiveContentsResponse>;

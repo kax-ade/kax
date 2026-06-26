@@ -1265,7 +1265,7 @@ export class PrismaRelayStore implements RelayStore {
   async listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]> {
     return (await this.prisma.archiveChunk.findMany({
       where: { archiveId },
-      orderBy: { index: "asc" },
+      orderBy: [{ keyId: "asc" }, { index: "asc" }],
     })).map(toArchiveChunk);
   }
 

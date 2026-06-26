@@ -60,7 +60,7 @@ describe("relay archive REST", () => {
     const contents = {
       archive,
       chunks: [{ index: 0, keyId: 0, nonce: "chunk-nonce", size: 25, getUrl: "https://minio.test/chunk-0" }],
-      unwrap: { kind: "owner", boxed: "boxed", nonce: "wrap-nonce", senderPublicKey: "SPK", keyId: 0 },
+      unwraps: [{ kind: "owner", boxed: "boxed", nonce: "wrap-nonce", senderPublicKey: "SPK", keyId: 0 }],
       urlTtlSeconds: 60,
     };
     const fetchImpl = fakeFetch({
@@ -91,7 +91,7 @@ describe("relay archive REST", () => {
         body: {
           archive,
           chunks: [{ index: 0, keyId: 0, nonce: "chunk-nonce", size: 25, getUrl: "not a url" }],
-          unwrap: null,
+          unwraps: [],
           urlTtlSeconds: 60,
         },
       }),

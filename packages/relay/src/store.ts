@@ -950,7 +950,7 @@ export class InMemoryRelayStore implements RelayStore {
   async listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]> {
     return [...this.archiveChunks.values()]
       .filter((chunk) => chunk.archiveId === archiveId)
-      .sort((a, b) => a.index - b.index)
+      .sort((a, b) => a.keyId - b.keyId || a.index - b.index)
       .map((chunk) => ({ ...chunk }));
   }
 

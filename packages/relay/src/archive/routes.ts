@@ -320,32 +320,35 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
       });
     }
 
-    let unwrap: ArchiveUnwrapMaterial | null = null;
+    const keyIds = [...new Set(chunks.map((chunk) => chunk.keyId))].sort((a, b) => a - b);
+    const unwraps: ArchiveUnwrapMaterial[] = [];
     if (grantMachineId !== undefined && grantSessionId !== undefined) {
       const grants = await deps.store.listKeyGrants(grantMachineId, principal.id);
       const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === grantSessionId) ?? null;
       if (grant !== null) {
-        unwrap = {
+        unwraps.push({
           kind: "grant",
           boxed: grant.boxedKey,
           nonce: grant.nonce,
           senderPublicKey: grant.senderPublicKey,
-        };
+          keyId: row.currentKeyId,
+        });
       }
     }
-    if (unwrap === null && principal.id === row.ownerUserId) {
-      const ownerWrap = await deps.store.findArchiveKeyWrap(row.id, "owner", 0);
-      if (ownerWrap !== null) {
-        unwrap = {
+    if (unwraps.length === 0 && principal.id === row.ownerUserId) {
+      for (const keyId of keyIds) {
+        const ownerWrap = await deps.store.findArchiveKeyWrap(row.id, "owner", keyId);
+        if (ownerWrap === null) continue;
+        unwraps.push({
           kind: "owner",
           boxed: ownerWrap.boxed,
           nonce: ownerWrap.nonce,
           senderPublicKey: ownerWrap.senderPublicKey,
           keyId: ownerWrap.keyId,
-        };
+        });
       }
     }
-    if (unwrap === null) {
+    if (unwraps.length === 0) {
       let machineId = row.machineId;
       if (machineId === undefined) {
         // Legacy archives may predate persisted archive.machineId; keep the fallback,
@@ -356,12 +359,13 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
         const grants = await deps.store.listKeyGrants(machineId, principal.id);
         const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === sessionId) ?? null;
         if (grant !== null) {
-          unwrap = {
+          unwraps.push({
             kind: "grant",
             boxed: grant.boxedKey,
             nonce: grant.nonce,
             senderPublicKey: grant.senderPublicKey,
-          };
+            keyId: row.currentKeyId,
+          });
         }
       }
     }
@@ -369,6 +373,6 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const ownerRec = await deps.store.getUserRecoveryKey(row.ownerUserId);
     const ws = await deps.store.findWorkspace(row.workspaceId);
     const archive = toArchiveInfo(row, ownerRec?.recoveryPublicKey ?? null, ws?.orgRecoveryPublicKey ?? null);
-    return { archive, chunks: presigned, unwrap, urlTtlSeconds: deps.archive.urlTtlSeconds };
+    return { archive, chunks: presigned, unwraps, urlTtlSeconds: deps.archive.urlTtlSeconds };
   });
 }
