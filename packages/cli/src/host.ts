@@ -1,5 +1,6 @@
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   AdapterRegistry,
   GitProvider,
@@ -11,6 +12,8 @@ import {
   ProjectManager,
   SessionManager,
   VcsRegistry,
+  type SessionKeyStore,
+  type SessionManagerArchiveDeps,
 } from "cadred";
 import { ClaudeAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
 import type { Vendor } from "@cadre/protocol";
@@ -41,6 +44,22 @@ export function codexSessionsRoot(): string {
   return join(homedir(), ".codex", "sessions");
 }
 
+export async function locateTranscriptById(vendor: Vendor, sessionId: string, vendorSessionId?: string): Promise<string | null> {
+  const targetId = vendorSessionId ?? sessionId;
+  const roots = vendor === "claude" ? [claudeProjectsRoot()] : [codexSessionsRoot()];
+  const locate = vendor === "claude" ? locateClaude : locateCodex;
+  for (const root of roots) {
+    for (const path of await jsonlFiles(root)) {
+      const name = basename(path);
+      if (vendor === "claude" && name !== `${targetId}.jsonl`) continue;
+      if (vendor === "codex" && !name.endsWith(`-${targetId}.jsonl`)) continue;
+      const found = await locate(path).catch(() => null);
+      if (found?.sessionId === targetId) return path;
+    }
+  }
+  return null;
+}
+
 export interface SessionHostOptions {
   /** Enable read-only mirroring of human-started sessions. Off by default so
    * tests do not scan the real home directory. */
@@ -50,6 +69,8 @@ export interface SessionHostOptions {
   stateDir?: string;
   worktreeRoot?: string;
   adapterRegistry?: AdapterRegistry;
+  sessionKeyStore?: SessionKeyStore;
+  archive?: SessionManagerArchiveDeps;
 }
 
 export interface SessionHostHandle {
@@ -73,10 +94,13 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const projectManager = new ProjectManager({ vcs, store, worktreeRoot });
   const fsManager = new FsManager();
   const registry = options.adapterRegistry ?? createAdapterRegistry();
-  const manager = new SessionManager({
+  const managerDeps: ConstructorParameters<typeof SessionManager>[0] = {
     registry,
     resolveTarget: (target) => projectManager.resolveSpawnTarget(target),
-  });
+  };
+  if (options.sessionKeyStore !== undefined) managerDeps.sessionKeyStore = options.sessionKeyStore;
+  if (options.archive !== undefined) managerDeps.archive = options.archive;
+  const manager = new SessionManager(managerDeps);
   const availableVendors = () => registry.availableVendors();
   if (!options.mirror) return { manager, availableVendors, projectManager, fsManager };
   const discovery = new MirrorDiscovery({
@@ -89,4 +113,20 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
     ],
   });
   return { manager, availableVendors, discovery, projectManager, fsManager };
+}
+
+async function jsonlFiles(root: string): Promise<string[]> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const entry of entries) {
+    const full = join(root, entry.name);
+    if (entry.isDirectory()) out.push(...await jsonlFiles(full));
+    else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(full);
+  }
+  return out;
 }

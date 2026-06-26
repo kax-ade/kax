@@ -1,14 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
+import { SessionKeyStore } from "./archive/key-store.js";
+import { type ArchiveClientLike, readBytes, SessionArchiver, statSize } from "./archive/archiver.js";
 
 export type DaemonEventHandler = (event: DaemonEventMsg) => void;
 export type ResolveSpawnTargetResult = { cwd: string; projectId: string; worktreeId?: string; ref?: string };
+
+export interface SessionManagerArchiveDeps {
+  client: ArchiveClientLike;
+  locateTranscript(vendor: ArchiveVendor, sessionId: string, vendorSessionId?: string): Promise<string | null>;
+  ownerUserIdFor(machineId: string, bindingId?: string): Promise<string | null>;
+  workspaceIdFor(machineId: string, bindingId?: string): Promise<string | null>;
+}
 
 export interface SessionManagerDeps {
   registry: AdapterRegistry;
@@ -19,6 +28,8 @@ export interface SessionManagerDeps {
   contactChannel?: ContactChannel;
   escalationGraceMs?: number;
   resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
+  sessionKeyStore?: SessionKeyStore;
+  archive?: SessionManagerArchiveDeps;
 }
 
 export class SessionManager {
@@ -46,6 +57,12 @@ export class SessionManager {
   private readonly contactChannel?: ContactChannel;
   private readonly escalationGraceMs: number;
   private readonly resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
+  private readonly sessionKeyStore: SessionKeyStore;
+  private readonly archive?: SessionManagerArchiveDeps;
+  private readonly archivers = new Map<string, SessionArchiver>();
+  private readonly archiverStarts = new Map<string, Promise<void>>();
+  private readonly archiverFinalizes = new Map<string, Promise<void>>();
+  private stoppingAll = false;
   // requestId -> pending escalation. Cleared on resolution (cancelEscalation) or session stop.
   private readonly escalations = new Map<string, { sessionId: string; cancelTimer: () => void }>();
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
@@ -74,6 +91,8 @@ export class SessionManager {
     this.contactChannel = deps.contactChannel;
     this.escalationGraceMs = deps.escalationGraceMs ?? 30_000;
     this.resolveTarget = deps.resolveTarget;
+    this.sessionKeyStore = deps.sessionKeyStore ?? new SessionKeyStore();
+    this.archive = deps.archive;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -141,6 +160,7 @@ export class SessionManager {
     if (!session) return;
     this.sessions.delete(sessionId);
     await session.stop();
+    await this.finalizeArchiver(sessionId);
     this.summaries.delete(sessionId);
     this.sessionBindings.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
@@ -156,6 +176,8 @@ export class SessionManager {
   }
 
   async stopAll(): Promise<void> {
+    this.stoppingAll = true;
+    this.stopArchiversForShutdown();
     const all = [...this.sessions.values()];
     this.sessions.clear();
     await Promise.all(all.map((session) => session.stop()));
@@ -233,6 +255,7 @@ export class SessionManager {
         worktreeId,
         name: ref ?? basename(cwd),
         bindingId,
+        ownerUserId: identityOf(ctx).userId,
       });
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
@@ -251,6 +274,7 @@ export class SessionManager {
       worktreeId?: string;
       name?: string;
       bindingId?: string;
+      ownerUserId?: string;
     },
   ): Promise<void> {
     try {
@@ -276,6 +300,7 @@ export class SessionManager {
         worktreeId: p.worktreeId,
       };
       this.register(sessionId, summary, agentSession, p.bindingId);
+      this.launchArchiverFor(summary, agentSession.vendorSessionId, p.ownerUserId);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
@@ -365,6 +390,7 @@ export class SessionManager {
             this.sessionBindings.delete(id);
             this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
           }
+          void this.finalizeArchiver(id);
         },
       },
     );
@@ -610,6 +636,7 @@ export class SessionManager {
     await this.stop(command.sessionId);
     await this.startManaged(newId, adapter, {
       machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args, bindingId,
+      ownerUserId: identityOf(ctx).userId,
     });
   }
 
@@ -698,6 +725,90 @@ export class SessionManager {
     pending.cancelTimer();
     this.escalations.delete(requestId);
     this.contactChannel?.cancel?.(requestId);
+  }
+
+  private async startArchiverFor(summary: SessionSummary, vendorSessionId: string | undefined, ownerUserIdHint: string | undefined): Promise<void> {
+    if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) return;
+    const bindingId = this.sessionBindings.get(summary.sessionId);
+    const transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, vendorSessionId);
+    if (transcriptPath === null) return;
+
+    const ownerUserId = ownerUserIdHint ?? await this.archive.ownerUserIdFor(summary.machineId, bindingId);
+    const workspaceId = await this.archive.workspaceIdFor(summary.machineId, bindingId);
+    if (ownerUserId === null || workspaceId === null) return;
+
+    const sessionKey = this.sessionKeyStore.ensure(summary.sessionId);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: summary.sessionId,
+        workspaceId,
+        ownerUserId,
+        vendor: summary.vendor,
+        transcriptPath,
+        sessionKey,
+      },
+      { client: this.archive.client, readBytes, statSize, now: () => Date.now() },
+    );
+    this.archivers.set(summary.sessionId, archiver);
+    try {
+      await archiver.start();
+      const current = this.summaries.get(summary.sessionId);
+      if (this.stoppingAll || !current || current.status !== "running" || !this.archivers.has(summary.sessionId)) {
+        this.archivers.delete(summary.sessionId);
+        await archiver.finalize();
+        this.sessionKeyStore.drop(summary.sessionId);
+      }
+    } catch (err) {
+      this.archivers.delete(summary.sessionId);
+      throw err;
+    }
+  }
+
+  private launchArchiverFor(summary: SessionSummary, vendorSessionId: string | undefined, ownerUserId: string | undefined): void {
+    const started = this.startArchiverFor(summary, vendorSessionId, ownerUserId)
+      .catch((err) => {
+        console.warn("[daemon] archiver start failed:", err);
+      })
+      .finally(() => {
+        this.archiverStarts.delete(summary.sessionId);
+      });
+    this.archiverStarts.set(summary.sessionId, started);
+  }
+
+  private async finalizeArchiver(sessionId: string): Promise<void> {
+    const existing = this.archiverFinalizes.get(sessionId);
+    if (existing !== undefined) {
+      await existing;
+      return;
+    }
+    const finalized = this.doFinalizeArchiver(sessionId)
+      .finally(() => {
+        this.archiverFinalizes.delete(sessionId);
+      });
+    this.archiverFinalizes.set(sessionId, finalized);
+    await finalized;
+  }
+
+  private async doFinalizeArchiver(sessionId: string): Promise<void> {
+    await this.archiverStarts.get(sessionId);
+    const archiver = this.archivers.get(sessionId);
+    this.archivers.delete(sessionId);
+    try {
+      await archiver?.finalize();
+    } catch {
+      // Archival must not affect the live session lifecycle.
+    } finally {
+      this.sessionKeyStore.drop(sessionId);
+    }
+  }
+
+  private stopArchiversForShutdown(): void {
+    for (const [sessionId, archiver] of this.archivers) {
+      archiver.stop();
+      this.sessionKeyStore.drop(sessionId);
+    }
+    this.archivers.clear();
+    for (const sessionId of this.sessions.keys()) this.sessionKeyStore.drop(sessionId);
   }
 }
 
