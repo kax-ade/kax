@@ -38,8 +38,11 @@ import {
   type WorkspaceInviteResponse,
   type WorkspaceMemberInfo,
 } from "@cadre/protocol";
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
+import { readBearerPrincipal, readUserPrincipal, sendUnauthorized } from "./app-helpers.js";
+import { registerArchiveRoutes } from "./archive/routes.js";
+import type { ArchiveStorage } from "./archive/s3.js";
 import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canRead, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
@@ -75,6 +78,7 @@ export interface AppDeps {
     turnSecret?: string;
     turnTtlSeconds?: number;
   };
+  archive?: ArchiveStorage;
   webRoot?: string;
 }
 
@@ -90,7 +94,6 @@ const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const INVALID_REQUEST = { error: "invalid request" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
 const NOT_FOUND = { error: "not found" } as const;
-const UNAUTHORIZED = { error: "unauthorized" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const MACHINE_NOT_IN_WORKSPACE = { error: "machine not in this workspace" } as const;
@@ -195,29 +198,6 @@ function toAuthKeyInfo(authKey: AuthKeyRow): AuthKeyInfo {
     revokedAt: authKey.revokedAt !== undefined ? new Date(authKey.revokedAt).toISOString() : null,
     createdAt: new Date(authKey.createdAt).toISOString(),
   };
-}
-
-function sendUnauthorized(reply: FastifyReply) {
-  return reply.code(401).send(UNAUTHORIZED);
-}
-
-async function readBearerPrincipal(request: FastifyRequest, auth: RelayAuth): Promise<Principal | null> {
-  const header = request.headers.authorization;
-  if (typeof header !== "string" || !header.startsWith("Bearer ")) {
-    return null;
-  }
-
-  const token = header.slice("Bearer ".length).trim();
-  if (token.length === 0) {
-    return null;
-  }
-
-  return auth.checkToken(token);
-}
-
-async function readUserPrincipal(request: FastifyRequest, auth: RelayAuth): Promise<Principal | null> {
-  const principal = await readBearerPrincipal(request, auth);
-  return principal?.kind === "user" ? principal : null;
 }
 
 async function canManageProject(store: RelayStore, userId: string, projectId: string, workspaceId: string): Promise<boolean> {
@@ -582,6 +562,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (key === null) return reply.code(404).send(NOT_FOUND);
     return key;
   });
+
+  await registerArchiveRoutes(app, { store: deps.store, auth: deps.auth, archive: deps.archive });
 
   app.post("/auth/challenge", async (request, reply) => {
     const parsed = AuthChallengeRequest.safeParse(request.body);
