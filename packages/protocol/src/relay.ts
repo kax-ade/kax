@@ -427,6 +427,93 @@ export const RecoveryCodeWrapResponse = z.object({
 });
 export type RecoveryCodeWrapResponse = z.infer<typeof RecoveryCodeWrapResponse>;
 
+// ---- archive (T2) ----
+export const ArchiveVendorSchema = z.enum(["claude", "codex"]);
+export type ArchiveVendor = z.infer<typeof ArchiveVendorSchema>;
+
+export const ArchiveStatusSchema = z.enum(["active", "complete", "failed"]);
+export type ArchiveStatus = z.infer<typeof ArchiveStatusSchema>;
+
+export const ArchiveCreateRequest = z.object({
+  sessionId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  ownerUserId: z.string().min(1),
+  vendor: ArchiveVendorSchema,
+  parentSessionId: z.string().optional(),
+});
+export type ArchiveCreateRequest = z.infer<typeof ArchiveCreateRequest>;
+
+export const ArchiveInfo = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  workspaceId: z.string(),
+  ownerUserId: z.string(),
+  vendor: ArchiveVendorSchema,
+  status: ArchiveStatusSchema,
+  chunkCount: z.number(),
+  totalBytes: z.number(),
+  parentSessionId: z.string().optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  ownerRecoveryPublicKey: z.string().nullable(),
+  orgRecoveryPublicKey: z.string().nullable(),
+});
+export type ArchiveInfo = z.infer<typeof ArchiveInfo>;
+
+export const ArchiveStatusPatch = z.object({
+  status: ArchiveStatusSchema,
+});
+export type ArchiveStatusPatch = z.infer<typeof ArchiveStatusPatch>;
+
+export const ChunkRegisterRequest = z.object({
+  index: z.number().int().nonnegative(),
+  keyId: z.number().int().nonnegative().default(0),
+});
+export type ChunkRegisterRequest = z.infer<typeof ChunkRegisterRequest>;
+
+export const ChunkRegisterResponse = z.object({
+  index: z.number(),
+  objectKey: z.string(),
+  putUrl: z.string().url(),
+  ttlSeconds: z.number(),
+});
+export type ChunkRegisterResponse = z.infer<typeof ChunkRegisterResponse>;
+
+export const ChunkConfirmRequest = z.object({
+  nonce: z.string().min(1),
+  size: z.number().int().positive(),
+});
+export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
+
+export const ChunkInfo = z.object({
+  index: z.number(),
+  keyId: z.number(),
+  nonce: z.string(),
+  size: z.number(),
+  confirmed: z.boolean(),
+});
+export type ChunkInfo = z.infer<typeof ChunkInfo>;
+
+export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
+export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;
+
+export const ArchiveKeyWrapPostRequest = z.object({
+  keyId: z.number().int().nonnegative().default(0),
+  recipient: ArchiveKeyWrapRecipientSchema,
+  boxed: z.string().min(1),
+  nonce: z.string().min(1),
+  senderPublicKey: z.string().min(1),
+});
+export type ArchiveKeyWrapPostRequest = z.infer<typeof ArchiveKeyWrapPostRequest>;
+
+export const WorkspaceArchiveSettingsRequest = z.object({
+  archiveEnabled: z.boolean().optional(),
+  archiveRetentionDays: z.number().int().nonnegative().optional(),
+  recoveryMode: z.enum(["none", "guardians", "org-key"]).optional(),
+  orgRecoveryPublicKey: z.string().min(1).nullable().optional(),
+});
+export type WorkspaceArchiveSettingsRequest = z.infer<typeof WorkspaceArchiveSettingsRequest>;
+
 // ---- org tree + checkouts (U6) ----
 export const OrgCheckoutInfo = z.object({
   checkoutId: z.string(),
