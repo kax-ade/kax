@@ -20,6 +20,7 @@ const NOT_FOUND = { error: "not found" } as const;
 const ARCHIVE_DISABLED = { error: "archive disabled for workspace" } as const;
 const OWNER_NO_RECOVERY = { error: "session owner has no recovery key" } as const;
 const STORAGE_UNCONFIGURED = { error: "archive storage not configured" } as const;
+const ORG_KEY_REQUIRES_OPK = { error: "org-key mode requires orgRecoveryPublicKey" } as const;
 
 interface Deps {
   store: RelayStore;
@@ -52,11 +53,25 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (principal === null) return sendUnauthorized(reply);
     const { workspaceId } = request.params as { workspaceId: string };
     const parsed = WorkspaceArchiveSettingsRequest.safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+    if (!parsed.success) {
+      if (parsed.error.issues.some((issue) => issue.message === ORG_KEY_REQUIRES_OPK.error)) {
+        return reply.code(400).send(ORG_KEY_REQUIRES_OPK);
+      }
+      return reply.code(400).send(BAD_REQUEST);
+    }
     const role = await effectiveRole(deps.store, principal.id, { workspaceId });
     if (!canManage(role)) return reply.code(403).send(FORBIDDEN);
     if (parsed.data.archiveEnabled === true && deps.archive === undefined) {
       return reply.code(409).send(STORAGE_UNCONFIGURED);
+    }
+    const current = await deps.store.findWorkspace(workspaceId);
+    if (current === null) return reply.code(404).send(NOT_FOUND);
+    const nextRecoveryMode = parsed.data.recoveryMode ?? current.recoveryMode ?? "none";
+    const nextOrgRecoveryPublicKey = parsed.data.orgRecoveryPublicKey !== undefined
+      ? parsed.data.orgRecoveryPublicKey
+      : current.orgRecoveryPublicKey ?? null;
+    if (nextRecoveryMode === "org-key" && (typeof nextOrgRecoveryPublicKey !== "string" || nextOrgRecoveryPublicKey.trim().length === 0)) {
+      return reply.code(400).send(ORG_KEY_REQUIRES_OPK);
     }
     const ws = await deps.store.updateWorkspaceArchiveSettings({ workspaceId, ...parsed.data });
     if (ws === null) return reply.code(404).send(NOT_FOUND);
@@ -81,6 +96,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (ws.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (principal.id !== ownerUserId && !canManage(role)) return reply.code(403).send(FORBIDDEN);
 
     const ownerRec = await deps.store.getUserRecoveryKey(ownerUserId);
     if (ownerRec === null) return reply.code(412).send(OWNER_NO_RECOVERY);
@@ -110,12 +126,13 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const row = await deps.store.findSessionArchive(sessionId);
     if (row === null) return reply.code(404).send(NOT_FOUND);
+    const ws = await deps.store.findWorkspace(row.workspaceId);
+    if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
     const updated = await deps.store.updateSessionArchiveStatus(row.id, parsed.data.status);
     if (updated === null) return reply.code(404).send(NOT_FOUND);
     const ownerRec = await deps.store.getUserRecoveryKey(updated.ownerUserId);
-    const ws = await deps.store.findWorkspace(updated.workspaceId);
     return toArchiveInfo(updated, ownerRec?.recoveryPublicKey ?? null, ws?.orgRecoveryPublicKey ?? null);
   });
 
@@ -128,6 +145,8 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const row = await deps.store.findSessionArchive(sessionId);
     if (row === null) return reply.code(404).send(NOT_FOUND);
+    const ws = await deps.store.findWorkspace(row.workspaceId);
+    if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
@@ -141,13 +160,18 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) return sendUnauthorized(reply);
     const { sessionId, index } = request.params as { sessionId: string; index: string };
+    const chunkIndex = Number(index);
+    if (Number.isNaN(chunkIndex) || !Number.isInteger(chunkIndex) || chunkIndex < 0) return reply.code(400).send(BAD_REQUEST);
     const parsed = ChunkConfirmRequest.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const row = await deps.store.findSessionArchive(sessionId);
     if (row === null) return reply.code(404).send(NOT_FOUND);
+    const ws = await deps.store.findWorkspace(row.workspaceId);
+    if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
+    if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
-    const chunk = await deps.store.confirmArchiveChunk({ archiveId: row.id, index: Number(index), nonce: parsed.data.nonce, size: parsed.data.size });
+    const chunk = await deps.store.confirmArchiveChunk({ archiveId: row.id, index: chunkIndex, nonce: parsed.data.nonce, size: parsed.data.size });
     if (chunk === null) return reply.code(404).send(NOT_FOUND);
     return { index: chunk.index, keyId: chunk.keyId, nonce: chunk.nonce, size: chunk.size, confirmed: chunk.confirmed };
   });
@@ -162,6 +186,10 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row === null) return reply.code(404).send(NOT_FOUND);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (parsed.data.recipient === "owner" && principal.id !== row.ownerUserId && !canManage(role)) {
+      return reply.code(403).send(FORBIDDEN);
+    }
+    if (parsed.data.recipient === "org" && !canManage(role)) return reply.code(403).send(FORBIDDEN);
     await deps.store.upsertArchiveKeyWrap({ archiveId: row.id, ...parsed.data });
     return { ok: true };
   });

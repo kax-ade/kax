@@ -7,6 +7,7 @@ import { InMemoryRelayStore } from "../store.js";
 import { NullArchiveStorage } from "./s3.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
+type TestContext = Awaited<ReturnType<typeof buildTestApp>>;
 
 class FakeArchiveStorage extends NullArchiveStorage {
   override readonly bucket = "test-bucket";
@@ -42,6 +43,23 @@ async function buildTestApp(archive: FakeArchiveStorage | null = new FakeArchive
 
 async function tokenFor(auth: RelayAuth, userId: string): Promise<string> {
   return auth.issueToken({ kind: "user", id: userId });
+}
+
+async function createUser(store: InMemoryRelayStore, email: string, displayName = email) {
+  return store.createUserWithPassword({ email, passwordHash: "h", displayName });
+}
+
+async function createEnabledArchive(ctx: TestContext, sessionId: string) {
+  const owner = await createUser(ctx.store, `${sessionId}@example.com`, "Owner");
+  const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+  await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+  await ctx.store.setUserRecoveryKey({ userId: owner.id, recoveryPublicKey: "UPK", recoveryCodeWrap: "{}" });
+  const archive = await ctx.store.createSessionArchive({ sessionId, workspaceId: workspace.id, ownerUserId: owner.id, vendor: "claude" });
+  return { owner, workspace, archive };
+}
+
+function keyWrapPayload(recipient: "owner" | "org") {
+  return { keyId: 0, recipient, boxed: "boxed", nonce: "nonce", senderPublicKey: "SPK" };
 }
 
 describe("archive routes", () => {
@@ -210,5 +228,230 @@ describe("archive routes", () => {
     });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ error: "archive storage not configured" });
+  });
+
+  it("returns 409 when registering a chunk without configured archive storage", async () => {
+    const ctx = await buildTestApp(null);
+    app = ctx.app;
+    const { owner } = await createEnabledArchive(ctx, "S-no-storage-chunk");
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/archives/S-no-storage-chunk/chunks",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { index: 0, keyId: 0 },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "archive storage not configured" });
+  });
+
+  it("reads archives using the workspace from the archive row for access checks", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner, workspace } = await createEnabledArchive(ctx, "S-read-acl");
+    const member = await createUser(ctx.store, "read-member@example.com", "Member");
+    const outsider = await createUser(ctx.store, "read-outsider@example.com", "Outsider");
+    const otherWorkspace = await ctx.store.createWorkspace({ name: "Other", ownerUserId: outsider.id });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: otherWorkspace.id, archiveEnabled: true });
+
+    const denied = await app.inject({
+      method: "GET",
+      url: "/archives/S-read-acl",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const allowed = await app.inject({
+      method: "GET",
+      url: "/archives/S-read-acl",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ sessionId: "S-read-acl", workspaceId: workspace.id, ownerUserId: owner.id });
+  });
+
+  it("patches archive status for members and rejects non-members", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner } = await createEnabledArchive(ctx, "S-patch-acl");
+    const outsider = await createUser(ctx.store, "patch-outsider@example.com", "Outsider");
+
+    const denied = await app.inject({
+      method: "PATCH",
+      url: "/archives/S-patch-acl",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+      payload: { status: "complete" },
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const allowed = await app.inject({
+      method: "PATCH",
+      url: "/archives/S-patch-acl",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { status: "complete" },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ sessionId: "S-patch-acl", status: "complete" });
+  });
+
+  it("enforces recipient-specific ACLs for archive key wraps", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const workspaceOwner = await createUser(ctx.store, "kw-workspace-owner@example.com", "Workspace Owner");
+    const archiveOwner = await createUser(ctx.store, "kw-archive-owner@example.com", "Archive Owner");
+    const member = await createUser(ctx.store, "kw-member@example.com", "Member");
+    const admin = await createUser(ctx.store, "kw-admin@example.com", "Admin");
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: workspaceOwner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: archiveOwner.id, role: "member" });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: admin.id, role: "admin" });
+    await ctx.store.createSessionArchive({ sessionId: "S-keywrap-acl", workspaceId: workspace.id, ownerUserId: archiveOwner.id, vendor: "codex" });
+
+    const memberOwnerWrap = await app.inject({
+      method: "POST",
+      url: "/archives/S-keywrap-acl/keywraps",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+      payload: keyWrapPayload("owner"),
+    });
+    expect(memberOwnerWrap.statusCode).toBe(403);
+
+    const memberOrgWrap = await app.inject({
+      method: "POST",
+      url: "/archives/S-keywrap-acl/keywraps",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+      payload: keyWrapPayload("org"),
+    });
+    expect(memberOrgWrap.statusCode).toBe(403);
+
+    const ownerWrap = await app.inject({
+      method: "POST",
+      url: "/archives/S-keywrap-acl/keywraps",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, archiveOwner.id)}` },
+      payload: keyWrapPayload("owner"),
+    });
+    expect(ownerWrap.statusCode).toBe(200);
+
+    const adminWrap = await app.inject({
+      method: "POST",
+      url: "/archives/S-keywrap-acl/keywraps",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, admin.id)}` },
+      payload: keyWrapPayload("org"),
+    });
+    expect(adminWrap.statusCode).toBe(200);
+  });
+
+  it("binds archive creation to the caller unless the caller can manage the workspace", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const workspaceOwner = await createUser(ctx.store, "create-workspace-owner@example.com", "Workspace Owner");
+    const targetOwner = await createUser(ctx.store, "create-target-owner@example.com", "Target Owner");
+    const member = await createUser(ctx.store, "create-member@example.com", "Member");
+    const admin = await createUser(ctx.store, "create-admin@example.com", "Admin");
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: workspaceOwner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: admin.id, role: "admin" });
+    await ctx.store.setUserRecoveryKey({ userId: targetOwner.id, recoveryPublicKey: "UPK-target", recoveryCodeWrap: "{}" });
+
+    const denied = await app.inject({
+      method: "POST",
+      url: "/archives",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+      payload: { sessionId: "S-spoof-member", workspaceId: workspace.id, ownerUserId: targetOwner.id, vendor: "claude" },
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const allowed = await app.inject({
+      method: "POST",
+      url: "/archives",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, admin.id)}` },
+      payload: { sessionId: "S-spoof-admin", workspaceId: workspace.id, ownerUserId: targetOwner.id, vendor: "claude" },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ sessionId: "S-spoof-admin", ownerUserId: targetOwner.id });
+  });
+
+  it("rejects chunk registration after archival is disabled for the workspace", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner, workspace } = await createEnabledArchive(ctx, "S-disabled-after-create");
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: false });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/archives/S-disabled-after-create/chunks",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { index: 0, keyId: 0 },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: "archive disabled for workspace" });
+  });
+
+  it("requires orgRecoveryPublicKey when setting org-key recovery mode", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await createUser(ctx.store, "settings-owner@example.com", "Owner");
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    const token = await tokenFor(ctx.auth, owner.id);
+
+    const denied = await app.inject({
+      method: "PUT",
+      url: `/workspaces/${workspace.id}/archive-settings`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { recoveryMode: "org-key" },
+    });
+    expect(denied.statusCode).toBe(400);
+    expect(denied.json()).toEqual({ error: "org-key mode requires orgRecoveryPublicKey" });
+
+    const allowed = await app.inject({
+      method: "PUT",
+      url: `/workspaces/${workspace.id}/archive-settings`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { recoveryMode: "org-key", orgRecoveryPublicKey: "OPK" },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toMatchObject({ recoveryMode: "org-key", orgRecoveryPublicKey: "OPK" });
+  });
+
+  it("rejects non-integer and negative chunk confirm indexes", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner } = await createEnabledArchive(ctx, "S-bad-index");
+    const token = await tokenFor(ctx.auth, owner.id);
+
+    const alpha = await app.inject({
+      method: "PUT",
+      url: "/archives/S-bad-index/chunks/abc",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { nonce: "n", size: 1 },
+    });
+    expect(alpha.statusCode).toBe(400);
+
+    const negative = await app.inject({
+      method: "PUT",
+      url: "/archives/S-bad-index/chunks/-1",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { nonce: "n", size: 1 },
+    });
+    expect(negative.statusCode).toBe(400);
+  });
+
+  it("rejects chunk confirmation on non-active archives", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner, archive } = await createEnabledArchive(ctx, "S-confirm-complete");
+    await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "k0" });
+    await ctx.store.updateSessionArchiveStatus(archive.id, "complete");
+
+    const res = await app.inject({
+      method: "PUT",
+      url: "/archives/S-confirm-complete/chunks/0",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { nonce: "n0", size: 1 },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "bad request" });
   });
 });
