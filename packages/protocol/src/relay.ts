@@ -387,6 +387,46 @@ export type DeviceAuthPollResponse = z.infer<typeof DeviceAuthPollResponse>;
 export const DeviceAuthApproveRequest = z.object({ userCode: z.string().min(1) });
 export type DeviceAuthApproveRequest = z.infer<typeof DeviceAuthApproveRequest>;
 
+// ---- recovery key (T1, mechanism A) ----
+export const RecoveryWrapEntry = z.object({
+  deviceId: z.string().min(1),
+  boxed: z.string().min(1),
+  nonce: z.string().min(1),
+  senderPublicKey: z.string().min(1),
+});
+export type RecoveryWrapEntry = z.infer<typeof RecoveryWrapEntry>;
+
+export const RecoveryProvisionRequest = z.object({
+  recoveryPublicKey: z.string().min(1),
+  recoveryCodeWrap: z.string().min(1), // JSON {salt,nonce,ciphertext}
+  deviceWraps: z.array(RecoveryWrapEntry).default([]),
+});
+export type RecoveryProvisionRequest = z.infer<typeof RecoveryProvisionRequest>;
+
+export const RecoveryStatusResponse = z.object({
+  provisioned: z.boolean(),
+  recoveryPublicKey: z.string().nullable(),
+  devicesMissingWrap: z.array(z.string()), // deviceIds of this user's active devices with no wrap yet
+});
+export type RecoveryStatusResponse = z.infer<typeof RecoveryStatusResponse>;
+
+export const RecoveryWrapPostRequest = RecoveryWrapEntry; // an existing device fulfils a sibling
+export type RecoveryWrapPostRequest = z.infer<typeof RecoveryWrapPostRequest>;
+
+export const RecoveryWrapResponse = z.object({
+  recoveryPublicKey: z.string(),
+  boxed: z.string(),
+  nonce: z.string(),
+  senderPublicKey: z.string(),
+});
+export type RecoveryWrapResponse = z.infer<typeof RecoveryWrapResponse>;
+
+export const RecoveryCodeWrapResponse = z.object({
+  recoveryPublicKey: z.string(),
+  recoveryCodeWrap: z.string(), // JSON {salt,nonce,ciphertext}
+});
+export type RecoveryCodeWrapResponse = z.infer<typeof RecoveryCodeWrapResponse>;
+
 // ---- org tree + checkouts (U6) ----
 export const OrgCheckoutInfo = z.object({
   checkoutId: z.string(),

@@ -18,6 +18,8 @@ import {
   OrgProjectCreateRequest,
   OrgProjectMemberRequest,
   RegisterRequest,
+  RecoveryProvisionRequest,
+  RecoveryWrapPostRequest,
   RefreshRequest,
   ShareCreateRequest,
   WorkspaceCreateRequest,
@@ -77,6 +79,7 @@ export interface AppDeps {
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
+const ALREADY_PROVISIONED = { error: "recovery already provisioned" } as const;
 const DEVICE_KEY_IN_USE = { error: "device key in use" } as const;
 const EMAIL_ALREADY_REGISTERED = { error: "email already registered" } as const;
 const EMAIL_NOT_VERIFIED = { error: "email not verified" } as const;
@@ -86,6 +89,7 @@ const INVALID_AUTH_KEY = { error: "invalid auth key" } as const;
 const INVALID_OR_EXPIRED_TOKEN = { error: "invalid or expired token" } as const;
 const INVALID_REQUEST = { error: "invalid request" } as const;
 const KEY_ALREADY_ENROLLED = { error: "key already enrolled" } as const;
+const NOT_FOUND = { error: "not found" } as const;
 const UNAUTHORIZED = { error: "unauthorized" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
@@ -513,6 +517,70 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
     await deps.store.revokeDevice(id, Date.now());
     return { ok: true };
+  });
+
+  app.post("/auth/recovery/provision", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const parsed = RecoveryProvisionRequest.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+
+    if ((await deps.store.getUserRecoveryKey(principal.id)) !== null) {
+      return reply.code(409).send(ALREADY_PROVISIONED);
+    }
+    const ownDevices = new Set((await deps.store.listDevices(principal.id)).map((d) => d.id));
+    await deps.store.setUserRecoveryKey({
+      userId: principal.id,
+      recoveryPublicKey: parsed.data.recoveryPublicKey,
+      recoveryCodeWrap: parsed.data.recoveryCodeWrap,
+    });
+    for (const w of parsed.data.deviceWraps) {
+      if (!ownDevices.has(w.deviceId)) continue; // only wrap own devices
+      await deps.store.upsertUserRecoveryWrap({ userId: principal.id, ...w });
+    }
+    return { ok: true };
+  });
+
+  app.get("/auth/recovery/status", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const key = await deps.store.getUserRecoveryKey(principal.id);
+    const devices = (await deps.store.listDevices(principal.id)).filter((d) => d.revokedAt === undefined);
+    const wraps = new Set((await deps.store.listUserRecoveryWraps(principal.id)).map((w) => w.deviceId));
+    return {
+      provisioned: key !== null,
+      recoveryPublicKey: key?.recoveryPublicKey ?? null,
+      devicesMissingWrap: key === null ? [] : devices.filter((d) => !wraps.has(d.id)).map((d) => d.id),
+    };
+  });
+
+  app.get("/auth/recovery/wrap/:deviceId", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const { deviceId } = request.params as { deviceId: string };
+    const key = await deps.store.getUserRecoveryKey(principal.id);
+    const wrap = await deps.store.findUserRecoveryWrap(principal.id, deviceId);
+    if (key === null || wrap === null) return reply.code(404).send(NOT_FOUND);
+    return { recoveryPublicKey: key.recoveryPublicKey, boxed: wrap.boxed, nonce: wrap.nonce, senderPublicKey: wrap.senderPublicKey };
+  });
+
+  app.post("/auth/recovery/wrap", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const parsed = RecoveryWrapPostRequest.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+    const ownDevices = new Set((await deps.store.listDevices(principal.id)).map((d) => d.id));
+    if (!ownDevices.has(parsed.data.deviceId)) return reply.code(400).send(BAD_REQUEST);
+    await deps.store.upsertUserRecoveryWrap({ userId: principal.id, ...parsed.data });
+    return { ok: true };
+  });
+
+  app.get("/auth/recovery/code-wrap", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const key = await deps.store.getUserRecoveryKey(principal.id);
+    if (key === null) return reply.code(404).send(NOT_FOUND);
+    return key;
   });
 
   app.post("/auth/challenge", async (request, reply) => {
