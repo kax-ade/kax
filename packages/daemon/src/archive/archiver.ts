@@ -42,6 +42,7 @@ export interface ArchiverDeps {
 
 export interface ArchiverInit {
   sessionId: string;
+  machineId: string;
   workspaceId: string;
   ownerUserId: string;
   vendor: ArchiveVendor;
@@ -146,6 +147,7 @@ export class SessionArchiver {
   private createArchiveBody(): ArchiveCreateRequest {
     const body: ArchiveCreateRequest = {
       sessionId: this.init.sessionId,
+      machineId: this.init.machineId,
       workspaceId: this.init.workspaceId,
       ownerUserId: this.init.ownerUserId,
       vendor: this.init.vendor,

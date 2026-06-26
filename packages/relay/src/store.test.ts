@@ -622,6 +622,37 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listSessionArchivesByWorkspace(ws.id)).toHaveLength(1);
     });
 
+    it("persists machine id on a session archive when supplied", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "u-machine@e.co", passwordHash: "h", displayName: "U" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const archive = await store.createSessionArchive({
+        sessionId: "S-machine",
+        workspaceId: ws.id,
+        ownerUserId: owner.id,
+        vendor: "claude",
+        machineId: "M1",
+      });
+
+      expect(archive.machineId).toBe("M1");
+      expect(await store.findSessionArchive("S-machine")).toMatchObject({ machineId: "M1" });
+    });
+
+    it("leaves machine id undefined when a session archive is created without one", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "u-no-machine@e.co", passwordHash: "h", displayName: "U" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const archive = await store.createSessionArchive({
+        sessionId: "S-no-machine",
+        workspaceId: ws.id,
+        ownerUserId: owner.id,
+        vendor: "codex",
+      });
+
+      expect(archive.machineId).toBeUndefined();
+      expect((await store.findSessionArchive("S-no-machine"))?.machineId).toBeUndefined();
+    });
+
     it("registers + confirms chunks (idempotent register, idempotent confirm, accumulates counters)", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "x@e.co", passwordHash: "h", displayName: "X" });

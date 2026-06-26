@@ -100,7 +100,7 @@ describe("SessionManager archive wiring", () => {
       { connectionId: "c-1", identity: { userId: "u-owner", name: "Owner" }, reply: () => {} },
     );
 
-    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s-1" })));
+    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s-1", machineId: "m-1" })));
     expect(locateTranscript).toHaveBeenCalledWith("claude", "s-1", undefined);
     await manager.stopAll();
   });
@@ -183,7 +183,7 @@ describe("SessionManager archive wiring", () => {
       { connectionId: "c-1", identity: { userId: "u-owner", name: "Owner" }, reply: () => {} },
     );
 
-    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "app-1" })));
+    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "app-1", machineId: "m-1" })));
     expect(locateTranscript).toHaveBeenCalledWith("claude", "app-1", undefined);
     await manager.stopAll();
   });

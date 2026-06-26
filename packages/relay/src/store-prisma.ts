@@ -244,6 +244,7 @@ type PrismaSessionArchiveRow = {
   sessionId: string;
   workspaceId: string;
   ownerUserId: string;
+  machineId: string | null;
   vendor: string;
   status: string;
   chunkCount: number;
@@ -266,6 +267,7 @@ function toSessionArchive(row: PrismaSessionArchiveRow): SessionArchiveRow {
     createdAt: row.createdAt.getTime(),
     updatedAt: row.updatedAt.getTime(),
   };
+  if (row.machineId !== null) archive.machineId = row.machineId;
   if (row.parentSessionId !== null) archive.parentSessionId = row.parentSessionId;
   return archive;
 }
@@ -980,6 +982,7 @@ export class PrismaRelayStore implements RelayStore {
     sessionId: string;
     workspaceId: string;
     ownerUserId: string;
+    machineId?: string;
     vendor: ArchiveVendor;
     parentSessionId?: string;
   }): Promise<SessionArchiveRow> {
@@ -989,6 +992,7 @@ export class PrismaRelayStore implements RelayStore {
           sessionId: input.sessionId,
           workspaceId: input.workspaceId,
           ownerUserId: input.ownerUserId,
+          ...(input.machineId !== undefined ? { machineId: input.machineId } : {}),
           vendor: input.vendor,
           status: "active",
           ...(input.parentSessionId !== undefined ? { parentSessionId: input.parentSessionId } : {}),

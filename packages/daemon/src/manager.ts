@@ -741,6 +741,7 @@ export class SessionManager {
     const archiver = new SessionArchiver(
       {
         sessionId: summary.sessionId,
+        machineId: summary.machineId,
         workspaceId,
         ownerUserId,
         vendor: summary.vendor,
