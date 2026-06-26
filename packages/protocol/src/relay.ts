@@ -520,6 +520,31 @@ export const ArchiveContentsResponse = z.object({
 });
 export type ArchiveContentsResponse = z.infer<typeof ArchiveContentsResponse>;
 
+// ---- archive fork (T5) ----
+export const ArchiveForkRequest = z.object({
+  targetMachineId: z.string().min(1),
+  newSessionId: z.string().min(1),
+  cwd: z.string().min(1).optional(),
+});
+export type ArchiveForkRequest = z.infer<typeof ArchiveForkRequest>;
+
+export const ArchiveForkResponse = z.object({
+  newSessionId: z.string(),
+  archiveId: z.string(),
+});
+export type ArchiveForkResponse = z.infer<typeof ArchiveForkResponse>;
+
+export const SessionForkEvent = z.object({
+  type: z.literal("session.fork"),
+  archiveSessionId: z.string(),
+  newSessionId: z.string(),
+  parentSessionId: z.string(),
+  vendor: ArchiveVendorSchema,
+  cwd: z.string().optional(),
+  workspaceId: z.string(),
+});
+export type SessionForkEvent = z.infer<typeof SessionForkEvent>;
+
 export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
 export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;
 
