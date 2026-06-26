@@ -14,6 +14,8 @@ import type {
   EmailVerificationRow,
   InviteRow,
   MachineRow,
+  OrgRecoveryShareRow,
+  RecoveryShareRow,
   RefreshTokenRow,
   RelayStore,
   SessionArchiveRow,
@@ -237,6 +239,58 @@ function toDevice(row: PrismaDeviceRow): DeviceRow {
 type PrismaUserRecoveryWrapRow = { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string; createdAt: Date };
 function toUserRecoveryWrap(row: PrismaUserRecoveryWrapRow): UserRecoveryWrapRow {
   return { userId: row.userId, deviceId: row.deviceId, boxed: row.boxed, nonce: row.nonce, senderPublicKey: row.senderPublicKey, createdAt: row.createdAt.getTime() };
+}
+
+type PrismaRecoveryShareRow = {
+  id: string;
+  userId: string;
+  guardianDeviceId: string;
+  threshold: number;
+  totalShares: number;
+  sealedShare: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: Date;
+};
+
+function toRecoveryShare(row: PrismaRecoveryShareRow): RecoveryShareRow {
+  return {
+    id: row.id,
+    userId: row.userId,
+    guardianDeviceId: row.guardianDeviceId,
+    threshold: row.threshold,
+    totalShares: row.totalShares,
+    sealedShare: row.sealedShare,
+    nonce: row.nonce,
+    senderPublicKey: row.senderPublicKey,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+type PrismaOrgRecoveryShareRow = {
+  id: string;
+  workspaceId: string;
+  adminDeviceId: string;
+  threshold: number;
+  totalShares: number;
+  sealedShare: string;
+  nonce: string;
+  senderPublicKey: string;
+  createdAt: Date;
+};
+
+function toOrgRecoveryShare(row: PrismaOrgRecoveryShareRow): OrgRecoveryShareRow {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    adminDeviceId: row.adminDeviceId,
+    threshold: row.threshold,
+    totalShares: row.totalShares,
+    sealedShare: row.sealedShare,
+    nonce: row.nonce,
+    senderPublicKey: row.senderPublicKey,
+    createdAt: row.createdAt.getTime(),
+  };
 }
 
 type PrismaSessionArchiveRow = {
@@ -959,6 +1013,100 @@ export class PrismaRelayStore implements RelayStore {
 
   async listUserRecoveryWraps(userId: string): Promise<UserRecoveryWrapRow[]> {
     return (await this.prisma.userRecoveryWrap.findMany({ where: { userId } })).map(toUserRecoveryWrap);
+  }
+
+  async createRecoveryShare(input: { userId: string; guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<RecoveryShareRow> {
+    return toRecoveryShare(await this.prisma.recoveryShare.create({ data: input }));
+  }
+
+  async replaceRecoveryShares(userId: string, shares: { guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[]): Promise<RecoveryShareRow[]> {
+    return await this.prisma.$transaction(async (tx) => {
+      await tx.recoveryShare.deleteMany({ where: { userId } });
+      const rows = [];
+      for (const share of shares) {
+        rows.push(await tx.recoveryShare.create({ data: { userId, ...share } }));
+      }
+      return rows.map(toRecoveryShare);
+    });
+  }
+
+  async listRecoveryShares(userId: string): Promise<RecoveryShareRow[]> {
+    return (await this.prisma.recoveryShare.findMany({
+      where: { userId },
+      orderBy: { createdAt: "asc" },
+    })).map(toRecoveryShare);
+  }
+
+  async findRecoveryShareForDevice(userId: string, guardianDeviceId: string): Promise<RecoveryShareRow | null> {
+    const row = await this.prisma.recoveryShare.findFirst({
+      where: { userId, guardianDeviceId },
+      orderBy: { createdAt: "asc" },
+    });
+    return row ? toRecoveryShare(row) : null;
+  }
+
+  async deleteRecoveryShare(id: string): Promise<boolean> {
+    const result = await this.prisma.recoveryShare.deleteMany({ where: { id } });
+    return result.count > 0;
+  }
+
+  async createOrgRecoveryShare(input: { workspaceId: string; adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<OrgRecoveryShareRow> {
+    return toOrgRecoveryShare(await this.prisma.orgRecoveryShare.create({ data: input }));
+  }
+
+  async provisionOrgRecovery(input: {
+    workspaceId: string;
+    orgRecoveryPublicKey: string;
+    shares: { adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[];
+  }): Promise<{ workspace: WorkspaceRow; shares: OrgRecoveryShareRow[] } | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.workspace.updateMany({
+        where: { id: input.workspaceId },
+        data: { recoveryMode: "org-key", orgRecoveryPublicKey: input.orgRecoveryPublicKey },
+      });
+      if (updated.count === 0) return null;
+
+      await tx.orgRecoveryShare.deleteMany({ where: { workspaceId: input.workspaceId } });
+      const rows = [];
+      for (const share of input.shares) {
+        rows.push(await tx.orgRecoveryShare.create({ data: { workspaceId: input.workspaceId, ...share } }));
+      }
+      const workspace = await tx.workspace.findUnique({ where: { id: input.workspaceId } });
+      return workspace ? { workspace: toWorkspace(workspace), shares: rows.map(toOrgRecoveryShare) } : null;
+    });
+  }
+
+  async clearOrgRecovery(workspaceId: string): Promise<WorkspaceRow | null> {
+    return await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.workspace.updateMany({
+        where: { id: workspaceId },
+        data: { recoveryMode: "none", orgRecoveryPublicKey: null },
+      });
+      if (updated.count === 0) return null;
+      await tx.orgRecoveryShare.deleteMany({ where: { workspaceId } });
+      const workspace = await tx.workspace.findUnique({ where: { id: workspaceId } });
+      return workspace ? toWorkspace(workspace) : null;
+    });
+  }
+
+  async listOrgRecoveryShares(workspaceId: string): Promise<OrgRecoveryShareRow[]> {
+    return (await this.prisma.orgRecoveryShare.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: "asc" },
+    })).map(toOrgRecoveryShare);
+  }
+
+  async findOrgRecoveryShareForDevice(workspaceId: string, adminDeviceId: string): Promise<OrgRecoveryShareRow | null> {
+    const row = await this.prisma.orgRecoveryShare.findFirst({
+      where: { workspaceId, adminDeviceId },
+      orderBy: { createdAt: "asc" },
+    });
+    return row ? toOrgRecoveryShare(row) : null;
+  }
+
+  async deleteOrgRecoveryShare(id: string): Promise<boolean> {
+    const result = await this.prisma.orgRecoveryShare.deleteMany({ where: { id } });
+    return result.count > 0;
   }
 
   async updateWorkspaceArchiveSettings(input: {

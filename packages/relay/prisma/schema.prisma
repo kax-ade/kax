@@ -121,6 +121,36 @@ model UserRecoveryWrap {
   @@index([userId])
 }
 
+model RecoveryShare {
+  id               String   @id @default(cuid())
+  userId           String
+  guardianDeviceId String
+  threshold        Int
+  totalShares      Int
+  sealedShare      String
+  nonce            String
+  senderPublicKey  String
+  createdAt        DateTime @default(now())
+
+  @@index([userId])
+  @@index([guardianDeviceId])
+}
+
+model OrgRecoveryShare {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  adminDeviceId   String
+  threshold       Int
+  totalShares     Int
+  sealedShare     String
+  nonce           String
+  senderPublicKey String
+  createdAt       DateTime @default(now())
+
+  @@index([workspaceId])
+  @@index([adminDeviceId])
+}
+
 model EmailVerification {
   tokenHash  String   @id
   userId     String

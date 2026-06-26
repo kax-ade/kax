@@ -99,6 +99,67 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect((await store.listUserRecoveryWraps(user.id)).map((r) => r.deviceId).sort()).toEqual([d1.id, d2.id].sort());
     });
 
+    it("creates, replaces, finds, lists, and deletes guardian recovery shares", async () => {
+      const store = await makeStore();
+      const first = await store.createRecoveryShare({
+        userId: "u-guardian",
+        guardianDeviceId: "d-1",
+        threshold: 2,
+        totalShares: 3,
+        sealedShare: "share-1",
+        nonce: "nonce-1",
+        senderPublicKey: "sender-1",
+      });
+      await store.createRecoveryShare({
+        userId: "u-guardian",
+        guardianDeviceId: "d-2",
+        threshold: 2,
+        totalShares: 3,
+        sealedShare: "share-2",
+        nonce: "nonce-2",
+        senderPublicKey: "sender-2",
+      });
+      await store.createRecoveryShare({
+        userId: "other",
+        guardianDeviceId: "d-3",
+        threshold: 2,
+        totalShares: 3,
+        sealedShare: "share-3",
+        nonce: "nonce-3",
+        senderPublicKey: "sender-3",
+      });
+
+      expect(first.createdAt).toEqual(expect.any(Number));
+      expect(await store.listRecoveryShares("u-guardian")).toHaveLength(2);
+      expect(await store.findRecoveryShareForDevice("u-guardian", "d-1")).toMatchObject({ sealedShare: "share-1" });
+      expect(await store.findRecoveryShareForDevice("u-guardian", "missing")).toBeNull();
+      expect(await store.deleteRecoveryShare(first.id)).toBe(true);
+      expect(await store.deleteRecoveryShare(first.id)).toBe(false);
+      expect(await store.listRecoveryShares("u-guardian")).toHaveLength(1);
+
+      const replaced = await store.replaceRecoveryShares("u-guardian", [
+        {
+          guardianDeviceId: "d-4",
+          threshold: 3,
+          totalShares: 5,
+          sealedShare: "share-4",
+          nonce: "nonce-4",
+          senderPublicKey: "sender-4",
+        },
+        {
+          guardianDeviceId: "d-5",
+          threshold: 3,
+          totalShares: 5,
+          sealedShare: "share-5",
+          nonce: "nonce-5",
+          senderPublicKey: "sender-5",
+        },
+      ]);
+      expect(replaced.map((share) => share.guardianDeviceId)).toEqual(["d-4", "d-5"]);
+      expect((await store.listRecoveryShares("u-guardian")).map((share) => share.guardianDeviceId)).toEqual(["d-4", "d-5"]);
+      expect(await store.listRecoveryShares("other")).toHaveLength(1);
+    });
+
     it("creates and consumes email verifications once", async () => {
       const store = await makeStore();
       const user = await store.createUserWithPassword({
@@ -609,6 +670,63 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.updateWorkspaceArchiveSettings({ workspaceId: "missing", archiveEnabled: true })).toBeNull();
     });
 
+    it("creates, provisions, finds, lists, clears, and deletes org recovery shares", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "org@e.co", passwordHash: "h", displayName: "Org" });
+      const ws = await store.createWorkspace({ name: "Org", ownerUserId: owner.id });
+      const first = await store.createOrgRecoveryShare({
+        workspaceId: ws.id,
+        adminDeviceId: "admin-1",
+        threshold: 3,
+        totalShares: 5,
+        sealedShare: "share-1",
+        nonce: "nonce-1",
+        senderPublicKey: "sender-1",
+      });
+      await store.createOrgRecoveryShare({
+        workspaceId: ws.id,
+        adminDeviceId: "admin-2",
+        threshold: 3,
+        totalShares: 5,
+        sealedShare: "share-2",
+        nonce: "nonce-2",
+        senderPublicKey: "sender-2",
+      });
+
+      expect(first.createdAt).toEqual(expect.any(Number));
+      expect(await store.listOrgRecoveryShares(ws.id)).toHaveLength(2);
+      expect(await store.findOrgRecoveryShareForDevice(ws.id, "admin-1")).toMatchObject({ sealedShare: "share-1" });
+      expect(await store.findOrgRecoveryShareForDevice(ws.id, "missing")).toBeNull();
+      expect(await store.deleteOrgRecoveryShare(first.id)).toBe(true);
+      expect(await store.deleteOrgRecoveryShare(first.id)).toBe(false);
+      expect(await store.listOrgRecoveryShares(ws.id)).toHaveLength(1);
+
+      const provisioned = await store.provisionOrgRecovery({
+        workspaceId: ws.id,
+        orgRecoveryPublicKey: "OPK",
+        shares: [
+          {
+            adminDeviceId: "admin-3",
+            threshold: 2,
+            totalShares: 3,
+            sealedShare: "share-3",
+            nonce: "nonce-3",
+            senderPublicKey: "sender-3",
+          },
+        ],
+      });
+      expect(provisioned?.workspace).toMatchObject({ id: ws.id, recoveryMode: "org-key", orgRecoveryPublicKey: "OPK" });
+      expect(provisioned?.shares.map((share) => share.adminDeviceId)).toEqual(["admin-3"]);
+      expect((await store.listOrgRecoveryShares(ws.id)).map((share) => share.adminDeviceId)).toEqual(["admin-3"]);
+      expect(await store.provisionOrgRecovery({ workspaceId: "missing", orgRecoveryPublicKey: "OPK", shares: [] })).toBeNull();
+
+      const cleared = await store.clearOrgRecovery(ws.id);
+      expect(cleared).toMatchObject({ id: ws.id, recoveryMode: "none" });
+      expect(cleared?.orgRecoveryPublicKey).toBeUndefined();
+      expect(await store.listOrgRecoveryShares(ws.id)).toEqual([]);
+      expect(await store.clearOrgRecovery("missing")).toBeNull();
+    });
+
     it("creates a session archive idempotently and updates status", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "u@e.co", passwordHash: "h", displayName: "U" });
@@ -724,7 +842,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "OrgRecoveryShare", "RecoveryShare", "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });
