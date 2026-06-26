@@ -3,6 +3,8 @@ import {
   AuthKeyCreateRequest,
   AuthKeyCreateResponse,
   AuthKeyInfo,
+  ArchiveForkRequest,
+  ArchiveForkResponse,
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   DeviceAuthApproveRequest,
   DeviceAuthPollRequest,
@@ -24,6 +26,7 @@ import {
   MachineShareInfo,
   ShareCreateRequest,
   ShareRole,
+  SessionForkEvent,
   WorkspaceCreateRequest,
   WorkspaceInviteRequest,
   WorkspaceMemberRequest,
@@ -227,6 +230,31 @@ describe("U4 device auth schemas", () => {
   it("validates device auth approve requests", () => {
     expect(DeviceAuthApproveRequest.parse({ userCode: "ABCD-EFGH" })).toEqual({ userCode: "ABCD-EFGH" });
     expect(DeviceAuthApproveRequest.safeParse({ userCode: "" }).success).toBe(false);
+  });
+});
+
+describe("T5 archive fork schemas", () => {
+  it("validates fork requests, responses, and live events", () => {
+    const req = { targetMachineId: "m-1", newSessionId: "s-new", cwd: "C:\\repo" };
+    expect(ArchiveForkRequest.parse(req)).toEqual(req);
+    expect(ArchiveForkRequest.parse({ targetMachineId: "m-1", newSessionId: "s-new" }))
+      .toEqual({ targetMachineId: "m-1", newSessionId: "s-new" });
+    expect(ArchiveForkRequest.safeParse({ targetMachineId: "", newSessionId: "s-new" }).success).toBe(false);
+
+    const res = { newSessionId: "s-new", archiveId: "a-1" };
+    expect(ArchiveForkResponse.parse(res)).toEqual(res);
+
+    const event = {
+      type: "session.fork",
+      archiveSessionId: "s-old",
+      newSessionId: "s-new",
+      parentSessionId: "s-old",
+      vendor: "claude",
+      cwd: "C:\\repo",
+      workspaceId: "w-1",
+    };
+    expect(SessionForkEvent.parse(event)).toEqual(event);
+    expect(SessionForkEvent.safeParse({ ...event, vendor: "unknown" }).success).toBe(false);
   });
 });
 
