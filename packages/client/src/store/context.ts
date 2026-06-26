@@ -20,6 +20,10 @@ export interface ContextIdentity {
   publicKey: string;
   secretKey: string;
   displayName: string;
+  deviceId?: string;
+  usk?: string;
+  recoverySecretKey?: string;
+  recoveryPublicKey?: string;
   accessToken?: string;
   refreshToken?: string;
   relayOnly?: boolean;
@@ -56,6 +60,10 @@ export interface PersistedRelayAccount {
   publicKey: string;
   secretKey: string;
   displayName: string;
+  deviceId?: string;
+  usk?: string;
+  recoverySecretKey?: string;
+  recoveryPublicKey?: string;
   refreshToken?: string;
   relayOnly?: boolean;
 }

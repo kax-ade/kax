@@ -1,4 +1,4 @@
-import { Suspense, lazy, useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { Suspense, lazy, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -158,6 +158,68 @@ function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   return (
     <div ref={host} className="relative flex justify-end">
       <RelayControls fetchImpl={fetchImpl} />
+    </div>
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function AutoLoginPanel({
+  fetchImpl,
+  revealRecoveryForm,
+  readyText,
+}: {
+  fetchImpl: typeof fetch;
+  revealRecoveryForm?: boolean;
+  readyText: string;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(false);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+    host.current?.querySelector<HTMLButtonElement>("button[type='submit']")?.click();
+
+    async function waitForReadyUi(): Promise<void> {
+      for (let attempts = 0; attempts < 160 && !cancelled; attempts += 1) {
+        const root = host.current;
+        if (root?.textContent?.includes(readyText)) {
+          if (revealRecoveryForm) {
+            const button = [...root.querySelectorAll<HTMLButtonElement>("button")]
+              .find((candidate) => candidate.textContent?.trim() === "Recover with code");
+            button?.click();
+            for (let formAttempts = 0; formAttempts < 40 && !cancelled; formAttempts += 1) {
+              if (root.querySelector("#login-panel-recovery-code")) {
+                setReady(true);
+                return;
+              }
+              await sleep(25);
+            }
+          }
+          setReady(true);
+          return;
+        }
+        await sleep(25);
+      }
+      if (!cancelled) setReady(true);
+    }
+
+    void waitForReadyUi();
+    return () => { cancelled = true; };
+  }, [readyText, revealRecoveryForm]);
+
+  return (
+    <div ref={host} className="h-full">
+      {!ready ? <div data-scenario-loading className="sr-only" /> : null}
+      <LoginPanel
+        defaultRelayUrl="http://relay.test"
+        fetchImpl={fetchImpl}
+        openBrowser={() => {}}
+        delayMs={() => Promise.resolve()}
+        pollLimit={1}
+      />
     </div>
   );
 }
@@ -745,6 +807,12 @@ export const SCENARIOS: Scenario[] = [
       const mockFetch: typeof fetch = async (input, init) => {
         const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
         const url = new URL(rawUrl);
+        if (url.pathname === "/auth/challenge") {
+          return jsonResponse({ challengeId: "challenge-scenario", nonce: "Y2hhbGxlbmdl" });
+        }
+        if (url.pathname === "/auth/verify") {
+          return jsonResponse({ token: "scenario-auth-token" });
+        }
         if (url.pathname === "/auth/device/start") {
           return jsonResponse({
             deviceCode: "device-code-scenario",
@@ -774,6 +842,12 @@ export const SCENARIOS: Scenario[] = [
             revokedAt: null,
           });
         }
+        if (url.pathname === "/auth/recovery/status") {
+          return jsonResponse({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
+        }
+        if (url.pathname === "/auth/recovery/provision") {
+          return jsonResponse({ ok: true });
+        }
         return jsonResponse({ error: "not found" }, 404);
       };
       return renderComponent(
@@ -786,6 +860,137 @@ export const SCENARIOS: Scenario[] = [
           delayMs={() => Promise.resolve()}
           pollLimit={3}
         />,
+      );
+    },
+  },
+  {
+    id: "recovery",
+    title: "Recovery Provisioning",
+    description: "First login provisions account recovery and shows the one-time recovery code.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const mockFetch: typeof fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        const method = init?.method?.toUpperCase() ?? "GET";
+        if (url.pathname === "/auth/challenge") {
+          return jsonResponse({ challengeId: "challenge-recovery", nonce: "Y2hhbGxlbmdl" });
+        }
+        if (url.pathname === "/auth/verify") {
+          return jsonResponse({ token: "scenario-auth-token" });
+        }
+        if (url.pathname === "/auth/device/start") {
+          return jsonResponse({
+            deviceCode: "device-code-recovery",
+            userCode: "RCVRYKEY",
+            verificationUrl: "http://relay.test/device?user_code=RCVRYKEY",
+            interval: 1,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          });
+        }
+        if (url.pathname === "/auth/device/poll") {
+          return jsonResponse({ status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" });
+        }
+        if (url.pathname === "/auth/devices" && method === "POST") {
+          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
+          return jsonResponse({
+            deviceId: "scenario-device",
+            publicKey: body.publicKey,
+            kind: body.kind,
+            name: body.name,
+            createdAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+            revokedAt: null,
+          });
+        }
+        if (url.pathname === "/auth/recovery/status") {
+          return jsonResponse({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
+        }
+        if (url.pathname === "/auth/recovery/provision") {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <AutoLoginPanel fetchImpl={mockFetch} readyText="Save this recovery code" />,
+      );
+    },
+  },
+  {
+    id: "recovery-code",
+    title: "Recovery Code",
+    description: "Login to a provisioned account with the recover-with-code affordance open.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      let devicePublicKey = "";
+      const mockFetch: typeof fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        const method = init?.method?.toUpperCase() ?? "GET";
+        if (url.pathname === "/auth/challenge") {
+          return jsonResponse({ challengeId: "challenge-recovery-code", nonce: "Y2hhbGxlbmdl" });
+        }
+        if (url.pathname === "/auth/verify") {
+          return jsonResponse({ token: "scenario-auth-token" });
+        }
+        if (url.pathname === "/auth/device/start") {
+          return jsonResponse({
+            deviceCode: "device-code-recovery-code",
+            userCode: "CODEHELP",
+            verificationUrl: "http://relay.test/device?user_code=CODEHELP",
+            interval: 1,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          });
+        }
+        if (url.pathname === "/auth/device/poll") {
+          return jsonResponse({ status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" });
+        }
+        if (url.pathname === "/auth/devices" && method === "POST") {
+          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
+          devicePublicKey = body.publicKey;
+          return jsonResponse({
+            deviceId: "scenario-device",
+            publicKey: body.publicKey,
+            kind: body.kind,
+            name: body.name,
+            createdAt: new Date().toISOString(),
+            lastSeenAt: new Date().toISOString(),
+            revokedAt: null,
+          });
+        }
+        if (url.pathname === "/auth/recovery/status") {
+          return jsonResponse({ provisioned: true, recoveryPublicKey: "scenario-recovery-public-key", devicesMissingWrap: ["scenario-device"] });
+        }
+        if (url.pathname === "/auth/recovery/code-wrap") {
+          return jsonResponse({
+            recoveryPublicKey: "scenario-recovery-public-key",
+            recoveryCodeWrap: "{\"salt\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"ciphertext\":\"AAAA\"}",
+          });
+        }
+        if (url.pathname === "/auth/devices" && method === "GET") {
+          return jsonResponse([
+            {
+              deviceId: "scenario-device",
+              publicKey: devicePublicKey,
+              kind: "desktop",
+              name: "desktop",
+              createdAt: new Date().toISOString(),
+              lastSeenAt: new Date().toISOString(),
+              revokedAt: null,
+            },
+          ]);
+        }
+        if (url.pathname === "/auth/recovery/wrap") {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <AutoLoginPanel fetchImpl={mockFetch} readyText="Recover with code" revealRecoveryForm />,
       );
     },
   },
