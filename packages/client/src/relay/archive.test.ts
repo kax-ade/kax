@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { getArchive, getArchiveContents } from "./archive.js";
+import { forkArchive, getArchive, getArchiveContents, postKeyGrant } from "./archive.js";
 
 const archive = {
   id: "a-1",
@@ -97,5 +97,64 @@ describe("relay archive REST", () => {
     });
 
     await expect(getArchiveContents("http://relay.test", "tok-1", "s-1", fetchImpl)).rejects.toThrow();
+  });
+
+  it("posts an archive fork request with bearer auth", async () => {
+    let request: { auth?: string; method?: string; body?: unknown } = {};
+    const fetchImpl = fakeFetch({
+      "http://relay.test/archives/s-1/fork": (init) => {
+        request = {
+          auth: (init?.headers as Record<string, string> | undefined)?.authorization,
+          method: init?.method,
+          body: JSON.parse(String(init?.body)),
+        };
+        return { body: { newSessionId: "s-new", archiveId: "a-1" } };
+      },
+    });
+
+    await expect(
+      forkArchive(
+        "http://relay.test",
+        "tok-1",
+        "s-1",
+        { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/cadre" },
+        fetchImpl,
+      ),
+    ).resolves.toEqual({ newSessionId: "s-new", archiveId: "a-1" });
+    expect(request).toEqual({
+      auth: "Bearer tok-1",
+      method: "POST",
+      body: { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/cadre" },
+    });
+  });
+
+  it("posts a session key grant to the target machine", async () => {
+    let request: { auth?: string; method?: string; body?: unknown } = {};
+    const grant = {
+      scope: "session" as const,
+      machineId: "m-2",
+      sessionId: "s-new",
+      granteeUserId: "u-1",
+      boxedKey: "boxed",
+      nonce: "nonce",
+      senderPublicKey: "SPK",
+    };
+    const fetchImpl = fakeFetch({
+      "http://relay.test/machines/m-2/key-grants": (init) => {
+        request = {
+          auth: (init?.headers as Record<string, string> | undefined)?.authorization,
+          method: init?.method,
+          body: JSON.parse(String(init?.body)),
+        };
+        return { body: { ok: true } };
+      },
+    });
+
+    await expect(postKeyGrant("http://relay.test/", "tok-1", grant, fetchImpl)).resolves.toBeUndefined();
+    expect(request).toEqual({
+      auth: "Bearer tok-1",
+      method: "POST",
+      body: grant,
+    });
   });
 });

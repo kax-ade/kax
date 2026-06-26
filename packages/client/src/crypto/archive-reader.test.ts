@@ -12,7 +12,7 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { buildProvisioning } from "./recovery.js";
-import { ArchiveReadError, readArchive } from "./archive-reader.js";
+import { ArchiveReadError, readArchive, unwrapArchiveSessionKey } from "./archive-reader.js";
 
 const claudeJsonl = `${JSON.stringify({
   type: "assistant",
@@ -175,5 +175,18 @@ describe("ArchiveReader", () => {
       uskB64: device.secretKey,
       fetchImpl: fakeFetch({ "https://minio.test/tampered": chunk.cipherBytes }),
     })).rejects.toMatchObject({ reason: "decrypt-failed" });
+  });
+
+  it("unwraps the archive session key without downloading chunks", () => {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const contents: ArchiveContentsResponse = {
+      archive: archiveBase("claude"),
+      chunks: [],
+      unwrap: grantWrap(sessionKey, device.publicKey),
+      urlTtlSeconds: 60,
+    };
+
+    expect(unwrapArchiveSessionKey(contents, { deviceSecretKeyB64: device.secretKey })).toBe(sessionKey);
   });
 });
