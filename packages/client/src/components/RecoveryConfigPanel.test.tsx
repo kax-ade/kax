@@ -1,0 +1,79 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
+import { RecoveryConfigPanel, type RecoveryDeviceOption } from "./RecoveryConfigPanel.js";
+
+type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
+
+function devices(prefix: string, count: number): RecoveryDeviceOption[] {
+  return Array.from({ length: count }, (_, index) => {
+    const keys = generateSigningKeyPair();
+    return { deviceId: `${prefix}-${index + 1}`, name: `${prefix} ${index + 1}`, publicKey: keys.publicKey };
+  });
+}
+
+describe("RecoveryConfigPanel", () => {
+  it("provisions guardian shares with the default 2-of-3 threshold", async () => {
+    const userKey = generateSigningKeyPair();
+    const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
+    const onSaved = vi.fn();
+
+    render(
+      <RecoveryConfigPanel
+        relayUrl="http://relay.test"
+        token="tok-1"
+        userId="u-1"
+        workspaceId="w-1"
+        uskB64={userKey.secretKey}
+        guardianDevices={devices("guardian", 3)}
+        adminDevices={devices("admin", 5)}
+        initialMode="guardians"
+        fetchImpl={fetchMock}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("guardians"));
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("http://relay.test/auth/recovery/shares");
+    expect(init?.method).toBe("POST");
+    expect((init?.headers as Record<string, string>).authorization).toBe("Bearer tok-1");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ userId: "u-1", threshold: 2, totalShares: 3 });
+    expect(body.shares).toHaveLength(3);
+  });
+
+  it("provisions org-key shares with the default 3-of-5 threshold", async () => {
+    const userKey = generateSigningKeyPair();
+    const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
+    const onSaved = vi.fn();
+
+    render(
+      <RecoveryConfigPanel
+        relayUrl="http://relay.test"
+        token="tok-1"
+        userId="u-1"
+        workspaceId="w-1"
+        uskB64={userKey.secretKey}
+        guardianDevices={devices("guardian", 3)}
+        adminDevices={devices("admin", 5)}
+        initialMode="org-key"
+        fetchImpl={fetchMock}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("org-key"));
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("http://relay.test/workspaces/w-1/org-recovery");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ threshold: 3, totalShares: 5, orgRecoveryPublicKey: expect.any(String) });
+    expect(body.shares).toHaveLength(5);
+  });
+});

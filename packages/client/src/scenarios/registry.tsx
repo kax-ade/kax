@@ -19,6 +19,8 @@ import { RelayControls } from "../components/RelayControls.js";
 import { MachineOverview } from "../components/MachineOverview.js";
 import { LoginPanel } from "../components/LoginPanel.js";
 import { PathPicker } from "../components/PathPicker.js";
+import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
+import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
@@ -341,6 +343,17 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
   };
 }
 
+function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
+  return Array.from({ length: count }, (_, index) => {
+    const keys = generateSigningKeyPair();
+    return {
+      deviceId: `${prefix}-${index + 1}`,
+      name: `${prefix === "guardian" ? "Guardian" : "Admin"} ${index + 1}`,
+      publicKey: keys.publicKey,
+    };
+  });
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "disconnected",
@@ -455,6 +468,49 @@ export const SCENARIOS: Scenario[] = [
           newSessionId={() => "session-fork-scenario"}
           onClose={() => undefined}
           fetchImpl={forkFetch}
+        />,
+      );
+    },
+  },
+  {
+    id: "recovery-config",
+    title: "Recovery Config",
+    description: "Workspace recovery settings for guardian and org-key provisioning.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const userKey = generateSigningKeyPair();
+      const recoveryFetch: typeof fetch = async () => jsonResponse({ ok: true });
+      return renderComponent(
+        store,
+        controller,
+        <RecoveryConfigPanel
+          relayUrl="http://relay.test"
+          token="scenario-token"
+          userId="gui-scenario"
+          workspaceId="workspace-core"
+          uskB64={userKey.secretKey}
+          guardianDevices={recoveryDeviceOptions("guardian", 3)}
+          adminDevices={recoveryDeviceOptions("admin", 5)}
+          initialMode="guardians"
+          fetchImpl={recoveryFetch}
+        />,
+      );
+    },
+  },
+  {
+    id: "recovery-ceremony",
+    title: "Recovery Ceremony",
+    description: "Manual quorum share entry for guardian or org-key recovery.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(
+        store,
+        controller,
+        <RecoveryCeremonyDialog
+          flow="guardians"
+          threshold={2}
+          onRecovered={() => undefined}
+          onClose={() => undefined}
         />,
       );
     },
