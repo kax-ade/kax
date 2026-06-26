@@ -1,5 +1,6 @@
 import type {
   ArchiveCreateRequest,
+  ArchiveContentsResponse,
   ArchiveInfo,
   ArchiveKeyWrapPostRequest,
   ArchiveStatusPatch,
@@ -66,6 +67,18 @@ export class ArchiveClient {
     if (r.status === 404) return null;
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ArchiveInfo;
+  }
+
+  async getArchiveContents(sessionId: string, options: { grantMachineId?: string; grantSessionId?: string } = {}): Promise<ArchiveContentsResponse> {
+    const qs = new URLSearchParams();
+    if (options.grantMachineId) qs.set("grantMachineId", options.grantMachineId);
+    if (options.grantSessionId) qs.set("grantSessionId", options.grantSessionId);
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/contents${suffix}`, () => ({
+      headers: this.authOnlyHeaders,
+    }));
+    if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
+    return await r.json() as ArchiveContentsResponse;
   }
 
   async patchStatus(sessionId: string, body: ArchiveStatusPatch): Promise<ArchiveInfo> {

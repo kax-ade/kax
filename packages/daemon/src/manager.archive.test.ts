@@ -60,6 +60,7 @@ function archiveClient() {
       vendor: body.vendor,
     }))),
     findArchive: vi.fn(() => Promise.resolve(null)),
+    getArchiveContents: vi.fn(),
     patchStatus: vi.fn(() => Promise.resolve(archiveInfo({ status: "complete" }))),
     registerChunk: vi.fn(),
     confirmChunk: vi.fn(),

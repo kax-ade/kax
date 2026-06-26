@@ -57,6 +57,60 @@ describe("ArchiveClient", () => {
     expect(await c.findArchive("S")).toBeNull();
   });
 
+  it("gets archive contents", async () => {
+    const contents = {
+      archive: {
+        id: "A1",
+        sessionId: "S",
+        workspaceId: "W",
+        ownerUserId: "U",
+        vendor: "claude",
+        status: "complete",
+        chunkCount: 1,
+        totalBytes: 10,
+        createdAt: 0,
+        updatedAt: 0,
+        ownerRecoveryPublicKey: null,
+        orgRecoveryPublicKey: null,
+      },
+      chunks: [{ index: 0, keyId: 0, nonce: "n", size: 10, getUrl: "https://archive.test/chunk" }],
+      unwrap: { kind: "grant", boxed: "bk", nonce: "wn", senderPublicKey: "spk" },
+      urlTtlSeconds: 60,
+    };
+    const f = mockFetchFor({ "GET http://relay/archives/S/contents": { status: 200, body: contents } });
+    const c = new ArchiveClient({ baseUrl: "http://relay", token: "T", getToken, fetchImpl: f as unknown as typeof fetch });
+
+    expect(await c.getArchiveContents("S")).toEqual(contents);
+  });
+
+  it("gets archive contents with fork grant selectors", async () => {
+    const contents = {
+      archive: {
+        id: "A1",
+        sessionId: "S",
+        workspaceId: "W",
+        ownerUserId: "U",
+        vendor: "claude",
+        status: "complete",
+        chunkCount: 0,
+        totalBytes: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        ownerRecoveryPublicKey: null,
+        orgRecoveryPublicKey: null,
+      },
+      chunks: [],
+      unwrap: null,
+      urlTtlSeconds: 60,
+    };
+    const f = mockFetchFor({
+      "GET http://relay/archives/S/contents?grantMachineId=m-1&grantSessionId=s-new": { status: 200, body: contents },
+    });
+    const c = new ArchiveClient({ baseUrl: "http://relay", token: "T", getToken, fetchImpl: f as unknown as typeof fetch });
+
+    expect(await c.getArchiveContents("S", { grantMachineId: "m-1", grantSessionId: "s-new" })).toEqual(contents);
+  });
+
   it("throws ArchiveHttpError on 403/412/409", async () => {
     const f = mockFetchFor({
       "POST http://relay/archives": { status: 412, body: { error: "session owner has no recovery key" } },

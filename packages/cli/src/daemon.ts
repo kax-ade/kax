@@ -127,6 +127,13 @@ export async function startDaemon(
         listLocalPresence: () => relayManager.listLocalPresence(),
         emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
         setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
+        handleSessionFork: (event) => {
+          void relayManager.handleSessionFork(event, {
+            machineId: binding.machineId,
+            machineSecretKey: binding.secretKey,
+            bindingId: binding.bindingId,
+          });
+        },
         peerFactory,
         relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
         sessionKeyStore,

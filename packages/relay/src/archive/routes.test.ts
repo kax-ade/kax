@@ -629,6 +629,44 @@ describe("archive routes", () => {
       });
     });
 
+    it("returns a selected fork grant unwrap for the target machine and new session id", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { owner, workspace, archive } = await createEnabledArchive(ctx, "S-contents-fork-grant");
+      const targetMachine = await ctx.store.createMachine("pk-fork-target", "fork-target", owner.id, workspace.id);
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "chunk-fork" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "nonce-fork", size: 42 });
+      await ctx.store.upsertArchiveKeyWrap({
+        archiveId: archive.id,
+        keyId: 0,
+        recipient: "owner",
+        boxed: "boxed-owner",
+        nonce: "wrap-owner",
+        senderPublicKey: "owner-sender",
+      });
+      await ctx.store.upsertKeyGrant({
+        scope: "session",
+        machineId: targetMachine.id,
+        sessionId: "S-fork-new",
+        granteeUserId: owner.id,
+        boxedKey: "boxed-fork-grant",
+        nonce: "fork-grant-nonce",
+        senderPublicKey: "fork-grant-sender",
+      });
+
+      const res = await app.inject({
+        method: "GET",
+        url: `/archives/S-contents-fork-grant/contents?grantMachineId=${targetMachine.id}&grantSessionId=S-fork-new`,
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        chunks: [{ index: 0, keyId: 0, nonce: "nonce-fork", size: 42, getUrl: "https://archive.test/chunk-fork?get=1" }],
+        unwrap: { kind: "grant", boxed: "boxed-fork-grant", nonce: "fork-grant-nonce", senderPublicKey: "fork-grant-sender" },
+      });
+    });
+
     it("returns chunks + grant unwrap for a shared device", async () => {
       const ctx = await buildTestApp();
       app = ctx.app;

@@ -14,6 +14,7 @@ function makeClientMock() {
   return {
     createArchive: vi.fn(),
     findArchive: vi.fn(),
+    getArchiveContents: vi.fn(),
     patchStatus: vi.fn(),
     registerChunk: vi.fn(),
     confirmChunk: vi.fn(),

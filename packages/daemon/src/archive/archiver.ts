@@ -10,6 +10,7 @@ import {
 } from "@cadre/crypto";
 import type {
   ArchiveCreateRequest,
+  ArchiveContentsResponse,
   ArchiveInfo,
   ArchiveKeyWrapPostRequest,
   ArchiveVendor,
@@ -26,6 +27,7 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 export interface ArchiveClientLike {
   createArchive(body: ArchiveCreateRequest): Promise<ArchiveInfo>;
   findArchive(sessionId: string): Promise<ArchiveInfo | null>;
+  getArchiveContents(sessionId: string, options?: { grantMachineId?: string; grantSessionId?: string }): Promise<ArchiveContentsResponse>;
   patchStatus(sessionId: string, body: { status: "active" | "complete" | "failed" }): Promise<ArchiveInfo>;
   registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse>;
   confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void>;
