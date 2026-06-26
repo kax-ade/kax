@@ -11,11 +11,16 @@ import type {
 export interface ArchiveClientOptions {
   baseUrl: string;
   token: string;
+  getToken: () => Promise<string>;
   fetchImpl?: typeof fetch;
 }
 
 export class ArchiveClient {
-  constructor(private readonly opts: ArchiveClientOptions) {}
+  private token: string;
+
+  constructor(private readonly opts: ArchiveClientOptions) {
+    this.token = opts.token;
+  }
 
   private get f(): typeof fetch {
     return this.opts.fetchImpl ?? fetch;
@@ -27,65 +32,77 @@ export class ArchiveClient {
 
   private get authHeaders(): Record<string, string> {
     return {
-      authorization: `Bearer ${this.opts.token}`,
+      authorization: `Bearer ${this.token}`,
       "content-type": "application/json",
     };
   }
 
+  private get authOnlyHeaders(): Record<string, string> {
+    return { authorization: `Bearer ${this.token}` };
+  }
+
+  private async relayFetch(url: string, init: () => RequestInit): Promise<Response> {
+    let r = await this.f(url, init());
+    if (r.status !== 401) return r;
+    this.token = await this.opts.getToken();
+    r = await this.f(url, init());
+    return r;
+  }
+
   async createArchive(body: ArchiveCreateRequest): Promise<ArchiveInfo> {
-    const r = await this.f(`${this.baseUrl}/archives`, {
+    const r = await this.relayFetch(`${this.baseUrl}/archives`, () => ({
       method: "POST",
       headers: this.authHeaders,
       body: JSON.stringify(body),
-    });
+    }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ArchiveInfo;
   }
 
   async findArchive(sessionId: string): Promise<ArchiveInfo | null> {
-    const r = await this.f(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}`, {
-      headers: { authorization: `Bearer ${this.opts.token}` },
-    });
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}`, () => ({
+      headers: this.authOnlyHeaders,
+    }));
     if (r.status === 404) return null;
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ArchiveInfo;
   }
 
   async patchStatus(sessionId: string, body: ArchiveStatusPatch): Promise<ArchiveInfo> {
-    const r = await this.f(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}`, {
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}`, () => ({
       method: "PATCH",
       headers: this.authHeaders,
       body: JSON.stringify(body),
-    });
+    }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ArchiveInfo;
   }
 
   async registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse> {
-    const r = await this.f(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/chunks`, {
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/chunks`, () => ({
       method: "POST",
       headers: this.authHeaders,
       body: JSON.stringify(body),
-    });
+    }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ChunkRegisterResponse;
   }
 
   async confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void> {
-    const r = await this.f(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/chunks/${index}`, {
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/chunks/${index}`, () => ({
       method: "PUT",
       headers: this.authHeaders,
       body: JSON.stringify(body),
-    });
+    }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
   }
 
   async postKeyWrap(sessionId: string, body: ArchiveKeyWrapPostRequest): Promise<void> {
-    const r = await this.f(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/keywraps`, {
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/keywraps`, () => ({
       method: "POST",
       headers: this.authHeaders,
       body: JSON.stringify(body),
-    });
+    }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
   }
 

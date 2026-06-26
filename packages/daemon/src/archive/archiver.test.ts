@@ -41,6 +41,20 @@ function archiveInfo(overrides: Partial<ArchiveInfo> = {}): ArchiveInfo {
   };
 }
 
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 describe("SessionArchiver", () => {
   it("creates an archive, posts owner keywrap, and schedules flush", async () => {
     const client = makeClientMock();
@@ -113,9 +127,61 @@ describe("SessionArchiver", () => {
     expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0, keyId: 0 });
     expect(client.putObject).toHaveBeenCalledWith("http://m/u", expect.any(Uint8Array));
     expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining({ size: bytes.length }));
+    const registerOrder = client.registerChunk.mock.invocationCallOrder[0]!;
+    const putOrder = client.putObject.mock.invocationCallOrder[0]!;
+    const confirmOrder = client.confirmChunk.mock.invocationCallOrder[0]!;
+    expect(registerOrder).toBeLessThan(putOrder);
+    expect(putOrder).toBeLessThan(confirmOrder);
     await archiver.pokeOnSize(size);
     expect(client.registerChunk).toHaveBeenCalledTimes(1);
     archiver.stop();
+  });
+
+  it("waits for an in-flight flush before patching status complete", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo());
+    client.postKeyWrap.mockResolvedValue(undefined);
+    client.registerChunk.mockResolvedValue({ index: 0, objectKey: "k0", putUrl: "http://m/u", ttlSeconds: 300 });
+    client.confirmChunk.mockResolvedValue(undefined);
+    client.patchStatus.mockResolvedValue(archiveInfo({ status: "complete" }));
+
+    const putStarted = deferred();
+    const putDone = deferred();
+    client.putObject.mockImplementation(() => {
+      putStarted.resolve(undefined);
+      return putDone.promise;
+    });
+
+    const bytes = new Uint8Array(FLUSH_SIZE_THRESHOLD).fill(3);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S",
+        workspaceId: "W",
+        ownerUserId: "U",
+        vendor: "claude",
+        transcriptPath: "/tmp/jsonl",
+        sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async (_p, from, to) => bytes.slice(from, to), statSize: async () => bytes.length, now: () => 0 },
+    );
+    await archiver.start();
+
+    const tickPromise = archiver.tick();
+    await putStarted.promise;
+    const finalizePromise = archiver.finalize();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(client.patchStatus).not.toHaveBeenCalledWith("S", { status: "complete" });
+
+    putDone.resolve(undefined);
+    await tickPromise;
+    await finalizePromise;
+
+    expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining({ size: bytes.length }));
+    expect(client.patchStatus).toHaveBeenCalledWith("S", { status: "complete" });
+    const confirmOrder = client.confirmChunk.mock.invocationCallOrder[0]!;
+    const patchOrder = client.patchStatus.mock.invocationCallOrder[0]!;
+    expect(confirmOrder).toBeLessThan(patchOrder);
   });
 
   it("resumes from manifest counters", async () => {

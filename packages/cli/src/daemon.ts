@@ -155,12 +155,16 @@ async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Pro
   const [binding] = bindings;
   if (binding === undefined || binding.workspaceId.length === 0 || binding.relayUrl !== user.relayUrl) return undefined;
   let token: string;
-  try {
+  const refreshToken = async (): Promise<string> => {
     token = await relayAuthenticate(user.relayUrl, user.publicKey, user.secretKey);
+    return token;
+  };
+  try {
+    token = await refreshToken();
   } catch {
     return undefined;
   }
-  const client = new ArchiveClient({ baseUrl: binding.relayUrl, token });
+  const client = new ArchiveClient({ baseUrl: binding.relayUrl, token, getToken: refreshToken });
   const matchesBinding = (machineId: string, bindingId?: string): boolean =>
     bindingId !== undefined ? bindingId === binding.bindingId : machineId === binding.machineId;
   return {
