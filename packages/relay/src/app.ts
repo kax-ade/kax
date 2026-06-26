@@ -48,6 +48,7 @@ import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canRead, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
 import { hashPassword, verifyPassword } from "./password.js";
+import { registerRecoveryShareRoutes } from "./recovery.routes.js";
 import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
@@ -564,6 +565,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return key;
   });
 
+  await registerRecoveryShareRoutes(app, { store: deps.store, auth: deps.auth });
   await registerArchiveRoutes(app, { store: deps.store, auth: deps.auth, archive: deps.archive, shareEvents: deps.shareEvents });
 
   app.post("/auth/challenge", async (request, reply) => {
