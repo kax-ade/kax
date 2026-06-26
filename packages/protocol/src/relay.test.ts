@@ -5,6 +5,8 @@ import {
   AuthKeyInfo,
   ArchiveForkRequest,
   ArchiveForkResponse,
+  ArchiveRotateKeyRequest,
+  ArchiveRotateKeyResponse,
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   DeviceAuthApproveRequest,
   DeviceAuthPollRequest,
@@ -31,6 +33,7 @@ import {
   ShareCreateRequest,
   ShareRole,
   SessionForkEvent,
+  SessionRotateKeyEvent,
   WorkspaceCreateRequest,
   WorkspaceInviteRequest,
   WorkspaceMemberRequest,
@@ -308,6 +311,23 @@ describe("T5 archive fork schemas", () => {
     };
     expect(SessionForkEvent.parse(event)).toEqual(event);
     expect(SessionForkEvent.safeParse({ ...event, vendor: "unknown" }).success).toBe(false);
+  });
+});
+
+describe("T7 archive key rotation schemas", () => {
+  it("validates rotate requests, responses, and live events", () => {
+    expect(ArchiveRotateKeyRequest.parse({})).toEqual({});
+    expect(ArchiveRotateKeyRequest.parse({ reason: "revoke u-1" })).toEqual({ reason: "revoke u-1" });
+    expect(ArchiveRotateKeyResponse.parse({ newKeyId: 1 })).toEqual({ newKeyId: 1 });
+
+    const event = {
+      type: "session.rotate-key",
+      sessionId: "s-1",
+      archiveId: "a-1",
+      newKeyId: 2,
+    };
+    expect(SessionRotateKeyEvent.parse(event)).toEqual(event);
+    expect(SessionRotateKeyEvent.safeParse({ ...event, type: "session.fork" }).success).toBe(false);
   });
 });
 

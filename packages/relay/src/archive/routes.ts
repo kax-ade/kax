@@ -2,6 +2,7 @@ import {
   ArchiveCreateRequest,
   ArchiveForkRequest,
   ArchiveKeyWrapPostRequest,
+  ArchiveRotateKeyRequest,
   ArchiveStatusPatch,
   ChunkConfirmRequest,
   ChunkRegisterRequest,
@@ -10,6 +11,7 @@ import {
   type ArchiveForkResponse,
   type ArchiveInfo,
   type SessionForkEvent,
+  type SessionRotateKeyEvent,
   type ArchiveUnwrapMaterial,
 } from "@cadre/protocol";
 import type { EventEmitter } from "node:events";
@@ -175,6 +177,39 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
       newSessionId: parsed.data.newSessionId,
       archiveId: archive.id,
     } satisfies ArchiveForkResponse;
+  });
+
+  app.post("/archives/:sessionId/rotate-key", async (request, reply) => {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) return sendUnauthorized(reply);
+    const { sessionId } = request.params as { sessionId: string };
+    const parsed = ArchiveRotateKeyRequest.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
+
+    const archive = await deps.store.findSessionArchive(sessionId);
+    if (archive === null) return reply.code(404).send(NOT_FOUND);
+
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: archive.workspaceId, sessionId });
+    if (principal.id !== archive.ownerUserId && !canManage(role)) return reply.code(403).send(FORBIDDEN);
+
+    const newKeyId = await deps.store.incrementArchiveKeyId(archive.id);
+    if (newKeyId === null) return reply.code(404).send(NOT_FOUND);
+
+    const event = {
+      type: "session.rotate-key",
+      sessionId,
+      archiveId: archive.id,
+      newKeyId,
+    } satisfies SessionRotateKeyEvent;
+
+    if (archive.machineId !== undefined) {
+      deps.shareEvents?.emit("session.rotate-key", { machineId: archive.machineId, event });
+    } else {
+      const session = await deps.store.findSession(sessionId);
+      if (session !== null) deps.shareEvents?.emit("session.rotate-key", { machineId: session.machineId, event });
+    }
+
+    return { newKeyId };
   });
 
   app.patch("/archives/:sessionId", async (request, reply) => {

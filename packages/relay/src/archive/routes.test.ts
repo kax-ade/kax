@@ -82,6 +82,25 @@ async function createForkFixture(ctx: TestContext) {
   return { owner, member, outsider, workspace, machine, archive };
 }
 
+async function createRotateFixture(ctx: TestContext) {
+  const owner = await createUser(ctx.store, "rotate-owner@example.com", "Owner");
+  const admin = await createUser(ctx.store, "rotate-admin@example.com", "Admin");
+  const member = await createUser(ctx.store, "rotate-member@example.com", "Member");
+  const outsider = await createUser(ctx.store, "rotate-outsider@example.com", "Outsider");
+  const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+  await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: admin.id, role: "admin" });
+  await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+  const machine = await ctx.store.createMachine("pk-rotate-target", "rotate-target", owner.id, workspace.id);
+  const archive = await ctx.store.createSessionArchive({
+    sessionId: "S-rotate-source",
+    workspaceId: workspace.id,
+    ownerUserId: owner.id,
+    machineId: machine.id,
+    vendor: "claude",
+  });
+  return { owner, admin, member, outsider, workspace, machine, archive };
+}
+
 describe("archive routes", () => {
   let app: FastifyInstance | undefined;
 
@@ -594,6 +613,113 @@ describe("archive routes", () => {
       });
       expect(archiveCollision.statusCode).toBe(409);
       expect(archiveCollision.json()).toEqual({ error: "newSessionId already in use" });
+    });
+  });
+
+  describe("POST /archives/:sessionId/rotate-key", () => {
+    it("lets a workspace admin rotate and emits a session.rotate-key event", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { admin, machine, archive } = await createRotateFixture(ctx);
+      const pushed: unknown[] = [];
+      ctx.shareEvents.on("session.rotate-key", (payload) => pushed.push(payload));
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, admin.id)}` },
+        payload: { reason: "revoke u-sharee" },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ newKeyId: 1 });
+      expect(await ctx.store.findSessionArchiveById(archive.id)).toMatchObject({ currentKeyId: 1 });
+      expect(pushed).toEqual([{
+        machineId: machine.id,
+        event: {
+          type: "session.rotate-key",
+          sessionId: "S-rotate-source",
+          archiveId: archive.id,
+          newKeyId: 1,
+        },
+      }]);
+    });
+
+    it("lets the session owner rotate even without admin role", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { owner } = await createRotateFixture(ctx);
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+        payload: {},
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ newKeyId: 1 });
+    });
+
+    it("rejects random workspace members and outsiders", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { member, outsider } = await createRotateFixture(ctx);
+
+      const memberRes = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+        payload: {},
+      });
+      expect(memberRes.statusCode).toBe(403);
+
+      const outsiderRes = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+        payload: {},
+      });
+      expect(outsiderRes.statusCode).toBe(403);
+    });
+
+    it("advances the key id on repeated rotate calls", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { admin } = await createRotateFixture(ctx);
+      const token = await tokenFor(ctx.auth, admin.id);
+
+      const first = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {},
+      });
+      const second = await app.inject({
+        method: "POST",
+        url: "/archives/S-rotate-source/rotate-key",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {},
+      });
+
+      expect(first.json()).toEqual({ newKeyId: 1 });
+      expect(second.json()).toEqual({ newKeyId: 2 });
+    });
+
+    it("returns 404 when the archive does not exist", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const user = await createUser(ctx.store, "rotate-missing@example.com", "Missing");
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/archives/S-missing/rotate-key",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, user.id)}` },
+        payload: {},
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "not found" });
     });
   });
 

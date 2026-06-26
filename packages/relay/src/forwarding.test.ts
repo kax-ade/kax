@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { Server } from "socket.io";
 import { io as ioc, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { KeyGrant, RelayFrame, SessionForkEvent } from "@cadre/protocol";
+import type { KeyGrant, RelayFrame, SessionForkEvent, SessionRotateKeyEvent } from "@cadre/protocol";
 import { RelayAuth } from "./auth.js";
 import { canRead } from "./effective-role.js";
 import { attachLive } from "./live.js";
@@ -230,6 +230,22 @@ describe("relay forwarding", () => {
 
     const seen = once<SessionForkEvent>(machine, "session.fork");
     shareEvents.emit("session.fork", { machineId, event });
+
+    expect(await seen).toEqual(event);
+  });
+
+  it("forwards session.rotate-key events to the target machine uplink", async () => {
+    const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+    await once(machine, "connect");
+    const event: SessionRotateKeyEvent = {
+      type: "session.rotate-key",
+      sessionId: "s-1",
+      archiveId: "a-1",
+      newKeyId: 1,
+    };
+
+    const seen = once<SessionRotateKeyEvent>(machine, "session.rotate-key");
+    shareEvents.emit("session.rotate-key", { machineId, event });
 
     expect(await seen).toEqual(event);
   });
