@@ -74,6 +74,31 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listDevices("missing")).toEqual([]);
     });
 
+    it("sets and gets a user recovery key", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({ email: "r@e.co", passwordHash: "h", displayName: "R" });
+      expect(await store.getUserRecoveryKey(user.id)).toBeNull();
+      const updated = await store.setUserRecoveryKey({ userId: user.id, recoveryPublicKey: "UPK", recoveryCodeWrap: '{"salt":"s","nonce":"n","ciphertext":"c"}' });
+      expect(updated).toMatchObject({ id: user.id });
+      expect(await store.getUserRecoveryKey(user.id)).toEqual({ recoveryPublicKey: "UPK", recoveryCodeWrap: '{"salt":"s","nonce":"n","ciphertext":"c"}' });
+      expect(await store.setUserRecoveryKey({ userId: "missing", recoveryPublicKey: "x", recoveryCodeWrap: "y" })).toBeNull();
+    });
+
+    it("upserts, finds, and lists per-device recovery wraps", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({ email: "w@e.co", passwordHash: "h", displayName: "W" });
+      const d1 = await store.createDevice({ userId: user.id, publicKey: "pk1", kind: "desktop", name: "D1" });
+      const d2 = await store.createDevice({ userId: user.id, publicKey: "pk2", kind: "cli", name: "D2" });
+      await store.upsertUserRecoveryWrap({ userId: user.id, deviceId: d1.id, boxed: "b1", nonce: "n1", senderPublicKey: "s1" });
+      await store.upsertUserRecoveryWrap({ userId: user.id, deviceId: d2.id, boxed: "b2", nonce: "n2", senderPublicKey: "s2" });
+      expect(await store.findUserRecoveryWrap(user.id, d1.id)).toMatchObject({ deviceId: d1.id, boxed: "b1" });
+      expect(await store.findUserRecoveryWrap(user.id, "missing")).toBeNull();
+      // upsert overwrites
+      await store.upsertUserRecoveryWrap({ userId: user.id, deviceId: d1.id, boxed: "b1b", nonce: "n1b", senderPublicKey: "s1b" });
+      expect(await store.findUserRecoveryWrap(user.id, d1.id)).toMatchObject({ boxed: "b1b" });
+      expect((await store.listUserRecoveryWraps(user.id)).map((r) => r.deviceId).sort()).toEqual([d1.id, d2.id].sort());
+    });
+
     it("creates and consumes email verifications once", async () => {
       const store = await makeStore();
       const user = await store.createUserWithPassword({
@@ -579,7 +604,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });
