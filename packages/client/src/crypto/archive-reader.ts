@@ -6,7 +6,7 @@ import {
   convertSecretKey,
   secretboxOpen,
 } from "@cadre/crypto";
-import { normalizeClaude, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter";
+import { normalizeClaude, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 
 export interface DecryptInputs {

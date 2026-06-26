@@ -44,6 +44,11 @@ test("read-only mirror shows badge and takeover control", async ({ page }) => {
   await expect(page.getByRole("button", { name: /take over/i })).toBeVisible();
 });
 
+test("archived session renders decrypted transcript", async ({ page }) => {
+  await gotoScenario(page, "archived-session");
+  await expect(page.getByText("Archived transcript restored from MinIO.")).toBeVisible();
+});
+
 test("relay picker shows machine capability chips", async ({ page }) => {
   await gotoScenario(page, "relay-picker");
   await expect(page.getByText("codex").first()).toBeVisible();

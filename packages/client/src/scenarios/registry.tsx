@@ -1,7 +1,19 @@
 import { Suspense, lazy, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  b64,
+  b64decode,
+  boxSeal,
+  convertPublicKey,
+  convertSecretKey,
+  generateSigningKeyPair,
+  generateSymmetricKey,
+  secretboxSeal,
+} from "@cadre/crypto";
+import type { ArchiveContentsResponse } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
+import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { RelayControls } from "../components/RelayControls.js";
 import { MachineOverview } from "../components/MachineOverview.js";
 import { LoginPanel } from "../components/LoginPanel.js";
@@ -231,6 +243,12 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 const shareFetch: typeof fetch = async (input, init) => {
   const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
   const url = new URL(rawUrl);
@@ -259,6 +277,68 @@ const shareFetch: typeof fetch = async (input, init) => {
   }
   return jsonResponse({ error: "not found" }, 404);
 };
+
+interface ArchivedScenarioFixture {
+  account: RelayUser & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
+  chunkBytes: Uint8Array;
+  contents: ArchiveContentsResponse;
+  sessionId: string;
+}
+
+function archivedScenarioFixture(): ArchivedScenarioFixture {
+  const account = {
+    ...RELAY_USER,
+    usk: RELAY_USER.secretKey,
+    recoverySecretKey: RELAY_USER.secretKey,
+    recoveryPublicKey: RELAY_USER.publicKey,
+  };
+  const sessionId = "session-archived";
+  const sessionKey = generateSymmetricKey();
+  const rawJsonl = `${JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "Archived transcript restored from MinIO." }] },
+  })}\n`;
+  const deltaBytes = new TextEncoder().encode(rawJsonl);
+  const sealedChunk = secretboxSeal(b64(deltaBytes), sessionKey);
+  const chunkBytes = b64decode(sealedChunk.ciphertext);
+  const sender = generateSigningKeyPair();
+  const recipientCurve = convertPublicKey(account.recoveryPublicKey);
+  if (recipientCurve === null) throw new Error("invalid scenario recovery public key");
+  const sealedKey = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
+  const getUrl = "https://minio.test/archive/session-archived/0.bin";
+  const now = Date.parse("2026-06-26T00:00:00.000Z");
+
+  return {
+    account,
+    chunkBytes,
+    sessionId,
+    contents: {
+      archive: {
+        id: "archive-session-archived",
+        sessionId,
+        workspaceId: "workspace-core",
+        ownerUserId: account.userId,
+        vendor: "claude",
+        status: "complete",
+        chunkCount: 1,
+        totalBytes: deltaBytes.byteLength,
+        createdAt: now,
+        updatedAt: now,
+        ownerRecoveryPublicKey: account.recoveryPublicKey,
+        orgRecoveryPublicKey: null,
+      },
+      chunks: [{ index: 0, keyId: 0, nonce: sealedChunk.nonce, size: deltaBytes.byteLength, getUrl }],
+      unwrap: {
+        kind: "owner",
+        boxed: sealedKey.ciphertext,
+        nonce: sealedKey.nonce,
+        senderPublicKey: sender.publicKey,
+        keyId: 0,
+      },
+      urlTtlSeconds: 60,
+    },
+  };
+}
 
 export const SCENARIOS: Scenario[] = [
   {
@@ -298,6 +378,35 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "archived-session",
+    title: "Archived Session",
+    description: "Daemon-independent archive reader with relay manifest and MinIO bytes.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const fixture = archivedScenarioFixture();
+      activateRelayAccount(store, fixture.account);
+      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const archiveFetch: typeof fetch = async (input) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+          return jsonResponse(fixture.contents);
+        }
+        if (rawUrl === fixture.contents.chunks[0]!.getUrl) {
+          return new Response(arrayBufferOf(fixture.chunkBytes), { status: 200 });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={archiveFetch} />,
+      );
     },
   },
   {
