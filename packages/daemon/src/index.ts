@@ -20,3 +20,4 @@ export { WorktreeManager } from "./projects/worktree-manager.js";
 export { WorktreeWatcher } from "./projects/worktree-watcher.js";
 export { ProjectManager } from "./projects/project-manager.js";
 export { FsManager } from "./fs/fs-manager.js";
+export { SessionKeyStore } from "./archive/key-store.js";

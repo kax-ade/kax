@@ -8,6 +8,7 @@ import {
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
+import { SessionKeyStore } from "./archive/key-store.js";
 import { AdapterRegistry } from "./registry.js";
 import { RelayForwarder } from "./forwarder.js";
 import { SessionManager } from "./manager.js";
@@ -133,6 +134,7 @@ function makeHarness(extra: {
     peerFactory: extra.peerFactory,
     relayOnly: extra.relayOnly,
     log: extra.log,
+    sessionKeyStore: new SessionKeyStore(),
   });
   const openGrant = (grant: KeyGrant): string | null =>
     boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
@@ -456,6 +458,7 @@ describe("RelayForwarder", () => {
       bindingId: "binding-1",
       publicKey: h.machineKp.publicKey, secretKey: h.machineKp.secretKey,
       listSessions: () => [], onEvent: () => () => {}, handle: () => {},
+      sessionKeyStore: new SessionKeyStore(),
       fetchImpl: h.fetchImpl as unknown as typeof fetch,
       socketFactory: (_url, getToken) => { captured = getToken; return makeFakeSocket() as never; },
     });

@@ -10,7 +10,7 @@ import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import type { ReplyContext } from "@cadre/transport";
 import { createNodePeer } from "@cadre/transport/webrtc-node";
 import nodeDataChannel from "node-datachannel";
-import { RelayForwarder } from "cadred";
+import { RelayForwarder, SessionKeyStore } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { runPair } from "./pair.js";
 
@@ -134,6 +134,7 @@ describe("webrtc e2e (4b full path)", () => {
       onEvent: host.onEvent,
       handle: host.handle,
       peerFactory: createNodePeer,
+      sessionKeyStore: new SessionKeyStore(),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(machineId)).toBe(true));

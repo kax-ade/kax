@@ -7,7 +7,7 @@ import { AsyncEventQueue, FakeAdapter } from "@cadre/adapter";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, relayAuthenticate } from "@cadre/transport";
-import { AdapterRegistry, RelayForwarder, SessionManager } from "cadred";
+import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { resolveSessionMachine } from "./fanout.js";
 import { runPair } from "./pair.js";
@@ -75,6 +75,7 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
       capabilities: (): Vendor[] => ["claude"],
+      sessionKeyStore: new SessionKeyStore(),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(paired.machineId)).toBe(true), { timeout: 5_000 });

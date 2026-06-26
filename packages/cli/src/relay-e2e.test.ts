@@ -10,7 +10,7 @@ import { generateSigningKeyPair } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import type { ReplyContext } from "@cadre/transport";
-import { RelayForwarder } from "cadred";
+import { RelayForwarder, SessionKeyStore } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { runPair } from "./pair.js";
 
@@ -128,6 +128,7 @@ describe("relay e2e (0b full path)", () => {
       listSessions: host.listSessions,
       onEvent: host.onEvent,
       handle: host.handle,
+      sessionKeyStore: new SessionKeyStore(),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(machineId)).toBe(true));
