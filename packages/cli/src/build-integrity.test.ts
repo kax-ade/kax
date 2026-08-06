@@ -36,11 +36,13 @@ function builtJsFiles(): string[] {
     const dist = join(pkg, "dist");
     if (!existsSync(dist) || !statSync(dist).isDirectory()) continue;
     walkFiles(dist, (path) => path.endsWith(".js") || path.endsWith(".mjs") || path.endsWith(".cjs"), files);
-    const distEngine = join(pkg, "dist-engine");
-    if (existsSync(distEngine)) walkFiles(distEngine, (path) => path.endsWith(".js"), files);
   }
   return files;
 }
+
+/** The packaged engine (§6). Built by `pnpm --filter cadre build:engine`, so it may be absent. */
+const ENGINE_DIR = join(PACKAGES_DIR, "cli", "dist-engine");
+const ENGINE_BUNDLE = join(ENGINE_DIR, "cadre.js");
 
 /** Entry files a package's tsup config feeds to the bundler. The configs are declarative
  *  five-liners, so reading the `src/*.ts` string literals out of them is exact enough. */
@@ -136,5 +138,77 @@ describe("build integrity", () => {
     // Guards the guard: a regex that stopped matching would make the test above vacuous.
     const cliPackages = entryGraphPackages(join(PACKAGES_DIR, "cli"));
     expect([...cliPackages.keys()]).toEqual(expect.arrayContaining(["cadred", "@cadre/transport", "@cadre/protocol", "zod"]));
+  });
+});
+
+/**
+ * The packaged engine (§6, work item B7) cannot be held to the plain "no `Dynamic require of`"
+ * assertion above, and pretending otherwise would be the wrong kind of green.
+ *
+ * Inlining `ws` and `chokidar` — which §6 requires, because the bundle has no `node_modules` to
+ * resolve them from — leaves ~70 `require()` call sites esbuild could not statically convert. It
+ * routes them through a helper that reads `typeof require !== "undefined" ? require : throw`, so the
+ * literal string is *in* the bundle while the throw is unreachable: `tsup.bundle.config.ts` supplies
+ * `const require = createRequire(import.meta.url)` in the banner.
+ *
+ * So the guarantee is checked per call site instead of by substring, which is strictly stronger than
+ * what `dist/` gets: **every** unconverted `require()` must name a Node builtin (always resolvable)
+ * or one of the optional native accelerators its own `try`/`catch` already handles. A new inlined
+ * dependency that dynamically requires something else fails here.
+ */
+const NODE_BUILTINS = new Set([
+  "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
+  "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "fs/promises", "http", "http2",
+  "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode",
+  "querystring", "readline", "repl", "stream", "stream/promises", "stream/web", "string_decoder",
+  "sys", "timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types",
+  "v8", "vm", "wasi", "worker_threads", "zlib",
+]);
+
+/** Optional dependencies whose absence each package already treats as "use the JS fallback". */
+const OPTIONAL_PROBES = new Set(["bufferutil", "utf-8-validate", "fsevents", "supports-color"]);
+
+describe("the packaged engine bundle (§6)", () => {
+  const present = existsSync(ENGINE_BUNDLE);
+  const source = present ? readFileSync(ENGINE_BUNDLE, "utf8") : "";
+
+  it.skipIf(!present)("gives esbuild's require shim a real require to delegate to", () => {
+    const banner = source.slice(0, source.indexOf("var __require"));
+    expect(banner).toMatch(/from\s*['"]node:module['"]/);
+    // A module-scope binding named exactly `require`, built from this module's own URL. Without it
+    // the helper's `typeof require !== "undefined"` test fails and every call site throws.
+    expect(banner).toMatch(/(?:const|let|var)\s+require\s*=\s*\w+\(\s*import\.meta\.url\s*\)/);
+  });
+
+  it.skipIf(!present)("dynamically requires only builtins and optional native accelerators", () => {
+    const targets = [...source.matchAll(/__require\(\s*"([^"]+)"\s*\)/g)].map((match) => match[1] as string);
+    // Guards the guard: zero matches would make this vacuous, and `ws` alone contributes several.
+    expect(targets.length).toBeGreaterThan(0);
+    const stripped = targets
+      .map((target) => target.replace(/^node:/, ""))
+      .filter((target) => !NODE_BUILTINS.has(target) && !OPTIONAL_PROBES.has(target));
+    expect([...new Set(stripped)]).toEqual([]);
+  });
+
+  it.skipIf(!present)("keeps the native addon out of the bundle's eager import graph", () => {
+    // §3.3: `node-datachannel` must never enter a bundle, and — because `splitting: false` inlines
+    // dynamic imports — must not be hoisted into a static import via the WebRTC entry either. It is
+    // reached through a sibling file, so a missing addon stays a caught rejection (DESIGN.md §5).
+    expect(source).not.toContain("node-datachannel");
+    expect(source).toContain('import("./webrtc-node.js")');
+    expect(existsSync(join(ENGINE_DIR, "webrtc-node.js"))).toBe(true);
+  });
+
+  it.skipIf(!present)("ships the addon and a version record beside the bundle", () => {
+    const version = JSON.parse(readFileSync(join(ENGINE_DIR, "version.json"), "utf8")) as {
+      cadreVersion: string;
+      protocolVersion: string;
+      builtAt: string;
+    };
+    expect(version.cadreVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(version.protocolVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(Number.isNaN(Date.parse(version.builtAt))).toBe(false);
+    expect(existsSync(join(ENGINE_DIR, "node_modules", "node-datachannel", "build", "Release", "node_datachannel.node")))
+      .toBe(true);
   });
 });

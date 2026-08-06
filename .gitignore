@@ -9,6 +9,9 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
+# Packed single-file engine, produced by `pnpm --filter cadre bundle` and copied into the
+# desktop app's resources at package time. Regenerated, never reviewed.
+dist-engine/
 
 # Logs
 *.log

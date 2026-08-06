@@ -1,0 +1,196 @@
+//! The argv allowlist for `cadre_exec` (bundled-daemon design §10.2, §12.4).
+//!
+//! **This is a security boundary, not input tidying.** `app.security.csp` is `null`
+//! (`tauri.conf.json`), so a webview compromise reaches whatever this function lets through. The
+//! rule is therefore a *closed* allowlist — one verb, five subcommands, seven flags, integers only —
+//! rather than a denylist of dangerous-looking strings. Shell metacharacters, `..`, absolute paths
+//! and `--` need no special case: nothing in the grammar below can express them.
+//!
+//! No shell string is ever constructed either; the validated vector is handed to
+//! `std::process::Command` as argv. Between the two, an injected argument has nowhere to go.
+
+/// `cadre daemon <verb>` (§7.9). `up`, `spawn` and `login` are deliberately absent: the app starts a
+/// daemon through `daemon start`, which does the detached spawn and exits (§7.4), and it has no
+/// business running a foreground engine or a session inside its own process tree.
+const VERBS: [&str; 5] = ["start", "stop", "restart", "status", "logs"];
+
+/// Flags that take a non-negative integer. Anything else after them is rejected.
+const NUMERIC_FLAGS: [&str; 4] = ["--port", "--wait", "--timeout", "--lines"];
+
+/// Flags that take no value.
+const BOOL_FLAGS: [&str; 3] = ["--json", "--force", "--no-mirror"];
+
+/// Which flags each subcommand accepts, mirroring the usage block in `packages/cli/src/cli.ts`.
+/// A flag the verb does not take is rejected here rather than left for the CLI to ignore.
+fn flags_for(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "start" => &["--port", "--wait", "--json", "--no-mirror"],
+        "stop" => &["--port", "--timeout", "--force", "--json"],
+        "restart" => &["--port", "--wait", "--timeout", "--json"],
+        "status" => &["--port", "--json"],
+        "logs" => &["--lines", "--json"],
+        _ => &[],
+    }
+}
+
+/// `--follow` never returns, and every call through `cadre_exec` is bounded by a timeout, so asking
+/// for it could only ever produce a killed child and a truncated tail. The GUI tails the log through
+/// `tauri-plugin-fs` instead (§8.3).
+const REJECTED_WITH_REASON: [(&str, &str); 1] = [(
+    "--follow",
+    "--follow cannot be run through cadre_exec; read the log file directly",
+)];
+
+/// Validates a webview-supplied argv against the allowlist and returns it unchanged on success.
+///
+/// Returning the vector rather than `()` is deliberate: it makes the validated value the only thing
+/// a caller can pass on to `Command`, so a future edit cannot accidentally spawn the unvalidated
+/// input while still "calling the validator".
+pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
+    let verb = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (None, _) => return Err("no command given".into()),
+        (Some("daemon"), None) => return Err("`daemon` needs a subcommand".into()),
+        (Some("daemon"), Some(verb)) if VERBS.contains(&verb) => verb,
+        (Some("daemon"), Some(verb)) => {
+            return Err(format!("`daemon {verb}` is not one of {}", VERBS.join(", ")))
+        }
+        (Some(other), _) => return Err(format!("`{other}` is not allowed; only `daemon` is")),
+    };
+
+    let allowed = flags_for(verb);
+    let mut rest = args[2..].iter();
+    while let Some(arg) = rest.next() {
+        if let Some((_, reason)) = REJECTED_WITH_REASON.iter().find(|(flag, _)| flag == arg) {
+            return Err((*reason).to_string());
+        }
+        if !allowed.contains(&arg.as_str()) {
+            return Err(format!("`{arg}` is not an allowed argument to `daemon {verb}`"));
+        }
+        if BOOL_FLAGS.contains(&arg.as_str()) {
+            continue;
+        }
+        if NUMERIC_FLAGS.contains(&arg.as_str()) {
+            let value = rest.next().ok_or_else(|| format!("`{arg}` needs a value"))?;
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!("`{arg}` takes a non-negative integer, got `{value}`"));
+            }
+            continue;
+        }
+        // Unreachable while `flags_for` only names flags from the two tables, and a hard error
+        // rather than a silent pass-through if that ever stops being true.
+        return Err(format!("`{arg}` is not classified as a flag"));
+    }
+    Ok(args.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_engine_args;
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    fn accepts(args: &[&str]) {
+        assert!(
+            validate_engine_args(&argv(args)).is_ok(),
+            "expected {args:?} to be accepted, got {:?}",
+            validate_engine_args(&argv(args)),
+        );
+    }
+
+    fn rejects(args: &[&str]) {
+        assert!(
+            validate_engine_args(&argv(args)).is_err(),
+            "expected {args:?} to be REJECTED",
+        );
+    }
+
+    #[test]
+    fn accepts_the_five_daemon_subcommands() {
+        for verb in ["start", "stop", "restart", "status", "logs"] {
+            accepts(&["daemon", verb, "--json"]);
+        }
+        accepts(&["daemon", "start", "--port", "7878", "--wait", "15000", "--json"]);
+        accepts(&["daemon", "stop", "--timeout", "10000", "--force", "--json"]);
+        accepts(&["daemon", "logs", "--lines", "200", "--json"]);
+        accepts(&["daemon", "start", "--no-mirror"]);
+        accepts(&["daemon", "status"]);
+    }
+
+    #[test]
+    fn rejects_every_other_verb() {
+        // §10.2 names these three specifically: `up` would run a foreground daemon inside the app's
+        // process tree, and `spawn`/`login` are session and credential operations.
+        for verb in ["up", "spawn", "login", "ps", "attach", "pair", "daemons"] {
+            rejects(&[verb]);
+            rejects(&[verb, "--json"]);
+        }
+        rejects(&["daemon"]);
+        rejects(&["daemon", "up"]);
+        rejects(&["daemon", "spawn"]);
+        rejects(&["daemon", "Start"]);
+        rejects(&[]);
+        rejects(&[""]);
+    }
+
+    #[test]
+    fn rejects_shell_metacharacters_and_separators() {
+        for hostile in ["--", "&", "|", ";", "&&", "||", "`", "$(id)", ">", "2>&1", "\n"] {
+            rejects(&[hostile]);
+            rejects(&["daemon", hostile]);
+            rejects(&["daemon", "status", hostile]);
+        }
+        rejects(&["daemon", "status", "--json;", "rm"]);
+    }
+
+    #[test]
+    fn rejects_paths_absolute_relative_and_dot_dot() {
+        for path in [
+            "C:\\Windows\\System32\\cmd.exe",
+            "/bin/sh",
+            "\\\\?\\C:\\Windows\\System32\\cmd.exe",
+            "\\\\server\\share\\evil.exe",
+            "../../../etc/passwd",
+            "..",
+            "./evil.js",
+        ] {
+            rejects(&[path]);
+            rejects(&["daemon", path]);
+            rejects(&["daemon", "start", path]);
+            rejects(&["daemon", "start", "--port", path]);
+        }
+    }
+
+    #[test]
+    fn rejects_a_flag_the_subcommand_does_not_take() {
+        rejects(&["daemon", "status", "--force"]);
+        rejects(&["daemon", "status", "--lines", "20"]);
+        rejects(&["daemon", "logs", "--port", "7878"]);
+        rejects(&["daemon", "stop", "--no-mirror"]);
+    }
+
+    #[test]
+    fn rejects_follow_with_a_reason_rather_than_a_generic_refusal() {
+        let err = validate_engine_args(&argv(&["daemon", "logs", "--follow"])).unwrap_err();
+        assert!(err.contains("--follow"), "unexpected message: {err}");
+        assert!(err.contains("log file"), "unexpected message: {err}");
+    }
+
+    #[test]
+    fn rejects_non_integer_and_missing_flag_values() {
+        rejects(&["daemon", "start", "--port"]);
+        rejects(&["daemon", "start", "--port", "-1"]);
+        rejects(&["daemon", "start", "--port", "78 78"]);
+        rejects(&["daemon", "start", "--port", "7878 && calc"]);
+        rejects(&["daemon", "start", "--port", ""]);
+        rejects(&["daemon", "logs", "--lines", "1e3"]);
+        rejects(&["daemon", "start", "--port", "--json"]);
+    }
+
+    #[test]
+    fn returns_the_argv_unchanged_so_the_caller_cannot_spawn_the_raw_input() {
+        let args = argv(&["daemon", "start", "--port", "7878", "--json"]);
+        assert_eq!(validate_engine_args(&args).unwrap(), args);
+    }
+}

@@ -12,6 +12,7 @@ import { Explorer } from "./Explorer.js";
 const testPlatform: Platform = {
   kind: "tauri",
   hasLocalDaemon: true,
+  localDaemon: null,
   async getAppVersion() {
     return "test";
   },
