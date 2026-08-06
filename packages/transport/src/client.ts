@@ -8,6 +8,12 @@ type EventHandler = (event: DaemonEventMsg) => void;
 export interface ClientSocket {
   send(data: string): void;
   close(): void;
+  /**
+   * Drop the connection without waiting for the closing handshake. Present on `ws` in Node, absent
+   * in browsers — {@link TransportClient.close} uses it only as a fallback when the peer does not
+   * complete the handshake.
+   */
+  terminate?(): void;
   addEventListener(
     type: "open" | "message" | "error" | "close",
     listener: (ev: { data?: unknown }) => void,
@@ -22,6 +28,9 @@ const globalWebSocket = (globalThis as { WebSocket?: new (url: string) => unknow
 
 /** Generous for a loopback daemon, short enough that a UI can report the failure. */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/** How long a graceful close may take before the connection is dropped outright. */
+export const CLOSE_HANDSHAKE_GRACE_MS = 1_000;
 
 export class TransportClient {
   private socket: ClientSocket | undefined;
@@ -101,7 +110,24 @@ export class TransportClient {
       // On Node 22 a refused connection fires error but the socket never transitions to
       // CLOSED — it stays CONNECTING (0) or CLOSING (2) and no close event ever fires.
       if (socket.readyState === 3 /* CLOSED */ || this.connectErrored) { resolve(); return; }
-      socket.addEventListener("close", () => resolve(), { once: true });
+
+      // `close()` starts a handshake the peer has to finish. A peer that never replies — a stalled
+      // process, or a test server torn down without draining — leaves the connection half-open: this
+      // promise never settles and the peer keeps a socket it will never read. Give the handshake a
+      // bounded window, then drop the connection outright where the runtime allows it, so the peer
+      // sees a TCP close instead of an idle socket.
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try { socket.terminate?.(); } catch { /* already gone */ }
+        finish();
+      }, CLOSE_HANDSHAKE_GRACE_MS);
+      socket.addEventListener("close", finish, { once: true });
       socket.close();
     });
   }

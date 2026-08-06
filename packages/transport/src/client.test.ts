@@ -161,3 +161,44 @@ describe("TransportClient", () => {
     expect(fake.isClosed()).toBe(false);
   });
 });
+
+describe("TransportClient.close", () => {
+  // close() starts a handshake the peer must finish. A peer that never replies used to leave this
+  // promise pending forever and the peer holding a socket nobody would read again.
+  it("settles and drops the connection when the peer never completes the handshake", async () => {
+    const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
+    let terminated = false;
+    const socket = {
+      send() {},
+      close() {}, // deliberately never emits "close"
+      terminate() { terminated = true; },
+      addEventListener(type: string, listener: (ev: { data?: unknown }) => void) {
+        (listeners[type] ??= []).push(listener);
+      },
+      readyState: 1,
+    };
+    const client = new TransportClient("ws://stalled", { socketFactory: () => socket });
+    const connected = client.connect();
+    for (const l of listeners["open"] ?? []) l({});
+    await connected;
+
+    await client.close();
+
+    expect(terminated).toBe(true);
+  }, 10_000);
+
+  it("resolves on the close event without terminating when the peer behaves", async () => {
+    const fake = fakeSocket();
+    let terminated = false;
+    const socket = { ...fake.socket, terminate() { terminated = true; } };
+    const client = new TransportClient("ws://x", { socketFactory: () => socket });
+    const connected = client.connect();
+    fake.emit("open", {});
+    await connected;
+
+    await client.close();
+
+    expect(fake.isClosed()).toBe(true);
+    expect(terminated).toBe(false);
+  });
+});
