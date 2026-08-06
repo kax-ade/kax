@@ -49,3 +49,38 @@ describe("CodexSdkAdapter", () => {
     await expect(session.respondPermission("r", "allow", "once")).resolves.toBeUndefined();
   });
 });
+
+describe("CodexSdkAdapter vendorSessionId", () => {
+  it("surfaces the native thread id from thread.started", async () => {
+    // Thread.id is null until the thread starts, so the id has to come off the stream.
+    const factory = () => ({
+      startThread: () => ({
+        id: null,
+        runStreamed: () => ({
+          events: (async function* () {
+            yield { type: "thread.started", thread_id: "01JTHREADULID" };
+            yield { type: "item.completed", item: { type: "agent_message", text: "hi" } };
+          })(),
+        }),
+      }),
+    });
+    const adapter = new CodexSdkAdapter({ createCodex: factory });
+    const session = await adapter.start({ cwd: "/x", args: { prompt: "go" } });
+    await collect(session.events);
+
+    // This id names the rollout file the archiver tails.
+    expect(session.vendorSessionId).toBe("01JTHREADULID");
+  });
+
+  it("prefers the thread's own id when the SDK already knows it", async () => {
+    const factory = () => ({
+      startThread: () => ({
+        id: "01JKNOWN",
+        runStreamed: () => ({ events: (async function* () { /* no events */ })() }),
+      }),
+    });
+    const adapter = new CodexSdkAdapter({ createCodex: factory });
+    const session = await adapter.start({ cwd: "/x", args: { prompt: "go" } });
+    expect(session.vendorSessionId).toBe("01JKNOWN");
+  });
+});

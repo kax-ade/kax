@@ -376,7 +376,9 @@ export class SessionManager {
         worktreeId: p.worktreeId,
       };
       this.register(sessionId, summary, agentSession, p.bindingId);
-      this.launchArchiverFor(summary, agentSession.vendorSessionId, p.ownerUserId, p.parentSessionId);
+      // Read lazily: for Codex the native thread id only appears once the thread
+      // starts, so a snapshot taken here is often still undefined.
+      this.launchArchiverFor(summary, () => agentSession.vendorSessionId, p.ownerUserId, p.parentSessionId);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
@@ -1002,13 +1004,14 @@ export class SessionManager {
 
   private async startArchiverFor(
     summary: SessionSummary,
-    vendorSessionId: string | undefined,
+    vendorSessionId: (() => string | undefined) | string | undefined,
     ownerUserIdHint: string | undefined,
     parentSessionId?: string,
   ): Promise<void> {
     if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) return;
     const bindingId = this.sessionBindings.get(summary.sessionId);
-    const transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, vendorSessionId);
+    const nativeId = typeof vendorSessionId === "function" ? vendorSessionId() : vendorSessionId;
+    const transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, nativeId);
     if (transcriptPath === null) return;
 
     const ownerUserId = ownerUserIdHint ?? await this.archive.ownerUserIdFor(summary.machineId, bindingId);
@@ -1053,7 +1056,7 @@ export class SessionManager {
 
   private launchArchiverFor(
     summary: SessionSummary,
-    vendorSessionId: string | undefined,
+    vendorSessionId: (() => string | undefined) | string | undefined,
     ownerUserId: string | undefined,
     parentSessionId?: string,
   ): void {
