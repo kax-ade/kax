@@ -90,7 +90,12 @@ export class DaemonStartError extends Error {
  * {@link DaemonErrorKind}: that enum is the closed set §10.1 hands to the client for rendering a
  * daemon's state, and "you may not stop this one" is not a state a daemon can be in.
  */
-export type DaemonControlErrorKind = "not-stoppable" | "not-running";
+export type DaemonControlErrorKind =
+  | "not-stoppable"
+  | "not-running"
+  /** The platform mechanism refused the registration (§11) — never a state a daemon is in. */
+  | "autostart-failed"
+  | "autostart-unsupported";
 
 export class DaemonControlError extends Error {
   constructor(

@@ -12,8 +12,8 @@ Node-runtime acquisition decision; adopt-vs-start as the entire lifecycle; detac
 logging; one-daemon-per-state-directory enforcement; localhost security; platform differences;
 dev-vs-bundled paths; testing.
 **Non-scope, explicitly:** multiple concurrent daemons, an instance registry, discovery, a
-daemon-manager executable, OS-login auto-start (§11), and reducing the daemon's memory footprint
-(a separate spec — §9).
+daemon-manager executable, and reducing the daemon's memory footprint (a separate spec — §9).
+OS-login auto-start was non-scope for v1 and has since been built as the documented follow-up (§11).
 **Location:** `packages/daemon` (nothing, after §3), `packages/cli` (engine resolution, detached
 spawn, probe, `cadre daemon {start,stop,status,logs}`, log sink, state-dir lock),
 `packages/protocol` (`daemon.info`, `daemon.shutdown`, `client.hello.token`), `packages/transport`
@@ -55,7 +55,7 @@ Until this week the shipped daemon also did not run at all from its built output
 | D6 | **No daemon-manager executable and no resident supervisor.** Starting is a detached spawn from a short-lived process; stopping is a protocol message; liveness is a probe. Nothing long-lived is introduced besides the daemon itself. |
 | D7 | **Runtime: require system Node ≥ 22, spawn it; keep the compiled-binary escape hatch behind one resolver function** (§4). |
 | D8 | **One daemon per state directory, enforced** by an exclusive lock on the state dir, with the listening port as a second, OS-enforced mutex (§7.6). |
-| D9 | **OS-login auto-start is deferred.** A daemon survives the app closing but nothing starts it at logon (§11). |
+| D9 | ~~**OS-login auto-start is deferred.**~~ **Superseded — built, opt-in, off by default** (§11). A daemon survives the app closing, and `cadre daemon enable` registers a per-user OS-login entry that also starts it at logon; without that opt-in D9's original consequence still holds. |
 | D10 | **A loopback capability token gates the direct WebSocket** (§12.3). Cheap, has a home already (the lock file), and the exposure window widens from "while a terminal is open" to "whenever the app is open". |
 
 ---
@@ -151,8 +151,12 @@ Why (a):
 2. **Nothing needs a stable executable path any more.** That was the strongest case for (b): an OS
    service entry pinned to `C:\nvm4w\nodejs\node.exe` breaks silently when nvm4w repoints its shim
    (that is the real Node path on this machine — a version-manager shim). With OS-login registration
-   deferred (D9) and no manager executable, nothing outside the app's own lifetime holds a Node path;
-   the app resolves Node freshly on every spawn.
+   deferred (D9) and no manager executable, nothing outside the app's own lifetime held a Node path;
+   the app resolves Node freshly on every spawn. **§11 has since made this partly untrue and is where
+   the mitigation lives:** a login entry does pin the resolved path, so `cadre daemon status` checks
+   that path still exists on every call and tells the user to re-run `cadre daemon enable` when it
+   does not (§11.2). The conclusion survives — a repointed shim is a warning plus one command, not the
+   per-platform build matrix (b) costs — but the premise no longer holds unqualified.
 3. **Footprint cannot justify (b).** SEA and `bun --compile` ship the same runtime and run the same
    JS, so neither changes RSS by a byte. Only "the user has no Node" can justify (b).
 4. **Native-addon friction is unresolved.** **Node SEA does support an ESM entry from Node 24 via
@@ -478,17 +482,45 @@ failure mode we can automate away.
 
 ### 7.8 Restart policy — honest statement
 
-There is no OS supervisor and no resident manager (D6). Therefore:
+There is still no resident manager of ours (D6): CADRE ships no supervisor process. But since §11
+landed there **is** an optional OS supervisor, and what it guarantees differs per platform. Both
+halves have to be stated, because "supervised" is now a per-machine, per-platform fact rather than a
+flat no.
+
+**Always true, auto-start or not:**
 
 - While the app is open, the **10 s probe poll** notices a daemon that died. The app does **not**
   silently restart it: it surfaces `stopped` with the log tail and a **Start** button. Automatic
   restart is deliberately omitted — a crash loop that reappears silently is worse than one the user
-  can see, and there is exactly one daemon, so "it's gone" is never ambiguous.
-- **A daemon that dies after the app closes stays dead until the app is reopened** (or the user runs
-  `cadre up` / `cadre daemon start` in a terminal). This is the direct cost of D6 + D9 and is stated
-  rather than hidden. §11 is the fix and is deferred.
-- Likewise, in v1 **nothing runs until the app has been opened once per logon**, unless the user starts
-  a daemon from a terminal.
+  can see, and there is exactly one daemon, so "it's gone" is never ambiguous. This is unchanged by
+  §11: the app never becomes a supervisor.
+- **With login auto-start disabled** (the default), nothing outside the app's lifetime starts a
+  daemon: one that dies after the app closes stays dead until the app is reopened or the user runs
+  `cadre up` / `cadre daemon start`, and nothing runs until the app has been opened once per logon.
+  That was v1's whole cost of D6 + D9, and `cadre daemon enable` is how a user opts out of it.
+
+**With login auto-start enabled (§11), per platform — and they are not equal:**
+
+| Platform | Started at logon | Restarted after a crash | Restarted after a clean stop |
+|---|---|---|---|
+| **macOS** (`launchd`, `KeepAlive { SuccessfulExit: false }`) | yes | **yes**, within `ThrottleInterval` (10 s), indefinitely | no — `daemon.shutdown` exits 0, so a deliberate stop stays stopped |
+| **Linux** (`systemd --user`, `Restart=on-failure`) | yes, **and at boot if lingering is on** | **yes**, after `RestartSec=5`, up to 5 failures in 300 s before systemd gives up | no — same reason |
+| **Windows** (per-user Scheduled Task) | yes | **no** | no |
+
+Windows is weaker on purpose, and the reason is measured rather than assumed. Task Scheduler runs an
+interactive task's process **with a visible console window**, and `<Hidden>true</Hidden>` does not
+suppress it (verified on Windows 11 26200: a `node.exe` started by a task with `Hidden=true` has a
+top-level window with `IsWindowVisible() == true`). A task whose action were `cadre up` would
+therefore leave a console window parked in the user's session, and closing that window sends
+`CTRL_CLOSE_EVENT` — a *graceful* shutdown that no restart rule would undo. So the Windows task runs
+the **starter** (`cadre daemon start`), whose console window lives about three seconds and whose
+detached child is windowless by construction (D5). The cost is that the process Task Scheduler
+watches has already exited, so `RestartOnFailure` (3 attempts, a minute apart) retries a *failed
+start* and supervises nothing after that. Getting both on Windows needs a stored password or an S4U
+principal — i.e. privileges a standard user may not have — and elevation is out of scope (§17).
+
+`cadre daemon status` reports which of these applies (`autostart.supervision`), so the answer to
+"what happens if it dies" is readable on the machine rather than inferred from this table.
 
 ### 7.9 CLI surface — the minimum
 
@@ -500,14 +532,25 @@ cadre daemon stop [--timeout <ms>] [--force]
 cadre daemon status [--json]                    # the §7.2 probe result
 cadre daemon logs [--lines <n>] [--follow]
 cadre daemon restart
+
+cadre daemon enable [--port <n>] [--no-mirror]   # register the OS-login entry (§11)
+cadre daemon disable                             # remove it; quiet success if absent
 ```
 
-Five verbs plus the existing `up`. `cadre up` stays the primitive: foreground, blocking, the
-contributor path, and what a future service unit would invoke. Every verb supports `--json` and exits
-non-zero with a machine-readable `{ "error": { "kind", "message", "hint" } }` on stderr.
+Seven verbs plus the existing `up`. `cadre up` stays the primitive: foreground, blocking, the
+contributor path, and what the macOS and Linux login entries invoke (§11.2). Every verb supports
+`--json` and exits non-zero with a machine-readable `{ "error": { "kind", "message", "hint" } }` on
+stderr. `up` and every `daemon` verb also accept `--state-dir <path>`, the argv spelling of
+`CADRE_CONFIG_DIR`, which exists because a Windows login entry has no other channel (§11.2).
+
+`status --json` gains one key, `autostart`, carrying `{ enabled, mechanism, identifier, supervision,
+artifact?, registered?, active?, linger?, warnings }` — read from the OS on every call (§11.4).
 
 Exit codes: `0` ok · `1` other · `2` usage · `3` already-running · `4` port-in-use ·
-`5` runtime-unsupported (`node-missing` / `node-too-old`) · `9` state-dir-locked.
+`5` runtime-unsupported (`node-missing` / `node-too-old`) · `9` state-dir-locked. A refused
+registration is `1` with kind `autostart-failed` (or `autostart-unsupported` on a platform with no
+mechanism); neither is a `DaemonErrorKind`, because "the OS refused to register an entry" is not a
+state a daemon can be in.
 
 Where the code lives:
 
@@ -520,6 +563,8 @@ packages/cli/src/daemon-control/
   spawn.ts       detached spawn (§7.4)
   control.ts     start/stop/restart/status/logs
   errors.ts      DaemonErrorKind + hint copy (§8.4)
+  autostart-artifacts.ts   task XML / plist / unit, as pure functions (§11)
+  autostart.ts             enable/disable/state per platform, behind AutostartHost (§11)
 ```
 
 Three callers: `packages/cli/src/cli.ts` (the verbs), the daemon itself (lock + log sink), and the GUI
@@ -739,18 +784,94 @@ If spec #3 ever wins, this file plus `spawn.ts`/`engine.ts` are the only deletio
 
 ---
 
-## 11. OS-login auto-start — deferred
+## 11. OS-login auto-start — **built** (was D9's deferral)
 
-Not v1. Recorded only so the follow-up is contained: `cadre up` is already the correct `ExecStart` (it
-blocks, logs to a file, handles `SIGTERM` after §7.5, and refuses to double-start), and the `cadre`
-launcher already sits at a stable per-user path (§5), which is what a service entry must reference —
-never a path inside the app bundle, which moves on upgrade. The shapes would be a Windows user-level
-Scheduled Task at logon, a macOS `~/Library/LaunchAgents` plist with `RunAtLoad` + `KeepAlive`, or a
-Linux `~/.config/systemd/user/` unit with `Restart=on-failure`. Adopting it also retires the §7.8
-limitations, because supervision moves to the OS.
+Opt-in, off by default, and owned by two verbs (§7.9): `cadre daemon enable` registers a per-user
+OS-login entry, `cadre daemon disable` removes it, and `cadre daemon status` reports which state the
+machine is in. D9's consequence — "nothing starts a daemon at logon" — now holds only until a user
+runs `enable`.
 
-**Consequence of deferring, stated plainly:** in v1 no daemon runs until the app has been opened once
-in the current logon session, or the user starts one from a terminal.
+**Where the code lives:** `packages/cli/src/daemon-control/autostart-artifacts.ts` (the three
+artefacts, as pure functions over one spec, unit-tested for exact content) and
+`packages/cli/src/daemon-control/autostart.ts` (the platform orchestration, with every process spawn
+and file write behind an injectable `AutostartHost` so the tests register nothing on the machine
+running them).
+
+### 11.1 Per platform
+
+| Platform | Mechanism | Registered as | Loaded by |
+|---|---|---|---|
+| Windows | per-user Scheduled Task, `LogonTrigger` | `CADRE\cadre-daemon` (XML kept at `<stateDir>/autostart/cadre-daemon.xml`) | `schtasks /Create … /F` |
+| macOS | LaunchAgent, `RunAtLoad` + `KeepAlive { SuccessfulExit: false }` | `~/Library/LaunchAgents/dev.cadre.daemon.plist` | `launchctl bootout` then `bootstrap gui/<uid>` |
+| Linux | `systemd --user` unit, `Restart=on-failure` | `~/.config/systemd/user/cadre-daemon.service` | `systemctl --user daemon-reload` + `enable`, then `loginctl enable-linger` |
+
+**Nothing requires elevation, and that is a constraint rather than an observation.** A per-user
+Scheduled Task with `LogonType=InteractiveToken` and `RunLevel=LeastPrivilege` needs no admin
+(verified: created and deleted on this machine from a non-elevated shell); `~/Library/LaunchAgents`
+and `systemctl --user` are user-scoped by construction; and `loginctl enable-linger` **for one's own
+account** is allowed by polkit's `set-self-linger` for an active session. There is no `runas`, no
+`sudo` and no elevated shell anywhere in the implementation, and a registration that is refused is
+reported as `autostart-failed` rather than retried with more privilege.
+
+**`loginctl enable-linger` is not optional on Linux.** Without lingering, systemd tears the user
+manager down when the last login session ends, which kills the unit and means it never starts at
+boot — i.e. exactly the failure auto-start exists to fix. `enable` therefore attempts it every time,
+reports `linger` in the status, and on failure emits a warning naming the command verbatim rather
+than leaving a unit that quietly dies with the session.
+
+### 11.2 The registered command, and what happens when Node moves
+
+The entry's command comes from `resolveEngineCommand()` (§4.3) and nowhere else, so a compiled
+sidecar changes that one function and all three artefacts follow. Two consequences:
+
+- **macOS and Linux register `cadre up`** — the foreground primitive, which is what a supervisor needs
+  to watch. **Windows registers `cadre daemon start`** — the detached starter — for the console-window
+  reason measured in §7.8.
+- A registration needs a **stable absolute path**, and §4.1 point 2's claim that "nothing outside the
+  app's own lifetime holds a Node path" stops being true here. On this machine the resolved runtime is
+  `C:\nvm4w\nodejs\node.exe`, a version-manager shim: if it is repointed at a Node 18, or nvm4w is
+  uninstalled, the entry keeps naming a path that no longer works. There is no way to re-resolve at
+  logon without a wrapper, so instead `autostartState()` **checks the recorded executable against the
+  filesystem on every `status`** and warns with the one-command remedy
+  (`cadre daemon enable` again, which rewrites the entry). A repointed-but-present shim of the wrong
+  major is not detectable this way and shows up as a `node-too-old` failure in the daemon log; that is
+  §16 risk 9, unchanged.
+
+Windows Task Scheduler has **no environment element in its schema at any version**, so
+`CADRE_CONFIG_DIR` could not be carried in the environment. Rather than wrap the command in
+`cmd.exe`, the engine gained `--state-dir` (the argv spelling of `CADRE_CONFIG_DIR`, accepted by `up`
+and by the `daemon` verbs), which every mechanism can carry and which a compiled sidecar keeps.
+
+### 11.3 The origin label
+
+A login-started daemon is neither `cli` (no CLI invoked it) nor `foreground` (no terminal, and
+`foreground`'s copy tells the user to "stop it there"), so `CADRE_STARTED_BY=login` is the right
+label — and the artefacts set it wherever the mechanism has an environment.
+
+`DaemonInfoResult.startedBy` is a **closed enum** (`["app","cli","foreground"]`, §7.3), so `login` is
+not yet expressible on the wire. The narrowing today is safe rather than merely tolerable:
+`resolveStartedBy`'s unknown-value branch reports **`foreground`**, and `foreground` is the one value
+`canStopDaemon` refuses unconditionally — which is what a supervised daemon needs, because launchd or
+systemd would undo a Stop within seconds and the correct action is `cadre daemon disable`. On Windows
+the daemon inherits `cli` from the starter instead, and `canStop` is still `false` there because the
+nonce was never observed by the asking session. **Follow-up:** widen the enum to include `login`
+(one line in `packages/protocol/src/events.ts`, plus `STARTED_BY_VALUES` in
+`packages/cli/src/daemon.ts`, plus threading it through `cadre daemon start` for Windows). Nothing
+generated by §11 changes when it lands.
+
+### 11.4 Reporting, and why there is no local bookkeeping
+
+`enable` / `disable` / `status` all read state **back from the mechanism** (`schtasks /Query`, the
+plist on disk, `systemctl --user is-enabled` **and** the unit file) rather than from a file of our
+own. That is the only way `status` cannot claim "enabled" after someone deleted the entry in Task
+Scheduler, removed the plist, or disabled the unit — the case a local record would get wrong. It also
+makes idempotency the mechanism's own: `schtasks /Create /F` overwrites, `bootout`-then-`bootstrap`
+replaces, `systemctl --user enable` rewrites one symlink. Enabling twice yields one entry; disabling
+something never enabled succeeds silently.
+
+**Not covered by auto-start:** `disable` deliberately does **not** stop a running daemon (that is
+`cadre daemon stop`), and does not turn lingering off, because lingering is a property of the account
+that other user units may depend on.
 
 ---
 
@@ -772,8 +893,10 @@ in the current logon session, or the user starts one from a terminal.
 
 **In duration, not in kind, and not in count.** Today the window is "while a developer has a terminal
 open"; after this spec it is "whenever the app is open". One listener either way — that is the direct
-benefit of D1 over the multi-instance design, which would have multiplied it by N. Deferring §11 keeps
-it bounded by app uptime rather than logon uptime.
+benefit of D1 over the multi-instance design, which would have multiplied it by N. By default it stays
+bounded by app uptime; **a user who runs `cadre daemon enable` (§11) trades that for logon uptime**,
+knowingly, and the token (§12.3) is what the listener is protected by either way. Still one listener,
+still loopback-only, still the same capability check — the window widens, the surface does not.
 
 ### 12.3 A loopback capability token (D10)
 
@@ -868,6 +991,21 @@ All against a temp `CADRE_CONFIG_DIR`, so nothing touches the developer's `~/.ca
 10. **Node resolution:** `CADRE_NODE` wins; a stale `runtime.json` pointing at a removed/downgraded
     binary is re-validated and discarded; a Node 18 candidate yields `node-too-old` with the resolved
     path in the message.
+11. **OS-login auto-start (§11):** the three artefacts are asserted **byte-for-byte** against a fixed
+    spec, plus a named test per load-bearing field (`ExecutionTimeLimit PT0S`, `LeastPrivilege` +
+    `InteractiveToken` and no `Password`/`HighestAvailable`, `IgnoreNew`, `KeepAlive { SuccessfulExit:
+    false }`, `Restart=on-failure`, `WantedBy=default.target`), and per-mechanism escaping
+    (XML metacharacters, Windows argument quoting, systemd `%` and backslash escapes). The
+    orchestration runs against a fake `AutostartHost` on all three platforms at once: enabling twice
+    yields one entry and an identical state; disabling something never enabled is a quiet success;
+    removing the entry out of band flips `enabled` to `false`; a unit file present but not enabled —
+    and enabled but with the file gone — are both `false`; a `loginctl enable-linger` failure keeps the
+    unit and warns naming the command; an "Access is denied" registration throws rather than silently
+    doing nothing, and no argv anywhere matches `runas|powershell|Start-Process|/RU SYSTEM`; and the
+    registered command is read *back out of the mechanism* rather than remembered, including the
+    warning fired when the recorded runtime no longer exists. `enable` is deliberately **not**
+    exercised through `main()`, because a test that installs a real login entry on the developer's
+    account is a test nobody can run twice.
 
 ### 13.3 Automated — Rust (`packages/client/src-tauri`, `cargo test`)
 
@@ -908,6 +1046,15 @@ Every §8.4 copy string must be visible in a screenshot before the work is calle
    `runtime.json` re-validation.
 5. macOS Gatekeeper behaviour for the copied launcher; Linux `~/.local/bin` PATH presence.
 6. Windows: confirm no console flash on Start with a real installed build (§16 risk 5).
+7. **OS-login auto-start, per platform (§11).** Windows is **done**: a task was registered under a
+   throwaway name from a non-elevated shell, `schtasks /Query` confirmed the argv and
+   `Scheduled Task State: Enabled`, `schtasks /Run` produced a working daemon with
+   `MainWindowHandle == 0` (no console) whose starter had already exited, and the task was deleted and
+   its absence confirmed. **macOS and Linux are not verified on real machines** and each needs: `enable`
+   → log out and back in → the daemon is listening; `kill -9` it → launchd/systemd bring it back;
+   `cadre daemon stop` → it stays stopped; on Linux additionally `loginctl show-user --property=Linger`
+   is `yes` and the unit survives closing every session; then `disable` → log out and back in → nothing
+   is listening.
 
 ### 13.6 The gate
 
@@ -936,9 +1083,13 @@ pnpm -r build && pnpm --filter cadre build:engine && pnpm -r typecheck && pnpm -
 | **B7** | Engine bundle + packaging: `tsup.bundle.config.ts`, `bundle.resources`, `beforeBuildCommand`, launcher install (§5, §6). | B5 |
 | **B8** | Tauri boundary: three commands, argv allowlist, dev/bundled path resolution, `platform.localDaemon` (§10). | B5, B7 |
 | **B9** | App-side: probe on open + 10 s poll, the "Start daemon" button into spec #1's `actions` seam, `canStop` gating so Stop is offered only for a daemon this session started, **no stop on quit**, GUI scenarios (§13.4). | B8, spec #1's panel |
+| ~~**B10**~~ *(follow-up, was D9's deferral)* | ~~OS-login auto-start (§11): the three per-platform artefacts as pure functions, `enable`/`disable`/state behind an injectable host, `cadre daemon enable\|disable`, `autostart` in `status --json`, and §7.8 rewritten per platform.~~ **DONE** — `autostart-artifacts.ts` + `autostart.ts`, 47 new tests (`cadre` 195 → 242), one hand-run Windows registration under a throwaway task name, created and removed. | B6 |
+| **B11** *(follow-up, protocol)* | Widen `DaemonInfoResult.startedBy` with `"login"` and thread it through `cadre daemon start`, so a login-started daemon stops borrowing `foreground`/`cli` (§11.3). One line of schema plus two call sites. | B10 |
 | **F1** *(follow-up, relay-side)* | Cross-host identity fencing (§15). Out of v1 scope. | B4 |
 
-B2–B6 are engine-side and testable headless; B7–B9 need the Rust toolchain and the GUI loop.
+B2–B6 and B10 are engine-side and testable headless; B7–B9 need the Rust toolchain and the GUI loop.
+B10's macOS and Linux paths are **unverified on real machines** — the artefacts and the argv are
+unit-tested for exact content, and only the Windows path has been registered end to end.
 
 Per CLAUDE.md, **Claude implements**; **Codex reviews only** — `model: "gpt-5.6-sol"`, read-only
 sandbox, given a concrete artifact (the diff, measured numbers, test output) and asked for a **specific
@@ -1016,8 +1167,11 @@ in this spec.
 1. **The footprint spec is a soft blocker for B9.** A ~550 MB daemon that starts silently when the app
    opens is a worse experience than one the user started deliberately. Nothing here technically depends
    on the footprint fix, but B9 should not ship before it lands (§9).
-2. **No supervision after the app closes** (§7.8). A daemon that dies while the app is shut stays dead
-   until the app is reopened, and nothing runs at logon. Accepted; §11 is the fix.
+2. ~~**No supervision after the app closes**~~ **Partly closed by §11, unevenly.** With login
+   auto-start enabled, macOS and Linux restart a crashed daemon and start one at logon; **Windows
+   starts one at logon but does not restart a crash**, because Task Scheduler cannot both hide a
+   console window and watch a long-lived process without elevated privileges (§7.8, measured). With
+   auto-start disabled — still the default — the original risk stands unchanged.
 3. **The lock is advisory, not an OS lock** (§7.6). Node has no `flock`; atomic-exclusive-create plus
    liveness is defeated by deleting `daemon.lock` by hand (the port then catches the common case) and by
    the narrow pid-reuse-plus-nonce-collision race. A native `flock` binding would close the first but
@@ -1057,11 +1211,13 @@ in this spec.
 ## 17. Out of scope
 
 Multiple concurrent daemons, an instance registry, discovery, per-instance ports and identities ·
-a daemon-manager executable or any resident supervisor (rejected, D6) · OS-login registration
-(§11, deferred with a documented seam) · reducing the daemon's memory footprint (the footprint spec,
+a daemon-manager executable or any resident supervisor of ours (rejected, D6 — §11 delegates
+supervision to the OS instead, and ships no process) · **elevated** service registration: Windows
+Services, launchd system daemons, and any Scheduled Task needing a stored password or an S4U
+principal, which is also why Windows auto-start cannot restart a crash (§7.8) · reducing the daemon's
+memory footprint (the footprint spec,
 §9) · relay-side identity fencing (§15 / F1 — specified, not built) · post-incident archive epoch audit
 (§16) · a compiled Node sidecar or Rust engine port (§4, spec #3) · the client-side panel, contexts and
 settings beyond the contract in §10 (spec #1) · real local authentication beyond the §12.3 capability
 token · remote daemon management over the relay · tightening `app.security.csp` · daemon auto-update
-independent of the app · Windows Services / launchd system daemons (both need elevation) · multi-user
-(non-single-uid) machines.
+independent of the app · multi-user (non-single-uid) machines.

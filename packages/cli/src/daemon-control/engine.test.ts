@@ -292,6 +292,32 @@ describe("resolveEngineCommand (§4.3 — the single seam)", () => {
     expect(cmd.env.CADRE_STARTED_BY).toBe("cli");
   });
 
+  /** §11: a Windows Scheduled Task carries no environment, so the state dir must reach argv too. */
+  it("puts the state dir on argv when asked, and leaves the spawn path's argv alone", () => {
+    const stateDir = tempStateDir();
+    const entry = join(stateDir, "cadre.js");
+    writeFileSync(entry, "// engine\n");
+    const env = { CADRE_ENGINE: entry, CADRE_NODE: process.execPath };
+
+    expect(resolveEngineCommand("up", { stateDir, port: 7878, stateDirArg: true, env }).args)
+      .toEqual([entry, "up", "--port", "7878", "--state-dir", stateDir]);
+    expect(resolveEngineCommand("up", { stateDir, port: 7878, env }).args)
+      .toEqual([entry, "up", "--port", "7878"]);
+  });
+
+  /** §11: the Windows login task runs the starter, so the daemon it leaves behind is windowless. */
+  it("builds the starter's argv for `daemon-start`, with --wait only in that mode", () => {
+    const stateDir = tempStateDir();
+    const entry = join(stateDir, "cadre.js");
+    writeFileSync(entry, "// engine\n");
+    const env = { CADRE_ENGINE: entry, CADRE_NODE: process.execPath };
+
+    expect(resolveEngineCommand("daemon-start", { stateDir, port: 7878, stateDirArg: true, waitMs: 3_000, mirror: false, env }).args)
+      .toEqual([entry, "daemon", "start", "--port", "7878", "--state-dir", stateDir, "--wait", "3000", "--no-mirror"]);
+    expect(resolveEngineCommand("up", { stateDir, port: 7878, waitMs: 3_000, env }).args)
+      .toEqual([entry, "up", "--port", "7878"]);
+  });
+
   it("surfaces the runtime failure rather than a half-built command", () => {
     const stateDir = tempStateDir();
     const entry = join(stateDir, "cadre.js");

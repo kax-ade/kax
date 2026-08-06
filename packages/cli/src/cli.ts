@@ -5,6 +5,12 @@ import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
 import {
+  autostartState,
+  disableAutostart,
+  enableAutostart,
+  type AutostartState,
+} from "./daemon-control/autostart.js";
+import {
   DEFAULT_LOG_LINES,
   daemonStatus,
   followDaemonLogs,
@@ -32,10 +38,10 @@ async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
   }
 }
 
-export type DaemonVerb = "start" | "stop" | "restart" | "status" | "logs";
+export type DaemonVerb = "start" | "stop" | "restart" | "status" | "logs" | "enable" | "disable";
 
 export type ParsedCommand =
-  | { cmd: "up"; port: number; mirror: boolean }
+  | { cmd: "up"; port: number; mirror: boolean; stateDir?: string }
   | {
       cmd: "daemon";
       verb: DaemonVerb;
@@ -47,6 +53,7 @@ export type ParsedCommand =
       timeout?: number;
       lines?: number;
       mirror?: boolean;
+      stateDir?: string;
     }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
@@ -63,7 +70,7 @@ export type ParsedCommand =
 
 const USAGE = [
   "usage:",
-  "  cadre up [--port <n>] [--no-mirror]",
+  "  cadre up [--port <n>] [--no-mirror] [--state-dir <path>]",
   "  cadre daemon start [--port <n>] [--wait <ms>] [--no-mirror] [--json]",
   "  cadre daemon stop [--port <n>] [--timeout <ms>] [--force] [--json]",
   "  cadre daemon restart [--port <n>] [--wait <ms>] [--timeout <ms>] [--json]",
@@ -71,7 +78,14 @@ const USAGE = [
   "  cadre daemon logs [--lines <n>] [--follow] [--json]",
   // §7.8 is an honest statement rather than a supervisor, so it has to be said out loud.
   "    a daemon started this way outlives this command, and nothing supervises it: if it dies,",
-  "    it stays dead until someone starts another one.",
+  "    it stays dead until someone starts another one — unless login auto-start is enabled.",
+  "  cadre daemon enable [--port <n>] [--no-mirror] [--json]",
+  "  cadre daemon disable [--json]",
+  "    register (or remove) a per-user OS-login entry that starts the daemon when you log in.",
+  "    No administrator rights are needed. What it promises differs by platform, and `status`",
+  "    reports which you have: a KeepAlive LaunchAgent (macOS) and a systemd --user unit with",
+  "    lingering (Linux) also restart a crashed daemon; a Windows Scheduled Task starts it at",
+  "    logon and retries a failed start, but does not restart one that dies later.",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> [--name <display-name>]",
@@ -85,9 +99,13 @@ const USAGE = [
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
-const DAEMON_VERBS = new Set<DaemonVerb>(["start", "stop", "restart", "status", "logs"]);
+const DAEMON_VERBS = new Set<DaemonVerb>([
+  "start", "stop", "restart", "status", "logs",
+  // §11: OS-login auto-start, the two verbs that own the platform registration.
+  "enable", "disable",
+]);
 
-/** §7.9's five verbs. Every one takes `--json`; the rest of the flags belong to specific verbs. */
+/** §7.9's verbs. Every one takes `--json`; the rest of the flags belong to specific verbs. */
 function parseDaemonArgs(argv: string[]): ParsedCommand {
   const [verb, ...rest] = argv;
   if (verb === undefined || !DAEMON_VERBS.has(verb as DaemonVerb)) {
@@ -104,6 +122,7 @@ function parseDaemonArgs(argv: string[]): ParsedCommand {
       follow: { type: "boolean" },
       force: { type: "boolean" },
       "no-mirror": { type: "boolean" },
+      "state-dir": { type: "string" },
     },
     allowPositionals: false,
   });
@@ -129,6 +148,7 @@ function parseDaemonArgs(argv: string[]): ParsedCommand {
     ...(timeout === undefined ? {} : { timeout }),
     ...(lines === undefined ? {} : { lines }),
     ...(values["no-mirror"] === true ? { mirror: false } : {}),
+    ...(values["state-dir"] === undefined ? {} : { stateDir: values["state-dir"] }),
   };
 }
 
@@ -139,10 +159,22 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
       // parseArgs has no --no-x negation, so the flag is declared literally.
       const { values } = parseArgs({
         args: rest,
-        options: { port: { type: "string" }, "no-mirror": { type: "boolean" } },
+        options: {
+          port: { type: "string" },
+          "no-mirror": { type: "boolean" },
+          // The argv spelling of CADRE_CONFIG_DIR. It exists for OS-login registration (§11):
+          // Windows Task Scheduler cannot carry environment variables, so a login entry that must
+          // pin a state dir has argv as its only channel.
+          "state-dir": { type: "string" },
+        },
         allowPositionals: false,
       });
-      return { cmd: "up", port: values.port ? Number(values.port) : 7878, mirror: !values["no-mirror"] };
+      return {
+        cmd: "up",
+        port: values.port ? Number(values.port) : 7878,
+        mirror: !values["no-mirror"],
+        ...(values["state-dir"] === undefined ? {} : { stateDir: values["state-dir"] }),
+      };
     }
     if (sub === "daemon") return parseDaemonArgs(rest);
     if (sub === "users") {
@@ -393,11 +425,23 @@ async function runDaemon(parsed: Extract<ParsedCommand, { cmd: "daemon" }>, io: 
   };
   const gate = { unrestricted: true };
   try {
+    if (parsed.verb === "enable" || parsed.verb === "disable") {
+      const autostart = parsed.verb === "enable"
+        ? await enableAutostart({ ...target, ...(parsed.mirror === undefined ? {} : { mirror: parsed.mirror }) })
+        : await disableAutostart(target);
+      if (parsed.json) io.stdout(JSON.stringify(autostart, null, 2));
+      else for (const line of formatAutostart(autostart, parsed.verb)) io.stdout(line);
+      return EXIT_OK;
+    }
     if (parsed.verb === "status") {
       const status = await daemonStatus(target);
+      // Read whether the OS starts a daemon at logon on every status, because that is a fact about
+      // the machine rather than about the running process — it is worth reporting even when nothing
+      // is listening, which is exactly the case a user enabled auto-start to fix.
+      const autostart = await autostartState(target);
       if (status.state === "failed") return reportDaemonFailure(parsed, io, status);
-      if (parsed.json) io.stdout(JSON.stringify(status, null, 2));
-      else for (const line of formatDaemonStatus(status)) io.stdout(line);
+      if (parsed.json) io.stdout(JSON.stringify({ ...status, autostart }, null, 2));
+      else for (const line of [...formatDaemonStatus(status), ...formatAutostartLine(autostart)]) io.stdout(line);
       return EXIT_OK;
     }
     if (parsed.verb === "logs") {
@@ -492,6 +536,54 @@ function reportDaemonFailure(
   return exitCode;
 }
 
+/** How much the mechanism actually promises. §7.8 refuses to imply parity between the three. */
+const SUPERVISION_COPY: Record<AutostartState["supervision"], string> = {
+  keepalive: "launchd KeepAlive restarts it if it crashes",
+  "restart-on-failure": "systemd Restart=on-failure restarts it if it crashes",
+  "start-at-logon": "Task Scheduler starts it at logon and retries a failed start, but nothing restarts it if it dies later — weaker than launchd or systemd",
+  none: "nothing restarts it",
+};
+
+const MECHANISM_COPY: Record<AutostartState["mechanism"], string> = {
+  schtasks: "scheduled task",
+  launchd: "launch agent",
+  systemd: "systemd --user unit",
+  unsupported: "unsupported",
+};
+
+/** One line for `status`, so a caller can see login auto-start without a second command. */
+function formatAutostartLine(autostart: AutostartState): string[] {
+  const detail = autostart.enabled
+    ? `enabled (${MECHANISM_COPY[autostart.mechanism]} ${autostart.identifier}) — ${SUPERVISION_COPY[autostart.supervision]}`
+    : autostart.mechanism === "unsupported"
+      ? "unavailable on this platform"
+      : "disabled — `cadre daemon enable` starts the daemon at logon";
+  return [
+    `  autostart  ${detail}`,
+    ...autostart.warnings.map((warning) => `  warning    ${warning}`),
+  ];
+}
+
+function formatAutostart(autostart: AutostartState, verb: "enable" | "disable"): string[] {
+  if (verb === "disable") {
+    return [
+      `login auto-start disabled (${MECHANISM_COPY[autostart.mechanism]} ${autostart.identifier} removed)`,
+      "a daemon that is already running keeps running; `cadre daemon stop` stops it",
+      ...autostart.warnings.map((warning) => `warning: ${warning}`),
+    ];
+  }
+  return [
+    `login auto-start enabled (${MECHANISM_COPY[autostart.mechanism]} ${autostart.identifier})`,
+    ...(autostart.artifact === undefined ? [] : [`  defined by ${autostart.artifact}`]),
+    ...(autostart.registered === undefined
+      ? []
+      : [`  runs       ${[autostart.registered.exe, ...autostart.registered.args].join(" ")}`]),
+    `  restarts   ${SUPERVISION_COPY[autostart.supervision]}`,
+    ...(autostart.linger === undefined ? [] : [`  lingering  ${autostart.linger ? "on" : "off"}`]),
+    ...autostart.warnings.map((warning) => `warning: ${warning}`),
+  ];
+}
+
 /** Human copy for §7.9. `daemon.info.result` is the sole source of every fact printed here (§7.2). */
 function formatDaemonStatus(status: DaemonStatus): string[] {
   if (status.state === "stopped") {
@@ -537,6 +629,14 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     io.stderr(parsed.message);
     io.stderr(USAGE);
     return 2;
+  }
+
+  // `--state-dir` is the argv spelling of CADRE_CONFIG_DIR, and setting the variable is the whole
+  // implementation: every reader already goes through `defaultConfigDir()`, so there is nothing to
+  // thread through and no second way for the two to disagree. It exists because an OS-login entry
+  // may have no other channel — Windows Task Scheduler cannot set environment variables (§11).
+  if ((parsed.cmd === "up" || parsed.cmd === "daemon") && parsed.stateDir !== undefined) {
+    process.env.CADRE_CONFIG_DIR = parsed.stateDir;
   }
 
   if (parsed.cmd === "up") {

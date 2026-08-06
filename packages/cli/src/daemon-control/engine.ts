@@ -306,7 +306,18 @@ export function resolveEngineEntry(env: NodeJS.ProcessEnv = process.env): string
   );
 }
 
-export type EngineMode = "up";
+/**
+ * `up` is the foreground daemon. `daemon-start` is the short-lived attached starter that
+ * detach-spawns it and exits (§7.4).
+ *
+ * The second mode exists for OS-login registration on Windows (§11). Task Scheduler runs an
+ * interactive task's process **with a visible console window** — measured, and `<Hidden>true</Hidden>`
+ * does not suppress it — so a task whose action is `up` would leave a console window in the user's
+ * session that closing kills the daemon. Pointing the task at the starter instead means the visible
+ * process lives a second or two and the daemon it leaves behind is windowless, which is exactly what
+ * `spawnDetachedEngine`'s `detached` + `windowsHide` + `stdio: "ignore"` already guarantees.
+ */
+export type EngineMode = "up" | "daemon-start";
 
 export interface EngineCommand {
   exe: string;
@@ -322,6 +333,16 @@ export interface ResolveEngineOptions extends Pick<ResolveNodeOptions, "validate
   mirror?: boolean;
   startedBy?: "app" | "cli" | "foreground";
   env?: NodeJS.ProcessEnv;
+  /**
+   * Also pass the state dir on **argv** (`--state-dir`), not only in the environment.
+   *
+   * For a detached spawn the environment is enough. For an OS-login registration it is not: Windows
+   * Task Scheduler's schema has no environment element at any version, so argv is the only channel
+   * that reaches all three mechanisms (§11). Off by default so the spawn path's argv is unchanged.
+   */
+  stateDirArg?: boolean;
+  /** `daemon-start` only: how long the starter waits for the probe before exiting (`--wait`). */
+  waitMs?: number;
 }
 
 /**
@@ -343,8 +364,10 @@ export function resolveEngineCommand(mode: EngineMode = "up", options: ResolveEn
     exe: node.path,
     args: [
       entry,
-      mode,
+      ...(mode === "up" ? ["up"] : ["daemon", "start"]),
       ...(options.port === undefined ? [] : ["--port", String(options.port)]),
+      ...(options.stateDirArg === true ? ["--state-dir", dir] : []),
+      ...(mode === "daemon-start" && options.waitMs !== undefined ? ["--wait", String(options.waitMs)] : []),
       ...(options.mirror === false ? ["--no-mirror"] : []),
     ],
     env: {
