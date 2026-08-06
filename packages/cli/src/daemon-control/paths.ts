@@ -32,3 +32,9 @@ export function lockPath(dir: string): string {
 export function errorPath(dir: string): string {
   return join(dir, "daemon.error.json");
 }
+
+/** The last validated Node path + version (§4.2 step 2). Not `0600`: it holds no secret, and a
+ *  contributor reading it while diagnosing a version-manager surprise is the point. */
+export function runtimePath(dir: string): string {
+  return join(dir, "runtime.json");
+}
