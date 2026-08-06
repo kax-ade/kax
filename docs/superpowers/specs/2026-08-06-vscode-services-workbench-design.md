@@ -321,10 +321,29 @@ Reviewed as images before this is called done. `pnpm -r build`, `typecheck`, `vi
 | Risk | Mitigation |
 |---|---|
 | v36 churn across 36 majors | exact-pin every `@codingame/*` + `pnpm dedupe` check; the surface is confined to `src/workbench/` and `MonacoEditor.tsx` |
-| Bundle size in an offline-first Tauri app | measure `dist/` before and after; record the delta in the PR. No budget exists in the repo to inherit |
+| Bundle size in an offline-first Tauri app | measure `dist/` before and after; record the delta in the PR. No budget exists in the repo to inherit — **measured, see below** |
 | Windows build path (library docs say building it is Linux/macOS-only) | we consume published npm artifacts, never build it — already proven, install and typings resolve on this machine |
 | Theme service overriding our selection (§6) | implementation checkpoint: assert the active theme id after `initialize` resolves |
 | `automaticLayout` regression inside dockview | the new screenshot scenarios are resized in the interaction spec |
+
+### Measured bundle cost
+
+`pnpm --filter @cadre/client build`, on `c382abe`: **13.53 MiB across 180 files**, of which
+**9.65 MiB (71%)** is the VS Code graph — `services` 3.38 MiB, `editorModel` 1.96 MiB,
+`configuration` 0.99 MiB, `styles` 0.59 MiB, `iconv-lite` 0.49 MiB and the oniguruma wasm
+0.44 MiB dominate. The rest of the app is 3.88 MiB, so adopting the workbench roughly
+**3.5×'d the bundle**.
+
+Stated as an attribution rather than a true before/after: a clean pre-merge build needs a full
+checkout plus reinstall, because the old source imports `@monaco-editor/react`, which this
+branch's lockfile removes — building old sources against current `node_modules` fails rather
+than producing a comparable number. The attribution is by chunk name, so treat 9.65 MiB as
+±a few hundred KB.
+
+Two consequences worth deciding on separately, neither of them blockers for an app that ships
+its assets locally: vite reports chunks over 500 KB and suggests `manualChunks`, and there is
+still no bundle budget in the repo to regress against. A budget is worth more than a
+one-off number — this measurement only tells you where you are, not when you have slipped.
 
 ---
 
