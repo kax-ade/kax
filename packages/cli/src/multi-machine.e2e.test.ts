@@ -10,7 +10,8 @@ import { MultiMachineTransport, RelayTransportClient, relayAuthenticate } from "
 import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { resolveSessionMachine } from "./fanout.js";
-import { runPair } from "./pair.js";
+import { runEnrollMachine } from "./pair.js";
+import { mintMachineAuthKey } from "./e2e-helpers.js";
 import { runSession } from "./session-client.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
@@ -34,13 +35,12 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
   let transport: MultiMachineTransport;
   const machines: MachineHarness[] = [];
 
-  const inviteMachine = async (): Promise<string> => {
-    const res = await fetch(`${relayUrl}/invites`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ kind: "machine" }),
-    });
-    return ((await res.json()) as { code: string }).code;
+  // One unlimited-use auth key enrols every machine in this suite, where the
+  // retired invite flow needed a fresh single-use code per machine.
+  let machineAuthKey: string | undefined;
+  const authKeyForMachines = async (): Promise<string> => {
+    machineAuthKey ??= await mintMachineAuthKey(relayUrl, adminToken, { workspaceName: "5b" });
+    return machineAuthKey;
   };
 
   const fetchGrants = async (machineId: string): Promise<Array<{ scope: string; sessionId?: string }>> => {
@@ -53,7 +53,7 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
 
   const makeMachine = async (name: string): Promise<MachineHarness> => {
     const dir = mkdtempSync(join(tmpdir(), `cadre-5b-${name}-`));
-    const paired = await runPair({ relayUrl, code: await inviteMachine(), name, configDir: dir });
+    const paired = await runEnrollMachine({ relayUrl, authKey: await authKeyForMachines(), name, configDir: dir });
     const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
       bindingId: string;
       publicKey: string;
