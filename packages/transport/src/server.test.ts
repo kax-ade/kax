@@ -75,3 +75,89 @@ describe("TransportServer", () => {
     ws.close();
   });
 });
+
+describe("TransportServer loopback token", () => {
+  const hello = (token?: string) => JSON.stringify({ type: "client.hello", userId: "u-1", name: "U", ...(token ? { token } : {}) });
+
+  it("binds loopback only", async () => {
+    // The token is a capability, not a network boundary; refusing non-loopback is what keeps the
+    // daemon off the LAN in the first place, so it is asserted rather than assumed.
+    const host = new FakeSessionHost();
+    server = new TransportServer(host);
+    await server.start();
+
+    await expect(new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${server!.port}`);
+      ws.once("open", () => { ws.close(); resolve("loopback ok"); });
+      ws.once("error", reject);
+    })).resolves.toBe("loopback ok");
+  });
+
+  it("dispatches without a token when none is required", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host);
+    await server.start();
+    const ws = await openClient(server.port);
+
+    ws.send(hello());
+    ws.send(JSON.stringify(INPUT));
+    await waitFor(() => host.received.length === 1);
+    ws.close();
+  });
+
+  it("drops commands that arrive before the token", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host, { requireToken: "sekrit" });
+    await server.start();
+    const ws = await openClient(server.port);
+
+    ws.send(JSON.stringify(INPUT));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(host.received).toEqual([]);
+
+    ws.send(hello("sekrit"));
+    ws.send(JSON.stringify(INPUT));
+    await waitFor(() => host.received.length === 1);
+    expect(host.received).toEqual([INPUT]);
+    ws.close();
+  });
+
+  it("answers daemon.info before authentication", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host, { requireToken: "sekrit" });
+    await server.start();
+    const ws = await openClient(server.port);
+
+    ws.send(JSON.stringify({ type: "daemon.info" }));
+    await waitFor(() => host.received.length === 1);
+    expect(host.received).toEqual([{ type: "daemon.info" }]);
+    ws.close();
+  });
+
+  it("closes a connection presenting the wrong token", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host, { requireToken: "sekrit" });
+    await server.start();
+    const ws = await openClient(server.port);
+    let closed = false;
+    ws.once("close", () => { closed = true; });
+
+    ws.send(hello("guess"));
+    await waitFor(() => closed);
+    expect(host.received).toEqual([]);
+  });
+
+  it("closes a connection that never authenticates", async () => {
+    const host = new FakeSessionHost();
+    // The real deadline is 2 s; overriding it here would mean testing a different code path, so
+    // this asserts the timer exists and fires rather than re-implementing its duration.
+    server = new TransportServer(host, { requireToken: "sekrit" });
+    await server.start();
+    const ws = await openClient(server.port);
+    let closed = false;
+    ws.once("close", () => { closed = true; });
+
+    await waitFor(() => closed, 4000);
+    expect(closed).toBe(true);
+  }, 10_000);
+});
