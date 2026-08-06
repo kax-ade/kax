@@ -4,9 +4,14 @@ import type { DaemonEventMsg, MachineInfo, SessionSummary, Vendor } from "@cadre
 import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
+import { clearDaemonErrorFile, writeDaemonErrorFile } from "./daemon-control/error-file.js";
+import { classifyStartFailure, EXIT_CODE_FOR_KIND, EXIT_OK } from "./daemon-control/errors.js";
+import { FileLogSink } from "./daemon-control/log-sink.js";
+import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
 import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
+import type { ShutdownSignal } from "./shutdown.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
 async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
@@ -202,7 +207,8 @@ export interface CliIo {
   input: AsyncIterable<string>;
   userId: string;
   name: string;
-  waitForShutdown(): Promise<void>;
+  /** Resolves with the signal that asked for the shutdown, when there was one (§7.5). */
+  waitForShutdown(): Promise<ShutdownSignal | void>;
 }
 
 const PS_GRACE_MS = 1500;
@@ -237,6 +243,56 @@ function printPsRoster(
   }
 }
 
+/**
+ * Enforcement of the loopback token is opt-in until the app carries it (§12.3, work item B9).
+ * The daemon always *mints* one into `daemon.lock`; requiring it before the clients that cannot yet
+ * read the lock file — the desktop app's local connect, and `cadre spawn --url ws://127.0.0.1:…` —
+ * have been taught to send it would lock them out of every local session.
+ */
+function requireLoopbackToken(): boolean {
+  return ["1", "true"].includes(process.env.CADRE_REQUIRE_TOKEN ?? "");
+}
+
+/**
+ * `cadre up` — the foreground daemon, and the process a detached start (§7.4) actually runs. It owns
+ * the state-dir lock (§7.6), the file log (§8) and the one-shot `daemon.error.json` (§8.4), because
+ * a detached daemon has no other way to report why it never came up.
+ */
+async function runUp(parsed: Extract<ParsedCommand, { cmd: "up" }>, io: CliIo): Promise<number> {
+  const stateDir = ensureStateDir(defaultConfigDir());
+  const sink = FileLogSink.open({ stateDir });
+  sink.patchConsole();
+  sink.installFatalHandlers();
+  try {
+    // --no-mirror > config.json mirror.enabled > default on. See DESIGN.md §6.2.
+    const handle = await startDaemon({
+      port: parsed.port,
+      mirror: parsed.mirror,
+      relay: true,
+      lock: true,
+      requireToken: requireLoopbackToken(),
+    });
+    const info = handle.info();
+    sink.banner({ ...info });
+    clearDaemonErrorFile(stateDir);
+    io.stdout(`cadre daemon listening on ${info.url}`);
+    // Either a signal (§7.5) or a client's daemon.shutdown; both run the real shutdown path.
+    const reason = await Promise.race([io.waitForShutdown(), handle.shutdownRequested]);
+    sink.write("INFO", "cadred", `shutting down (${reason ?? "daemon.shutdown"})`);
+    await handle.stop();
+    return EXIT_OK;
+  } catch (err) {
+    const failure = classifyStartFailure(err);
+    writeDaemonErrorFile(stateDir, { ...failure, logTail: sink.tail() });
+    sink.write("ERROR", "cadred", `start failed (${failure.kind}): ${failure.message}`);
+    io.stderr(`error: ${failure.message}`);
+    io.stderr(`hint: ${failure.hint}`);
+    return EXIT_CODE_FOR_KIND[failure.kind];
+  } finally {
+    sink.close();
+  }
+}
+
 export async function main(argv: string[], io: CliIo): Promise<number> {
   const parsed = parseCliArgs(argv);
 
@@ -247,12 +303,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (parsed.cmd === "up") {
-    // --no-mirror > config.json mirror.enabled > default on. See DESIGN.md §6.2.
-    const handle = await startDaemon({ port: parsed.port, mirror: parsed.mirror, relay: true });
-    io.stdout(`cadre daemon listening on ws://127.0.0.1:${handle.port}`);
-    await io.waitForShutdown();
-    await handle.stop();
-    return 0;
+    return runUp(parsed, io);
   }
 
   if (parsed.cmd === "pair") {
