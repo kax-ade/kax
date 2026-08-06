@@ -138,7 +138,12 @@ export async function startDaemon(
           });
         },
         handleSessionRotateKey: (event) => {
-          void relayManager.handleSessionRotateKey(event);
+          // Rotation rejects when its key wraps cannot be published; the archiver
+          // has already stopped itself, so log rather than take the daemon down
+          // with an unhandled rejection.
+          relayManager.handleSessionRotateKey(event).catch((err) => {
+            console.error(`[cadred] key rotation for ${event.sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
+          });
         },
         peerFactory,
         relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
