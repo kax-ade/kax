@@ -13,7 +13,8 @@ import type { DaemonEventMsg } from "@cadre/protocol";
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
-import { runLogin, runPair } from "./pair.js";
+import { runEnrollMachine } from "./pair.js";
+import { mintMachineAuthKey } from "./e2e-helpers.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
 
@@ -60,22 +61,15 @@ describe("share e2e (3R two users, real manager)", () => {
     adminToken = await relayAuthenticate(relayUrl, adminKp.publicKey, adminKp.secretKey);
     adminUserId = (await store.findUserByPublicKey(adminKp.publicKey))!.id;
 
-    const invite = (kind: "user" | "machine") =>
-      fetch(`${relayUrl}/invites`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
-        body: JSON.stringify({ kind }),
-      }).then((res) => res.json() as Promise<{ code: string }>);
-
-    const shareeDir = mkdtempSync(join(tmpdir(), "cadre-3r-u-"));
-    const sharee = await runLogin({ relayUrl, code: (await invite("user")).code, displayName: "Bob", configDir: shareeDir });
-    shareeUserId = sharee.userId;
-    const shareeConfig = JSON.parse(readFileSync(join(shareeDir, "user.json"), "utf8")) as {
-      publicKey: string; secretKey: string;
-    };
+    // Both invite kinds were retired: /enroll/user is gone entirely, so the sharee
+    // is created directly against the store, and the machine enrols with an auth key.
+    const shareeKp = generateSigningKeyPair();
+    shareeUserId = (await store.createUser(shareeKp.publicKey, "Bob")).id;
+    const shareeConfig = { publicKey: shareeKp.publicKey, secretKey: shareeKp.secretKey };
 
     const machineDir = mkdtempSync(join(tmpdir(), "cadre-3r-m-"));
-    const paired = await runPair({ relayUrl, code: (await invite("machine")).code, name: "3r-box", configDir: machineDir });
+    const authKey = await mintMachineAuthKey(relayUrl, adminToken, { workspaceName: "3r" });
+    const paired = await runEnrollMachine({ relayUrl, authKey, name: "3r-box", configDir: machineDir });
     machineId = paired.machineId;
     const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
       bindingId: string;

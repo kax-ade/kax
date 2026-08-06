@@ -12,7 +12,8 @@ import { createNodePeer } from "@cadre/transport/webrtc-node";
 import nodeDataChannel from "node-datachannel";
 import { RelayForwarder, SessionKeyStore } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
-import { runPair } from "./pair.js";
+import { runEnrollMachine } from "./pair.js";
+import { mintMachineAuthKey } from "./e2e-helpers.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
 
@@ -109,14 +110,10 @@ describe("webrtc e2e (4b full path)", () => {
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
 
     adminToken = await relayAuthenticate(relayUrl, adminKp.publicKey, adminKp.secretKey);
-    const machineInvite = await fetch(`${relayUrl}/invites`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ kind: "machine" }),
-    }).then((res) => res.json() as Promise<{ code: string }>);
+    const authKey = await mintMachineAuthKey(relayUrl, adminToken, { workspaceName: "4b" });
 
     const machineDir = mkdtempSync(join(tmpdir(), "cadre-e2e-m-"));
-    const paired = await runPair({ relayUrl, code: machineInvite.code, name: "e2e-box", configDir: machineDir });
+    const paired = await runEnrollMachine({ relayUrl, authKey, name: "e2e-box", configDir: machineDir });
     machineId = paired.machineId;
     const relayConfig = JSON.parse(readFileSync(paired.configPath, "utf8")) as {
       bindingId: string;
