@@ -153,7 +153,13 @@ export const DaemonInfoResult = z.object({
   protocolVersion: z.string().min(1),
   nodeVersion: z.string().min(1),
   /** Gates exactly one thing: whether a client offers Stop. Otherwise display copy (§7.5). */
-  startedBy: z.enum(["app", "cli", "foreground"]),
+  /**
+   * How this daemon came to exist. `login` means an OS mechanism started it — a Scheduled Task,
+   * LaunchAgent or systemd user unit — which is distinct from `foreground` in a way that matters:
+   * something is supervising it, so stopping it from a client achieves nothing because it comes
+   * straight back. The correct action there is `cadre daemon disable`.
+   */
+  startedBy: z.enum(["app", "cli", "foreground", "login"]),
   startedAt: Timestamp,
   capabilities: z.array(Vendor),
   bindings: z.array(DaemonBindingInfo),

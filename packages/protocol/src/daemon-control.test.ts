@@ -45,6 +45,12 @@ describe("daemon control messages", () => {
     expect(DaemonInfoResult.safeParse({ ...info, startedBy: "systemd" }).success).toBe(false);
   });
 
+  // `login` is the fourth origin: an OS mechanism started it, so a client must not offer Stop —
+  // a supervisor puts it straight back, and `cadre daemon disable` is the real action.
+  it("accepts login as an origin", () => {
+    expect(DaemonInfoResult.safeParse({ ...info, startedBy: "login" }).success).toBe(true);
+  });
+
   // Bindings are ids and URLs only; no secret ever rides in daemon.info.result.
   it("keeps key material out of bindings", () => {
     const parsed = DaemonInfoResult.parse(info);

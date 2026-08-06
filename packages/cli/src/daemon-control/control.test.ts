@@ -468,3 +468,17 @@ function pidAlive(pid: number): boolean {
     return false;
   }
 }
+
+describe("a daemon started at login", () => {
+  const origin = { startedBy: "login" as const, nonce: "n-login" };
+
+  // Refused even when this session observed the nonce: the point is not authority but futility —
+  // a supervisor restarts it, so a UI offering Stop would promise something that does not hold.
+  it("is never stoppable by a client, even with its nonce observed", () => {
+    expect(canStopDaemon(origin, { observedNonces: ["n-login"] })).toBe(false);
+  });
+
+  it("still yields to an explicit terminal order", () => {
+    expect(canStopDaemon(origin, { unrestricted: true })).toBe(true);
+  });
+});

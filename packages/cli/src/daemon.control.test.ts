@@ -99,19 +99,34 @@ describe("daemon control surface", () => {
   });
 
   /**
-   * §11's login label. `DaemonInfoResult.startedBy` is a closed enum in `@cadre/protocol` that this
-   * change does not own, so `login` narrows to `foreground` on the wire — which is the *safe*
-   * narrowing, because `foreground` is the one value `canStopDaemon` refuses unconditionally, and a
-   * supervised daemon must not be offered a Stop button that launchd or systemd would undo. Pinned
-   * so that widening the enum is a deliberate act with a failing test to update, not a silent one.
+   * §11's login label now travels as itself. It used to narrow to `foreground`, because the protocol
+   * enum was closed and the change that added auto-start did not own it — a safe narrowing, since
+   * `foreground` is refused unconditionally, but it reported the wrong reason. `login` says *why* a
+   * client must not offer Stop: an OS supervisor puts the daemon straight back, so `cadre daemon
+   * disable` is the only thing that holds.
    */
-  it("narrows an unrepresentable CADRE_STARTED_BY to foreground rather than emitting it", async () => {
+  it("emits login on the wire and still refuses to be stopped by a client", async () => {
     const stateDir = tempStateDir();
     process.env.CADRE_STARTED_BY = LOGIN_STARTED_BY;
     try {
       const handle = await start(stateDir);
+      expect(handle.info().startedBy).toBe("login");
+      // Refused even though this session started it and therefore observed the nonce.
+      expect(canStopDaemon(
+        { startedBy: handle.info().startedBy, nonce: handle.info().nonce },
+        { observedNonces: [handle.info().nonce] },
+      )).toBe(false);
+    } finally {
+      delete process.env.CADRE_STARTED_BY;
+    }
+  });
+
+  it("still narrows a genuinely unrepresentable CADRE_STARTED_BY rather than emitting it", async () => {
+    const stateDir = tempStateDir();
+    process.env.CADRE_STARTED_BY = "systemd";
+    try {
+      const handle = await start(stateDir);
       expect(handle.info().startedBy).toBe("foreground");
-      expect(canStopDaemon({ startedBy: handle.info().startedBy, nonce: handle.info().nonce })).toBe(false);
     } finally {
       delete process.env.CADRE_STARTED_BY;
     }

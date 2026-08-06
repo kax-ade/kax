@@ -48,7 +48,7 @@ export interface DaemonHandle {
 /** Long enough for the `daemon.shutdown.ack` frame to leave the socket before it is closed. */
 const SHUTDOWN_ACK_FLUSH_MS = 50;
 
-const STARTED_BY_VALUES = new Set<DaemonInfoResultMsg["startedBy"]>(["app", "cli", "foreground"]);
+const STARTED_BY_VALUES = new Set<DaemonInfoResultMsg["startedBy"]>(["app", "cli", "foreground", "login"]);
 
 /** `CADRE_STARTED_BY`, defaulting to `foreground` so a hand-run `cadre up` labels itself (§7.3). */
 function resolveStartedBy(explicit?: DaemonInfoResultMsg["startedBy"]): DaemonInfoResultMsg["startedBy"] {

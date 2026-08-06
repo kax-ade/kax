@@ -331,7 +331,7 @@ export interface ResolveEngineOptions extends Pick<ResolveNodeOptions, "validate
   /** Omitted means "the engine's own default" (7878), so `--port` is not passed at all. */
   port?: number;
   mirror?: boolean;
-  startedBy?: "app" | "cli" | "foreground";
+  startedBy?: "app" | "cli" | "foreground" | "login";
   env?: NodeJS.ProcessEnv;
   /**
    * Also pass the state dir on **argv** (`--state-dir`), not only in the environment.
