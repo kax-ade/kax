@@ -33,16 +33,30 @@ export class CodexSdkAdapter implements AgentAdapter {
 
 class CodexSdkSession implements AgentSession {
   readonly events = new AsyncEventQueue<NormalizedEvent>();
+  /** Captured from thread.started; Thread.id is null until the thread starts. */
+  private startedThreadId?: string;
 
   constructor(private readonly thread: any, opts: SpawnOptions) {
     const initialPrompt = typeof opts.args?.prompt === "string" ? opts.args.prompt : "";
     void this.runTurn(initialPrompt);
   }
 
+  /**
+   * The native thread id, which names the rollout file the archiver tails. Without it
+   * the daemon fell back to CADRE's own session id, matched no rollout, and silently
+   * skipped archiving every codex-sdk session.
+   */
+  get vendorSessionId(): string | undefined {
+    const threadId: unknown = this.thread?.id;
+    return typeof threadId === "string" && threadId.length > 0 ? threadId : this.startedThreadId;
+  }
+
   private async runTurn(prompt: string): Promise<void> {
     try {
       const { events } = await this.thread.runStreamed(prompt);
       for await (const ev of events) {
+        const threadId: unknown = (ev as { thread_id?: unknown })?.thread_id;
+        if (typeof threadId === "string" && threadId.length > 0) this.startedThreadId = threadId;
         for (const out of normalizeCodexSdk(ev)) this.events.push(out);
       }
     } catch (err) {
