@@ -270,6 +270,7 @@ function toRecoveryShare(row: PrismaRecoveryShareRow): RecoveryShareRow {
 type PrismaOrgRecoveryShareRow = {
   id: string;
   workspaceId: string;
+  orgRecoveryPublicKey: string | null;
   adminDeviceId: string;
   threshold: number;
   totalShares: number;
@@ -283,6 +284,7 @@ function toOrgRecoveryShare(row: PrismaOrgRecoveryShareRow): OrgRecoveryShareRow
   return {
     id: row.id,
     workspaceId: row.workspaceId,
+    ...(row.orgRecoveryPublicKey !== null ? { orgRecoveryPublicKey: row.orgRecoveryPublicKey } : {}),
     adminDeviceId: row.adminDeviceId,
     threshold: row.threshold,
     totalShares: row.totalShares,
@@ -1070,10 +1072,17 @@ export class PrismaRelayStore implements RelayStore {
       });
       if (updated.count === 0) return null;
 
-      await tx.orgRecoveryShare.deleteMany({ where: { workspaceId: input.workspaceId } });
+      // Only this generation's shares are replaced. Superseded generations stay: the
+      // archives they open are still wrapped to the old key, and deleting their shares
+      // made that ciphertext permanently unrecoverable.
+      await tx.orgRecoveryShare.deleteMany({
+        where: { workspaceId: input.workspaceId, orgRecoveryPublicKey: input.orgRecoveryPublicKey },
+      });
       const rows = [];
       for (const share of input.shares) {
-        rows.push(await tx.orgRecoveryShare.create({ data: { workspaceId: input.workspaceId, ...share } }));
+        rows.push(await tx.orgRecoveryShare.create({
+          data: { workspaceId: input.workspaceId, orgRecoveryPublicKey: input.orgRecoveryPublicKey, ...share },
+        }));
       }
       const workspace = await tx.workspace.findUnique({ where: { id: input.workspaceId } });
       return workspace ? { workspace: toWorkspace(workspace), shares: rows.map(toOrgRecoveryShare) } : null;
