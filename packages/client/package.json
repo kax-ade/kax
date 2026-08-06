@@ -14,7 +14,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "screenshots": "playwright test e2e/screenshots.spec.ts",
-    "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts",
+    "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts e2e/csp.spec.ts",
     "scenarios": "vite --port 3100 --strictPort",
     "tauri": "tauri"
   },
