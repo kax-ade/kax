@@ -8,6 +8,8 @@ import { Explorer } from "./Explorer.js";
 import { DockArea } from "./DockArea.js";
 import { LoginPanel } from "./LoginPanel.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
+import { DaemonActions } from "./DaemonControls.js";
+import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
@@ -44,6 +46,9 @@ export function AppShell() {
   // user pressed Disconnect, or boot declined to connect - an error panel would be a lie), nor
   // on "connecting"/"reconnecting" (the ConnectionBar dot already says so).
   const showDaemonUnavailable = !showLoginPanel && activeContextKind === "local" && connection === "error";
+  // Inert unless the app entry mounted `LocalDaemonProvider`, so the web build and every unit test
+  // keep today's behaviour. Retry re-probes as well as re-dialling (bundled-daemon 7.2).
+  const localDaemon = useLocalDaemonControls();
   useKeybindings(dock, keybindings);
 
   // Open or focus the active session's dock tab whenever the active session changes.
@@ -90,7 +95,13 @@ export function AppShell() {
                 variant={connectionError === undefined ? "no-daemon" : "failed"}
                 url={daemonUrl}
                 reason={connectionError}
-                onRetry={() => void controller.connect()}
+                onRetry={() => {
+                  localDaemon.refresh();
+                  void controller.connect();
+                }}
+                // The bundled-daemon spec's only UI, in the seam local-mode-ux 4.6.3 reserved for
+                // it. `DaemonUnavailable` stays unchanged; capability is the caller's to supply.
+                actions={<DaemonActions onOpenSettings={() => setSettingsOpen(true)} />}
               />
             </div>
           ) : null}

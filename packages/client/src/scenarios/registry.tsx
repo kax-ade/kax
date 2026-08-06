@@ -27,6 +27,8 @@ import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceSidebar } from "../components/WorkspaceSidebar.js";
 import { AppProvider } from "../react/context.js";
+import { LocalDaemonProvider } from "../daemon/context.js";
+import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
@@ -50,6 +52,10 @@ declare global {
   interface Window {
     /** Retry-button proof for the DaemonUnavailable scenarios; see `local-daemon-unreachable`. */
     __cadreConnectCalls?: number;
+    /** Proof that a start which reported `running` reconnected through the controller. */
+    __cadreDaemonReconnects?: number;
+    /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
+    __cadreDaemonCalls?: string[];
   }
 }
 
@@ -189,13 +195,41 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   return { store, controller, mock };
 }
 
-export function renderApp(store: StoreApi<SessionState>, controller: Controller): ReactElement {
+/**
+ * Scenarios opt in to daemon management, and get `localDaemon: null` otherwise.
+ *
+ * Without this a scenario page would inherit the real Tauri `localDaemon` and probe a Tauri host
+ * that does not exist in a browser, which would smear a `failed` status across every unrelated
+ * screenshot. `null` is also the honest value for a page that has no local process to manage.
+ */
+function withDaemon(
+  { store, controller }: { store: StoreApi<SessionState>; controller: Controller },
+  daemon: LocalDaemon | null,
+  children: ReactNode,
+): ReactElement {
   return (
     <AppProvider value={{ store, controller }}>
-      <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
-        <App />
-      </Suspense>
+      <LocalDaemonProvider
+        daemon={daemon}
+        onRunning={() => { window.__cadreDaemonReconnects = (window.__cadreDaemonReconnects ?? 0) + 1; }}
+      >
+        {children}
+      </LocalDaemonProvider>
     </AppProvider>
+  );
+}
+
+export function renderApp(
+  store: StoreApi<SessionState>,
+  controller: Controller,
+  daemon: LocalDaemon | null = null,
+): ReactElement {
+  return withDaemon(
+    { store, controller },
+    daemon,
+    <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
+      <App />
+    </Suspense>,
   );
 }
 
@@ -203,11 +237,12 @@ export function renderComponent(
   store: StoreApi<SessionState>,
   controller: Controller,
   node: ReactNode,
+  daemon: LocalDaemon | null = null,
 ): ReactElement {
-  return (
-    <AppProvider value={{ store, controller }}>
-      <div className="h-screen overflow-hidden bg-background text-foreground">{node}</div>
-    </AppProvider>
+  return withDaemon(
+    { store, controller },
+    daemon,
+    <div className="h-screen overflow-hidden bg-background text-foreground">{node}</div>,
   );
 }
 
@@ -437,6 +472,93 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
       urlTtlSeconds: 60,
     },
   };
+}
+
+const DAEMON_URL = "ws://127.0.0.1:7878";
+const DAEMON_STATE_DIR = "C:/Users/dev/.cadre";
+const DAEMON_LOG_FILE = `${DAEMON_STATE_DIR}/logs/daemon.log`;
+
+const DAEMON_LOG_TAIL = [
+  "2026-08-06T09:12:03.114Z INFO  daemon === start === pid 61176 port 7878 startedBy app",
+  "2026-08-06T09:12:03.402Z INFO  daemon mirror discovery scanning 2 transcript roots",
+  "2026-08-06T09:12:04.981Z ERROR daemon project registry failed to open C:/work/cadre/.git",
+  "2026-08-06T09:12:04.983Z FATAL daemon Error: EPERM: operation not permitted, open '.git/index.lock'",
+  "                                     at Object.openSync (node:fs:596:3)",
+  "                                     at ProjectManager.reconcile (file:///C:/Program%20Files/CADRE/engine/cadre.js:41220:17)",
+];
+
+/** A running `daemon.info.result`, as the probe reports it (bundled-daemon 7.3). */
+function daemonRunning(
+  startedBy: "app" | "cli" | "foreground",
+  canStop: boolean,
+  protocolVersion = "0.1.0",
+): DaemonStatus {
+  return {
+    state: "running",
+    url: DAEMON_URL,
+    canStop,
+    info: {
+      pid: 61176,
+      port: 7878,
+      stateDir: DAEMON_STATE_DIR,
+      logFile: DAEMON_LOG_FILE,
+      startedBy,
+      cadreVersion: "0.1.0",
+      protocolVersion,
+      nodeVersion: "v22.14.0",
+      capabilities: ["claude", "codex"],
+    },
+  };
+}
+
+/**
+ * The rejection shape every `cadre daemon <verb> --json` failure arrives in: the engine prints
+ * `{ error: { … } }` to stderr and exits non-zero, and `platform.localDaemon` re-throws that text.
+ */
+function daemonFailure(error: { kind: string; message: string; hint: string; logTail?: string[] }): Error {
+  return new Error(JSON.stringify({ error }, null, 2));
+}
+
+/**
+ * A stand-in for `platform.localDaemon` - the same six methods, answering from a fixture instead of
+ * shelling out to the engine. Every call is recorded so an interaction test can prove the UI never
+ * asked for something it must not (a stop for an adopted daemon).
+ */
+function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDaemon> = {}): LocalDaemon {
+  const record = (verb: string) => {
+    window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), verb];
+  };
+  const answer = async (verb: string): Promise<DaemonStatus> => {
+    record(verb);
+    if (status instanceof Error) throw status;
+    return status;
+  };
+  return {
+    async paths() {
+      return { engineEntry: "C:/Program Files/CADRE/engine/cadre.js", stateDir: DAEMON_STATE_DIR, isDev: false };
+    },
+    status: () => answer("status"),
+    start: () => answer("start"),
+    async stop() {
+      record("stop");
+      return { state: "stopped", url: DAEMON_URL, canStart: true };
+    },
+    async logs() {
+      record("logs");
+      return DAEMON_LOG_TAIL;
+    },
+    async reveal() {
+      record("reveal");
+    },
+    ...overrides,
+  };
+}
+
+/** The no-daemon panel: local context, connection errored with no reason to state. */
+function daemonPanelContext(): ScenarioContext {
+  const context = createScenarioContext({ connection: "connected", themeMode: "light" });
+  context.store.getState().setConnection("error");
+  return context;
 }
 
 function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
@@ -1422,6 +1544,137 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       return <AutoClickByLabel label="sign in">{renderApp(store, controller)}</AutoClickByLabel>;
+    },
+  },
+  {
+    id: "daemon-stopped",
+    title: "Daemon Stopped (Start button)",
+    description: "Nothing is listening and the app can start one: the Start daemon button in the panel's actions seam.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      // Start succeeds, so the interaction test can also prove the reconnect that follows it.
+      const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+        start: async () => {
+          window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+          return daemonRunning("app", true);
+        },
+      });
+      return renderApp(store, controller, daemon);
+    },
+  },
+  {
+    id: "daemon-starting",
+    title: "Daemon Starting",
+    description: "A start in flight: the button is disabled and busy while the detached spawn is probed.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+        // A start that never settles, which is exactly what the in-flight state looks like.
+        start: () => new Promise<DaemonStatus>(() => {}),
+      });
+      return (
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+      );
+    },
+  },
+  {
+    id: "daemon-error-node-missing",
+    title: "Daemon Error - Node missing",
+    description: "A start refused because no Node 22+ was found: the engine's reason and hint, no Start button.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+        start: async () => {
+          throw daemonFailure({
+            kind: "node-missing",
+            message: "CADRE needs Node.js 22 or newer to run the local engine, and couldn't find it. Tried: node (not on PATH), C:\\Program Files\\nodejs\\node.exe, C:\\Users\\dev\\AppData\\Local\\nvs\\node.exe.",
+            hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
+          });
+        },
+      });
+      return (
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+      );
+    },
+  },
+  {
+    id: "daemon-error-port-in-use",
+    title: "Daemon Error - port in use",
+    description: "The port is held by something that is not a cadred: the offender named, Change port offered, never a start.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      const daemon = scenarioDaemon(daemonFailure({
+        kind: "port-in-use",
+        message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon.",
+        hint: "Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.",
+      }));
+      return renderApp(store, controller, daemon);
+    },
+  },
+  {
+    id: "daemon-error-crash-on-start",
+    title: "Daemon Error - crash on start",
+    description: "The engine started and exited: the last log lines inline, plus the log folder and full tail.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+        start: async () => {
+          throw daemonFailure({
+            kind: "crash-on-start",
+            message: "The engine started and then exited (code 1).",
+            hint: "Check the daemon log for the failure that follows the last start banner.",
+            logTail: DAEMON_LOG_TAIL,
+          });
+        },
+      });
+      return (
+        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+      );
+    },
+  },
+  {
+    id: "daemon-adopted-foreground",
+    title: "Daemon Adopted (started from a terminal)",
+    description: "A contributor's cadre up, adopted: the origin copy says where to stop it and no Stop is offered (D3).",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("foreground", false)),
+      );
+    },
+  },
+  {
+    id: "daemon-app-started",
+    title: "Daemon Started By This App (Stop offered)",
+    description: "The one case Stop is offered: a running daemon this app session started itself.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  {
+    id: "daemon-version-skew",
+    title: "Daemon Version Skew",
+    description: "A daemon speaking an older protocol: the connection is kept and Restart is offered because the app started it.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true, "0.0.9")),
+      );
     },
   },
   {
