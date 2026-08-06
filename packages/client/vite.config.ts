@@ -2,10 +2,57 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
+
+/**
+ * Copy `app.security.csp` from tauri.conf.json into the built HTML as a
+ * `<meta http-equiv>`.
+ *
+ * Tauri sends that policy as a response header for the bundled app, so the desktop
+ * build is covered without this. The **web** build (`build:web`) is served by the
+ * relay through `@fastify/static`, which sends no CSP header at all - a meta tag is
+ * the only way to give it the same policy without editing the relay. Reading the
+ * Tauri config rather than duplicating the string keeps one source of truth;
+ * `e2e/csp.spec.ts` asserts the two stay equal.
+ *
+ * Build-only on purpose. `vite dev` (and therefore `tauri dev`) serves an inline
+ * react-refresh preamble that `script-src 'self'` would block, so injecting this in
+ * dev would break the dev server rather than the thing we are trying to protect.
+ * The consequence is that the policy is exercised by builds and by
+ * `e2e/csp.spec.ts`, not by `pnpm dev`.
+ *
+ * `frame-ancestors` is stripped because it is ignored in a meta tag (and logs a
+ * console warning); it survives on the Tauri header, and the relay should send it
+ * as a header for the web build.
+ */
+const cspMeta: Plugin = {
+  name: "csp-meta-from-tauri-conf",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler(html) {
+      const conf = JSON.parse(readFileSync(resolve(__dirname, "src-tauri/tauri.conf.json"), "utf8"));
+      const csp: string | null = conf.app?.security?.csp ?? null;
+      if (!csp) return html;
+      const content = csp
+        .split(";")
+        .map((d: string) => d.trim())
+        .filter((d: string) => d && !d.startsWith("frame-ancestors"))
+        .join("; ");
+      // A meta policy only governs resources fetched after it is parsed, so it has
+      // to precede every script and link tag. It goes *after* <meta charset>
+      // because that one must stay inside the document's first 1024 bytes.
+      const tag = `<meta http-equiv="Content-Security-Policy" content="${content}" />`;
+      const charset = html.match(/<meta\s+charset=[^>]*>/i);
+      if (charset) return html.replace(charset[0], `${charset[0]}\n    ${tag}`);
+      return html.replace(/<head>/i, `<head>\n    ${tag}`);
+    },
+  },
+};
 
 // VS Code ships CSS that its own services install at runtime, so Vite must hand
 // it over as a string rather than injecting it. Prescribed by the
@@ -56,7 +103,7 @@ export default defineConfig(({ mode }) => {
   const isWeb = mode === "web";
 
   return {
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react()],
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react(), cspMeta],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
