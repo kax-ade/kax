@@ -9,6 +9,7 @@ import {
 import type { ArchiveInfo } from "@cadre/protocol";
 import { ArchiveHttpError } from "./client.js";
 import { FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE_FAILURES, SessionArchiver } from "./archiver.js";
+import { publishWriterLease, revokeWriterLease } from "./fence.js";
 import { SessionKeyStore } from "./key-store.js";
 
 function makeClientMock() {
@@ -681,5 +682,164 @@ describe("SessionArchiver", () => {
       offset += chunk.length;
     }
     expect(out).toEqual(bytes);
+  });
+
+  describe("writer lease (F1)", () => {
+    const LEASE = { fenceEpoch: 4, writerId: "w-self" };
+    const FENCED = new ArchiveHttpError(409, JSON.stringify({ error: "identity fenced", code: "identity_fenced" }));
+
+    it("presents the lease its forwarder claimed on every archive-mutating call", async () => {
+      const client = makeClientMock();
+      const info = archiveInfo({ currentKeyId: 0 });
+      client.findArchive.mockResolvedValue(info); // resumed, so it also rotates
+      client.postKeyWrap.mockResolvedValue(undefined);
+      client.rotateKeyEpoch.mockResolvedValue({ newKeyId: 1 });
+      client.registerChunk.mockResolvedValue({ index: 0, objectKey: "k", keyId: 1, putUrl: "u", ttlSeconds: 1 });
+      client.putObject.mockResolvedValue(undefined);
+      client.confirmChunk.mockResolvedValue(undefined);
+      client.patchStatus.mockResolvedValue(info);
+      publishWriterLease("M-lease", LEASE);
+      try {
+        const archiver = new SessionArchiver(
+          {
+            sessionId: "S", machineId: "M-lease", workspaceId: "W", ownerUserId: "U", vendor: "claude",
+            transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+          },
+          { client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => 4, now: () => 0 },
+        );
+        await archiver.start();
+        await archiver.finalize();
+
+        expect(client.rotateKeyEpoch).toHaveBeenCalledWith("S", expect.stringContaining("resume-S-"), LEASE);
+        expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining(LEASE));
+        expect(client.registerChunk).toHaveBeenCalledWith("S", expect.objectContaining({ index: 0, ...LEASE }));
+        expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining(LEASE));
+        expect(client.patchStatus).toHaveBeenCalledWith("S", expect.objectContaining({ status: "complete", ...LEASE }));
+      } finally {
+        revokeWriterLease("M-lease");
+      }
+    });
+
+    it("presents nothing when no lease was claimed, leaving pre-F1 bodies untouched", async () => {
+      const client = makeClientMock();
+      client.findArchive.mockResolvedValue(null);
+      client.createArchive.mockResolvedValue(archiveInfo());
+      client.postKeyWrap.mockResolvedValue(undefined);
+      client.registerChunk.mockResolvedValue({ index: 0, objectKey: "k", keyId: 0, putUrl: "u", ttlSeconds: 1 });
+      client.putObject.mockResolvedValue(undefined);
+      client.confirmChunk.mockResolvedValue(undefined);
+      const archiver = new SessionArchiver(
+        {
+          sessionId: "S", machineId: "M-noleaase", workspaceId: "W", ownerUserId: "U", vendor: "claude",
+          transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+        },
+        { client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => 4, now: () => 0 },
+      );
+      await archiver.start();
+      await archiver.tick();
+      expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0, expectedKeyId: 0 });
+      archiver.stop();
+    });
+
+    it("stops archiving for good when the relay fences the identity", async () => {
+      const client = makeClientMock();
+      client.findArchive.mockResolvedValue(null);
+      client.createArchive.mockResolvedValue(archiveInfo());
+      client.postKeyWrap.mockResolvedValue(undefined);
+      client.registerChunk.mockRejectedValue(FENCED);
+      const archiver = new SessionArchiver(
+        {
+          sessionId: "S", machineId: "M-fenced", workspaceId: "W", ownerUserId: "U", vendor: "claude",
+          transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+        },
+        {
+          client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => 4, now: () => 0,
+          writerLease: () => LEASE,
+        },
+      );
+      await archiver.start();
+      await archiver.tick();
+
+      expect(client.registerChunk).toHaveBeenCalledTimes(1);
+      // A fence is terminal, not a retryable failure: no upload, no confirmation, and
+      // crucially no status patch - that write is fenced too, and would report the
+      // surviving writer's archive as failed.
+      expect(client.putObject).not.toHaveBeenCalled();
+      expect(client.patchStatus).not.toHaveBeenCalled();
+
+      await archiver.tick();
+      await archiver.finalize();
+      expect(client.registerChunk).toHaveBeenCalledTimes(1);
+      expect(client.patchStatus).not.toHaveBeenCalled();
+    });
+
+    it("retries instead of stopping while its lease is not established yet", async () => {
+      const NOT_ESTABLISHED = new ArchiveHttpError(409, JSON.stringify({ code: "lease_not_established" }));
+      const client = makeClientMock();
+      client.findArchive.mockResolvedValue(null);
+      client.createArchive.mockResolvedValue(archiveInfo());
+      client.postKeyWrap.mockResolvedValue(undefined);
+      // The uplink claim has not landed; the relay refuses, retryably.
+      client.registerChunk
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockRejectedValueOnce(NOT_ESTABLISHED)
+        .mockResolvedValue({ index: 0, objectKey: "k", keyId: 0, putUrl: "u", ttlSeconds: 1 });
+      client.putObject.mockResolvedValue(undefined);
+      client.confirmChunk.mockResolvedValue(undefined);
+      const archiver = new SessionArchiver(
+        {
+          sessionId: "S", machineId: "M-pending", workspaceId: "W", ownerUserId: "U", vendor: "claude",
+          transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+        },
+        {
+          client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => 4, now: () => 0,
+          writerLease: () => LEASE,
+        },
+      );
+      await archiver.start();
+      // More refusals than MAX_CONSECUTIVE_FAILURES: a slow start must not mark the archive
+      // failed, because these are not flush failures.
+      for (let attempt = 0; attempt < MAX_CONSECUTIVE_FAILURES + 1; attempt += 1) await archiver.tick();
+      expect(client.patchStatus).not.toHaveBeenCalled();
+      expect(client.putObject).not.toHaveBeenCalled();
+
+      // Once the claim lands, the same delta is sealed and archived from the same offset.
+      await archiver.tick();
+      expect(client.putObject).toHaveBeenCalledTimes(1);
+      expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining(LEASE));
+      archiver.stop();
+    });
+
+    it("does not stop for a fence on a route it can lose harmlessly", async () => {
+      const client = makeClientMock();
+      client.findArchive.mockResolvedValue(null);
+      client.createArchive.mockResolvedValue(archiveInfo());
+      client.postKeyWrap.mockResolvedValue(undefined);
+      client.registerChunk.mockResolvedValue({ index: 0, objectKey: "k", keyId: 0, putUrl: "u", ttlSeconds: 1 });
+      client.putObject.mockResolvedValue(undefined);
+      client.confirmChunk.mockRejectedValueOnce(FENCED).mockResolvedValue(undefined);
+      const archiver = new SessionArchiver(
+        {
+          sessionId: "S", machineId: "M-fenced-confirm", workspaceId: "W", ownerUserId: "U", vendor: "claude",
+          transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+        },
+        {
+          client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => 4, now: () => 0,
+          writerLease: () => LEASE,
+        },
+      );
+      await archiver.start();
+      await archiver.tick();
+      // A fenced confirmation is terminal too - the writer has lost the identity, and its
+      // offset never advanced, so retrying would re-register the same index forever.
+      await archiver.tick();
+      await archiver.finalize();
+      expect(client.registerChunk).toHaveBeenCalledTimes(1);
+      expect(client.patchStatus).not.toHaveBeenCalled();
+    });
   });
 });

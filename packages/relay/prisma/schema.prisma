@@ -41,6 +41,17 @@ model Machine {
   sessions    Session[]
   checkouts   ProjectCheckout[]
 
+  // F1 (bundled-daemon design §15): cross-host writer lease. A state dir copied onto a
+  // second host duplicates this row's identity, so the relay is the only place that can
+  // order the two writers. fenceEpoch is the highest epoch ever claimed over a
+  // machine-authenticated uplink; fenceWriterId is the process that claimed it. The
+  // conflict columns are the operator-visible record that one identity is in use twice.
+  fenceEpoch         Int       @default(0)
+  fenceWriterId      String?
+  fenceClaimedAt     DateTime?
+  fenceConflictCount Int       @default(0)
+  fenceConflictAt    DateTime?
+
   @@index([workspaceId])
 }
 

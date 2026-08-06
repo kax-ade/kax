@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
+import { decideFenceClaim } from "./fence.js";
 
 export type UserRow = {
   id: string;
@@ -22,6 +23,36 @@ export type MachineRow = {
   ownerUserId: string;
   workspaceId?: string;
   lastSeenAt: number;
+};
+
+/**
+ * F1: the relay-side half of the cross-host writer lease (bundled-daemon design §15).
+ *
+ * `fenceEpoch` is the highest epoch any daemon has ever claimed for this machine id over
+ * the machine-authenticated uplink; 0 means never claimed. `writerId` names the process
+ * that holds it — two hosts restored from the same state dir share a counter, so the
+ * epoch alone cannot tell them apart. The conflict fields are the durable, operator-
+ * visible evidence that one identity is being used twice.
+ */
+export type MachineFenceRow = {
+  machineId: string;
+  fenceEpoch: number;
+  writerId?: string;
+  claimedAt?: number;
+  conflictCount: number;
+  conflictAt?: number;
+};
+
+export type MachineFenceClaim = {
+  /**
+   * `claimed` — this lease is now the writer (a strictly higher epoch, or the first ever).
+   * `held`    — the same process re-presenting the lease it already holds (a reconnect).
+   * `fenced`  — a lower epoch, or an equal epoch from a different process: refused.
+   */
+  outcome: "claimed" | "held" | "fenced";
+  fence: MachineFenceRow;
+  /** Set on `claimed` when a *different* writer held the epoch being superseded. */
+  supersededWriterId?: string;
 };
 
 export type InviteKind = "user" | "machine";
@@ -245,6 +276,16 @@ export interface RelayStore {
   consumeInvite(code: string, kind: InviteKind, now: number): Promise<InviteRow | null>;
   touchMachine(machineId: string, lastSeenAt: number): Promise<void>;
   listMachines(): Promise<MachineRow[]>;
+  /**
+   * F1: atomically compare-and-set the machine's writer lease. Must be called only for a
+   * claim proven over the machine-authenticated uplink socket — an HTTP caller presenting
+   * a lease may never raise the high-water mark, or a duplicated host could take the lease
+   * simply by asserting a larger number. Returns null when the machine does not exist.
+   */
+  claimMachineFence(input: { machineId: string; fenceEpoch: number; writerId: string; now: number }): Promise<MachineFenceClaim | null>;
+  getMachineFence(machineId: string): Promise<MachineFenceRow | null>;
+  /** F1: durable evidence of a refused write from a non-holder. */
+  recordMachineFenceConflict(machineId: string, now: number): Promise<MachineFenceRow | null>;
   upsertSession(session: RegistrySession): Promise<void>;
   removeSession(sessionId: string): Promise<void>;
   findSession(sessionId: string): Promise<RegistrySession | null>;
@@ -486,6 +527,8 @@ export class InMemoryRelayStore implements RelayStore {
 
   private readonly users = new Map<string, UserRow>();
   private readonly machines = new Map<string, MachineRow>();
+  /** F1: writer leases, kept beside the machine rows so MachineRow stays a routing shape. */
+  private readonly fences = new Map<string, MachineFenceRow>();
   private readonly invites = new Map<string, InviteRow>();
   private readonly sessions = new Map<string, RegistrySession>();
   private readonly keyGrants = new Map<string, KeyGrant>();
@@ -656,6 +699,51 @@ export class InMemoryRelayStore implements RelayStore {
     if (!machine) return;
 
     machine.lastSeenAt = lastSeenAt;
+  }
+
+  private fenceRow(machineId: string): MachineFenceRow | null {
+    if (!this.machines.has(machineId)) return null;
+    let fence = this.fences.get(machineId);
+    if (fence === undefined) {
+      fence = { machineId, fenceEpoch: 0, conflictCount: 0 };
+      this.fences.set(machineId, fence);
+    }
+    return fence;
+  }
+
+  async claimMachineFence(input: { machineId: string; fenceEpoch: number; writerId: string; now: number }): Promise<MachineFenceClaim | null> {
+    const fence = this.fenceRow(input.machineId);
+    if (fence === null) return null;
+    const outcome = decideFenceClaim(fence, input);
+    if (outcome === "fenced") {
+      fence.conflictCount += 1;
+      fence.conflictAt = input.now;
+      return { outcome, fence: { ...fence } };
+    }
+    const supersededWriterId = outcome === "claimed" && fence.writerId !== undefined && fence.writerId !== input.writerId
+      ? fence.writerId
+      : undefined;
+    fence.fenceEpoch = input.fenceEpoch;
+    fence.writerId = input.writerId;
+    fence.claimedAt = input.now;
+    return {
+      outcome,
+      fence: { ...fence },
+      ...(supersededWriterId !== undefined ? { supersededWriterId } : {}),
+    };
+  }
+
+  async getMachineFence(machineId: string): Promise<MachineFenceRow | null> {
+    const fence = this.fenceRow(machineId);
+    return fence === null ? null : { ...fence };
+  }
+
+  async recordMachineFenceConflict(machineId: string, now: number): Promise<MachineFenceRow | null> {
+    const fence = this.fenceRow(machineId);
+    if (fence === null) return null;
+    fence.conflictCount += 1;
+    fence.conflictAt = now;
+    return { ...fence };
   }
 
   async listMachines(): Promise<MachineRow[]> {

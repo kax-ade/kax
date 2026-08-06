@@ -9,6 +9,7 @@ import {
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
+import { revokeWriterLease, writerLeaseFor } from "./archive/fence.js";
 import { AdapterRegistry } from "./registry.js";
 import { RelayForwarder } from "./forwarder.js";
 import { SessionManager } from "./manager.js";
@@ -89,6 +90,8 @@ function makeHarness(extra: {
   capabilities?: () => Vendor[];
   handleSessionFork?: (event: SessionForkEvent) => void;
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
+  claimWriterLease?: () => Promise<{ fenceEpoch: number; writerId: string }>;
+  onFenced?: (event: { fenceEpoch: number }) => void;
 } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
@@ -140,6 +143,9 @@ function makeHarness(extra: {
     relayOnly: extra.relayOnly,
     log: extra.log,
     sessionKeyStore,
+    // Never let a test bump the real ~/.cadre counter.
+    claimWriterLease: extra.claimWriterLease ?? (async () => ({ fenceEpoch: 7, writerId: `w-${machineId}` })),
+    ...(extra.onFenced !== undefined ? { onFenced: extra.onFenced } : {}),
   });
   const openGrant = (grant: KeyGrant): string | null =>
     boxOpen({ ciphertext: grant.boxedKey, nonce: grant.nonce },
@@ -465,6 +471,7 @@ describe("RelayForwarder", () => {
       listSessions: () => [], onEvent: () => () => {}, handle: () => {},
       sessionKeyStore: new SessionKeyStore(),
       fetchImpl: h.fetchImpl as unknown as typeof fetch,
+      claimWriterLease: async () => ({ fenceEpoch: 1, writerId: "w-token-test" }),
       socketFactory: (_url, getToken) => { captured = getToken; return makeFakeSocket() as never; },
     });
     await forwarder.start();
@@ -782,5 +789,104 @@ describe("RelayForwarder", () => {
     expect(peers[0]!.sent).toHaveLength(1); // channel closed: not used
     const socketReply = h.frames().at(-1)! as { targetUserId?: string };
     expect(socketReply.targetUserId).toBe("u-owner"); // floor reply, 3R-targeted
+  });
+
+  describe("writer lease (F1)", () => {
+    const helloOf = (h: ReturnType<typeof makeHarness>) =>
+      h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+        .payload as { fenceEpoch?: number; writerId?: string };
+
+    it("claims a lease, presents it on hello, and publishes it for the archiver", async () => {
+      const h = makeHarness({ machineId: "m-lease", claimWriterLease: async () => ({ fenceEpoch: 9, writerId: "w-1" }) });
+      try {
+        await h.forwarder.start();
+        expect(helloOf(h)).toMatchObject({ fenceEpoch: 9, writerId: "w-1" });
+        // The archive HTTP client is built elsewhere, so the lease is handed over through
+        // the process registry.
+        expect(writerLeaseFor("m-lease")).toEqual({ fenceEpoch: 9, writerId: "w-1" });
+      } finally {
+        revokeWriterLease("m-lease");
+      }
+    });
+
+    it("runs unfenced when the state-dir counter cannot be persisted", async () => {
+      const logged: string[] = [];
+      const h = makeHarness({
+        machineId: "m-nocounter",
+        log: (line) => logged.push(line),
+        claimWriterLease: async () => { throw new Error("EACCES"); },
+      });
+      await h.forwarder.start();
+      expect(helloOf(h).fenceEpoch).toBeUndefined();
+      expect(writerLeaseFor("m-nocounter")).toBeUndefined();
+      expect(logged.join("\n")).toContain("writer lease");
+    });
+
+    it("treats a relay fence as terminal: revokes the lease and stops reconnecting", async () => {
+      const logged: string[] = [];
+      const fenced: { fenceEpoch: number }[] = [];
+      const h = makeHarness({
+        machineId: "m-fenced",
+        log: (line) => logged.push(line),
+        onFenced: (event) => fenced.push(event),
+        claimWriterLease: async () => ({ fenceEpoch: 2, writerId: "w-old" }),
+      });
+      try {
+        await h.forwarder.start();
+        expect(writerLeaseFor("m-fenced")).toBeDefined();
+        const helloCount = h.socket.sent.filter((m) => (m.payload as { type: string })?.type === "uplink.hello").length;
+
+        h.socket.emit("fenced", {
+          type: "machine.fenced", machineId: "m-fenced", reason: "identity-fenced", fenceEpoch: 3,
+        });
+        await settle();
+
+        expect(fenced).toEqual([{ type: "machine.fenced", machineId: "m-fenced", reason: "identity-fenced", fenceEpoch: 3 }]);
+        expect(logged.join("\n")).toContain("identity-fenced");
+        // The archiver must stop presenting a lease this daemon no longer holds.
+        expect(writerLeaseFor("m-fenced")).toBeUndefined();
+        expect(h.socket.connected).toBe(false);
+
+        // A reconnect would only be fenced again, and the surviving host is archiving.
+        h.socket.connect();
+        await settle();
+        const after = h.socket.sent.filter((m) => (m.payload as { type: string })?.type === "uplink.hello").length;
+        expect(after).toBe(helloCount);
+        expect(h.socket.connected).toBe(false);
+      } finally {
+        revokeWriterLease("m-fenced");
+      }
+    });
+
+    it("ignores a stale fence notice for an epoch it has already superseded", async () => {
+      const h = makeHarness({ machineId: "m-stale", claimWriterLease: async () => ({ fenceEpoch: 12, writerId: "w-new" }) });
+      try {
+        await h.forwarder.start();
+        // Broadcast aimed at our predecessor, delivered late by a second relay node.
+        h.socket.emit("fenced", {
+          type: "machine.fenced", machineId: "m-stale", reason: "identity-fenced", fenceEpoch: 11,
+        });
+        await settle();
+        expect(writerLeaseFor("m-stale")).toEqual({ fenceEpoch: 12, writerId: "w-new" });
+        expect(h.socket.connected).toBe(true);
+      } finally {
+        revokeWriterLease("m-stale");
+      }
+    });
+
+    it("ignores a fence aimed at a different machine id", async () => {
+      const h = makeHarness({ machineId: "m-keep", claimWriterLease: async () => ({ fenceEpoch: 1, writerId: "w-keep" }) });
+      try {
+        await h.forwarder.start();
+        h.socket.emit("fenced", {
+          type: "machine.fenced", machineId: "m-other", reason: "identity-fenced", fenceEpoch: 5,
+        });
+        await settle();
+        expect(writerLeaseFor("m-keep")).toBeDefined();
+        expect(h.socket.connected).toBe(true);
+      } finally {
+        revokeWriterLease("m-keep");
+      }
+    });
   });
 });

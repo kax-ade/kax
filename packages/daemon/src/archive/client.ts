@@ -9,6 +9,7 @@ import type {
   ChunkConfirmRequest,
   ChunkRegisterRequest,
   ChunkRegisterResponse,
+  WriterLease,
 } from "@cadre/protocol";
 
 export interface ArchiveClientOptions {
@@ -121,8 +122,8 @@ export class ArchiveClient {
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
   }
 
-  async rotateKeyEpoch(sessionId: string, operationId?: string): Promise<ArchiveRotateKeyResponse> {
-    const body: ArchiveRotateKeyRequest = { reason: "resume" };
+  async rotateKeyEpoch(sessionId: string, operationId?: string, lease?: WriterLease): Promise<ArchiveRotateKeyResponse> {
+    const body: ArchiveRotateKeyRequest = { reason: "resume", ...lease };
     if (operationId !== undefined) body.operationId = operationId;
     const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/rotate-key`, () => ({
       method: "POST",

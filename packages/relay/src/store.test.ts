@@ -922,6 +922,71 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listArchiveKeyWraps(a.id)).toEqual([]);
     });
   });
+
+  describe("machine writer lease (F1)", () => {
+    const makeMachine = async (store: RelayStore, publicKey = "pk-fence") => {
+      const owner = await store.createUserWithPassword({ email: `${publicKey}@e.co`, passwordHash: "h", displayName: "O" });
+      return await store.createMachine(publicKey, "box", owner.id);
+    };
+
+    it("reports no lease for a machine no daemon has claimed", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      expect(await store.getMachineFence(machine.id)).toMatchObject({
+        machineId: machine.id, fenceEpoch: 0, conflictCount: 0,
+      });
+      expect((await store.getMachineFence(machine.id))!.writerId).toBeUndefined();
+      expect(await store.getMachineFence("missing")).toBeNull();
+      expect(await store.claimMachineFence({ machineId: "missing", fenceEpoch: 1, writerId: "w", now: 1 })).toBeNull();
+    });
+
+    it("grants the lease to the first claim and re-admits the same writer on reconnect", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      const first = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 1, writerId: "w-a", now: 100 });
+      expect(first).toMatchObject({ outcome: "claimed", fence: { fenceEpoch: 1, writerId: "w-a", claimedAt: 100 } });
+      expect(first!.supersededWriterId).toBeUndefined();
+
+      // A dropped socket reconnects with the identical lease: it must not be locked out.
+      const again = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 1, writerId: "w-a", now: 200 });
+      expect(again).toMatchObject({ outcome: "held", fence: { fenceEpoch: 1, writerId: "w-a" } });
+      expect((await store.getMachineFence(machine.id))!.conflictCount).toBe(0);
+    });
+
+    it("hands the lease to a higher epoch and fences the previous holder", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 4, writerId: "w-a", now: 100 });
+      const taken = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 5, writerId: "w-b", now: 200 });
+      expect(taken).toMatchObject({ outcome: "claimed", fence: { fenceEpoch: 5, writerId: "w-b" }, supersededWriterId: "w-a" });
+
+      const loser = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 4, writerId: "w-a", now: 300 });
+      expect(loser).toMatchObject({ outcome: "fenced", fence: { fenceEpoch: 5, writerId: "w-b" } });
+      expect(loser!.fence.conflictCount).toBe(1);
+      expect(loser!.fence.conflictAt).toBe(300);
+    });
+
+    it("fences a colliding epoch from a different writer", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 2, writerId: "w-a", now: 100 });
+      // Both hosts copied the same counter file, so their epochs collide; the holder id
+      // is what tells them apart.
+      const collision = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 2, writerId: "w-b", now: 200 });
+      expect(collision).toMatchObject({ outcome: "fenced", fence: { fenceEpoch: 2, writerId: "w-a", conflictCount: 1 } });
+    });
+
+    it("records a conflict raised by a rejected HTTP write", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 3, writerId: "w-a", now: 100 });
+      expect(await store.recordMachineFenceConflict(machine.id, 400)).toMatchObject({
+        fenceEpoch: 3, writerId: "w-a", conflictCount: 1, conflictAt: 400,
+      });
+      expect(await store.recordMachineFenceConflict(machine.id, 500)).toMatchObject({ conflictCount: 2, conflictAt: 500 });
+      expect(await store.recordMachineFenceConflict("missing", 500)).toBeNull();
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());

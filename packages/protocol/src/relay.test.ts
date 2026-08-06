@@ -29,6 +29,12 @@ import {
   RecoveryShareInfo,
   RecoveryShareProvisionRequest,
   UplinkHello, UplinkMessage, UplinkSessionUpsert, UplinkSessionRemoved, UplinkPresence,
+  ChunkConfirmRequest,
+  ChunkRegisterRequest,
+  ArchiveKeyWrapPostRequest,
+  ArchiveStatusPatch,
+  MachineFencedEvent,
+  WriterLease,
   MachineShareInfo,
   ShareCreateRequest,
   ShareRole,
@@ -91,6 +97,43 @@ describe("relay schemas", () => {
     expect(UplinkSessionUpsert.parse(up)).toEqual(up);
     const rm = { type: "uplink.session.removed", sessionId: "s-1" };
     expect(UplinkSessionRemoved.parse(rm)).toEqual(rm);
+  });
+
+  it("carries an optional writer lease on uplink.hello (F1)", () => {
+    const hello = {
+      type: "uplink.hello",
+      sessions: [],
+      capabilities: [],
+      fenceEpoch: 7,
+      writerId: "w-abc",
+    };
+    expect(UplinkHello.parse(hello)).toEqual(hello);
+    // Absent on an older daemon: the relay treats it as "presents no lease".
+    const legacy = { type: "uplink.hello", sessions: [], capabilities: [] };
+    expect(UplinkHello.parse(legacy)).toEqual(legacy);
+    // Epoch 0 is the never-claimed sentinel, so a claim must be >= 1.
+    expect(UplinkHello.safeParse({ ...hello, fenceEpoch: 0 }).success).toBe(false);
+    expect(UplinkHello.safeParse({ ...hello, writerId: "" }).success).toBe(false);
+    expect(WriterLease.parse({ fenceEpoch: 7, writerId: "w-abc" })).toEqual({ fenceEpoch: 7, writerId: "w-abc" });
+  });
+
+  it("carries the writer lease on every archive-mutating request (F1)", () => {
+    const lease = { fenceEpoch: 3, writerId: "w-1" };
+    expect(ChunkRegisterRequest.parse({ index: 0, ...lease })).toEqual({ index: 0, ...lease });
+    expect(ChunkConfirmRequest.parse({ nonce: "n", size: 4, ...lease })).toEqual({ nonce: "n", size: 4, ...lease });
+    expect(ArchiveRotateKeyRequest.parse({ reason: "resume", ...lease })).toEqual({ reason: "resume", ...lease });
+    expect(ArchiveStatusPatch.parse({ status: "complete", ...lease })).toEqual({ status: "complete", ...lease });
+    expect(ArchiveKeyWrapPostRequest.parse({
+      recipient: "owner", boxed: "b", nonce: "n", senderPublicKey: "s", ...lease,
+    })).toEqual({ keyId: 0, recipient: "owner", boxed: "b", nonce: "n", senderPublicKey: "s", ...lease });
+    // Still optional: a user device holds no lease.
+    expect(ChunkRegisterRequest.parse({ index: 0 })).toEqual({ index: 0 });
+  });
+
+  it("accepts the terminal identity-fenced event (F1)", () => {
+    const event = { type: "machine.fenced", machineId: "m-1", reason: "identity-fenced", fenceEpoch: 9 };
+    expect(MachineFencedEvent.parse(event)).toEqual(event);
+    expect(MachineFencedEvent.safeParse({ ...event, reason: "whatever" }).success).toBe(false);
   });
 
   it("accepts relay frames with sender/target user ids (3R)", () => {

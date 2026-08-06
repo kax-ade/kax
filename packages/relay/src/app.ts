@@ -1398,6 +1398,27 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { userId: owner.id, publicKey: owner.publicKey, displayName: owner.displayName };
   });
 
+  /**
+   * F1 (bundled-daemon design §15): the operator-visible half of the writer lease. A
+   * state dir copied onto a second host cannot be seen locally, so this is where a user
+   * finds out their machine identity is in use twice: `conflictCount` counts archive
+   * writes and uplink claims the relay refused because they came from a writer that does
+   * not hold the lease, and `writerId` identifies the process that currently does.
+   */
+  app.get("/machines/:id/fence", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    const { id } = request.params as { id: string };
+    const machine = await deps.store.findMachine(id);
+    const allowed =
+      machine !== null &&
+      ((principal?.kind === "machine" && principal.id === id) ||
+        (principal?.kind === "user" && principal.id === machine.ownerUserId));
+    if (!machine || !allowed) return sendUnauthorized(reply); // uniform deny
+    const fence = await deps.store.getMachineFence(id);
+    if (fence === null) return reply.code(404).send(NOT_FOUND);
+    return fence;
+  });
+
   app.get("/users", async (request, reply) => {
     const principal = await readBearerPrincipal(request, deps.auth);
     if (principal === null) {

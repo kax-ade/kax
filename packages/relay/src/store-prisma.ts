@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
+import { decideFenceClaim } from "./fence.js";
 import type {
   ArchiveChunkRow,
   ArchiveKeyWrapRecipient,
@@ -13,6 +14,8 @@ import type {
   DeviceRow,
   EmailVerificationRow,
   InviteRow,
+  MachineFenceClaim,
+  MachineFenceRow,
   MachineRow,
   OrgRecoveryShareRow,
   RecoveryShareRow,
@@ -119,6 +122,34 @@ function toMachine(machine: PrismaMachineRow): MachineRow {
   }
 
   return row;
+}
+
+const FENCE_SELECT = {
+  fenceEpoch: true,
+  fenceWriterId: true,
+  fenceClaimedAt: true,
+  fenceConflictCount: true,
+  fenceConflictAt: true,
+} as const;
+
+type PrismaFenceRow = {
+  fenceEpoch: number;
+  fenceWriterId: string | null;
+  fenceClaimedAt: Date | null;
+  fenceConflictCount: number;
+  fenceConflictAt: Date | null;
+};
+
+function toFence(machineId: string, row: PrismaFenceRow): MachineFenceRow {
+  const fence: MachineFenceRow = {
+    machineId,
+    fenceEpoch: row.fenceEpoch,
+    conflictCount: row.fenceConflictCount,
+  };
+  if (row.fenceWriterId !== null) fence.writerId = row.fenceWriterId;
+  if (row.fenceClaimedAt !== null) fence.claimedAt = row.fenceClaimedAt.getTime();
+  if (row.fenceConflictAt !== null) fence.conflictAt = row.fenceConflictAt.getTime();
+  return fence;
 }
 
 function toInviteKind(kind: string): InviteRow["kind"] {
@@ -887,6 +918,64 @@ export class PrismaRelayStore implements RelayStore {
       orderBy: { createdAt: "asc" },
     });
     return machines.map(toMachine);
+  }
+
+  async claimMachineFence(input: { machineId: string; fenceEpoch: number; writerId: string; now: number }): Promise<MachineFenceClaim | null> {
+    // Serializable: two hosts racing their claims must not both read the old mark and
+    // both conclude they took the lease.
+    return await this.prisma.$transaction(async (tx) => {
+      const row = await tx.machine.findUnique({
+        where: { id: input.machineId },
+        select: FENCE_SELECT,
+      });
+      if (row === null) return null;
+      const current = toFence(input.machineId, row);
+      const outcome = decideFenceClaim(current, input);
+      if (outcome === "fenced") {
+        const updated = await tx.machine.update({
+          where: { id: input.machineId },
+          data: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(input.now) },
+          select: FENCE_SELECT,
+        });
+        return { outcome, fence: toFence(input.machineId, updated) };
+      }
+      const superseded = outcome === "claimed" && current.writerId !== undefined && current.writerId !== input.writerId
+        ? current.writerId
+        : undefined;
+      const updated = await tx.machine.update({
+        where: { id: input.machineId },
+        data: {
+          fenceEpoch: input.fenceEpoch,
+          fenceWriterId: input.writerId,
+          fenceClaimedAt: new Date(input.now),
+        },
+        select: FENCE_SELECT,
+      });
+      return {
+        outcome,
+        fence: toFence(input.machineId, updated),
+        ...(superseded !== undefined ? { supersededWriterId: superseded } : {}),
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
+
+  async getMachineFence(machineId: string): Promise<MachineFenceRow | null> {
+    const row = await this.prisma.machine.findUnique({ where: { id: machineId }, select: FENCE_SELECT });
+    return row === null ? null : toFence(machineId, row);
+  }
+
+  async recordMachineFenceConflict(machineId: string, now: number): Promise<MachineFenceRow | null> {
+    try {
+      const row = await this.prisma.machine.update({
+        where: { id: machineId },
+        data: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(now) },
+        select: FENCE_SELECT,
+      });
+      return toFence(machineId, row);
+    } catch (error) {
+      if (!isPrismaKnownRequestError(error, "P2025")) throw error;
+      return null;
+    }
   }
 
   async upsertSession(session: RegistrySession): Promise<void> {
