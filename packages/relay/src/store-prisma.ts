@@ -1224,9 +1224,29 @@ export class PrismaRelayStore implements RelayStore {
     index: number;
     keyId: number;
     objectKey: string;
-  }): Promise<ArchiveChunkRow> {
+    expectedKeyId?: number;
+  }): Promise<ArchiveChunkRow | null> {
+    if (input.expectedKeyId !== undefined) {
+      // Serializable so a rotation cannot slip between the epoch check and the write:
+      // a chunk stamped with an epoch whose wraps hold a different key is unreadable.
+      return await this.prisma.$transaction(async (tx) => {
+        const archive = await tx.sessionArchive.findUnique({
+          where: { id: input.archiveId },
+          select: { currentKeyId: true },
+        });
+        if (archive === null || archive.currentKeyId !== input.expectedKeyId) return null;
+        return await this.upsertChunkSlot(tx, input);
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }
+    return await this.upsertChunkSlot(this.prisma, input);
+  }
+
+  private async upsertChunkSlot(
+    tx: Pick<PrismaClient, "archiveChunk">,
+    input: { archiveId: string; index: number; keyId: number; objectKey: string },
+  ): Promise<ArchiveChunkRow> {
     try {
-      return toArchiveChunk(await this.prisma.archiveChunk.create({
+      return toArchiveChunk(await tx.archiveChunk.create({
         data: {
           archiveId: input.archiveId,
           index: input.index,
@@ -1236,7 +1256,7 @@ export class PrismaRelayStore implements RelayStore {
       }));
     } catch (error) {
       if (!isPrismaKnownRequestError(error, "P2002")) throw error;
-      const existing = await this.prisma.archiveChunk.findUnique({
+      const existing = await tx.archiveChunk.findUnique({
         where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
       });
       if (existing === null) throw error;
@@ -1245,7 +1265,7 @@ export class PrismaRelayStore implements RelayStore {
       // re-stamp it: returning it as-is would hand back the old epoch and object key
       // while the caller uploads ciphertext sealed under the current key.
       if (existing.confirmed) return toArchiveChunk(existing);
-      return toArchiveChunk(await this.prisma.archiveChunk.update({
+      return toArchiveChunk(await tx.archiveChunk.update({
         where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
         data: { keyId: input.keyId, objectKey: input.objectKey },
       }));

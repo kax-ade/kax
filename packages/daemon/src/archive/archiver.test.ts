@@ -421,6 +421,43 @@ describe("SessionArchiver", () => {
     archiver.stop();
   });
 
+  it("resyncs counters instead of stalling when a confirmation landed but its reply was lost", async () => {
+    const client = makeClientMock();
+    const info = archiveInfo();
+    client.findArchive.mockResolvedValueOnce(null); // start(): fresh archive
+    client.createArchive.mockResolvedValue(info);
+    client.postKeyWrap.mockResolvedValue(undefined);
+    client.registerChunk
+      .mockResolvedValueOnce({ index: 0, objectKey: "o", keyId: 0, putUrl: "u", ttlSeconds: 60 })
+      .mockRejectedValueOnce(new ArchiveHttpError(409, JSON.stringify({ error: "chunk already confirmed", code: "chunk_already_confirmed" })))
+      .mockResolvedValueOnce({ index: 1, objectKey: "o1", keyId: 0, putUrl: "u1", ttlSeconds: 60 });
+    client.putObject.mockResolvedValue(undefined);
+    // The relay recorded the chunk; only the response was lost.
+    client.confirmChunk.mockRejectedValueOnce(new Error("socket hang up")).mockResolvedValue(undefined);
+
+    let size = 4;
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async (_p, from, to) => new Uint8Array(to - from), statSize: async () => size, now: () => 0 },
+    );
+
+    await archiver.start();
+    await archiver.tick(); // registers + uploads index 0, confirm reply lost
+
+    // The relay's manifest now shows the chunk as durable.
+    client.findArchive.mockResolvedValue({ ...info, chunkCount: 1, totalBytes: 4 });
+    await archiver.tick(); // hits 409 already-confirmed, resyncs rather than looping
+
+    size = 8;
+    await archiver.tick();
+    // Archiving continued past the lost confirmation instead of retrying index 0.
+    expect(client.registerChunk).toHaveBeenLastCalledWith("S", { index: 1, expectedKeyId: 0 });
+    archiver.stop();
+  });
+
   it("re-seals instead of uploading when registration reports the epoch moved", async () => {
     const client = makeClientMock();
     client.findArchive.mockResolvedValue(null);
@@ -428,7 +465,7 @@ describe("SessionArchiver", () => {
     client.postKeyWrap.mockResolvedValue(undefined);
     // The archive rotated between sealing and registering.
     client.registerChunk
-      .mockRejectedValueOnce(new ArchiveHttpError(409, "key epoch changed"))
+      .mockRejectedValueOnce(new ArchiveHttpError(409, JSON.stringify({ error: "key epoch changed", code: "key_epoch_changed" })))
       .mockResolvedValueOnce({ index: 0, objectKey: "o", keyId: 1, putUrl: "u", ttlSeconds: 60 });
     client.putObject.mockResolvedValue(undefined);
     client.confirmChunk.mockResolvedValue(undefined);

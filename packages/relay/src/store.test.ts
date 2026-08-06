@@ -776,6 +776,26 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.incrementArchiveKeyId("missing", "op-4")).toBeNull();
     });
 
+    it("refuses to register a chunk when the archive has left the expected epoch", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "fence@e.co", passwordHash: "h", displayName: "Fence" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const a = await store.createSessionArchive({ sessionId: "S-fence", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+
+      // Matching epoch registers as usual.
+      expect(await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "k0", expectedKeyId: 0 }))
+        .toMatchObject({ index: 0, keyId: 0 });
+
+      await store.incrementArchiveKeyId(a.id);
+
+      // Sealed under epoch 0, archive now at 1: must not be written at all.
+      expect(await store.registerArchiveChunk({ archiveId: a.id, index: 1, keyId: 0, objectKey: "k1", expectedKeyId: 0 }))
+        .toBeNull();
+      expect(await store.listArchiveChunks(a.id)).toHaveLength(1);
+      expect(await store.registerArchiveChunk({ archiveId: "missing", index: 0, keyId: 0, objectKey: "x", expectedKeyId: 0 }))
+        .toBeNull();
+    });
+
     it("persists machine id on a session archive when supplied", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "u-machine@e.co", passwordHash: "h", displayName: "U" });
@@ -814,7 +834,7 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       const a = await store.createSessionArchive({ sessionId: "S2", workspaceId: ws.id, ownerUserId: owner.id, vendor: "codex" });
 
       const c1 = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "ws/W/sess/S2/0-0.bin" });
-      expect(c1.confirmed).toBe(false);
+      expect(c1?.confirmed).toBe(false);
       // An unconfirmed slot belongs to a writer that abandoned it, so re-registering
       // re-stamps epoch and object key: the new writer seals under its own key, and
       // handing back the old stamp would pair its ciphertext with the wrong wrap.

@@ -312,20 +312,31 @@ export interface RelayStore {
   findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null>;
   updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null>;
   /**
-   * Advances the archive's key epoch. When `operationId` is supplied the increment
-   * happens at most once per id: a retry after a lost response returns the epoch the
-   * first attempt created, so a caller can retry safely instead of burning an epoch.
+   * Advances the archive's key epoch. When `operationId` is supplied it is compared
+   * against the most recently applied one, so an immediate retry after a lost response
+   * returns the epoch the first attempt created instead of burning another.
+   *
+   * Only the latest id is remembered: a retry that arrives after a *different*
+   * rotation has since been applied will advance the epoch again. That costs an empty
+   * epoch, not correctness - readers derive epochs from the chunks that exist.
    */
   incrementArchiveKeyId(archiveId: string, operationId?: string): Promise<number | null>;
   listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]>;
   deleteSessionArchive(archiveId: string): Promise<boolean>;
 
+  /**
+   * Registers (or re-stamps) a chunk slot. When `expectedKeyId` is supplied the write
+   * is conditional on the archive still being at that epoch, and returns null if it
+   * has rotated — the check has to be atomic with the insert, or a rotation landing
+   * between the two would stamp the chunk with an epoch whose wraps hold another key.
+   */
   registerArchiveChunk(input: {
     archiveId: string;
     index: number;
     keyId: number;
     objectKey: string;
-  }): Promise<ArchiveChunkRow>;
+    expectedKeyId?: number;
+  }): Promise<ArchiveChunkRow | null>;
   confirmArchiveChunk(input: {
     archiveId: string;
     index: number;
@@ -915,7 +926,10 @@ export class InMemoryRelayStore implements RelayStore {
     index: number;
     keyId: number;
     objectKey: string;
-  }): Promise<ArchiveChunkRow> {
+    expectedKeyId?: number;
+  }): Promise<ArchiveChunkRow | null> {
+    const archive = this.archives.get(input.archiveId);
+    if (input.expectedKeyId !== undefined && archive?.currentKeyId !== input.expectedKeyId) return null;
     const key = InMemoryRelayStore.chunkKey(input.archiveId, input.index);
     const existing = this.archiveChunks.get(key);
     if (existing) {
