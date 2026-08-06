@@ -4,6 +4,7 @@ import { generateSigningKeyPair } from "@cadre/crypto";
 import { buildGuardianShares, buildOrgShares } from "../crypto/shamir.js";
 import { provisionGuardianShares, deleteGuardianShares } from "../relay/recovery-shares.js";
 import { provisionOrgRecovery, deleteOrgRecovery } from "../relay/org-recovery.js";
+import { updateWorkspaceArchiveSettings } from "../relay/archive-settings.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
@@ -80,6 +81,16 @@ export function RecoveryConfigPanel({
         const threshold = clampThreshold(guardianThreshold, selectedGuardians.length, 2);
         const body = await buildGuardianShares(userId, uskB64, selectedGuardians, threshold);
         await provisionGuardianShares(relayUrl, token, body, fetchImpl);
+        // Guardian shares live on the account, so without this the workspace kept its
+        // previous recoveryMode: new archives would still be wrapped to a stale org
+        // key (or to nothing) while this panel reported guardians as saved.
+        if (initialMode === "org-key") {
+          await deleteOrgRecovery(relayUrl, token, workspaceId, fetchImpl);
+        }
+        await updateWorkspaceArchiveSettings(relayUrl, token, workspaceId, {
+          recoveryMode: "guardians",
+          orgRecoveryPublicKey: null,
+        }, fetchImpl);
       } else {
         const orgKey = generateSigningKeyPair();
         const threshold = clampThreshold(orgThreshold, selectedAdmins.length, 3);

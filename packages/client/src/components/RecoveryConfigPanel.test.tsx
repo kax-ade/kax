@@ -46,6 +46,43 @@ describe("RecoveryConfigPanel", () => {
     expect(body.shares).toHaveLength(3);
   });
 
+  it("persists guardians as the workspace recovery mode and clears a previous org key", async () => {
+    const userKey = generateSigningKeyPair();
+    const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async () =>
+      new Response(JSON.stringify({ ok: true, recoveryMode: "guardians" }), { status: 200, headers: { "content-type": "application/json" } }));
+
+    render(
+      <RecoveryConfigPanel
+        relayUrl="http://relay.test"
+        token="tok-1"
+        userId="u-1"
+        workspaceId="w-1"
+        uskB64={userKey.secretKey}
+        guardianDevices={devices("guardian", 3)}
+        adminDevices={devices("admin", 5)}
+        initialMode="org-key"
+        fetchImpl={fetchMock}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("recovery mode"), { target: { value: "guardians" } });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    const calls = fetchMock.mock.calls.map(([url, init]) => [String(url), init?.method]);
+    // Shares uploaded, the stale org key torn down, and the workspace mode recorded -
+    // otherwise new archives keep being wrapped to the old org key.
+    expect(calls).toEqual([
+      ["http://relay.test/auth/recovery/shares", "POST"],
+      ["http://relay.test/workspaces/w-1/org-recovery", "DELETE"],
+      ["http://relay.test/workspaces/w-1/archive-settings", "PUT"],
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toMatchObject({
+      recoveryMode: "guardians",
+      orgRecoveryPublicKey: null,
+    });
+  });
+
   it("provisions org-key shares with the default 3-of-5 threshold", async () => {
     const userKey = generateSigningKeyPair();
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async () =>

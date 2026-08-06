@@ -15,6 +15,12 @@ export type ResolveSpawnTargetResult = { cwd: string; projectId: string; worktre
 
 export interface SessionManagerArchiveDeps {
   client: ArchiveClientLike;
+  /**
+   * Resolves the archive client for a specific binding. A daemon paired to more than
+   * one machine or relay needs one client per binding, since each carries its own
+   * base URL and token. Falls back to `client` when absent or when it returns null.
+   */
+  clientFor?(machineId: string, bindingId?: string): ArchiveClientLike | null;
   locateTranscript(vendor: ArchiveVendor, sessionId: string, vendorSessionId?: string): Promise<string | null>;
   ownerUserIdFor(machineId: string, bindingId?: string): Promise<string | null>;
   workspaceIdFor(machineId: string, bindingId?: string): Promise<string | null>;
@@ -142,6 +148,12 @@ export class SessionManager {
     this.archive = deps.archive;
     this.restoreForkTranscript = deps.restoreForkTranscript ?? defaultRestoreForkTranscript;
     this.onSessionKeyRotated = deps.onSessionKeyRotated;
+  }
+
+  /** Archive client for a binding, falling back to the single-binding client. */
+  private archiveClientFor(machineId: string, bindingId?: string): ArchiveClientLike {
+    const archive = this.archive!;
+    return archive.clientFor?.(machineId, bindingId) ?? archive.client;
   }
 
   onEvent(handler: DaemonEventHandler): () => void {
@@ -691,7 +703,7 @@ export class SessionManager {
     }
     try {
       await this.restoreForkTranscript(event, {
-        client: this.archive.client,
+        client: this.archiveClientFor(ctx.machineId, ctx.bindingId),
         machineId: ctx.machineId,
         machineSecretKey: ctx.machineSecretKey,
       });
@@ -1016,7 +1028,7 @@ export class SessionManager {
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
       },
       {
-        client: this.archive.client,
+        client: this.archiveClientFor(summary.machineId, bindingId),
         sessionKeyStore: this.sessionKeyStore,
         onSessionKeyRotated: this.onSessionKeyRotated,
         readBytes,
