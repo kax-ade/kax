@@ -325,6 +325,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => { requestAnimationFrame(() => resolve()); });
+}
+
 /**
  * How many distinct `mtkN` colour classes Monaco has painted. TextMate
  * tokenization is asynchronous - it runs after the editor first renders - and
@@ -368,10 +372,15 @@ function DockedFile({ sessionId, path, dirty }: { sessionId: string; path: strin
       }]);
     }
     // Bounded, so broken tokenization still settles the scenario and fails its
-    // assertions instead of hanging the whole screenshot run.
-    for (let attempts = 0; attempts < 200 && paintedTokenClasses() < 2; attempts += 1) await sleep(25);
-    // One more frame so the edit reaches the tab before the shot is taken.
-    await sleep(0);
+    // assertions instead of hanging the whole screenshot run. The threshold
+    // matches what e2e/scenarios.spec.ts asserts, so the shot is never taken
+    // part-way through incremental token painting.
+    for (let attempts = 0; attempts < 200 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
+    // Two frames, not a bare timer: the dirty edit reaches the tab through
+    // onDirtyChange -> updateParameters -> a React render, and a macrotask alone
+    // is not ordered against React 18's scheduler.
+    await nextFrame();
+    await nextFrame();
     setReady(true);
   }
 

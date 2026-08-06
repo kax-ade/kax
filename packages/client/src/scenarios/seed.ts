@@ -7,7 +7,7 @@ import type {
   Viewer,
 } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
-import type { FileSystem } from "../fs/types.js";
+import type { DirEntry, FileSystem } from "../fs/types.js";
 import type { SessionState } from "../store/store.js";
 
 export const FIXED_NOW = "2026-06-15T09:30:00.000Z";
@@ -175,10 +175,18 @@ export function memoryFileSystem(files: Record<string, string>): FileSystem {
   const contents = new Map(Object.entries(files));
   return {
     async readDir(dir) {
+      // Immediate children only, with the intermediate directories synthesized,
+      // because FileSystem.readDir is documented lazy and not recursive.
       const prefix = dir.endsWith("/") ? dir : `${dir}/`;
-      return [...contents.keys()]
-        .filter((p) => p.startsWith(prefix))
-        .map((p) => ({ name: p.slice(prefix.length), path: p, isDir: false }));
+      const children = new Map<string, DirEntry>();
+      for (const path of contents.keys()) {
+        if (!path.startsWith(prefix)) continue;
+        const rest = path.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        const name = slash === -1 ? rest : rest.slice(0, slash);
+        children.set(name, { name, path: prefix + name, isDir: slash !== -1 });
+      }
+      return [...children.values()];
     },
     async readFile(path) {
       const found = contents.get(path);

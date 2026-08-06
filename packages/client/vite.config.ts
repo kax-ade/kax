@@ -41,6 +41,9 @@ const vscodeCssNamedSubpaths: Plugin = {
     if (!importer) return undefined;
     if (!/^@codingame\/monaco-vscode-[\w-]+\/vscode\//.test(source)) return undefined;
     if (!source.includes("css")) return undefined;
+    // Real stylesheets must keep going through vscodeCssAsString, which rewrites
+    // them to "?inline"; short-circuiting them here would inject them instead.
+    if (source.endsWith(".css")) return undefined;
     try {
       return createRequire(importer).resolve(source).replace(/\\/g, "/");
     } catch {
