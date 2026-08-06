@@ -127,7 +127,50 @@ export type WorktreeLifecycleMsg = z.infer<typeof WorktreeLifecycle>;
 export const WorktreeStatusEvent = z.object({ type: z.literal("worktree.status"), worktreeId: WorktreeId, status: WorktreeStatus, files: z.array(FileStatusEntry).optional() });
 export type WorktreeStatusEventMsg = z.infer<typeof WorktreeStatusEvent>;
 
+/** A daemon's relay binding, ids and URLs only — never key material (§7.3). */
+export const DaemonBindingInfo = z.object({
+  bindingId: z.string().min(1),
+  relayUrl: z.string().min(1),
+  machineId: MachineId,
+  workspaceId: z.string().min(1).optional(),
+});
+export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
+
+export const DaemonInfoResult = z.object({
+  type: z.literal("daemon.info.result"),
+  pid: z.number().int().nonnegative(),
+  /** The port actually bound, which differs from the requested one when `--port 0` was used. */
+  port: z.number().int().nonnegative(),
+  url: z.string().min(1),
+  stateDir: z.string().min(1),
+  logFile: z.string().min(1),
+  /**
+   * Minted once per boot. This is what lets a stale lock file be told from a live holder whose pid
+   * the OS has since recycled, so the crash-recovery rule has a tie-breaker (§7.6).
+   */
+  nonce: z.string().min(1),
+  cadreVersion: z.string().min(1),
+  protocolVersion: z.string().min(1),
+  nodeVersion: z.string().min(1),
+  /** Gates exactly one thing: whether a client offers Stop. Otherwise display copy (§7.5). */
+  startedBy: z.enum(["app", "cli", "foreground"]),
+  startedAt: Timestamp,
+  capabilities: z.array(Vendor),
+  bindings: z.array(DaemonBindingInfo),
+});
+export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
+
+export const DaemonShutdownAck = z.object({
+  type: z.literal("daemon.shutdown.ack"),
+  /** False when the daemon declined, with `reason` saying why (e.g. sessions still running). */
+  accepted: z.boolean(),
+  reason: z.string().min(1).optional(),
+});
+export type DaemonShutdownAckMsg = z.infer<typeof DaemonShutdownAck>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
+  DaemonInfoResult,
+  DaemonShutdownAck,
   SessionEvent,
   SessionListResult,
   SessionLifecycle,

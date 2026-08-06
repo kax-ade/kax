@@ -104,6 +104,13 @@ export class MultiMachineTransport implements SessionTransport {
       case "worktree.openReview":
         for (const client of this.clients.values()) client.send(command);
         return;
+      case "daemon.info":
+      case "daemon.shutdown":
+        // Control messages for one local daemon. A relay pool has no single daemon to answer for
+        // them, and shutting down a remote machine's daemon is never something a fan-out should
+        // do, so they are dropped rather than broadcast. The app sends them over a direct
+        // transport only.
+        return;
       default: {
         const machineId = this.sessionMachine.get(command.sessionId);
         if (!machineId) return;

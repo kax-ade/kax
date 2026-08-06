@@ -1,0 +1,64 @@
+import { describe, it, expect } from "vitest";
+import { ClientCommand, ClientHello } from "./commands.js";
+import { DaemonEvent, DaemonInfoResult } from "./events.js";
+
+const info = {
+  type: "daemon.info.result",
+  pid: 4242,
+  port: 7878,
+  url: "ws://127.0.0.1:7878",
+  stateDir: "C:/Users/u/.cadre",
+  logFile: "C:/Users/u/.cadre/logs/daemon.log",
+  nonce: "boot-abc123",
+  cadreVersion: "0.0.0",
+  protocolVersion: "1",
+  nodeVersion: "v26.2.0",
+  startedBy: "app",
+  startedAt: "2026-08-06T12:00:00.000Z",
+  capabilities: ["claude", "codex"],
+  bindings: [{ bindingId: "b1", relayUrl: "https://relay.test", machineId: "m-1" }],
+};
+
+describe("daemon control messages", () => {
+  it("accepts daemon.info and daemon.shutdown in the command union", () => {
+    expect(ClientCommand.safeParse({ type: "daemon.info" }).success).toBe(true);
+    expect(ClientCommand.safeParse({ type: "daemon.shutdown" }).success).toBe(true);
+  });
+
+  it("accepts daemon.info.result and the shutdown ack in the event union", () => {
+    expect(DaemonEvent.safeParse(info).success).toBe(true);
+    expect(DaemonEvent.safeParse({ type: "daemon.shutdown.ack", accepted: true }).success).toBe(true);
+    expect(DaemonEvent.safeParse({
+      type: "daemon.shutdown.ack", accepted: false, reason: "2 sessions running",
+    }).success).toBe(true);
+  });
+
+  // The nonce is what distinguishes a live lock holder from a recycled pid (§7.6), so a result
+  // without one must not parse — otherwise the lock's crash-recovery rule loses its tie-breaker.
+  it("rejects a result missing the boot nonce", () => {
+    const { nonce, ...withoutNonce } = info;
+    expect(nonce).toBeDefined();
+    expect(DaemonInfoResult.safeParse(withoutNonce).success).toBe(false);
+  });
+
+  it("rejects an unknown startedBy", () => {
+    expect(DaemonInfoResult.safeParse({ ...info, startedBy: "systemd" }).success).toBe(false);
+  });
+
+  // Bindings are ids and URLs only; no secret ever rides in daemon.info.result.
+  it("keeps key material out of bindings", () => {
+    const parsed = DaemonInfoResult.parse(info);
+    const keys = Object.keys(parsed.bindings[0]!);
+    expect(keys).toEqual(["bindingId", "relayUrl", "machineId"]);
+    expect(JSON.stringify(parsed)).not.toMatch(/secret|privateKey/i);
+  });
+
+  it("treats the client.hello token as optional so an untokened daemon keeps working", () => {
+    expect(ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U" }).success).toBe(true);
+    const withToken = ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U", token: "t" });
+    expect(withToken.success).toBe(true);
+    expect(ClientHello.safeParse({
+      type: "client.hello", userId: "u-1", name: "U", token: "",
+    }).success).toBe(false);
+  });
+});
