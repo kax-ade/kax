@@ -1,7 +1,7 @@
 // Pure path sandboxing: normalize and ensure a path stays within a root dir.
 // No Node path module (browser/jsdom safe) - operate on forward-slash strings.
 
-function normalize(p: string): string {
+export function normalize(p: string): string {
   const slashed = p.replace(/\\/g, "/");
   const isAbs = /^([a-zA-Z]:)?\//.test(slashed);
   const drive = /^[a-zA-Z]:/.exec(slashed)?.[0] ?? "";
