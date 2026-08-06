@@ -208,6 +208,7 @@ function scenarioPlatform(files: Record<string, string>): Platform {
   return {
     kind: "web",
     hasLocalDaemon: false,
+    localDaemon: null,
     async getAppVersion() { return "scenario"; },
     themeReader() { return null; },
     async exportTheme() {},
