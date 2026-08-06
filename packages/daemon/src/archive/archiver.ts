@@ -72,8 +72,7 @@ export async function statSize(path: string): Promise<number> {
   return (await stat(path)).size;
 }
 
-export async function readBytes(path: string, from: number, to: number): Promise<Uint8Array> {
-  const length = Math.max(0, to - from);
+export async function readBytes(path: string, from: number, to: number): Promise<Uint8Array> {  const length = Math.max(0, to - from);
   if (length === 0) return new Uint8Array(0);
   const fh = await open(path, "r");
   try {
@@ -82,6 +81,16 @@ export async function readBytes(path: string, from: number, to: number): Promise
     return bytesRead === buffer.length ? buffer : buffer.slice(0, bytesRead);
   } finally {
     await fh.close();
+  }
+}
+
+/** Machine-readable discriminator from a relay error body, when it carries one. */
+function errorCodeOf(err: ArchiveHttpError): string | undefined {
+  try {
+    const parsed = JSON.parse(err.body) as { code?: unknown };
+    return typeof parsed.code === "string" ? parsed.code : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -253,6 +262,16 @@ export class SessionArchiver {
     }
   }
 
+  /** Re-reads offset/index from the relay's manifest after a lost confirmation. */
+  private async resyncCounters(): Promise<void> {
+    const state = this.state;
+    if (state === undefined) return;
+    const archive = await this.deps.client.findArchive(this.init.sessionId);
+    if (archive === null) return;
+    state.lastOffset = archive.totalBytes;
+    state.nextIndex = archive.chunkCount;
+  }
+
   private createArchiveBody(): ArchiveCreateRequest {    const body: ArchiveCreateRequest = {
       sessionId: this.init.sessionId,
       machineId: this.init.machineId,
@@ -327,10 +346,22 @@ export class SessionArchiver {
           expectedKeyId: state.keyId,
         });
       } catch (err) {
-        // 409 means the archive rotated between sealing and registering. Drop this
-        // ciphertext and leave lastOffset untouched: the next tick re-seals the same
-        // delta under the new key. Expected during rotation, so it is not a failure.
-        if (err instanceof ArchiveHttpError && err.status === 409) return;
+        if (err instanceof ArchiveHttpError && err.status === 409) {
+          const code = errorCodeOf(err);
+          if (code === "key_epoch_changed") {
+            // The archive rotated between sealing and registering. Drop this
+            // ciphertext and leave lastOffset alone: the next tick re-seals the same
+            // delta under the new key. Expected during rotation, so not a failure.
+            return;
+          }
+          if (code === "chunk_already_confirmed") {
+            // A previous attempt's confirmation landed but its response was lost, so
+            // our counters are behind. Re-read them from the manifest; retrying this
+            // index forever would stall archiving for the rest of the session.
+            await this.resyncCounters();
+            return;
+          }
+        }
         throw err;
       }
       await this.deps.client.putObject(registered.putUrl, cipherBytes);

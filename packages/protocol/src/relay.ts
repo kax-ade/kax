@@ -522,9 +522,10 @@ export type ArchiveStatusPatch = z.infer<typeof ArchiveStatusPatch>;
 export const ArchiveRotateKeyRequest = z.object({
   reason: z.string().optional(),
   /**
-   * Caller-generated id making the rotation idempotent. Retrying with the same id
-   * returns the epoch the first attempt created rather than advancing again, so a
-   * lost response does not burn an epoch.
+   * Caller-generated id making an immediate rotation retry idempotent. Retrying with
+   * the same id returns the epoch the first attempt created rather than advancing
+   * again, so a lost response does not burn an epoch. Compared against the most
+   * recently applied id only.
    */
   operationId: z.string().min(1).max(200).optional(),
 });

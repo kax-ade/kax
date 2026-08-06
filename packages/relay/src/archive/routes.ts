@@ -26,8 +26,8 @@ const BAD_REQUEST = { error: "bad request" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
 const NOT_FOUND = { error: "not found" } as const;
 const ARCHIVE_DISABLED = { error: "archive disabled for workspace" } as const;
-const KEY_EPOCH_CHANGED = { error: "key epoch changed" } as const;
-const CHUNK_ALREADY_CONFIRMED = { error: "chunk already confirmed" } as const;
+const KEY_EPOCH_CHANGED = { error: "key epoch changed", code: "key_epoch_changed" } as const;
+const CHUNK_ALREADY_CONFIRMED = { error: "chunk already confirmed", code: "chunk_already_confirmed" } as const;
 const OWNER_NO_RECOVERY = { error: "session owner has no recovery key" } as const;
 const STORAGE_UNCONFIGURED = { error: "archive storage not configured" } as const;
 const ORG_KEY_REQUIRES_OPK = { error: "org-key mode requires orgRecoveryPublicKey" } as const;
@@ -248,14 +248,21 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
     const keyId = row.currentKeyId;
-    // Compare-and-set on the epoch: the caller sealed under expectedKeyId, so if the
-    // archive has rotated since, stamping this chunk with the new epoch would pair it
-    // with wraps holding a different key. Let the caller re-seal instead.
+    // Fast rejection; the authoritative check is inside registerArchiveChunk, which
+    // compares the epoch and writes in one transaction so a rotation cannot land
+    // between them and stamp this chunk with an epoch that wraps a different key.
     if (parsed.data.expectedKeyId !== undefined && parsed.data.expectedKeyId !== keyId) {
       return reply.code(409).send(KEY_EPOCH_CHANGED);
     }
     const objectKey = deps.archive.objectKeyFor({ workspaceId: row.workspaceId, sessionId, keyId, index: parsed.data.index });
-    const chunk = await deps.store.registerArchiveChunk({ archiveId: row.id, index: parsed.data.index, keyId, objectKey });
+    const chunk = await deps.store.registerArchiveChunk({
+      archiveId: row.id,
+      index: parsed.data.index,
+      keyId,
+      objectKey,
+      ...(parsed.data.expectedKeyId !== undefined ? { expectedKeyId: parsed.data.expectedKeyId } : {}),
+    });
+    if (chunk === null) return reply.code(409).send(KEY_EPOCH_CHANGED);
     // Already-confirmed chunks are immutable, so the store hands the existing row
     // back untouched; re-registering that index would overwrite sealed ciphertext.
     if (chunk.confirmed) return reply.code(409).send(CHUNK_ALREADY_CONFIRMED);
