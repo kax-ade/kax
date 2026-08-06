@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { z } from "zod";
+import { DaemonStartError } from "./daemon-control/errors.js";
 
 const RelayConfigSchema = z.object({
   relayUrl: z.string().min(1),
@@ -44,18 +45,41 @@ function bindingConfigPath(configDir: string, bindingId: string): string {
   return join(bindingsDir(configDir), `${bindingId}.json`);
 }
 
+/**
+ * A line someone can act on. A `ZodError`'s own message is a multi-line JSON dump whose first line is
+ * just `[`, and a `SyntaxError` from `JSON.parse` is already terse, so the two need different
+ * treatment — naming the offending field is the whole value of the message.
+ */
+function describeConfigError(err: unknown): string {
+  if (err instanceof z.ZodError) {
+    return err.issues
+      .slice(0, 3)
+      .map((issue) => {
+        const where = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+        return `${where}: ${issue.message}`;
+      })
+      .join("; ");
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 function readConfigFile<T>(path: string, schema: z.ZodType<T>, label: string): T | null {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch {
+    // Absent is a legitimate state: no config means no bindings, which is exactly what a
+    // local-only machine looks like.
     return null;
   }
   try {
     return schema.parse(JSON.parse(raw));
-  } catch {
-    console.error(`[cadre] ${label} is invalid -- re-run the pairing/login command to regenerate it`);
-    return null;
+  } catch (err) {
+    // Present but corrupt is not. Returning null here made a damaged binding indistinguishable from
+    // no binding, so the daemon started local-only and the user's relay silently stopped working —
+    // and once the daemon is detached, the console line explaining it goes to a log nobody reads.
+    // Refusing to start is the honest outcome: the hint says to fix or remove the file.
+    throw new DaemonStartError("config-unreadable", `${label} is invalid: ${describeConfigError(err)}`);
   }
 }
 

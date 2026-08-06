@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { DaemonStartError } from "./daemon-control/errors.js";
 import {
   appendBinding,
   bindingIdFor,
@@ -288,11 +289,30 @@ describe("cadre login", () => {
 });
 
 describe("config validation (0a deferred item)", () => {
-  it("rejects malformed relay.json and user.json instead of returning garbage", () => {
+  // A corrupt config used to read as an absent one, so the daemon started local-only and the user's
+  // relay silently stopped. Absent and corrupt are now different answers.
+  it("refuses to start on a malformed config rather than reading it as absent", () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-config-"));
+
     writeFileSync(join(dir, "relay.json"), JSON.stringify({ relayUrl: "http://x" })); // missing keys
-    expect(readRelayConfig(dir)).toBeNull();
+    let err: unknown;
+    try {
+      readRelayConfig(dir);
+    } catch (caught) {
+      err = caught;
+    }
+    expect((err as DaemonStartError).kind).toBe("config-unreadable");
+    expect((err as DaemonStartError).message).toContain("relay.json");
+    expect((err as DaemonStartError).hint).toContain("Fix or remove");
+
     writeFileSync(join(dir, "user.json"), "not json {");
+    expect(() => readUserConfig(dir)).toThrow(/user\.json is invalid/);
+  });
+
+  it("still treats an absent config as absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-config-"));
+
+    expect(readRelayConfig(dir)).toBeNull();
     expect(readUserConfig(dir)).toBeNull();
   });
 });
