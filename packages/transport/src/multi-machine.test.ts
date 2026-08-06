@@ -231,4 +231,18 @@ describe("MultiMachineTransport", () => {
 
     expect(transport.transportInfo()).toEqual({ mode: "p2p", relayOnly: true });
   });
+
+  // Local-daemon control has no meaning across a pool, and broadcasting daemon.shutdown would ask
+  // every paired machine to stop its daemon. Dropping them is deliberate, not an oversight.
+  it("drops local daemon control messages instead of broadcasting them", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    for (const client of clients.values()) client.sent.length = 0;
+
+    transport.send({ type: "daemon.info" });
+    transport.send({ type: "daemon.shutdown" });
+
+    for (const client of clients.values()) expect(client.sent).toEqual([]);
+  });
 });

@@ -73,6 +73,12 @@ export const ClientHello = z.object({
   type: z.literal("client.hello"),
   userId: UserId,
   name: DisplayName,
+  /**
+   * Loopback capability token. Optional: a daemon started without one accepts any local client,
+   * which is the pre-existing behaviour, and older clients keep connecting to a daemon that does
+   * require one only if they were told the token out of band. See the bundled-daemon design §12.3.
+   */
+  token: z.string().min(1).optional(),
 });
 export type ClientHelloMsg = z.infer<typeof ClientHello>;
 
@@ -120,7 +126,26 @@ export const WorktreeRemoveCmd = z.object({ type: z.literal("worktree.remove"), 
 export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });
 export const WorktreeOpenReviewCmd = z.object({ type: z.literal("worktree.openReview"), worktreeId: WorktreeId });
 
+/**
+ * Identify the daemon behind a local socket. Answered by the transport rather than the session
+ * core, because the app asks it before it trusts the process with anything: it is how "something is
+ * listening on 7878" becomes "a cadred of this version, this pid, with these logs". See the
+ * bundled-daemon design §7.3 for why `session.list` cannot serve instead.
+ */
+export const DaemonInfoCmd = z.object({ type: z.literal("daemon.info") });
+export type DaemonInfoCmdMsg = z.infer<typeof DaemonInfoCmd>;
+
+/**
+ * Ask the daemon to exit cleanly. A request rather than a signal because Windows has no portable
+ * graceful-termination signal for a detached process, and because the daemon must flush archives
+ * before it goes. Only ever sent to a daemon the sender started (§7.5).
+ */
+export const DaemonShutdownCmd = z.object({ type: z.literal("daemon.shutdown") });
+export type DaemonShutdownCmdMsg = z.infer<typeof DaemonShutdownCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
+  DaemonInfoCmd,
+  DaemonShutdownCmd,
   SessionSpawn,
   SessionInput,
   PermissionDecision,
