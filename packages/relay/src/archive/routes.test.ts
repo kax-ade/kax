@@ -969,6 +969,45 @@ describe("archive routes", () => {
       });
     });
 
+    it("returns org unwraps to a workspace manager in org-key mode", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const { owner, workspace, archive } = await createEnabledArchive(ctx, "S-org-read");
+      await ctx.store.updateWorkspaceArchiveSettings({
+        workspaceId: workspace.id, recoveryMode: "org-key", orgRecoveryPublicKey: "OPK",
+      });
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "co" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "no", size: 7 });
+      await ctx.store.upsertArchiveKeyWrap({
+        archiveId: archive.id, keyId: 0, recipient: "org",
+        boxed: "boxed-org", nonce: "wrap-org", senderPublicKey: "org-sender",
+      });
+
+      // An admin, not the archive's owner: mechanism C is exactly the break-glass case.
+      const admin = await createUser(ctx.store, "org-admin@example.com", "Admin");
+      await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: admin.id, role: "admin" });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/archives/S-org-read/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, admin.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().unwraps).toMatchObject([{ kind: "org", keyId: 0, boxed: "boxed-org" }]);
+
+      // A plain member gets nothing to unwrap with, even though they can read metadata.
+      const member = await createUser(ctx.store, "org-member@example.com", "Member");
+      await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+      const asMember = await app.inject({
+        method: "GET",
+        url: "/archives/S-org-read/contents",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+      });
+      expect(asMember.json().unwraps).toEqual([]);
+      void owner;
+    });
+
     it("returns one grant unwrap per epoch the chunks span", async () => {
       const ctx = await buildTestApp();
       app = ctx.app;

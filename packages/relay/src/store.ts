@@ -80,6 +80,8 @@ export type RecoveryShareRow = {
 export type OrgRecoveryShareRow = {
   id: string;
   workspaceId: string;
+  /** Org public key generation this share reconstructs; absent on legacy rows. */
+  orgRecoveryPublicKey?: string;
   adminDeviceId: string;
   threshold: number;
   totalShares: number;
@@ -793,11 +795,20 @@ export class InMemoryRelayStore implements RelayStore {
     if (!workspace) return null;
     workspace.recoveryMode = "org-key";
     workspace.orgRecoveryPublicKey = input.orgRecoveryPublicKey;
+    // Superseded generations are kept: archives written under the previous org key are
+    // still wrapped to it, and deleting its shares made them unrecoverable for good.
+    // Shares for this generation are replaced, so re-running the ceremony is idempotent.
     for (const [id, share] of this.orgRecoveryShares) {
-      if (share.workspaceId === input.workspaceId) this.orgRecoveryShares.delete(id);
+      if (share.workspaceId === input.workspaceId && share.orgRecoveryPublicKey === input.orgRecoveryPublicKey) {
+        this.orgRecoveryShares.delete(id);
+      }
     }
     const shares = input.shares.map((share) => {
-      const row: OrgRecoveryShareRow = { id: randomUUID(), workspaceId: input.workspaceId, ...share, createdAt: Date.now() };
+      const row: OrgRecoveryShareRow = {
+        id: randomUUID(), workspaceId: input.workspaceId,
+        orgRecoveryPublicKey: input.orgRecoveryPublicKey,
+        ...share, createdAt: Date.now(),
+      };
       this.orgRecoveryShares.set(row.id, row);
       return { ...row };
     });

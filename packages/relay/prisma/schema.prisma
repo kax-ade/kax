@@ -142,6 +142,10 @@ model RecoveryShare {
 model OrgRecoveryShare {
   id              String   @id @default(cuid())
   workspaceId     String
+  // Which org public key generation this share reconstructs. Archives stay wrapped to
+  // the key that was current when they were written, so superseded generations must be
+  // retained or that ciphertext becomes unrecoverable. Null on pre-existing rows.
+  orgRecoveryPublicKey String?
   adminDeviceId   String
   threshold       Int
   totalShares     Int

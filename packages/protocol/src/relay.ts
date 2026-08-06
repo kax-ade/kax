@@ -602,6 +602,8 @@ export type ArchiveChunkEntry = z.infer<typeof ArchiveChunkEntry>;
 export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("owner"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
   z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
+  /** Opened with the reconstructed org recovery secret (mechanism C). */
+  z.object({ kind: z.literal("org"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
 ]);
 export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
 

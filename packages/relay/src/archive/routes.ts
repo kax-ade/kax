@@ -421,6 +421,24 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
 
     const ownerRec = await deps.store.getUserRecoveryKey(row.ownerUserId);
     const ws = await deps.store.findWorkspace(row.workspaceId);
+
+    // Mechanism C: an admin holding the reconstructed org secret can read any archive
+    // in an org-key workspace. Without this the org wraps the daemon writes were never
+    // handed back, so org recovery could be provisioned but never actually used.
+    if (unwraps.length === 0 && canManage(role) && ws?.recoveryMode === "org-key") {
+      for (const keyId of keyIds) {
+        const orgWrap = await deps.store.findArchiveKeyWrap(row.id, "org", keyId);
+        if (orgWrap === null) continue;
+        unwraps.push({
+          kind: "org",
+          boxed: orgWrap.boxed,
+          nonce: orgWrap.nonce,
+          senderPublicKey: orgWrap.senderPublicKey,
+          keyId: orgWrap.keyId,
+        });
+      }
+    }
+
     const archive = toArchiveInfo(row, ownerRec?.recoveryPublicKey ?? null, ws?.orgRecoveryPublicKey ?? null);
     return { archive, chunks: presigned, unwraps, urlTtlSeconds: deps.archive.urlTtlSeconds };
   });

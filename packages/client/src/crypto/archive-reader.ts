@@ -14,6 +14,8 @@ export interface DecryptInputs {
   uskB64?: string;
   /** Caller's device secret key (b64 ed25519 secret key), required if unwrap.kind === "grant". */
   deviceSecretKeyB64?: string;
+  /** Reconstructed org recovery secret (b64 ed25519), required if unwrap.kind === "org". */
+  orgSecretKeyB64?: string;
   /** Optional fetch override for tests. */
   fetchImpl?: typeof fetch;
 }
@@ -111,12 +113,18 @@ function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], in
   const senderPub = convertPublicKey(unwrap.senderPublicKey);
   if (senderPub === null) throw new ArchiveReadError("decrypt-failed", "invalid sender public key");
 
-  const secretKey = unwrap.kind === "owner" ? inputs.uskB64 : inputs.deviceSecretKeyB64;
+  const secretKey = unwrap.kind === "owner"
+    ? inputs.uskB64
+    : unwrap.kind === "org"
+      ? inputs.orgSecretKeyB64
+      : inputs.deviceSecretKeyB64;
   if (!secretKey) {
-    throw new ArchiveReadError(
-      "no-unwrap-secret",
-      unwrap.kind === "owner" ? "owner unwrap requires uskB64" : "grant unwrap requires deviceSecretKeyB64",
-    );
+    const required = unwrap.kind === "owner"
+      ? "owner unwrap requires uskB64"
+      : unwrap.kind === "org"
+        ? "org unwrap requires orgSecretKeyB64"
+        : "grant unwrap requires deviceSecretKeyB64";
+    throw new ArchiveReadError("no-unwrap-secret", required);
   }
 
   let recipientSec: string;

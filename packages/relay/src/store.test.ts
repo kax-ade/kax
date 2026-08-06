@@ -717,7 +717,19 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       });
       expect(provisioned?.workspace).toMatchObject({ id: ws.id, recoveryMode: "org-key", orgRecoveryPublicKey: "OPK" });
       expect(provisioned?.shares.map((share) => share.adminDeviceId)).toEqual(["admin-3"]);
-      expect((await store.listOrgRecoveryShares(ws.id)).map((share) => share.adminDeviceId)).toEqual(["admin-3"]);
+      // The earlier generation's share (admin-2, under a different public key) survives:
+      // archives written then are still wrapped to that key, so dropping its shares
+      // would make them permanently unrecoverable.
+      expect((await store.listOrgRecoveryShares(ws.id)).map((share) => share.adminDeviceId).sort())
+        .toEqual(["admin-2", "admin-3"]);
+      // Re-running the ceremony for the same generation replaces that generation only.
+      await store.provisionOrgRecovery({
+        workspaceId: ws.id,
+        orgRecoveryPublicKey: "OPK",
+        shares: [{ adminDeviceId: "admin-4", threshold: 2, totalShares: 3, sealedShare: "s4", nonce: "n4", senderPublicKey: "sp4" }],
+      });
+      expect((await store.listOrgRecoveryShares(ws.id)).map((share) => share.adminDeviceId).sort())
+        .toEqual(["admin-2", "admin-4"]);
       expect(await store.provisionOrgRecovery({ workspaceId: "missing", orgRecoveryPublicKey: "OPK", shares: [] })).toBeNull();
 
       const cleared = await store.clearOrgRecovery(ws.id);

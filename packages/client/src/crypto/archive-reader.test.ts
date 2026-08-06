@@ -12,7 +12,7 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { buildProvisioning } from "./recovery.js";
-import { ArchiveReadError, readArchive, unwrapArchiveSessionKey } from "./archive-reader.js";
+import { ArchiveReadError, readArchive, unwrapArchiveSessionKey, unwrapArchiveSessionKeys } from "./archive-reader.js";
 
 const claudeJsonl = `${JSON.stringify({
   type: "assistant",
@@ -219,5 +219,49 @@ describe("ArchiveReader", () => {
     };
 
     expect(unwrapArchiveSessionKey(contents, { deviceSecretKeyB64: device.secretKey })).toBe(sessionKey);
+  });
+});
+
+describe("org recovery unwraps (mechanism C)", () => {
+  function orgWrap(sessionKey: string, orgPublicKey: string, keyId = 0) {
+    const sender = generateSigningKeyPair();
+    const recipientCurve = convertPublicKey(orgPublicKey);
+    if (recipientCurve === null) throw new Error("bad org public key");
+    const sealed = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
+    return { kind: "org" as const, boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey, keyId };
+  }
+
+  it("decrypts an archive with the reconstructed org secret", async () => {
+    const orgKey = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const rawBytes = new TextEncoder().encode(claudeJsonl);
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/org-0" });
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("claude"), orgRecoveryPublicKey: orgKey.publicKey, totalBytes: rawBytes.byteLength },
+      chunks: [chunk.entry],
+      unwraps: [orgWrap(sessionKey, orgKey.publicKey)],
+      urlTtlSeconds: 60,
+    };
+
+    const result = await readArchive(contents, {
+      orgSecretKeyB64: orgKey.secretKey,
+      fetchImpl: fakeFetch({ "https://minio.test/org-0": chunk.cipherBytes }),
+    });
+
+    expect(result.rawJsonl).toBe(claudeJsonl);
+  });
+
+  it("reports which secret an org unwrap needs when it is missing", () => {
+    const orgKey = generateSigningKeyPair();
+    const contents: ArchiveContentsResponse = {
+      archive: archiveBase("claude"),
+      chunks: [],
+      unwraps: [orgWrap(generateSymmetricKey(), orgKey.publicKey)],
+      urlTtlSeconds: 60,
+    };
+
+    // A device or user secret must not be silently tried against an org wrap.
+    expect(() => unwrapArchiveSessionKeys(contents, { deviceSecretKeyB64: orgKey.secretKey }))
+      .toThrow(/org unwrap requires orgSecretKeyB64/);
   });
 });
