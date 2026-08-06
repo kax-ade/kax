@@ -64,6 +64,7 @@ function archiveClient() {
     registerChunk: vi.fn(),
     confirmChunk: vi.fn(),
     postKeyWrap: vi.fn(() => Promise.resolve()),
+    rotateKeyEpoch: vi.fn(() => Promise.resolve({ newKeyId: 1 })),
     putObject: vi.fn(),
     getArchiveContents: vi.fn(),
   };

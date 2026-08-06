@@ -20,6 +20,7 @@ function makeClientMock() {
     registerChunk: vi.fn(),
     confirmChunk: vi.fn(),
     postKeyWrap: vi.fn(),
+    rotateKeyEpoch: vi.fn().mockResolvedValue({ newKeyId: 1 }),
     putObject: vi.fn(),
   };
 }
@@ -315,6 +316,165 @@ describe("SessionArchiver", () => {
     await archiver.start();
     await archiver.pokeOnSize(4096);
     expect(client.createArchive).not.toHaveBeenCalled();
+    expect(client.registerChunk).not.toHaveBeenCalled();
+    archiver.stop();
+  });
+
+  it("posts wraps at the archive's own epoch, without rotating, for a fresh archive", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo({ orgRecoveryPublicKey: generateSigningKeyPair().publicKey }));
+    client.postKeyWrap.mockResolvedValue(undefined);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => new Uint8Array(0), statSize: async () => 0, now: () => 0 },
+    );
+
+    await archiver.start();
+
+    expect(client.rotateKeyEpoch).not.toHaveBeenCalled();
+    expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "owner", keyId: 0 }));
+    expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "org", keyId: 0 }));
+    archiver.stop();
+  });
+
+  it("claims a new epoch when resuming an archive that already has chunks", async () => {
+    // K_s lives only in memory, so a daemon restart mints a fresh one. Writing that
+    // key's wrap over the existing epoch would destroy the only way to decrypt the
+    // chunks already archived under the previous key.
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(archiveInfo({
+      currentKeyId: 2,
+      chunkCount: 3,
+      totalBytes: 4096,
+      orgRecoveryPublicKey: generateSigningKeyPair().publicKey,
+    }));
+    client.rotateKeyEpoch.mockResolvedValue({ newKeyId: 3 });
+    client.postKeyWrap.mockResolvedValue(undefined);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => new Uint8Array(0), statSize: async () => 4096, now: () => 0 },
+    );
+
+    await archiver.start();
+
+    expect(client.rotateKeyEpoch).toHaveBeenCalledWith("S");
+    expect(client.postKeyWrap).toHaveBeenCalledTimes(2);
+    for (const [, body] of client.postKeyWrap.mock.calls) {
+      expect((body as { keyId: number }).keyId).toBe(3);
+    }
+    archiver.stop();
+  });
+
+  it("ignores the rotate echo for an epoch it claimed itself", async () => {
+    // Claiming an epoch makes the relay emit session.rotate-key back to this
+    // machine. If that echo were handled while start() was still publishing, two
+    // rotations would race and the epoch could end up wrapping a different key
+    // than the one sealing chunks.
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(archiveInfo({ currentKeyId: 0, chunkCount: 1 }));
+    const gate = deferred<{ newKeyId: number }>();
+    client.rotateKeyEpoch.mockReturnValue(gate.promise);
+    client.postKeyWrap.mockResolvedValue(undefined);
+    client.registerChunk.mockResolvedValue({ index: 0, objectKey: "o", putUrl: "u", ttlSeconds: 60 });
+    client.putObject.mockResolvedValue(undefined);
+    client.confirmChunk.mockResolvedValue(undefined);
+
+    const sessionKeyStore = new SessionKeyStore();
+    const key = generateSymmetricKey();
+    sessionKeyStore.set("S", key);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: key,
+      },
+      {
+        client, sessionKeyStore,
+        readBytes: async () => payload,
+        statSize: async () => payload.length,
+        now: () => 0,
+      },
+    );
+
+    const starting = archiver.start();
+    await vi.waitFor(() => expect(client.rotateKeyEpoch).toHaveBeenCalled());
+    const echo = archiver.rotateKey(1); // arrives while the claim is still in flight
+    gate.resolve({ newKeyId: 1 });
+    await starting;
+    await echo;
+
+    // Exactly one wrap, at the epoch we claimed - the echo must not publish a second.
+    expect(client.postKeyWrap.mock.calls.map(([, body]) => (body as { keyId: number }).keyId)).toEqual([1]);
+
+    await archiver.tick();
+    const cipher = client.putObject.mock.calls[0]![1] as Uint8Array;
+    const nonce = client.confirmChunk.mock.calls[0]![2].nonce;
+    // The key sealing chunks is still the key wrapped at that epoch.
+    expect(secretboxOpen({ nonce, ciphertext: b64(cipher) }, sessionKeyStore.get("S")!)).toBe(b64(payload));
+    archiver.stop();
+  });
+
+  it("does not seal a queued flush after a rotation failed to publish its wraps", async () => {
+    // The relay has already advanced the epoch by the time the event arrives, so a
+    // flush that was queued while the rotation was in flight must not go on to seal
+    // with the old key: it would register under an epoch whose wraps never landed.
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo());
+    const wrapGate = deferred<void>();
+    client.postKeyWrap
+      .mockResolvedValueOnce(undefined) // start()'s wrap succeeds
+      .mockImplementationOnce(() => wrapGate.promise); // the rotation's wrap fails
+    client.registerChunk.mockResolvedValue({ index: 0, objectKey: "o", putUrl: "u", ttlSeconds: 60 });
+
+    const payload = new Uint8Array([9, 9, 9, 9]);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => payload, statSize: async () => payload.length, now: () => 0 },
+    );
+
+    await archiver.start();
+    const rotating = archiver.rotateKey(1);
+    await vi.waitFor(() => expect(client.postKeyWrap).toHaveBeenCalledTimes(2));
+    const flushing = archiver.tick(); // queued behind the in-flight rotation
+    wrapGate.reject(new ArchiveHttpError(500, "wrap failed"));
+
+    await expect(rotating).rejects.toThrow();
+    await flushing;
+
+    expect(client.registerChunk).not.toHaveBeenCalled();
+    expect(client.putObject).not.toHaveBeenCalled();
+    archiver.stop();
+  });
+
+  it("does not archive at all when claiming a new epoch on resume fails", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(archiveInfo({ currentKeyId: 1, chunkCount: 2, totalBytes: 100 }));
+    client.rotateKeyEpoch.mockRejectedValue(new ArchiveHttpError(500, "boom"));
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => new Uint8Array(8), statSize: async () => 4096, now: () => 0 },
+    );
+
+    await archiver.start();
+    await archiver.pokeOnSize(4096);
+
+    // Never clobber a wrap we cannot safely replace, and never write chunks that
+    // no wrapped key can open.
+    expect(client.postKeyWrap).not.toHaveBeenCalled();
     expect(client.registerChunk).not.toHaveBeenCalled();
     archiver.stop();
   });

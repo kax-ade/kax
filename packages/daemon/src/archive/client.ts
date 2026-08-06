@@ -3,6 +3,8 @@ import type {
   ArchiveContentsResponse,
   ArchiveInfo,
   ArchiveKeyWrapPostRequest,
+  ArchiveRotateKeyRequest,
+  ArchiveRotateKeyResponse,
   ArchiveStatusPatch,
   ChunkConfirmRequest,
   ChunkRegisterRequest,
@@ -117,6 +119,16 @@ export class ArchiveClient {
       body: JSON.stringify(body),
     }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
+  }
+
+  async rotateKeyEpoch(sessionId: string): Promise<ArchiveRotateKeyResponse> {
+    const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/rotate-key`, () => ({
+      method: "POST",
+      headers: this.authHeaders,
+      body: JSON.stringify({ reason: "resume" } satisfies ArchiveRotateKeyRequest),
+    }));
+    if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
+    return await r.json() as ArchiveRotateKeyResponse;
   }
 
   async putObject(putUrl: string, ciphertext: Uint8Array): Promise<void> {

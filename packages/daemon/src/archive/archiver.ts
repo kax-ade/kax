@@ -14,6 +14,7 @@ import type {
   ArchiveContentsResponse,
   ArchiveInfo,
   ArchiveKeyWrapPostRequest,
+  ArchiveRotateKeyResponse,
   ArchiveVendor,
   ChunkConfirmRequest,
   ChunkRegisterRequest,
@@ -34,6 +35,7 @@ export interface ArchiveClientLike {
   registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse>;
   confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void>;
   postKeyWrap(sessionId: string, body: ArchiveKeyWrapPostRequest): Promise<void>;
+  rotateKeyEpoch(sessionId: string): Promise<ArchiveRotateKeyResponse>;
   putObject(putUrl: string, ciphertext: Uint8Array): Promise<void>;
 }
 
@@ -87,15 +89,31 @@ export class SessionArchiver {
   private state?: ArchiverState;
   private timer?: ReturnType<typeof setInterval>;
   private currentFlush: Promise<void> | undefined;
+  private keyOp: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly init: ArchiverInit, private readonly deps: ArchiverDeps) {}
+
+  /**
+   * Serializes everything that reads or writes the (key, epoch) pair: claiming an
+   * epoch, publishing wraps, and sealing a chunk. Without it, a rotation that is
+   * still awaiting `postKeyWraps` has not yet assigned `init.sessionKey`, so an
+   * overlapping caller reads the previous key and can publish it over the same
+   * epoch — leaving chunks sealed with one key and that epoch wrapping another.
+   */
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.keyOp.then(fn, fn);
+    this.keyOp = result.then(() => undefined, () => undefined);
+    return result;
+  }
 
   async start(): Promise<void> {
     if (this.state !== undefined) return;
 
     let archive: ArchiveInfo;
+    let resumed = false;
     try {
       const existing = await this.deps.client.findArchive(this.init.sessionId);
+      resumed = existing !== null;
       archive = existing ?? await this.deps.client.createArchive(this.createArchiveBody());
     } catch (err) {
       if (err instanceof ArchiveHttpError && (err.status === 403 || err.status === 412)) {
@@ -114,7 +132,46 @@ export class SessionArchiver {
       status: "active",
     };
 
-    await this.postKeyWraps(archive, this.init.sessionKey, 0);
+    // K_s is held only in memory (SessionKeyStore), so a resumed session arrives
+    // with a freshly minted key while the archive's current epoch still wraps the
+    // previous one. The relay stamps each chunk with its own currentKeyId and
+    // upserts key wraps, so reusing that epoch would overwrite the only wrap that
+    // can open the chunks already archived — and leave our new key unwrapped.
+    // Claim a fresh epoch instead, leaving every earlier epoch's wrap intact.
+    //
+    // Every resume rotates, not just those with confirmed chunks: chunkCount only
+    // counts *confirmed* chunks, so a predecessor that uploaded a chunk and died
+    // before confirming it is invisible here, and its late confirmation would
+    // otherwise land under a wrap we had already overwritten.
+    const ok = await this.runExclusive(async () => {
+      const state = this.state!;
+      let wrapKeyId = archive.currentKeyId;
+      if (resumed) {
+        try {
+          const rotated = await this.deps.client.rotateKeyEpoch(this.init.sessionId);
+          wrapKeyId = rotated.newKeyId;
+        } catch {
+          // Better to archive nothing than to write chunks no wrapped key can open.
+          // Not retried: rotation is not idempotent, so a retry after a lost
+          // response would burn another epoch.
+          this.state = this.disabledState();
+          return false;
+        }
+      }
+      try {
+        await this.postKeyWraps(archive, this.init.sessionKey, wrapKeyId);
+      } catch (err) {
+        // The epoch is claimed but has no usable wraps. Fail before releasing the
+        // lock so a flush queued behind us cannot seal into it.
+        state.status = "failed";
+        throw err;
+      }
+      // Advertised only once its wraps exist.
+      state.keyId = wrapKeyId;
+      return true;
+    });
+    if (!ok) return;
+
     this.timer = setInterval(() => { void this.tick(); }, FLUSH_PERIOD_MS);
   }
 
@@ -151,16 +208,34 @@ export class SessionArchiver {
   }
 
   async rotateKey(newKeyId: number): Promise<void> {
-    if (this.state === undefined || this.state.status !== "active") return;
-    if (newKeyId <= this.state.keyId) return;
-    if (this.currentFlush !== undefined) await this.currentFlush;
+    const rotatedKey = await this.runExclusive(async (): Promise<string | undefined> => {
+      // Re-checked inside the lock: an epoch this archiver claimed itself echoes
+      // back as a relay event, and by then state.keyId already covers it.
+      if (this.state === undefined || this.state.status !== "active") return undefined;
+      if (newKeyId <= this.state.keyId) return undefined;
 
-    const newSessionKey = generateSymmetricKey();
-    this.deps.sessionKeyStore?.rotate(this.init.sessionId, newSessionKey);
-    await this.postKeyWraps(this.state.archive!, newSessionKey, newKeyId);
-    this.state.keyId = newKeyId;
-    this.init.sessionKey = newSessionKey;
-    await this.deps.onSessionKeyRotated?.(this.init.sessionId, newSessionKey);
+      const newSessionKey = generateSymmetricKey();
+      try {
+        await this.postKeyWraps(this.state.archive!, newSessionKey, newKeyId);
+      } catch (err) {
+        // The relay has already moved to newKeyId, so every future chunk would be
+        // stamped with an epoch whose wraps are missing or incomplete. Stop rather
+        // than upload ciphertext that no recovery key can open.
+        this.stop();
+        this.state.status = "failed";
+        throw err;
+      }
+      this.deps.sessionKeyStore?.rotate(this.init.sessionId, newSessionKey);
+      this.state.keyId = newKeyId;
+      this.init.sessionKey = newSessionKey;
+      return newSessionKey;
+    });
+
+    // Deliberately outside the lock: this is an external callback, and awaiting it
+    // while holding the lock would deadlock if it ever re-entered the archiver.
+    if (rotatedKey !== undefined) {
+      await this.deps.onSessionKeyRotated?.(this.init.sessionId, rotatedKey);
+    }
   }
 
   private createArchiveBody(): ArchiveCreateRequest {
@@ -204,7 +279,11 @@ export class SessionArchiver {
       return;
     }
     if (this.state === undefined || this.state.status !== "active") return;
-    const run = this.flushOnce();
+    // Sealing shares the key lock with rotation: a chunk must be sealed with the
+    // key that is wrapped at the epoch it will be registered under. The check above
+    // is only a fast path — it goes stale while queued, since a rotation ahead of
+    // us can fail and stop archiving. flushOnce re-reads the status when it runs.
+    const run = this.runExclusive(() => this.flushOnce());
     this.currentFlush = run;
     try {
       await run;
