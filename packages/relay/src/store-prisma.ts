@@ -1277,6 +1277,7 @@ export class PrismaRelayStore implements RelayStore {
     index: number;
     nonce: string;
     size: number;
+    expectedKeyId?: number;
   }): Promise<ArchiveChunkRow | null> {
     return await this.prisma.$transaction(async (tx) => {
       const confirmedAt = new Date();
@@ -1285,6 +1286,8 @@ export class PrismaRelayStore implements RelayStore {
           archiveId: input.archiveId,
           index: input.index,
           confirmed: false,
+          // Skips the write when a later writer re-stamped this slot.
+          ...(input.expectedKeyId !== undefined ? { keyId: input.expectedKeyId } : {}),
         },
         data: {
           nonce: input.nonce,

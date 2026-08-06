@@ -285,8 +285,19 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
-    const chunk = await deps.store.confirmArchiveChunk({ archiveId: row.id, index: chunkIndex, nonce: parsed.data.nonce, size: parsed.data.size });
+    const chunk = await deps.store.confirmArchiveChunk({
+      archiveId: row.id,
+      index: chunkIndex,
+      nonce: parsed.data.nonce,
+      size: parsed.data.size,
+      ...(parsed.data.expectedKeyId !== undefined ? { expectedKeyId: parsed.data.expectedKeyId } : {}),
+    });
     if (chunk === null) return reply.code(404).send(NOT_FOUND);
+    // The slot was re-stamped by a later writer, so this confirmation belongs to
+    // ciphertext that is no longer referenced.
+    if (parsed.data.expectedKeyId !== undefined && chunk.keyId !== parsed.data.expectedKeyId) {
+      return reply.code(409).send(KEY_EPOCH_CHANGED);
+    }
     return { index: chunk.index, keyId: chunk.keyId, nonce: chunk.nonce, size: chunk.size, confirmed: chunk.confirmed };
   });
 

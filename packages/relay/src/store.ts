@@ -337,11 +337,17 @@ export interface RelayStore {
     objectKey: string;
     expectedKeyId?: number;
   }): Promise<ArchiveChunkRow | null>;
+  /**
+   * Marks a registered chunk durable. When `expectedKeyId` is supplied the write is
+   * skipped if the slot has been re-stamped to another epoch, and the unchanged row
+   * is returned so the caller can detect that its registration was superseded.
+   */
   confirmArchiveChunk(input: {
     archiveId: string;
     index: number;
     nonce: string;
     size: number;
+    expectedKeyId?: number;
   }): Promise<ArchiveChunkRow | null>;
   listArchiveChunks(archiveId: string): Promise<ArchiveChunkRow[]>;
   listUnconfirmedChunksOlderThan(cutoffMs: number): Promise<ArchiveChunkRow[]>;
@@ -959,11 +965,15 @@ export class InMemoryRelayStore implements RelayStore {
     index: number;
     nonce: string;
     size: number;
+    expectedKeyId?: number;
   }): Promise<ArchiveChunkRow | null> {
     const key = InMemoryRelayStore.chunkKey(input.archiveId, input.index);
     const row = this.archiveChunks.get(key);
     if (!row) return null;
     if (row.confirmed) return { ...row };
+    // Superseded registration: return the slot unchanged so the caller sees the
+    // mismatch rather than attaching its nonce to another writer's ciphertext.
+    if (input.expectedKeyId !== undefined && row.keyId !== input.expectedKeyId) return { ...row };
     row.nonce = input.nonce;
     row.size = input.size;
     row.confirmed = true;
