@@ -34,7 +34,7 @@ export const LockRecordSchema = z.object({
   port: z.number().int().nonnegative(),
   nonce: z.string().min(1),
   startedAt: z.string().min(1),
-  startedBy: z.enum(["app", "cli", "foreground"]),
+  startedBy: z.enum(["app", "cli", "foreground", "login"]),
   token: z.string().min(1),
 });
 export type LockRecord = z.infer<typeof LockRecordSchema>;

@@ -75,7 +75,10 @@ const startedHere = new Set<string>();
 /** §7.5, and D3's teeth: an adopted daemon is never stoppable, whoever asks. */
 export function canStopDaemon(origin: DaemonOrigin, gate: StopGate = {}): boolean {
   if (gate.unrestricted === true) return true;
-  if (origin.startedBy === "foreground") return false;
+  // `login` would also fail the nonce check below, but for the wrong reason. It is refused because
+  // an OS supervisor puts it straight back, so offering Stop promises something that will not hold;
+  // `cadre daemon disable` is the action that does.
+  if (origin.startedBy === "foreground" || origin.startedBy === "login") return false;
   const observed = gate.observedNonces ?? [...startedHere];
   return observed.includes(origin.nonce);
 }
@@ -83,7 +86,9 @@ export function canStopDaemon(origin: DaemonOrigin, gate: StopGate = {}): boolea
 function notStoppable(origin: DaemonOrigin, pid: number): DaemonControlError {
   const message = origin.startedBy === "foreground"
     ? `this daemon was started from a terminal (\`cadre up\`, pid ${pid}) — stop it there`
-    : `this daemon (pid ${pid}) was started by another session — stop it there`;
+    : origin.startedBy === "login"
+      ? `this daemon (pid ${pid}) starts at login and is supervised — run \`cadre daemon disable\` to stop it coming back`
+      : `this daemon (pid ${pid}) was started by another session — stop it there`;
   return new DaemonControlError(
     "not-stoppable",
     message,
