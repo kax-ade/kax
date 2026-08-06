@@ -89,6 +89,9 @@ describe("share e2e (3R two users, real manager)", () => {
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
       sessionKeyStore: new SessionKeyStore(),
+      // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
+      // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
+      claimWriterLease: async () => ({ fenceEpoch: 1, writerId: 'w-cli-e2e' }),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(machineId)).toBe(true));

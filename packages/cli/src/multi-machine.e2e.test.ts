@@ -76,6 +76,9 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
       capabilities: (): Vendor[] => ["claude"],
       sessionKeyStore: new SessionKeyStore(),
+      // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
+      // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
+      claimWriterLease: async () => ({ fenceEpoch: 1, writerId: 'w-cli-e2e' }),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(paired.machineId)).toBe(true), { timeout: 5_000 });
