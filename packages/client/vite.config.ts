@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
@@ -24,11 +25,35 @@ const vscodeCssAsString: Plugin = {
   },
 };
 
+// @codingame/monaco-vscode-api declares both "./vscode/*.css" and "./vscode/*"
+// in its exports map, and Vite 5's exports resolver lets the first shadow the
+// second for any subpath merely *containing* "css": ".../browser/cssValue"
+// resolves to null while an identical file named ".../browser/zzzValue"
+// resolves fine. Two service overrides import cssValue, so `vite build` fails
+// outright. Node's own resolver applies the patterns correctly, so hand those
+// specifiers to it. Narrowed to ids containing "css" because that is the only
+// extra pattern in the map, and so the workaround disappears on its own if the
+// resolver is ever fixed.
+const vscodeCssNamedSubpaths: Plugin = {
+  name: "resolve-vscode-css-named-subpaths",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (!importer) return undefined;
+    if (!/^@codingame\/monaco-vscode-[\w-]+\/vscode\//.test(source)) return undefined;
+    if (!source.includes("css")) return undefined;
+    try {
+      return createRequire(importer).resolve(source).replace(/\\/g, "/");
+    } catch {
+      return undefined;
+    }
+  },
+};
+
 export default defineConfig(({ mode }) => {
   const isWeb = mode === "web";
 
   return {
-    plugins: [vscodeCssAsString, react()],
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react()],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
