@@ -1,6 +1,6 @@
 import { AsyncEventQueue } from "../internal/queue.js";
 import { normalizeClaude } from "../claude/normalize.js";
-import { FileTailer } from "../mirror/tail.js";
+import { FileTailer, tailerOptionsFromArgs } from "../mirror/tail.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 
 export class ReadOnlySessionError extends Error {
@@ -12,7 +12,8 @@ export class ReadOnlySessionError extends Error {
 
 /** Read-only adapter: mirrors a Claude transcript file. opts.args.transcriptPath
  * is required; opts.args.pollMs overrides the tail interval (tests use a small
- * value). send/respondPermission reject. */
+ * value) and startOffset/backfillBytes/backfillLines/maxChunkBytes bound the
+ * backfill (see FileTailerOptions). send/respondPermission reject. */
 export class ClaudeTailAdapter implements AgentAdapter {
   readonly id = "claude-tail";
   readonly vendor = "claude" as const;
@@ -23,8 +24,7 @@ export class ClaudeTailAdapter implements AgentAdapter {
     if (typeof transcriptPath !== "string" || transcriptPath.length === 0) {
       throw new Error("claude-tail requires a string args.transcriptPath");
     }
-    const pollMs = typeof opts.args?.pollMs === "number" ? opts.args.pollMs : undefined;
-    const tailer = new FileTailer(transcriptPath, pollMs !== undefined ? { pollMs } : {});
+    const tailer = new FileTailer(transcriptPath, tailerOptionsFromArgs(opts.args));
     const events = new AsyncEventQueue<NormalizedEvent>();
 
     void this.pump(tailer, events);
@@ -35,6 +35,7 @@ export class ClaudeTailAdapter implements AgentAdapter {
       async send() { throw new ReadOnlySessionError(); },
       async respondPermission() { throw new ReadOnlySessionError(); },
       async stop() { tailer.stop(); events.close(); },
+      tailOffset: () => tailer.offset,
     };
   }
 

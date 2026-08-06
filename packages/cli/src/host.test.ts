@@ -1,7 +1,8 @@
-import { homedir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { createAdapterRegistry, createSessionHostHandle, claudeProjectsRoot, codexSessionsRoot, claudeProjectHashFor } from "./host.js";
+import { cadreConfigPath, createAdapterRegistry, createSessionHostHandle, claudeProjectsRoot, codexSessionsRoot, claudeProjectHashFor, readMirrorConfig } from "./host.js";
 
 describe("createAdapterRegistry", () => {
   it("registers the three real adapters with correct ids and capabilities", () => {
@@ -22,6 +23,51 @@ describe("createAdapterRegistry", () => {
     try {
       expect(handle.availableVendors()).toEqual(["claude", "codex"]);
     } finally {
+      await handle.manager.stopAll();
+    }
+  });
+});
+
+describe("readMirrorConfig", () => {
+  const tmpConfigDir = () => mkdtempSync(join(tmpdir(), "cadre-config-"));
+
+  it("returns all defaults when config.json is absent", () => {
+    expect(readMirrorConfig(tmpConfigDir())).toEqual({});
+  });
+
+  it("reads the mirror section", () => {
+    const dir = tmpConfigDir();
+    writeFileSync(cadreConfigPath(dir), JSON.stringify({
+      mirror: { enabled: false, freshnessHours: 48, maxLiveMirrors: 4, maxListedMirrors: 50, backfillBytes: 2048, rescanMs: 30000 },
+    }));
+    expect(readMirrorConfig(dir)).toEqual({
+      enabled: false, freshnessHours: 48, maxLiveMirrors: 4, maxListedMirrors: 50, backfillBytes: 2048, rescanMs: 30000,
+    });
+  });
+
+  it("falls back to defaults for an invalid config.json", () => {
+    const dir = tmpConfigDir();
+    writeFileSync(cadreConfigPath(dir), '{"mirror":{"maxLiveMirrors":"lots"}}');
+    expect(readMirrorConfig(dir)).toEqual({});
+  });
+});
+
+describe("createSessionHostHandle mirror opt-out", () => {
+  it("skips discovery when config.json disables mirroring", async () => {
+    const handle = createSessionHostHandle({ mirror: true, mirrorConfig: { enabled: false } });
+    try {
+      expect(handle.discovery).toBeUndefined();
+    } finally {
+      await handle.manager.stopAll();
+    }
+  });
+
+  it("still builds discovery when config leaves mirroring enabled", async () => {
+    const handle = createSessionHostHandle({ mirror: true, mirrorConfig: { maxListedMirrors: 5 } });
+    try {
+      expect(handle.discovery).toBeDefined();
+    } finally {
+      await handle.discovery?.stop();
       await handle.manager.stopAll();
     }
   });

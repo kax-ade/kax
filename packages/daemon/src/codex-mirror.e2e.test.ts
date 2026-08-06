@@ -41,7 +41,12 @@ describe("codex human-started mirror e2e", () => {
     );
     expect(created.summary).toMatchObject({ sessionId: ULID, class: "human-started", vendor: "codex", cwd: "/home/me/codex-proj" });
 
-    // wait until the mirrored assistant_text has been buffered
+    // The tailer is deferred until someone looks: discovery emits no session events.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.some((e) => e.type === "session.event")).toBe(false);
+
+    // attach materialises the tailer, and the mirrored assistant_text then streams
+    mgr.handle({ type: "session.attach", sessionId: ULID, fromSeq: 0 }, { connectionId: "first", reply: () => {} });
     await waitFor(() =>
       events.find(
         (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
@@ -49,7 +54,7 @@ describe("codex human-started mirror e2e", () => {
       ),
     );
 
-    // attach replays the mirrored assistant_text
+    // a later attach replays it from the buffer
     const replays: DaemonEventMsg[] = [];
     mgr.handle({ type: "session.attach", sessionId: ULID, fromSeq: 0 }, { connectionId: "test", reply: (e) => replays.push(e) });
     const kinds = replays

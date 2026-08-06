@@ -1,11 +1,13 @@
 import { AsyncEventQueue } from "../internal/queue.js";
 import { normalizeCodexRollout } from "./normalize.js";
-import { FileTailer } from "../mirror/tail.js";
+import { FileTailer, tailerOptionsFromArgs } from "../mirror/tail.js";
 import { ReadOnlySessionError } from "../claude-tail/adapter.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 
 /** Read-only adapter: mirrors a Codex rollout file. opts.args.transcriptPath is
- * required; opts.args.pollMs overrides the tail interval. send/respondPermission reject. */
+ * required; opts.args.pollMs overrides the tail interval and startOffset/
+ * backfillBytes/backfillLines/maxChunkBytes bound the backfill (see
+ * FileTailerOptions). send/respondPermission reject. */
 export class CodexTailAdapter implements AgentAdapter {
   readonly id = "codex-tail";
   readonly vendor = "codex" as const;
@@ -16,8 +18,7 @@ export class CodexTailAdapter implements AgentAdapter {
     if (typeof transcriptPath !== "string" || transcriptPath.length === 0) {
       throw new Error("codex-tail requires a string args.transcriptPath");
     }
-    const pollMs = typeof opts.args?.pollMs === "number" ? opts.args.pollMs : undefined;
-    const tailer = new FileTailer(transcriptPath, pollMs !== undefined ? { pollMs } : {});
+    const tailer = new FileTailer(transcriptPath, tailerOptionsFromArgs(opts.args));
     const events = new AsyncEventQueue<NormalizedEvent>();
     void this.pump(tailer, events);
     tailer.start();
@@ -26,6 +27,7 @@ export class CodexTailAdapter implements AgentAdapter {
       async send() { throw new ReadOnlySessionError(); },
       async respondPermission() { throw new ReadOnlySessionError(); },
       async stop() { tailer.stop(); events.close(); },
+      tailOffset: () => tailer.offset,
     };
   }
 

@@ -18,7 +18,7 @@ async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
 }
 
 export type ParsedCommand =
-  | { cmd: "up"; port: number }
+  | { cmd: "up"; port: number; mirror: boolean }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "login-key"; url: string; authKey: string; name: string }
@@ -34,7 +34,7 @@ export type ParsedCommand =
 
 const USAGE = [
   "usage:",
-  "  cadre up [--port <n>]",
+  "  cadre up [--port <n>] [--no-mirror]",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> [--name <display-name>]",
@@ -52,8 +52,13 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
   const [sub, ...rest] = argv;
   try {
     if (sub === "up") {
-      const { values } = parseArgs({ args: rest, options: { port: { type: "string" } }, allowPositionals: false });
-      return { cmd: "up", port: values.port ? Number(values.port) : 7878 };
+      // parseArgs has no --no-x negation, so the flag is declared literally.
+      const { values } = parseArgs({
+        args: rest,
+        options: { port: { type: "string" }, "no-mirror": { type: "boolean" } },
+        allowPositionals: false,
+      });
+      return { cmd: "up", port: values.port ? Number(values.port) : 7878, mirror: !values["no-mirror"] };
     }
     if (sub === "users") {
       parseArgs({ args: rest, options: {}, allowPositionals: false });
@@ -242,7 +247,8 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (parsed.cmd === "up") {
-    const handle = await startDaemon({ port: parsed.port, mirror: true, relay: true });
+    // --no-mirror > config.json mirror.enabled > default on. See DESIGN.md §6.2.
+    const handle = await startDaemon({ port: parsed.port, mirror: parsed.mirror, relay: true });
     io.stdout(`cadre daemon listening on ws://127.0.0.1:${handle.port}`);
     await io.waitForShutdown();
     await handle.stop();

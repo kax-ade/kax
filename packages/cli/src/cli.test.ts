@@ -26,8 +26,13 @@ function testIo(stdout: string[] = [], stderr: string[] = []): CliIo {
 
 describe("parseCliArgs", () => {
   it("parses up with default and explicit port", () => {
-    expect(parseCliArgs(["up"])).toEqual({ cmd: "up", port: 7878 });
-    expect(parseCliArgs(["up", "--port", "9000"])).toEqual({ cmd: "up", port: 9000 });
+    expect(parseCliArgs(["up"])).toEqual({ cmd: "up", port: 7878, mirror: true });
+    expect(parseCliArgs(["up", "--port", "9000"])).toEqual({ cmd: "up", port: 9000, mirror: true });
+  });
+
+  it("parses --no-mirror as the mirroring opt-out", () => {
+    expect(parseCliArgs(["up", "--no-mirror"])).toEqual({ cmd: "up", port: 7878, mirror: false });
+    expect(parseCliArgs(["up", "--port", "9000", "--no-mirror"])).toMatchObject({ port: 9000, mirror: false });
   });
 
   it("parses spawn with defaults and flags", () => {
