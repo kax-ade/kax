@@ -18,6 +18,11 @@ export function useKeybindings(dock: DockController | null, bindings: KeyBinding
   useEffect(() => {
     if (!dock) return;
     function onKey(e: KeyboardEvent) {
+      // A Monaco action that already claimed this keystroke wins. Deliberately
+      // narrow: skipping every event inside .monaco-editor would remove history
+      // navigation from the one place it matters most. See the workbench
+      // design doc 7.
+      if (e.defaultPrevented) return;
       const combo = eventToCombo(e);
       if (combo === bindings.navBack) { e.preventDefault(); dock!.back(); }
       else if (combo === bindings.navForward) { e.preventDefault(); dock!.forward(); }
