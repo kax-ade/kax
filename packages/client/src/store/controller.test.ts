@@ -3,7 +3,7 @@ import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
-import { createController } from "./controller.js";
+import { LOCAL_MACHINE, createController } from "./controller.js";
 import { selectActiveRelayAccount } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
@@ -342,7 +342,7 @@ describe("controller", () => {
     controller.spawnTo({ kind: "worktree.new", projectId: "p-1", ref: "feat/x", base: "main" }, "claude", {});
     expect(engine.sent).toContainEqual({
       type: "session.spawn",
-      machineId: "gui",
+      machineId: "local",
       vendor: "claude",
       target: { kind: "worktree.new", projectId: "p-1", ref: "feat/x", base: "main" },
       args: {},
@@ -518,5 +518,79 @@ describe("controller", () => {
     expect(selectActiveRelayAccount(store.getState())).toEqual(account);
     await expect(controller.createWorkspace("Team")).resolves.toMatchObject({ workspaceId: "w-1", projects: [] });
     expect(store.getState().org).toEqual({ workspaces: [] });
+  });
+});
+
+describe("connectLocal + the synthesized local machine", () => {
+  function engineThatFailsToConnect(message: string) {
+    const engine = fakeEngine();
+    return { ...engine, async connect() { throw new Error(message); } };
+  }
+
+  it("writes exactly one machine into the local context on a successful connect", async () => {
+    const store = createSessionStore();
+    const controller = createController(store, fakeEngine());
+
+    await controller.connect();
+
+    expect(store.getState().connection).toBe("connected");
+    expect([...store.getState().machines.values()]).toEqual([LOCAL_MACHINE]);
+    expect(LOCAL_MACHINE).toEqual({
+      machineId: "local",
+      name: "This machine",
+      online: true,
+      lastSeenAt: "",
+      capabilities: [],
+    });
+  });
+
+  it("leaves other contexts' machine maps untouched", async () => {
+    const store = createSessionStore();
+    const account = relayUser();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    const relayMachine = { machineId: "m-relay", name: "Studio", online: true, lastSeenAt: "2026-08-06T00:00:00Z", capabilities: [] };
+    store.getState().setMachines([relayMachine], account.relayUrl);
+    expect(store.getState().active.contextId).toBe("local");
+    const controller = createController(store, fakeEngine());
+
+    await controller.connect();
+
+    expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["local"]);
+    expect([...store.getState().contexts.get(account.relayUrl)!.machines.values()]).toEqual([relayMachine]);
+  });
+
+  it("clears the local machine and drops the empty transport error string on failure", async () => {
+    const store = createSessionStore();
+    const controller = createController(store, engineThatFailsToConnect("websocket connection error"));
+
+    await controller.connect();
+
+    expect(store.getState().connection).toBe("error");
+    expect(store.getState().connectionError).toBeUndefined();
+    expect(store.getState().machines.size).toBe(0);
+  });
+
+  it("keeps a real failure message verbatim", async () => {
+    const store = createSessionStore();
+    const controller = createController(store, engineThatFailsToConnect("invalid url scheme"));
+
+    await controller.connect();
+
+    expect(store.getState().connection).toBe("error");
+    expect(store.getState().connectionError).toBe("invalid url scheme");
+    expect(store.getState().machines.size).toBe(0);
+  });
+
+  it("clears the local machine when the local connection is torn down", async () => {
+    const store = createSessionStore();
+    const controller = createController(store, fakeEngine());
+    await controller.connect();
+    expect(store.getState().machines.size).toBe(1);
+
+    await controller.disconnect();
+
+    expect(store.getState().connection).toBe("disconnected");
+    expect(store.getState().machines.size).toBe(0);
   });
 });

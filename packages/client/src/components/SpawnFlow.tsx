@@ -56,7 +56,9 @@ export function SpawnFlow({
         checkout.machineId,
       );
     } else {
-      controller.spawnTo(buildTarget(), vendor, {});
+      // Attribute the session to the project's machine so it groups under the right machine
+      // instead of falling into MachineOverview's "Unknown machine" bucket (§4.2.3).
+      controller.spawnTo(buildTarget(), vendor, {}, project.machineId);
     }
     onClose();
   }

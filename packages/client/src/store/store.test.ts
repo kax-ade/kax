@@ -531,3 +531,57 @@ describe("keybindings slice", () => {
     expect(createSessionStore().getState().keybindings).toEqual({ navBack: "Ctrl+[", navForward: "Ctrl+]" });
   });
 });
+
+describe("lastContextId persistence", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  function persisted(): Record<string, unknown> {
+    return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+  }
+
+  it("is undefined on a fresh store", () => {
+    expect(createSessionStore().getState().lastContextId).toBeUndefined();
+  });
+
+  it("setActiveScope persists the context id into cadre.settings", () => {
+    const store = createSessionStore();
+    const account = { relayUrl: "https://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" };
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+
+    store.getState().setActiveScope({ contextId: account.relayUrl, workspaceId: "w-1" });
+
+    expect(store.getState().lastContextId).toBe(account.relayUrl);
+    expect(persisted().lastContextId).toBe(account.relayUrl);
+    // Only the context id is persisted; the workspace is re-derived from pins.
+    expect(persisted().workspaceId).toBeUndefined();
+    expect(createSessionStore().getState().lastContextId).toBe(account.relayUrl);
+  });
+
+  it("removeContext of the active context persists the 'local' fallback", () => {
+    const store = createSessionStore();
+    const account = { relayUrl: "https://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" };
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: account.relayUrl });
+
+    store.getState().removeContext(account.relayUrl);
+
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().lastContextId).toBe("local");
+    expect(persisted().lastContextId).toBe("local");
+  });
+
+  it("removeContext of a non-active context leaves lastContextId alone", () => {
+    const store = createSessionStore();
+    const account = { relayUrl: "https://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" };
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: "local" });
+
+    store.getState().removeContext(account.relayUrl);
+
+    expect(store.getState().lastContextId).toBe("local");
+  });
+});

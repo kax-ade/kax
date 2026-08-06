@@ -36,4 +36,17 @@ describe("ConnectionSettings", () => {
     fireEvent.click(screen.getByLabelText(/relay-only/i));
     expect(selectActiveRelayAccount(store.getState())?.relayOnly).toBe(true);
   });
+
+  // §4.3: local mode keeps its own settings; the relay sub-block has nothing to mutate.
+  it("keeps daemon url and display name but hides the relay block in a local context", () => {
+    const store = createSessionStore();
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" });
+    store.getState().setActiveScope({ contextId: "local" });
+
+    render(<AppProvider value={{ store, controller: noop() }}><ConnectionSettings /></AppProvider>);
+
+    expect(screen.getByLabelText("daemon url")).toBeDefined();
+    expect(screen.getByLabelText("display name")).toBeDefined();
+    expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
+  });
 });

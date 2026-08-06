@@ -151,3 +151,34 @@ export function selectActiveRelayAccount(state: {
   if (!context || context.kind !== "relay") return undefined;
   return state.relayAccounts.find((account) => account.relayUrl === state.active.contextId);
 }
+
+/**
+ * Does the *active context* need a relay login before the app is usable?
+ *
+ * Deliberately not "is there an active relay account" (`selectActiveRelayAccount`): a local
+ * context has no relay account by construction and must not be gated behind a login. True in
+ * exactly two cases:
+ *
+ * 1. the active context is a relay whose account is not persisted (sign-out race, or a restored
+ *    `lastContextId` naming a relay whose account was purged);
+ * 2. the target has no local daemon (the web build) and no account exists at all - there is no
+ *    usable app behind the gate, so the first-run login gate is preserved.
+ *
+ * A missing context returns false: that is a store condition, not an auth problem, and must not
+ * resurrect a permanent overlay.
+ */
+export function selectRequiresRelayAuth(
+  state: {
+    active: ActiveScope;
+    contexts: Map<ContextId, RelayContext>;
+    relayAccounts: PersistedRelayAccount[];
+  },
+  options: { hasLocalDaemon: boolean },
+): boolean {
+  const context = state.contexts.get(state.active.contextId);
+  if (!context) return false;
+  if (context.kind === "relay") {
+    return !state.relayAccounts.some((account) => account.relayUrl === state.active.contextId);
+  }
+  return !options.hasLocalDaemon && state.relayAccounts.length === 0;
+}

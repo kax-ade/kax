@@ -1,0 +1,71 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { DaemonUnavailable } from "./DaemonUnavailable.js";
+
+describe("DaemonUnavailable", () => {
+  it("no-daemon explains the situation, shows the url and the cadre up command", () => {
+    render(<DaemonUnavailable variant="no-daemon" url="ws://127.0.0.1:7878" onRetry={vi.fn()} />);
+
+    expect(screen.getByText("No daemon reachable")).toBeDefined();
+    const url = screen.getByText("ws://127.0.0.1:7878");
+    expect(url.className).toMatch(/font-mono/);
+    expect(screen.getByText("cadre up")).toBeDefined();
+    expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
+  });
+
+  it("failed shows the reason verbatim and never suggests starting another daemon", () => {
+    render(
+      <DaemonUnavailable
+        variant="failed"
+        url="ws://127.0.0.1:7878"
+        reason="invalid url scheme"
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Couldn't connect to the daemon")).toBeDefined();
+    expect(screen.getByText("invalid url scheme")).toBeDefined();
+    expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
+    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.queryByText("No daemon reachable")).toBeNull();
+    expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
+  });
+
+  it("Retry calls onRetry in both variants", () => {
+    const onRetry = vi.fn();
+    const { unmount } = render(<DaemonUnavailable variant="no-daemon" url="ws://x" onRetry={onRetry} />);
+    fireEvent.click(screen.getByLabelText("retry daemon connection"));
+    unmount();
+
+    render(<DaemonUnavailable variant="failed" url="ws://x" reason="nope" onRetry={onRetry} />);
+    fireEvent.click(screen.getByLabelText("retry daemon connection"));
+
+    expect(onRetry).toHaveBeenCalledTimes(2);
+  });
+
+  // §4.6.3: the companion bundled-daemon spec adds its "Start daemon" button through `actions`
+  // and must not have to change anything inside this component.
+  it("renders caller-supplied actions in both variants", () => {
+    const { unmount } = render(
+      <DaemonUnavailable
+        variant="no-daemon"
+        url="ws://x"
+        onRetry={vi.fn()}
+        actions={<button type="button">Start a daemon</button>}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Start a daemon" })).toBeDefined();
+    unmount();
+
+    render(
+      <DaemonUnavailable
+        variant="failed"
+        url="ws://x"
+        reason="nope"
+        onRetry={vi.fn()}
+        actions={<button type="button">Start a daemon</button>}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Start a daemon" })).toBeDefined();
+  });
+});

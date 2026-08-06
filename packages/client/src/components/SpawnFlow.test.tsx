@@ -113,6 +113,7 @@ describe("SpawnFlow (VCS project)", () => {
       { kind: "worktree.new", projectId: "p-1", base: "main" },
       "claude",
       {},
+      "m-1",
     );
   });
 
@@ -127,7 +128,7 @@ describe("SpawnFlow (VCS project)", () => {
     await user.click(screen.getByLabelText(/run in/i));
     await user.click(await screen.findByText("main (primary)"));
     fireEvent.click(screen.getByRole("button", { name: /spawn/i }));
-    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "worktree.existing", worktreeId: "w-1" }, "claude", {});
+    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "worktree.existing", worktreeId: "w-1" }, "claude", {}, "m-1");
   });
 });
 
@@ -140,6 +141,6 @@ describe("SpawnFlow (plain project)", () => {
 
     expect(screen.queryByLabelText(/run in/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /spawn/i }));
-    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {});
+    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
   });
 });

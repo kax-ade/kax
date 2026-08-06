@@ -17,6 +17,9 @@ export function ConnectionBar() {
   const connection = useSessionState((s) => s.connection);
   const error = useSessionState((s) => s.connectionError);
   const url = useSessionState((s) => s.daemonUrl);
+  // D5: RelayControls can only act on a relay account; with none it degenerates into a bare
+  // join form that duplicates the rail's single sign-in entry point (D6). Hide it instead.
+  const hasRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
   const transportMode = useSessionState((s) => s.transportMode);
   const transportLabel = transportMode?.mode === "p2p" ? "P2P" : transportMode?.mode === "relay" ? "Relay" : "Direct";
 
@@ -32,7 +35,7 @@ export function ConnectionBar() {
         </span>
       ) : null}
       <div className="ml-auto flex items-center gap-2">
-        <RelayControls />
+        {hasRelayAccount ? <RelayControls /> : null}
         {connection === "connected" ? (
           <Button variant="outline" size="sm" onClick={() => void controller.disconnect()}>
             Disconnect

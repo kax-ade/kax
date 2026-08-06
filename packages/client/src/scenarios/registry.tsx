@@ -9,7 +9,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse } from "@cadre/protocol";
+import type { ArchiveContentsResponse, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -28,7 +28,7 @@ import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceSidebar } from "../components/WorkspaceSidebar.js";
 import { AppProvider } from "../react/context.js";
 import { createEngine } from "../engine/engine.js";
-import { createController } from "../store/controller.js";
+import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
@@ -45,6 +45,13 @@ import {
   seedTurn,
   transcriptSample,
 } from "./seed.js";
+
+declare global {
+  interface Window {
+    /** Retry-button proof for the DaemonUnavailable scenarios; see `local-daemon-unreachable`. */
+    __cadreConnectCalls?: number;
+  }
+}
 
 export interface Scenario {
   id: string;
@@ -93,6 +100,58 @@ const MACHINES = [
   machine("machine-laptop", "Travel Laptop", true, ["codex"]),
   machine("machine-lab", "Offline Lab Box", false, ["claude"]),
 ];
+
+/** A project on the one machine a local context has - `machineId` matches `LOCAL_MACHINE`. */
+const LOCAL_PROJECT: ProjectInfo = {
+  projectId: "project-local",
+  machineId: "local",
+  name: "cadre",
+  path: "C:/work/cadre",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: {
+      isolation: "worktree",
+      branches: true,
+      aheadBehind: true,
+      merge: true,
+      fileStatus: true,
+      stage: true,
+      needsConnection: false,
+    },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const LOCAL_WORKTREE: WorktreeInfo = {
+  worktreeId: "worktree-local",
+  projectId: LOCAL_PROJECT.projectId,
+  ref: "main",
+  path: "C:/work/cadre",
+  isPrimary: true,
+  status: { state: "clean", changedFiles: 0 },
+  lastActivityAt: "2026-06-15T09:00:00.000Z",
+};
+
+/** Local mode with no relay account: one daemon, one synthesized machine, one project. */
+function seedLocalMode(store: StoreApi<SessionState>): void {
+  seedMachines(store, [LOCAL_MACHINE]);
+  store.getState().setTransportMode({ mode: "direct" });
+  store.getState().applyEvent({ type: "project.list.result", projects: [LOCAL_PROJECT] });
+  store.getState().applyEvent({
+    type: "worktree.list.result",
+    projectId: LOCAL_PROJECT.projectId,
+    worktrees: [LOCAL_WORKTREE],
+  });
+  seedSession(store, claudeSession("session-local", "C:/work/cadre", {
+    machineId: "local",
+    projectId: LOCAL_PROJECT.projectId,
+    worktreeId: LOCAL_WORKTREE.worktreeId,
+    name: "Wire the local boot path",
+    lastSeq: 4,
+  }));
+}
 
 function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser = RELAY_USER): void {
   store.getState().addRelayAccount(account);
@@ -236,6 +295,42 @@ function AutoLoginPanel({
         pollLimit={1}
       />
     </div>
+  );
+}
+
+/**
+ * Clicks a button in the rendered app by aria-label as soon as it mounts, and keeps the
+ * scenario marked loading until it has, so screenshots are never captured pre-click. Needed
+ * because `App` is lazy-loaded behind `Suspense`.
+ */
+function AutoClickByLabel({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+
+    async function run(): Promise<void> {
+      for (let attempts = 0; attempts < 240 && !cancelled; attempts += 1) {
+        const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+        if (button) {
+          button.click();
+          await sleep(60);
+          break;
+        }
+        await sleep(25);
+      }
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  return (
+    <>
+      {!done ? <div data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
   );
 }
 
@@ -1280,6 +1375,63 @@ export const SCENARIOS: Scenario[] = [
           onCancel={() => undefined}
         />,
       );
+    },
+  },
+  {
+    id: "local-boot",
+    title: "Local Boot (no relay account)",
+    description: "First run with no relay account: one local daemon, one synthesized machine, no login gate.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "local-daemon-unreachable",
+    title: "Local Daemon Unreachable",
+    description: "Nothing answered at daemonUrl: the no-daemon panel with the cadre up hint and Retry.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      store.getState().setConnection("error");
+      const scenarioController: Controller = {
+        ...controller,
+        async connect() {
+          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+          store.getState().setConnection("connecting");
+        },
+      };
+      return renderApp(store, scenarioController);
+    },
+  },
+  {
+    id: "local-daemon-failed",
+    title: "Local Daemon Connect Failed",
+    description: "The connect attempt failed with a stated reason: reason verbatim, no cadre up hint.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      store.getState().setConnection("error", "invalid url scheme");
+      return renderApp(store, controller);
+    },
+  },
+  {
+    id: "local-sign-in-modal",
+    title: "Local Sign-In Modal",
+    description: "The rail's single relay entry point, opened over a working local shell.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return <AutoClickByLabel label="sign in">{renderApp(store, controller)}</AutoClickByLabel>;
+    },
+  },
+  {
+    id: "local-relay-ui-absent",
+    title: "Local Connection Settings",
+    description: "Connection settings in local mode: daemon URL and display name, no relay-only toggle.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
   },
 ];

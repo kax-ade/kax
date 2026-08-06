@@ -15,6 +15,10 @@ export function ConnectionSettings() {
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const account = useSessionState(selectActiveRelayAccount);
+  // §4.3: the toggle mutates one specific account, so it is hidden whenever no account exists
+  // and while a local context is active. The daemon URL, display name and status line above are
+  // local mode's own settings and stay unconditional.
+  const hasRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
   const addRelayAccount = useSessionState((s) => s.addRelayAccount);
   const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
   const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "-";
@@ -32,7 +36,7 @@ export function ConnectionSettings() {
         <Input id="settings-display-name" aria-label="display name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
 
-      {account ? (
+      {hasRelayAccount && account ? (
         <div className="flex items-center gap-2">
           <Switch
             id="settings-relay-only"
