@@ -392,6 +392,32 @@ commit when done.
     (the relay already tracks per-socket joined sessions for 0c presence), or the daemon expires
     relay connections on a TTL.
 
+### From the VS Code services workbench
+
+- [ ] **`EditorPanel` never attaches the service's `modelRef`.** The design's *service-opened* mode
+  (spec §4.1) is only partly realized: the panel reuses an existing URI-keyed model, which gives
+  model identity for every path a user can reach today, but it still runs its own
+  `stat` → `MAX_BYTES` → `readFile` and never receives the `IReference<IResolvedTextEditorModel>`
+  that `openEditor` was handed.
+  - **Why deferred:** the only producers of service-opened editors right now are quick-open and
+    go-to-definition, and both target files inside the session `cwd` the panel can read itself.
+  - **Why it will matter:** it becomes wrong once the extension host lands (spec §11) and language
+    servers resolve models the filesystem does not back — untitled buffers, generated sources,
+    `.git` revisions.
+  - **Fix sketch:** thread the `modelRef` through `DockController.openFile` into `EditorPanel` as a
+    second mode that skips the read path and disposes only the reference.
+
+- [ ] **A lower-cased Windows drive letter can still fork a file panel.** Routing upper-cases the
+  drive (`src/workbench/routing.ts`) so one file yields one panel id, but `DockController`'s
+  user-opened path builds its id from the session `cwd` the daemon reported, which is whatever the
+  spawn command or path picker supplied. A session opened as `c:\repo` therefore produces
+  `file:c:/repo/a.ts` from the Explorer and `file:C:/repo/a.ts` from a service-initiated open — two
+  panels for one file, with independent dirty state.
+  - **Why deferred:** every path today comes from the picker or `process.cwd()`, both of which
+    upper-case the drive on Windows, so it needs a hand-typed lower-case drive to trigger.
+  - **Fix sketch:** canonicalize in `filePanelId()` itself rather than at each caller, so the panel
+    id is drive-case-stable no matter which entry point produced the path.
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.
