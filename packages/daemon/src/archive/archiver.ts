@@ -368,6 +368,7 @@ export class SessionArchiver {
       await this.deps.client.confirmChunk(this.init.sessionId, index, {
         nonce: sealed.nonce,
         size: delta.byteLength,
+        expectedKeyId: registered.keyId,
       });
 
       state.lastOffset = from + delta.byteLength;

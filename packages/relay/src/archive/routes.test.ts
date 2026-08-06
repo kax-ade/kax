@@ -292,6 +292,39 @@ describe("archive routes", () => {
     expect(afterConfirm.statusCode).toBe(409);
   });
 
+  it("refuses a confirmation whose registration was superseded by a re-stamp", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await ctx.store.createUserWithPassword({ email: "late@example.com", passwordHash: "h", displayName: "Late" });
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    const archive = await ctx.store.createSessionArchive({ sessionId: "S-late", workspaceId: workspace.id, ownerUserId: owner.id, vendor: "claude" });
+    const auth = { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` };
+
+    // Writer A registers index 0 at epoch 0, then dies before confirming.
+    await app.inject({ method: "POST", url: "/archives/S-late/chunks", headers: auth, payload: { index: 0 } });
+    // Writer B resumes, claims epoch 1, and re-stamps the same slot.
+    await ctx.store.incrementArchiveKeyId(archive.id);
+    await app.inject({ method: "POST", url: "/archives/S-late/chunks", headers: auth, payload: { index: 0, expectedKeyId: 1 } });
+
+    // A's confirmation arrives late; it must not attach its nonce to B's ciphertext.
+    const late = await app.inject({
+      method: "PUT", url: "/archives/S-late/chunks/0", headers: auth,
+      payload: { nonce: "nonce-A", size: 10, expectedKeyId: 0 },
+    });
+    expect(late.statusCode).toBe(409);
+    expect(await ctx.store.listArchiveChunks(archive.id)).toMatchObject([{ confirmed: false, keyId: 1 }]);
+    expect(await ctx.store.findSessionArchiveById(archive.id)).toMatchObject({ chunkCount: 0 });
+
+    // B's own confirmation still succeeds.
+    const good = await app.inject({
+      method: "PUT", url: "/archives/S-late/chunks/0", headers: auth,
+      payload: { nonce: "nonce-B", size: 20, expectedKeyId: 1 },
+    });
+    expect(good.statusCode).toBe(200);
+    expect(good.json()).toMatchObject({ nonce: "nonce-B", keyId: 1, confirmed: true });
+  });
+
   it("confirms a chunk and increments archive counters", async () => {
     const ctx = await buildTestApp();
     app = ctx.app;

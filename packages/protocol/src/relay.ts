@@ -561,6 +561,12 @@ export type ChunkRegisterResponse = z.infer<typeof ChunkRegisterResponse>;
 export const ChunkConfirmRequest = z.object({
   nonce: z.string().min(1),
   size: z.number().int().positive(),
+  /**
+   * The epoch the caller registered this chunk under. Rejected when the slot has
+   * since been re-stamped, so a late confirmation from a writer whose registration
+   * was superseded cannot attach its nonce to someone else's ciphertext.
+   */
+  expectedKeyId: z.number().int().nonnegative().optional(),
 });
 export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
 
