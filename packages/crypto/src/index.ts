@@ -43,10 +43,42 @@ export function verifyDetached(messageB64: string, signatureB64: string, publicK
   }
 }
 
-/** ed25519 -> curve25519 public key; null when the ed25519 point is invalid. */
+/**
+ * A curve25519 public key of small order produces a shared secret that does not depend on either
+ * party's secret, so anyone can derive it. Sealing to such a key looks like encryption and is not:
+ * verified here, a box sealed to the point below is opened by an unrelated third party.
+ *
+ * `ed2curve` only rejects points that are not on the curve, and the ed25519 identity (`y = 1`) is a
+ * perfectly valid point that maps to the all-zero curve25519 key. That matters because recipient
+ * public keys arrive from outside — grantee keys in key grants, `senderPublicKey` on an archive key
+ * wrap — so a grantee could choose one and have the session key wrapped in a box anyone can open.
+ *
+ * Detected generically rather than by matching a table of known encodings: multiply by a clamped
+ * scalar and reject an all-zero result, which is exactly the set of points whose order divides the
+ * cofactor.
+ */
+function isLowOrder(curvePublicKey: Uint8Array): boolean {
+  const scalar = new Uint8Array(32).fill(0x11);
+  // Standard X25519 clamping, so the scalar is a valid multiple of 8 in the right range.
+  scalar[0] &= 248;
+  scalar[31] &= 127;
+  scalar[31] |= 64;
+  const shared = nacl.scalarMult(scalar, curvePublicKey);
+  let bits = 0;
+  for (const byte of shared) bits |= byte;
+  return bits === 0;
+}
+
+/**
+ * ed25519 -> curve25519 public key; `null` when the ed25519 point is invalid **or** when it converts
+ * to a key that cannot carry a secret (see {@link isLowOrder}). Callers already branch on `null`, so
+ * an unusable key is refused on the same path as a malformed one.
+ */
 export function convertPublicKey(edPublicKeyB64: string): string | null {
   const converted = ed2curve.convertPublicKey(b64decode(edPublicKeyB64));
-  return converted ? b64(converted) : null;
+  if (!converted) return null;
+  if (isLowOrder(converted)) return null;
+  return b64(converted);
 }
 
 export function convertSecretKey(edSecretKeyB64: string): string {
