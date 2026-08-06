@@ -231,6 +231,67 @@ describe("archive routes", () => {
     }]);
   });
 
+  it("rejects a chunk registration whose expectedKeyId is no longer current", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await ctx.store.createUserWithPassword({ email: "cas@example.com", passwordHash: "h", displayName: "Cas" });
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    const archive = await ctx.store.createSessionArchive({ sessionId: "S-cas", workspaceId: workspace.id, ownerUserId: owner.id, vendor: "claude" });
+    await ctx.store.incrementArchiveKeyId(archive.id); // now at epoch 1
+
+    const stale = await app.inject({
+      method: "POST",
+      url: "/archives/S-cas/chunks",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { index: 0, expectedKeyId: 0 },
+    });
+
+    // Sealed under epoch 0, so it must not be stamped with epoch 1's wraps.
+    expect(stale.statusCode).toBe(409);
+    expect(await ctx.store.listArchiveChunks(archive.id)).toEqual([]);
+
+    const current = await app.inject({
+      method: "POST",
+      url: "/archives/S-cas/chunks",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      payload: { index: 0, expectedKeyId: 1 },
+    });
+    expect(current.statusCode).toBe(200);
+    expect(current.json()).toMatchObject({ index: 0, keyId: 1 });
+  });
+
+  it("re-stamps an unconfirmed chunk but refuses to re-register a confirmed one", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await ctx.store.createUserWithPassword({ email: "restamp@example.com", passwordHash: "h", displayName: "Restamp" });
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    const archive = await ctx.store.createSessionArchive({ sessionId: "S-restamp", workspaceId: workspace.id, ownerUserId: owner.id, vendor: "claude" });
+    const auth = { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` };
+
+    // A predecessor registers index 0 at epoch 0 and dies before confirming.
+    await app.inject({ method: "POST", url: "/archives/S-restamp/chunks", headers: auth, payload: { index: 0 } });
+    await ctx.store.incrementArchiveKeyId(archive.id);
+
+    const restamped = await app.inject({
+      method: "POST", url: "/archives/S-restamp/chunks", headers: auth, payload: { index: 0, expectedKeyId: 1 },
+    });
+    expect(restamped.statusCode).toBe(200);
+    expect(restamped.json()).toMatchObject({
+      keyId: 1,
+      objectKey: `ws/${workspace.id}/sess/S-restamp/1-0.bin`,
+    });
+
+    await app.inject({
+      method: "PUT", url: "/archives/S-restamp/chunks/0", headers: auth, payload: { nonce: "n", size: 4 },
+    });
+    const afterConfirm = await app.inject({
+      method: "POST", url: "/archives/S-restamp/chunks", headers: auth, payload: { index: 0, expectedKeyId: 1 },
+    });
+    expect(afterConfirm.statusCode).toBe(409);
+  });
+
   it("confirms a chunk and increments archive counters", async () => {
     const ctx = await buildTestApp();
     app = ctx.app;

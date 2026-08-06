@@ -121,11 +121,13 @@ export class ArchiveClient {
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
   }
 
-  async rotateKeyEpoch(sessionId: string): Promise<ArchiveRotateKeyResponse> {
+  async rotateKeyEpoch(sessionId: string, operationId?: string): Promise<ArchiveRotateKeyResponse> {
+    const body: ArchiveRotateKeyRequest = { reason: "resume" };
+    if (operationId !== undefined) body.operationId = operationId;
     const r = await this.relayFetch(`${this.baseUrl}/archives/${encodeURIComponent(sessionId)}/rotate-key`, () => ({
       method: "POST",
       headers: this.authHeaders,
-      body: JSON.stringify({ reason: "resume" } satisfies ArchiveRotateKeyRequest),
+      body: JSON.stringify(body),
     }));
     if (!r.ok) throw new ArchiveHttpError(r.status, await r.text());
     return await r.json() as ArchiveRotateKeyResponse;

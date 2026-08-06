@@ -1175,13 +1175,32 @@ export class PrismaRelayStore implements RelayStore {
     return await this.findSessionArchiveById(archiveId);
   }
 
-  async incrementArchiveKeyId(archiveId: string): Promise<number | null> {
+  async incrementArchiveKeyId(archiveId: string, operationId?: string): Promise<number | null> {
     try {
-      const row = await this.prisma.sessionArchive.update({
-        where: { id: archiveId },
-        data: { currentKeyId: { increment: 1 } },
-      });
-      return row.currentKeyId;
+      if (operationId === undefined) {
+        const row = await this.prisma.sessionArchive.update({
+          where: { id: archiveId },
+          data: { currentKeyId: { increment: 1 } },
+        });
+        return row.currentKeyId;
+      }
+      // Conditional update: only bumps when this operation has not been applied, so
+      // two concurrent retries of the same id cannot both increment. The null branch
+      // is spelled out because `not: operationId` alone would not match a NULL column.
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.sessionArchive.updateMany({
+          where: {
+            id: archiveId,
+            OR: [{ lastRotationId: null }, { lastRotationId: { not: operationId } }],
+          },
+          data: { currentKeyId: { increment: 1 }, lastRotationId: operationId },
+        });
+        const row = await tx.sessionArchive.findUnique({
+          where: { id: archiveId },
+          select: { currentKeyId: true },
+        });
+        return row?.currentKeyId ?? null;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       if (!isPrismaKnownRequestError(error, "P2025")) throw error;
       return null;
@@ -1220,8 +1239,16 @@ export class PrismaRelayStore implements RelayStore {
       const existing = await this.prisma.archiveChunk.findUnique({
         where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
       });
-      if (existing !== null) return toArchiveChunk(existing);
-      throw error;
+      if (existing === null) throw error;
+      // A confirmed chunk is immutable - its ciphertext is already sealed under the
+      // epoch it carries. An unconfirmed one is a predecessor's abandoned slot, so
+      // re-stamp it: returning it as-is would hand back the old epoch and object key
+      // while the caller uploads ciphertext sealed under the current key.
+      if (existing.confirmed) return toArchiveChunk(existing);
+      return toArchiveChunk(await this.prisma.archiveChunk.update({
+        where: { archiveId_index: { archiveId: input.archiveId, index: input.index } },
+        data: { keyId: input.keyId, objectKey: input.objectKey },
+      }));
     }
   }
 

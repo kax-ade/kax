@@ -26,6 +26,8 @@ const BAD_REQUEST = { error: "bad request" } as const;
 const FORBIDDEN = { error: "forbidden" } as const;
 const NOT_FOUND = { error: "not found" } as const;
 const ARCHIVE_DISABLED = { error: "archive disabled for workspace" } as const;
+const KEY_EPOCH_CHANGED = { error: "key epoch changed" } as const;
+const CHUNK_ALREADY_CONFIRMED = { error: "chunk already confirmed" } as const;
 const OWNER_NO_RECOVERY = { error: "session owner has no recovery key" } as const;
 const STORAGE_UNCONFIGURED = { error: "archive storage not configured" } as const;
 const ORG_KEY_REQUIRES_OPK = { error: "org-key mode requires orgRecoveryPublicKey" } as const;
@@ -193,7 +195,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: archive.workspaceId, sessionId });
     if (principal.id !== archive.ownerUserId && !canManage(role)) return reply.code(403).send(FORBIDDEN);
 
-    const newKeyId = await deps.store.incrementArchiveKeyId(archive.id);
+    const newKeyId = await deps.store.incrementArchiveKeyId(archive.id, parsed.data.operationId);
     if (newKeyId === null) return reply.code(404).send(NOT_FOUND);
 
     const event = {
@@ -246,10 +248,19 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
     const keyId = row.currentKeyId;
+    // Compare-and-set on the epoch: the caller sealed under expectedKeyId, so if the
+    // archive has rotated since, stamping this chunk with the new epoch would pair it
+    // with wraps holding a different key. Let the caller re-seal instead.
+    if (parsed.data.expectedKeyId !== undefined && parsed.data.expectedKeyId !== keyId) {
+      return reply.code(409).send(KEY_EPOCH_CHANGED);
+    }
     const objectKey = deps.archive.objectKeyFor({ workspaceId: row.workspaceId, sessionId, keyId, index: parsed.data.index });
     const chunk = await deps.store.registerArchiveChunk({ archiveId: row.id, index: parsed.data.index, keyId, objectKey });
+    // Already-confirmed chunks are immutable, so the store hands the existing row
+    // back untouched; re-registering that index would overwrite sealed ciphertext.
+    if (chunk.confirmed) return reply.code(409).send(CHUNK_ALREADY_CONFIRMED);
     const putUrl = await deps.archive.presignPut(chunk.objectKey);
-    return { index: chunk.index, objectKey: chunk.objectKey, putUrl, ttlSeconds: deps.archive.urlTtlSeconds };
+    return { index: chunk.index, objectKey: chunk.objectKey, keyId: chunk.keyId, putUrl, ttlSeconds: deps.archive.urlTtlSeconds };
   });
 
   app.put("/archives/:sessionId/chunks/:index", async (request, reply) => {
