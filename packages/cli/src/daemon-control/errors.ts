@@ -52,12 +52,29 @@ export function hintFor(kind: DaemonErrorKind): string {
   return HINTS[kind];
 }
 
+/** Who holds a port that is not a CADRE daemon (§7.7). Copy for the user, never a decision input. */
+export interface PortConflict {
+  pid: number;
+  processName: string;
+  port: number;
+}
+
+/**
+ * The structured escapes for the cases where copy needs data interpolated into it (§10.1). Kept out
+ * of the message so no caller ever has to parse one.
+ */
+export interface DaemonErrorDetails {
+  logTail?: string[];
+  conflict?: PortConflict;
+}
+
 /** A failure with a user-facing classification, so callers never have to parse a message. */
 export class DaemonStartError extends Error {
   constructor(
     readonly kind: DaemonErrorKind,
     message: string,
     readonly hint: string = hintFor(kind),
+    readonly details: DaemonErrorDetails = {},
   ) {
     super(message);
     this.name = "DaemonStartError";
@@ -66,6 +83,52 @@ export class DaemonStartError extends Error {
   get exitCode(): number {
     return EXIT_CODE_FOR_KIND[this.kind];
   }
+}
+
+/**
+ * Failures of the *control verbs* rather than of a start. Deliberately **outside**
+ * {@link DaemonErrorKind}: that enum is the closed set §10.1 hands to the client for rendering a
+ * daemon's state, and "you may not stop this one" is not a state a daemon can be in.
+ */
+export type DaemonControlErrorKind = "not-stoppable" | "not-running";
+
+export class DaemonControlError extends Error {
+  constructor(
+    readonly kind: DaemonControlErrorKind,
+    message: string,
+    readonly hint: string,
+    readonly exitCode: number = EXIT_OTHER,
+  ) {
+    super(message);
+    this.name = "DaemonControlError";
+  }
+}
+
+/** One shape for the `{ "error": { kind, message, hint } }` contract every verb owes (§7.9). */
+export interface DescribedFailure {
+  kind: DaemonErrorKind | DaemonControlErrorKind | "unknown";
+  message: string;
+  hint: string;
+  exitCode: number;
+  details?: DaemonErrorDetails;
+}
+
+export function describeFailure(err: unknown): DescribedFailure {
+  if (err instanceof DaemonStartError) {
+    return { kind: err.kind, message: err.message, hint: err.hint, exitCode: err.exitCode, details: err.details };
+  }
+  if (err instanceof DaemonControlError) {
+    return { kind: err.kind, message: err.message, hint: err.hint, exitCode: err.exitCode };
+  }
+  if (isClassifiedDaemonError(err)) {
+    return { kind: err.kind, message: err.message, hint: err.hint, exitCode: EXIT_CODE_FOR_KIND[err.kind] };
+  }
+  return {
+    kind: "unknown",
+    message: err instanceof Error ? err.message : String(err),
+    hint: "",
+    exitCode: EXIT_OTHER,
+  };
 }
 
 /** True for anything that already carries a `DaemonErrorKind` — including `DaemonLockHeldError`. */

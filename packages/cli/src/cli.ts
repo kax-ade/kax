@@ -4,8 +4,18 @@ import type { DaemonEventMsg, MachineInfo, SessionSummary, Vendor } from "@cadre
 import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
+import {
+  DEFAULT_LOG_LINES,
+  daemonStatus,
+  followDaemonLogs,
+  readDaemonLogs,
+  restartDaemon,
+  startDaemonDetached,
+  stopDaemon,
+  type DaemonStatus,
+} from "./daemon-control/control.js";
 import { clearDaemonErrorFile, writeDaemonErrorFile } from "./daemon-control/error-file.js";
-import { classifyStartFailure, EXIT_CODE_FOR_KIND, EXIT_OK } from "./daemon-control/errors.js";
+import { classifyStartFailure, describeFailure, EXIT_CODE_FOR_KIND, EXIT_OK } from "./daemon-control/errors.js";
 import { FileLogSink } from "./daemon-control/log-sink.js";
 import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
@@ -22,8 +32,22 @@ async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
   }
 }
 
+export type DaemonVerb = "start" | "stop" | "restart" | "status" | "logs";
+
 export type ParsedCommand =
   | { cmd: "up"; port: number; mirror: boolean }
+  | {
+      cmd: "daemon";
+      verb: DaemonVerb;
+      json: boolean;
+      force: boolean;
+      follow: boolean;
+      port?: number;
+      wait?: number;
+      timeout?: number;
+      lines?: number;
+      mirror?: boolean;
+    }
   | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "login-key"; url: string; authKey: string; name: string }
@@ -40,6 +64,14 @@ export type ParsedCommand =
 const USAGE = [
   "usage:",
   "  cadre up [--port <n>] [--no-mirror]",
+  "  cadre daemon start [--port <n>] [--wait <ms>] [--no-mirror] [--json]",
+  "  cadre daemon stop [--port <n>] [--timeout <ms>] [--force] [--json]",
+  "  cadre daemon restart [--port <n>] [--wait <ms>] [--timeout <ms>] [--json]",
+  "  cadre daemon status [--port <n>] [--json]",
+  "  cadre daemon logs [--lines <n>] [--follow] [--json]",
+  // §7.8 is an honest statement rather than a supervisor, so it has to be said out loud.
+  "    a daemon started this way outlives this command, and nothing supervises it: if it dies,",
+  "    it stays dead until someone starts another one.",
   "  cadre pair <relay-url> <code> [--name <machine-name>]",
   "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> [--name <display-name>]",
@@ -53,6 +85,53 @@ const USAGE = [
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
+const DAEMON_VERBS = new Set<DaemonVerb>(["start", "stop", "restart", "status", "logs"]);
+
+/** §7.9's five verbs. Every one takes `--json`; the rest of the flags belong to specific verbs. */
+function parseDaemonArgs(argv: string[]): ParsedCommand {
+  const [verb, ...rest] = argv;
+  if (verb === undefined || !DAEMON_VERBS.has(verb as DaemonVerb)) {
+    return { cmd: "error", message: `unknown daemon verb: ${verb ?? "(none)"}` };
+  }
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      json: { type: "boolean" },
+      port: { type: "string" },
+      wait: { type: "string" },
+      timeout: { type: "string" },
+      lines: { type: "string" },
+      follow: { type: "boolean" },
+      force: { type: "boolean" },
+      "no-mirror": { type: "boolean" },
+    },
+    allowPositionals: false,
+  });
+  const numeric = (name: "port" | "wait" | "timeout" | "lines"): number | undefined => {
+    const raw = values[name];
+    if (raw === undefined) return undefined;
+    const parsedNumber = Number(raw);
+    if (!Number.isFinite(parsedNumber)) throw new Error(`--${name} must be a number (got ${raw})`);
+    return parsedNumber;
+  };
+  const port = numeric("port");
+  const wait = numeric("wait");
+  const timeout = numeric("timeout");
+  const lines = numeric("lines");
+  return {
+    cmd: "daemon",
+    verb: verb as DaemonVerb,
+    json: values.json ?? false,
+    force: values.force ?? false,
+    follow: values.follow ?? false,
+    ...(port === undefined ? {} : { port }),
+    ...(wait === undefined ? {} : { wait }),
+    ...(timeout === undefined ? {} : { timeout }),
+    ...(lines === undefined ? {} : { lines }),
+    ...(values["no-mirror"] === true ? { mirror: false } : {}),
+  };
+}
+
 export function parseCliArgs(argv: string[]): ParsedCommand {
   const [sub, ...rest] = argv;
   try {
@@ -65,6 +144,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
       });
       return { cmd: "up", port: values.port ? Number(values.port) : 7878, mirror: !values["no-mirror"] };
     }
+    if (sub === "daemon") return parseDaemonArgs(rest);
     if (sub === "users") {
       parseArgs({ args: rest, options: {}, allowPositionals: false });
       return { cmd: "users" };
@@ -293,6 +373,163 @@ async function runUp(parsed: Extract<ParsedCommand, { cmd: "up" }>, io: CliIo): 
   }
 }
 
+/**
+ * `cadre daemon <verb>` (§7.9). All five verbs are short-lived and all of them speak `--json`, which
+ * is what lets the desktop app drive the whole lifecycle through one `cadre_exec` command (§10.2)
+ * instead of reimplementing any of this.
+ *
+ * Two deliberate asymmetries:
+ *
+ * - **Stop and restart are unrestricted here.** §7.5: `cadre daemon stop` is a user standing in a
+ *   terminal issuing an explicit order, so it may stop a daemon it did not start. The
+ *   adopt-never-kill gate binds the *app*, and lives in `canStopDaemon`.
+ * - **`status` still reports `canStop` under the restrictive rule**, because that field exists for a
+ *   UI deciding whether to offer a Stop button (§10.1), not for this process deciding what it may do.
+ */
+async function runDaemon(parsed: Extract<ParsedCommand, { cmd: "daemon" }>, io: CliIo): Promise<number> {
+  const target = {
+    stateDir: defaultConfigDir(),
+    ...(parsed.port === undefined ? {} : { port: parsed.port }),
+  };
+  const gate = { unrestricted: true };
+  try {
+    if (parsed.verb === "status") {
+      const status = await daemonStatus(target);
+      if (status.state === "failed") return reportDaemonFailure(parsed, io, status);
+      if (parsed.json) io.stdout(JSON.stringify(status, null, 2));
+      else for (const line of formatDaemonStatus(status)) io.stdout(line);
+      return EXIT_OK;
+    }
+    if (parsed.verb === "logs") {
+      const { file, lines } = readDaemonLogs({
+        ...target,
+        lines: parsed.lines ?? DEFAULT_LOG_LINES,
+      });
+      if (parsed.json) io.stdout(JSON.stringify({ file, lines }, null, 2));
+      else for (const line of lines) io.stdout(line);
+      if (!parsed.follow) return EXIT_OK;
+      const stop = followDaemonLogs(target, (line) => io.stdout(line));
+      try {
+        await io.waitForShutdown();
+      } finally {
+        stop();
+      }
+      return EXIT_OK;
+    }
+    if (parsed.verb === "stop") {
+      const result = await stopDaemon({
+        ...target,
+        gate,
+        force: parsed.force,
+        ...(parsed.timeout === undefined ? {} : { timeoutMs: parsed.timeout }),
+      });
+      if (parsed.json) io.stdout(JSON.stringify(result, null, 2));
+      else if (result.stopped) io.stdout(`stopped the daemon (pid ${result.pid ?? "unknown"}, ${result.method})`);
+      else io.stdout("no daemon is running");
+      return EXIT_OK;
+    }
+    const options = {
+      ...target,
+      startedBy: "cli" as const,
+      ...(parsed.wait === undefined ? {} : { waitMs: parsed.wait }),
+      ...(parsed.mirror === undefined ? {} : { mirror: parsed.mirror }),
+    };
+    const result = parsed.verb === "restart"
+      ? await restartDaemon({
+        ...options,
+        gate,
+        ...(parsed.timeout === undefined ? {} : { timeoutMs: parsed.timeout }),
+      })
+      : await startDaemonDetached(options);
+    if (parsed.json) io.stdout(JSON.stringify(result.status, null, 2));
+    else for (const line of formatDaemonStatus(result.status)) io.stdout(line);
+    return EXIT_OK;
+  } catch (err) {
+    return reportDaemonFailure(parsed, io, describeFailure(err));
+  }
+}
+
+function reportDaemonFailure(
+  parsed: Extract<ParsedCommand, { cmd: "daemon" }>,
+  io: CliIo,
+  failure: {
+    kind: string;
+    message?: string;
+    reason?: string;
+    hint: string;
+    exitCode?: number;
+    conflict?: { pid: number; processName: string; port: number };
+    details?: { logTail?: string[]; conflict?: { pid: number; processName: string; port: number } };
+    logTail?: string[];
+  },
+): number {
+  const message = failure.message ?? failure.reason ?? "";
+  const conflict = failure.conflict ?? failure.details?.conflict;
+  const logTail = failure.logTail ?? failure.details?.logTail;
+  const exitCode = failure.exitCode
+    ?? EXIT_CODE_FOR_KIND[failure.kind as keyof typeof EXIT_CODE_FOR_KIND]
+    ?? 1;
+  if (parsed.json) {
+    io.stderr(JSON.stringify({
+      error: {
+        kind: failure.kind,
+        message,
+        hint: failure.hint,
+        ...(conflict === undefined ? {} : { conflict }),
+        ...(logTail === undefined ? {} : { logTail }),
+      },
+    }, null, 2));
+    return exitCode;
+  }
+  io.stderr(`error: ${message}`);
+  if (failure.hint.length > 0) io.stderr(`hint: ${failure.hint}`);
+  // `conflict` is not printed separately: the offender is already interpolated into the message, and
+  // it stays in the `--json` payload as the structured escape a UI needs (§10.1).
+  if (logTail !== undefined && logTail.length > 0) {
+    io.stderr(`last ${logTail.length} log line${logTail.length === 1 ? "" : "s"}:`);
+    for (const line of logTail) io.stderr(`  ${line}`);
+  }
+  return exitCode;
+}
+
+/** Human copy for §7.9. `daemon.info.result` is the sole source of every fact printed here (§7.2). */
+function formatDaemonStatus(status: DaemonStatus): string[] {
+  if (status.state === "stopped") {
+    return [
+      `stopped  ${status.url}  (nothing is listening)`,
+      status.canStart
+        ? "start one with `cadre daemon start`"
+        : "the engine files are missing — reinstall CADRE, or run `pnpm -r build` in a checkout",
+    ];
+  }
+  if (status.state === "starting") {
+    return [
+      `starting  ${status.url}${status.pid === undefined ? "" : `  pid ${status.pid}`}`,
+      "it has not answered yet; re-run `cadre daemon status`, or `cadre daemon logs` to see why",
+    ];
+  }
+  if (status.state === "failed") {
+    return [`failed  ${status.url}  ${status.reason}`];
+  }
+  const { info } = status;
+  const origin = info.startedBy === "foreground"
+    ? `started from a terminal (\`cadre up\`, pid ${info.pid}) — stop it there`
+    : `started by the ${info.startedBy}`;
+  return [
+    `running  ${info.url}  pid ${info.pid}  port ${info.port}`,
+    `  origin     ${origin}`,
+    `  versions   cadre ${info.cadreVersion}  protocol ${info.protocolVersion}  node ${info.nodeVersion}`,
+    `  state dir  ${info.stateDir}`,
+    `  log        ${info.logFile}`,
+    `  vendors    ${info.capabilities.length > 0 ? info.capabilities.join(", ") : "(none)"}`,
+    `  bindings   ${info.bindings.length > 0 ? info.bindings.map((b) => `${b.machineId}@${b.relayUrl}`).join(", ") : "(none)"}`,
+    ...(status.skew === undefined
+      ? []
+      : [`  warning    this daemon speaks protocol ${status.skew.actual}; this build expects ${status.skew.expected} — restart it to match`]),
+    ...(status.nonceMatchesLock ? [] : ["  warning    daemon.lock records a different boot; the lock may be stale"]),
+  ];
+}
+
 export async function main(argv: string[], io: CliIo): Promise<number> {
   const parsed = parseCliArgs(argv);
 
@@ -304,6 +541,10 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
 
   if (parsed.cmd === "up") {
     return runUp(parsed, io);
+  }
+
+  if (parsed.cmd === "daemon") {
+    return runDaemon(parsed, io);
   }
 
   if (parsed.cmd === "pair") {
