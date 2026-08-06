@@ -13,6 +13,7 @@
   "files": ["dist"],
   "scripts": {
     "build": "tsup",
+    "build:engine": "tsup --config tsup.bundle.config.ts && node scripts/pack-engine.mjs",
     "test": "vitest run",
     "test:smoke": "vitest run --config vitest.smoke.config.ts",
     "typecheck": "tsc --noEmit"

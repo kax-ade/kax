@@ -10,6 +10,7 @@ function session(machineId: string): SessionSummary {
 const testPlatform: Platform = {
   kind: "tauri",
   hasLocalDaemon: true,
+  localDaemon: null,
   async getAppVersion() {
     return "test";
   },

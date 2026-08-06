@@ -1,10 +1,12 @@
 import type { Theme } from "../theme/schema.js";
 import { exportTheme as exportTauriTheme, tauriThemeReader } from "../theme/tauriThemes.js";
+import { createTauriLocalDaemon } from "./localDaemon.js";
 import type { Platform } from "./types.js";
 
 export const tauriPlatform: Platform = {
   kind: "tauri",
   hasLocalDaemon: true,
+  localDaemon: createTauriLocalDaemon(),
   async getAppVersion() {
     const { getVersion } = await import("@tauri-apps/api/app");
     return getVersion();
