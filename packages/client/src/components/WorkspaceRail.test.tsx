@@ -71,4 +71,50 @@ describe("WorkspaceRail", () => {
 
     expect(switchContext).toHaveBeenCalledWith({ contextId: accountB.relayUrl, workspaceId: "w-b" });
   });
+
+  // §4.3/D6: with no account, exactly one relay entry point - the footer "Sign in".
+  it("shows only a Sign in affordance in the footer while no relay account exists", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+
+    expect(screen.getByRole("button", { name: "sign in" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "add workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "accounts" })).toBeNull();
+    expect(screen.getByRole("button", { name: "local workspace" })).toBeDefined();
+  });
+
+  it("swaps Sign in for the account menu and the add button once an account exists", () => {
+    const store = createSessionStore();
+    seedRelay(store, {
+      relayUrl: "wss://a.example",
+      userId: "u-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      displayName: "A",
+    }, { workspaces: [] });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+
+    expect(screen.queryByRole("button", { name: "sign in" })).toBeNull();
+    expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "accounts" })).toBeDefined();
+  });
+
+  it("Sign in opens the login modal over the shell", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+    expect(screen.queryByRole("dialog", { name: "sign in" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "sign in" }));
+
+    const dialog = screen.getByRole("dialog", { name: "sign in" });
+    expect(dialog).toBeDefined();
+    // The shared LoginPanel, not a duplicate form.
+    expect(screen.getByLabelText("relay url")).toBeDefined();
+  });
 });

@@ -257,24 +257,47 @@ describe("WorkspaceSidebar", () => {
     expect(block?.className).toMatch(/opacity-60/);
   });
 
-  it("AddProjectRow picks a machine from the machines map (defaults to 'local')", async () => {
+  it("AddProjectRow picks a machine from the machines map", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" },
+    ]);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
     fireEvent.click(screen.getByText(/^Add project/i));
     await user.click(screen.getByLabelText(/project machine/i));
-    await user.click(await screen.findByText(/m-1|dev-box/i));
+    await user.click(await screen.findByRole("option", { name: "dev-box" }));
     fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
     expect(controller.addProject).toHaveBeenCalledWith("m-1", "/repo");
   });
 
-  it("AddProjectRow defaults to 'local' when no machine is picked", () => {
+  // §4.2.2: no hard-coded "local" option - one `SelectItem` per store machine, or the row is
+  // unusable. Two items with value="local" in one Radix Select would be a duplicate-value bug.
+  it("AddProjectRow renders exactly one option per store machine and none hard-coded", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    fireEvent.click(screen.getByText(/^Add project/i));
+    await user.click(screen.getByLabelText(/project machine/i));
+
+    expect(await screen.findAllByRole("option")).toHaveLength(1);
+    expect(screen.queryByText("this machine")).toBeNull();
+  });
+
+  it("AddProjectRow defaults to the synthesized local machine and submits its id", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
 
@@ -283,6 +306,33 @@ describe("WorkspaceSidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
 
     expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
+  });
+
+  it("AddProjectRow disables Add when the store has no machines", () => {
+    const store = createSessionStore();
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    fireEvent.click(screen.getByText(/^Add project/i));
+    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
+    const add = screen.getByRole("button", { name: /^Add$/ });
+
+    expect(add.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(add);
+    expect(controller.addProject).not.toHaveBeenCalled();
+  });
+
+  // §4.2.2: the old `project.machineId !== "local"` clause was dead; a local project on a
+  // relay-known machine is now shareable purely on `machineKnown`.
+  it("shows Share for a project whose machine is in the map, including machineId 'local'", () => {
+    const store = createSessionStore();
+    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
+    const localProject: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", name: "localrepo" };
+    store.getState().applyEvent({ type: "project.list.result", projects: [localProject] });
+    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
+    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByLabelText(/share localrepo/i)).toBeDefined();
   });
 
   it("omits the org workspace dropdown and renders the active workspace content", () => {

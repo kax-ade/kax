@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { Monitor, Plus } from "lucide-react";
+import { LogIn, Monitor, Plus } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
 import { AccountMenu } from "./AccountMenu.js";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
+import { LoginDialog } from "./LoginDialog.js";
 
 export function WorkspaceRail() {
   const platform = usePlatform();
@@ -15,7 +16,12 @@ export function WorkspaceRail() {
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
   const [addOpen, setAddOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
   const localActive = active.contextId === "local";
+  // D5/D6: relay chrome is absent (not disabled) with no account, leaving exactly one relay
+  // entry point - the footer "Sign in". Gated on the account list, not on the *active* account,
+  // so a signed-in user merely viewing the local context keeps their relay affordances.
+  const hasRelayAccount = relayAccounts.length > 0;
 
   return (
     <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-card py-2 text-xs">
@@ -43,20 +49,35 @@ export function WorkspaceRail() {
           />
         ))}
 
-        <button
-          type="button"
-          aria-label="add workspace"
-          className="relative flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => setAddOpen((open) => !open)}
-        >
-          <Plus className="h-4 w-4" aria-hidden />
-        </button>
+        {hasRelayAccount ? (
+          <button
+            type="button"
+            aria-label="add workspace"
+            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => setAddOpen((open) => !open)}
+          >
+            <Plus className="h-4 w-4" aria-hidden />
+          </button>
+        ) : null}
         {addOpen ? <AddWorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
       </div>
 
       <div className="mt-auto pt-2">
-        <AccountMenu />
+        {hasRelayAccount ? (
+          <AccountMenu />
+        ) : (
+          <button
+            type="button"
+            aria-label="sign in"
+            title="Sign in to a relay"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => setLoginOpen(true)}
+          >
+            <LogIn className="h-4 w-4" aria-hidden />
+          </button>
+        )}
       </div>
+      {loginOpen ? <LoginDialog onClose={() => setLoginOpen(false)} /> : null}
     </nav>
   );
 }

@@ -3,7 +3,9 @@ import type { MachineInfo, Vendor } from "@cadre/protocol";
 import type { Controller } from "../store/controller.js";
 import type { PersistedRelayAccount } from "../store/context.js";
 
-const LOCAL_MACHINE_ID = "gui";
+// D11: "local" - the daemon's own default machine id, and the id the synthesized local machine
+// carries. "gui" matched no machine entry anywhere.
+const LOCAL_MACHINE_ID = "local";
 const LOCAL_VENDORS: Vendor[] = ["claude", "codex"];
 
 export function SessionSpawnControls({

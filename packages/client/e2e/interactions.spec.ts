@@ -52,6 +52,33 @@ test("opens settings from the sidebar footer and changes theme mode", async ({ p
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
+test("retrying the daemon connection calls controller.connect", async ({ page }) => {
+  await gotoScenario(page, "local-daemon-unreachable");
+  await expect(page.getByLabel("daemon unavailable")).toBeVisible();
+
+  await page.getByLabel("retry daemon connection").click();
+
+  const calls = await page.evaluate(() => window.__cadreConnectCalls ?? 0);
+  expect(calls).toBe(1);
+  // The panel is not a trap: it clears as soon as the connection leaves the error state.
+  await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
+});
+
+test("the rail sign-in opens a dismissible login modal without hiding the shell", async ({ page }) => {
+  await gotoScenario(page, "local-boot");
+  await expect(page.getByRole("dialog", { name: "sign in" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "sign in" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "sign in" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("relay url")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "sign in" })).toHaveCount(0);
+  await expect(page.getByLabel("machine overview")).toBeVisible();
+});
+
 test("worktree overflow menu triggers merge", async ({ page }) => {
   await gotoScenario(page, "worktree-actions");
   await page.getByRole("button", { name: "worktree actions feat/x" }).click();

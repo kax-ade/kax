@@ -51,6 +51,8 @@ export interface SessionState {
   pinnedWorkspaces: PinnedWorkspace[];
   contexts: Map<ContextId, RelayContext>;
   active: ActiveScope;
+  /** Context id restored at boot (§4.5). Only the id is persisted; the workspace comes from pins. */
+  lastContextId?: string;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -108,6 +110,7 @@ interface PersistedSettings {
   daemonUrl: string;
   userId: string;
   name: string;
+  lastContextId?: string;
   relayAccounts: PersistedRelayAccount[];
   pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
@@ -205,6 +208,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     daemonUrl: s.daemonUrl,
     userId: s.userId,
     name: s.name,
+    lastContextId: s.lastContextId,
     relayAccounts: s.relayAccounts,
     pinnedWorkspaces: s.pinnedWorkspaces,
     themeId: s.themeId,
@@ -243,6 +247,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     daemonUrl: initial.daemonUrl,
     userId: initial.userId,
     name: initial.name,
+    lastContextId: initial.lastContextId,
     relayAccounts: initial.relayAccounts,
     pinnedWorkspaces: initial.pinnedWorkspaces,
     contexts,
@@ -343,10 +348,14 @@ export function createSessionStore(): StoreApi<SessionState> {
       const contexts = new Map(get().contexts);
       contexts.delete(contextId);
       const active = get().active.contextId === contextId ? { contextId: "local" } : get().active;
-      if (active !== get().active) set({ active });
+      if (active !== get().active) set({ active, lastContextId: active.contextId });
       reproject(set, contexts, active);
+      saveSettings(currentSettings(get));
     },
-    setActiveScope: (active) => set({ active, ...projectActive(get().contexts, active) }),
+    setActiveScope: (active) => {
+      set({ active, lastContextId: active.contextId, ...projectActive(get().contexts, active) });
+      saveSettings(currentSettings(get));
+    },
     setMachines: (machines, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machines = new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine]));

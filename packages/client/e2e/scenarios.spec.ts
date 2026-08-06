@@ -74,6 +74,72 @@ test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await expect(page.getByLabel("verified").first()).toBeVisible();
 });
 
+test("local boot is usable with no relay account and no login gate", async ({ page }) => {
+  await gotoScenario(page, "local-boot");
+
+  // The gate is open: no login overlay, the dock is reachable.
+  await expect(page.getByLabel("relay login")).toHaveCount(0);
+  await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
+  await expect(page.locator(".dv-dockview")).toBeVisible();
+
+  // One synthesized machine, the local session grouped under it, no "Unknown machine".
+  const overview = page.getByLabel("machine overview");
+  await expect(overview).toBeVisible();
+  await expect(overview.getByText("This machine")).toBeVisible();
+  await expect(overview.getByRole("button", { name: /open claude session cadre on This machine/i })).toBeVisible();
+  await expect(overview.getByText("Unknown machine")).toHaveCount(0);
+
+  await expect(page.getByLabel("transport")).toContainText("Direct");
+
+  // Relay chrome is absent; exactly one relay entry point remains.
+  await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "add workspace" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "accounts" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "sign in" })).toBeVisible();
+});
+
+test("no daemon reachable shows the url, the cadre up hint and a retry", async ({ page }) => {
+  await gotoScenario(page, "local-daemon-unreachable");
+
+  const panel = page.getByLabel("daemon unavailable");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("No daemon reachable")).toBeVisible();
+  const url = panel.getByText("ws://127.0.0.1:7878");
+  await expect(url).toBeVisible();
+  await expect(url).toHaveClass(/font-mono/);
+  await expect(panel.getByText("cadre up")).toBeVisible();
+
+  // Not a login problem, and the rail stays interactive outside the overlay.
+  await expect(page.getByLabel("relay login")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "sign in" })).toBeVisible();
+});
+
+test("a failed connect shows the reason verbatim and no cadre up hint", async ({ page }) => {
+  await gotoScenario(page, "local-daemon-failed");
+
+  const panel = page.getByLabel("daemon unavailable");
+  await expect(panel.getByText("Couldn't connect to the daemon")).toBeVisible();
+  await expect(panel.getByText("invalid url scheme")).toBeVisible();
+  await expect(panel.getByText("ws://127.0.0.1:7878")).toBeVisible();
+  await expect(panel.getByText("cadre up")).toHaveCount(0);
+});
+
+test("local sign-in modal hosts the shared login panel over the shell", async ({ page }) => {
+  await gotoScenario(page, "local-sign-in-modal");
+
+  const dialog = page.getByRole("dialog", { name: "sign in" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("relay url")).toBeVisible();
+});
+
+test("local connection settings keep local fields and drop the relay toggle", async ({ page }) => {
+  await gotoScenario(page, "local-relay-ui-absent");
+
+  await expect(page.getByLabel("daemon url")).toBeVisible();
+  await expect(page.getByLabel("display name")).toBeVisible();
+  await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
+});
+
 test("tool-calls scenario exposes tool inputs and results", async ({ page }) => {
   await gotoScenario(page, "tool-calls");
 

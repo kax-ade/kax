@@ -1,6 +1,7 @@
 import type { StoreApi } from "zustand/vanilla";
 import type {
   CheckoutCreateRequest,
+  MachineInfo,
   OrgCheckoutInfo,
   OrgEvent,
   OrgProjectNode,
@@ -62,6 +63,24 @@ export interface Controller {
 }
 
 export interface ControllerOptions { fsTimeoutMs?: number; fetchImpl?: typeof fetch; }
+
+/**
+ * The one machine a local context has (§4.2.1). `machineId: "local"` is the daemon's own
+ * default, so projects and sessions already carry it and no migration is needed. Written only
+ * while the single direct connection is live, so `online` is always true; "the daemon is down"
+ * is a connection state, rendered by `DaemonUnavailable`, not an offline machine row.
+ * `lastSeenAt: ""` keeps scenarios and screenshots deterministic.
+ */
+export const LOCAL_MACHINE: MachineInfo = {
+  machineId: "local",
+  name: "This machine",
+  online: true,
+  lastSeenAt: "",
+  capabilities: [],
+};
+
+/** The only string `TransportClient.connect()` ever rejects with; carries no diagnostic value. */
+const EMPTY_TRANSPORT_ERROR = "websocket connection error";
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
@@ -183,12 +202,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     try {
       await engine.connect(daemonUrl);
       setConnection("connected");
+      store.getState().setMachines([LOCAL_MACHINE], "local");
       store.getState().setTransportMode(engine.transportInfo());
       engine.send({ type: "client.hello", userId, name });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
     } catch (err) {
-      setConnection("error", err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      // Suppress the transport's one content-free rejection string so DaemonUnavailable can
+      // split cleanly into "nothing is listening" (no reason) vs. a real, stated reason.
+      setConnection("error", message === EMPTY_TRANSPORT_ERROR ? undefined : message);
+      store.getState().setMachines([], "local");
     }
   }
 
@@ -244,9 +268,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function disconnectEngine(): Promise<void> {
     disposeFanoutReconciler();
     fanoutTransport = undefined;
+    const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
     await engine.disconnect();
     store.getState().setConnection("disconnected");
     store.getState().setTransportMode(undefined);
+    if (wasLocal) store.getState().setMachines([], "local");
   }
 
   async function switchContext(scope: ActiveScope): Promise<void> {
@@ -277,7 +303,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     spawnTo(target, vendor, args, machineId) {
       selectOnNextCreate = true;
-      engine.send({ type: "session.spawn", machineId: machineId ?? "gui", vendor, target, args });
+      // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
+      // only "local" matches the synthesized local machine, so the session groups correctly.
+      engine.send({ type: "session.spawn", machineId: machineId ?? "local", vendor, target, args });
     },
     openSession,
     renameSession(sessionId, name) {

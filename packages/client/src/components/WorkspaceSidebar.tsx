@@ -479,7 +479,14 @@ function AddProjectRow() {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState("");
-  const [machineId, setMachineId] = useState("local");
+  // §4.2.2: derived from the store rather than hard-coded "local". Resolves to the synthesized
+  // local machine in a local context and to the first relay machine in a relay context, where a
+  // hard-coded "local" produced a project.add addressed to a machine the pool has no client for.
+  const [selectedMachineId, setSelectedMachineId] = useState("");
+  const defaultMachineId = machines[0]?.machineId ?? "";
+  const machineId = machines.some((machine) => machine.machineId === selectedMachineId)
+    ? selectedMachineId
+    : defaultMachineId;
 
   if (!open) {
     return (
@@ -496,10 +503,11 @@ function AddProjectRow() {
 
   return (
     <div className="mb-2 rounded border border-border p-2">
-      <Select value={machineId} onValueChange={setMachineId}>
-        <SelectTrigger aria-label="project machine" className="mb-1 w-full text-xs"><SelectValue /></SelectTrigger>
+      <Select value={machineId} onValueChange={setSelectedMachineId}>
+        <SelectTrigger aria-label="project machine" className="mb-1 w-full text-xs">
+          <SelectValue placeholder="No machine available" />
+        </SelectTrigger>
         <SelectContent>
-          <SelectItem value="local">this machine</SelectItem>
           {machines.map((machine) => (
             <SelectItem key={machine.machineId} value={machine.machineId}>
               {machine.name}
@@ -521,18 +529,19 @@ function AddProjectRow() {
           onClick={() => {
             setOpen(false);
             setPath("");
-            setMachineId("local");
+            setSelectedMachineId("");
           }}
         >
           Cancel
         </Button>
         <Button
           size="sm"
+          disabled={machineId === ""}
           onClick={() => {
             controller.addProject(machineId, path);
             setOpen(false);
             setPath("");
-            setMachineId("local");
+            setSelectedMachineId("");
           }}
         >
           Add
@@ -571,7 +580,10 @@ function ProjectBlock({
   const machine = useSessionState((s) => s.machines.get(project.machineId));
   const machineKnown = useSessionState((s) => s.machines.has(project.machineId));
   const activeAccount = useSessionState(selectActiveRelayAccount);
-  const canShare = !!activeAccount && project.machineId !== "local" && machineKnown;
+  // §4.2.2: the old `project.machineId !== "local"` clause was dead - `activeAccount` is
+  // undefined in a local context, and in a relay context the machines map is written solely by
+  // the relay registry, so a purely local project can never be `machineKnown` there.
+  const canShare = !!activeAccount && machineKnown;
   const machineOffline = !!machine && !machine.online;
   const [flowOpen, setFlowOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
