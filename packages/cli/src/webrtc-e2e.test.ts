@@ -132,6 +132,9 @@ describe("webrtc e2e (4b full path)", () => {
       handle: host.handle,
       peerFactory: createNodePeer,
       sessionKeyStore: new SessionKeyStore(),
+      // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
+      // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
+      claimWriterLease: async () => ({ fenceEpoch: 1, writerId: 'w-cli-e2e' }),
     });
     await forwarder.start();
     await vi.waitFor(() => expect(online.has(machineId)).toBe(true));
