@@ -69,3 +69,31 @@ describe("DaemonUnavailable", () => {
     expect(screen.getByRole("button", { name: "Start a daemon" })).toBeDefined();
   });
 });
+
+describe("DaemonUnavailable diagnosed", () => {
+  // The variant comes from connection state, which cannot tell "no daemon here" from "a daemon
+  // could not start". A port held by something else reads as the former, and `cadre up` would hit
+  // the same port.
+  it("drops the cadre up invitation once the caller has a diagnosis", () => {
+    render(
+      <DaemonUnavailable
+        variant="no-daemon"
+        url="ws://127.0.0.1:7878"
+        onRetry={() => {}}
+        diagnosed
+        actions={<span>Port 7878 is in use by pid 4216</span>}
+      />,
+    );
+
+    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.getByText(/in use by pid 4216/)).toBeDefined();
+    // The URL still shows: a mistyped setting has to explain itself either way.
+    expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
+  });
+
+  it("keeps the invitation when nothing is diagnosed", () => {
+    render(<DaemonUnavailable variant="no-daemon" url="ws://127.0.0.1:7878" onRetry={() => {}} />);
+
+    expect(screen.getByText("cadre up")).toBeDefined();
+  });
+});

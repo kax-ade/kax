@@ -99,6 +99,11 @@ export function AppShell() {
                   localDaemon.refresh();
                   void controller.connect();
                 }}
+                // The daemon layer knows things the connection state cannot: a port held by another
+                // process reads as "nothing answered", and inviting `cadre up` there is advice that
+                // fails the same way. When it has a diagnosis it renders it through `actions`, so
+                // the panel drops the invitation and lets the specific reason stand.
+                diagnosed={localDaemon.status?.error !== undefined}
                 // The bundled-daemon spec's only UI, in the seam local-mode-ux 4.6.3 reserved for
                 // it. `DaemonUnavailable` stays unchanged; capability is the caller's to supply.
                 actions={<DaemonActions onOpenSettings={() => setSettingsOpen(true)} />}
