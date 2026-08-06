@@ -20,27 +20,58 @@ This repo ships Claude Code plugins in `.claude/settings.json`. On first launch:
 3. Approve the **plugin trust warning** when the `superpowers` and `andrej-karpathy-skills` plugins install (sourced from the `claude-plugins-official` and `karpathy-skills` marketplaces, auto-registered via `extraKnownMarketplaces`).
 4. If the plugins/skills don't appear, run `/plugin` to reload, or restart `claude`.
 
-## Plan with Claude, implement with Codex
+## Implement with Claude, review with Codex
 
 Division of labor for development work in this repo:
 
-- **Claude** does design, specs, implementation plans, task orchestration, and **all
-  reviews** (spec-compliance and code-quality) — the superpowers workflow as usual.
-- **Codex implements the code.** When executing an implementation plan, dispatch each
-  coding task to Codex via the `codex` MCP server (`mcp__codex__codex`, continue threads
-  with `mcp__codex__codex-reply`) instead of Claude implementer subagents, with:
-  - `model: "gpt-5.5"` (Codex 5.5 — note: the `gpt-5.5-codex` id 502s on the configured
-    gateway as of 2026-06-10; use `gpt-5.5`),
-  - `sandbox: "danger-full-access"`, `approval-policy: "never"`, `cwd` = repo root
-    (the user's `~/.codex/config.toml` sets these as defaults too — Codex must never
-    block on approval prompts),
-  - the same self-contained task briefing an implementer subagent would get (full task
-    text from the plan, conventions, report format).
-- **Fallback:** if the codex MCP is not connected or errors persistently, fall back to
-  Claude implementer subagents and note the fallback in the session.
-- Review loops stay with Claude: Codex's diffs get the same two-stage review before a
-  task is marked complete. Commits made by/for Codex follow the same commit conventions
-  below (no AI co-author trailers).
+- **Claude does all the work**: design, specs, implementation plans, the code itself,
+  task orchestration, and its own review passes — the superpowers workflow as usual.
+  Do **not** hand implementation off to Codex or any other model.
+- **Codex is a reviewer, never an implementer.** A second model critiquing finished work
+  catches what the author cannot see. Reach it however suits the task — the `codex` MCP
+  server (`mcp__codex__codex`, continue threads with `mcp__codex__codex-reply`) or the
+  `codex` CLI directly. Pick per situation; neither is mandated. Either way:
+  - `model: "gpt-5.6-sol"` (CLI: `-c model="gpt-5.6-sol"`),
+  - read-only sandbox, no approval prompts, `cwd` = repo root (`~/.codex/config.toml`
+    already sets sane defaults),
+  - a concrete artifact to review (the diff, measured numbers, test output) and a demand
+    for a **specific defect list** rather than a verdict.
+- For reviewing a **diff**, prefer `codex review` — it takes `--uncommitted`,
+  `--base <branch>`, or `--commit <sha>` and extracts the diff itself, which avoids the
+  file-read failures below. Custom review instructions go in its `PROMPT` argument (or
+  via stdin with `-`). Use the MCP server or `codex exec` for reviews that aren't
+  diff-shaped, such as critiquing a spec or a measurement.
+- Two quirks of Codex on this machine:
+  - Its sandbox frequently fails to read files (Windows error 1312), so **paste the
+    relevant excerpts into the prompt** instead of relying on it to open them.
+  - It will confidently assert things that are wrong. Push back with evidence; verify
+    every claim against the source before acting on it. Never apply its advice unexamined.
+- Codex review is a supplement to Claude's own review loops, not a replacement. If Codex
+  is unreachable by either route, note it and proceed with Claude review only.
+
+### Review loop
+
+Run this before committing anything non-trivial — a spec, a plan, or a diff:
+
+1. **Claude reviews first.** Finish the work, then run Claude's own passes
+   (spec self-review, or the superpowers spec-compliance + code-quality reviews). Don't
+   send Codex something you haven't read yourself; you'll get feedback on defects you
+   would have caught anyway.
+2. **Then one independent Codex pass.** `codex review --uncommitted` / `--base main` for a
+   diff; the MCP server or `codex exec` with the relevant excerpts pasted in for a spec,
+   plan, or measurement. Ask for a specific defect list, ranked, with a file/section
+   anchor per item.
+3. **Triage every finding against the source.** For each: confirmed, rejected with a
+   reason, or needs a user decision. Codex states wrong things with total confidence, so
+   an unverified finding is a hypothesis, not a defect — check it before changing code.
+4. **Never apply a finding unexamined**, and never silently drop one. Say which findings
+   were rejected and why; a discarded-without-explanation finding is indistinguishable
+   from a missed bug.
+5. **Fix, then re-verify.** Re-run the relevant tests/typecheck and confirm output before
+   claiming anything is resolved. Evidence before assertions.
+
+Reviewing your own work is not a substitute for step 2, and step 2 is not a substitute for
+steps 3-4. The value is in the disagreement, not the approval.
 
 ## Commit conventions
 
