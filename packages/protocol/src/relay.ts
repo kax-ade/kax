@@ -479,6 +479,13 @@ export type OrgRecoveryProvisionRequest = z.infer<typeof OrgRecoveryProvisionReq
 export const OrgRecoveryShareInfo = z.object({
   id: z.string(),
   workspaceId: z.string(),
+  /**
+   * Org public key this share reconstructs. Several generations coexist, because
+   * archives stay wrapped to whichever key was current when they were written, so a
+   * recovering admin has to know which quorum opens which archive. Absent on rows
+   * predating generations.
+   */
+  orgRecoveryPublicKey: z.string().optional(),
   adminDeviceId: z.string(),
   threshold: z.number(),
   totalShares: z.number(),

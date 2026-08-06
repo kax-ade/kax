@@ -58,6 +58,9 @@ export interface SessionManagerDeps {
   archive?: SessionManagerArchiveDeps;
   restoreForkTranscript?: RestoreForkTranscript;
   onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
+  /** Attempts to locate a transcript before giving up (Codex ids arrive late). */
+  archiveLocateAttempts?: number;
+  archiveLocateDelayMs?: number;
 }
 
 export interface SessionForkContext {
@@ -111,6 +114,8 @@ export class SessionManager {
   private readonly archive?: SessionManagerArchiveDeps;
   private readonly restoreForkTranscript: RestoreForkTranscript;
   private readonly onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
+  private readonly archiveLocateAttempts: number;
+  private readonly archiveLocateDelayMs: number;
   private readonly archivers = new Map<string, SessionArchiver>();
   private readonly archiverStarts = new Map<string, Promise<void>>();
   private readonly archiverFinalizes = new Map<string, Promise<void>>();
@@ -148,6 +153,20 @@ export class SessionManager {
     this.archive = deps.archive;
     this.restoreForkTranscript = deps.restoreForkTranscript ?? defaultRestoreForkTranscript;
     this.onSessionKeyRotated = deps.onSessionKeyRotated;
+    this.archiveLocateAttempts = deps.archiveLocateAttempts ?? 6;
+    this.archiveLocateDelayMs = deps.archiveLocateDelayMs ?? 500;
+  }
+
+  /**
+   * Marks a session as epoch 0 so the forwarder stops withholding its key grants. Used
+   * for every session no archiver will take over: grants are held back until an epoch
+   * is known, since a resumed archive claims a fresh one.
+   */
+  private allowSessionGrantsAtEpochZero(sessionId: string): void {
+    if (this.sessionKeyStore.hasKeyId(sessionId)) return;
+    this.sessionKeyStore.setKeyId(sessionId, 0);
+    const key = this.sessionKeyStore.get(sessionId);
+    if (key !== undefined) void this.onSessionKeyRotated?.(sessionId, key);
   }
 
   /** Archive client for a binding, falling back to the single-binding client. */
@@ -1008,15 +1027,36 @@ export class SessionManager {
     ownerUserIdHint: string | undefined,
     parentSessionId?: string,
   ): Promise<void> {
-    if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) return;
+    if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) {
+      // No archiver will claim a key epoch for this session, so release its grants at
+      // epoch 0 - the forwarder withholds them until an epoch is known.
+      this.allowSessionGrantsAtEpochZero(summary.sessionId);
+      return;
+    }
     const bindingId = this.sessionBindings.get(summary.sessionId);
-    const nativeId = typeof vendorSessionId === "function" ? vendorSessionId() : vendorSessionId;
-    const transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, nativeId);
-    if (transcriptPath === null) return;
+    // Codex only learns its native thread id once the thread starts, and that id names
+    // the rollout file, so a single read here is usually still empty. Re-read and retry
+    // for a bounded window rather than skipping the session's archive forever.
+    let transcriptPath: string | null = null;
+    for (let attempt = 0; attempt < this.archiveLocateAttempts; attempt += 1) {
+      if (attempt > 0) await new Promise<void>((resolve) => { setTimeout(resolve, this.archiveLocateDelayMs).unref?.(); });
+      const nativeId = typeof vendorSessionId === "function" ? vendorSessionId() : vendorSessionId;
+      transcriptPath = await this.archive.locateTranscript(summary.vendor, summary.sessionId, nativeId);
+      if (transcriptPath !== null) break;
+      // Stop early when the session died or archiving was torn down meanwhile.
+      if (this.stoppingAll || this.summaries.get(summary.sessionId)?.status !== "running") break;
+    }
+    if (transcriptPath === null) {
+      this.allowSessionGrantsAtEpochZero(summary.sessionId);
+      return;
+    }
 
     const ownerUserId = ownerUserIdHint ?? await this.archive.ownerUserIdFor(summary.machineId, bindingId);
     const workspaceId = await this.archive.workspaceIdFor(summary.machineId, bindingId);
-    if (ownerUserId === null || workspaceId === null) return;
+    if (ownerUserId === null || workspaceId === null) {
+      this.allowSessionGrantsAtEpochZero(summary.sessionId);
+      return;
+    }
 
     const sessionKey = this.sessionKeyStore.ensure(summary.sessionId);
     const archiver = new SessionArchiver(

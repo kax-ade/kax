@@ -3,6 +3,8 @@ import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TranscriptView } from "./TranscriptView.js";
+import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
+import { Button } from "./ui/button.js";
 import { ArchiveReadError, readArchive } from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
@@ -25,8 +27,15 @@ type ViewState =
 export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   const account = useSessionState(selectArchiveAccount);
   const [state, setState] = useState<ViewState>({ status: "loading" });
+  // Break-glass: an org-recovery archive is only readable with the reconstructed org
+  // secret, which no persisted account holds. The ceremony below supplies it.
+  const [orgSecretKeyB64, setOrgSecretKeyB64] = useState<string>();
+  const [ceremonyOpen, setCeremonyOpen] = useState(false);
 
-  const keyInputs = useMemo(() => loadLocalKeys(account), [account]);
+  const keyInputs = useMemo(
+    () => ({ ...loadLocalKeys(account), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
+    [account, orgSecretKeyB64],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -60,7 +69,26 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     return <div data-scenario-loading className="p-3 text-sm text-muted-foreground">Loading archive...</div>;
   }
   if (state.status === "error") {
-    return <div className="p-3 text-sm text-muted-foreground">Cannot open this archive: {state.error}</div>;
+    return (
+      <div className="space-y-2 p-3 text-sm text-muted-foreground">
+        <div>Cannot open this archive: {state.error}</div>
+        {state.error === "no-unwrap-secret" && orgSecretKeyB64 === undefined ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => setCeremonyOpen(true)}>
+            Recover with org key
+          </Button>
+        ) : null}
+        {ceremonyOpen ? (
+          <RecoveryCeremonyDialog
+            flow="org-key"
+            onRecovered={(secretB64) => {
+              setCeremonyOpen(false);
+              setOrgSecretKeyB64(secretB64); // retries the read via keyInputs
+            }}
+            onClose={() => setCeremonyOpen(false)}
+          />
+        ) : null}
+      </div>
+    );
   }
   return <TranscriptView events={state.events} />;
 }

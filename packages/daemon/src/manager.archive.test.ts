@@ -231,7 +231,9 @@ describe("SessionManager archive wiring", () => {
     expect(newKey).toBeDefined();
     expect(newKey).not.toBe(oldKey);
     expect(client.postKeyWrap).toHaveBeenCalledWith("s-1", expect.objectContaining({ keyId: 1, recipient: "owner" }));
-    expect(rotated).toEqual([{ sessionId: "s-1", key: newKey }]);
+    // start() publishes once the epoch is established, so the rotation is the last
+    // notification rather than the only one.
+    expect(rotated.at(-1)).toEqual({ sessionId: "s-1", key: newKey });
     await manager.stopAll();
   });
 });

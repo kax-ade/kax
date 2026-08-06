@@ -258,6 +258,8 @@ export async function startDaemon(
           peerFactory,
           relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
           sessionKeyStore,
+          // With archiving on, an epoch must be established before grants go out.
+          deferSessionGrants: archive !== undefined,
         });
         forwarders.push(forwarder);
         forwarder.start().catch((err) => {
@@ -287,13 +289,9 @@ export async function startDaemon(
 }
 
 async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Promise<SessionManagerArchiveDeps | undefined> {
-  if (user === null) return undefined;
-  // Every binding on the logged-in user's relay that names a workspace can archive.
-  // Requiring exactly one binding meant pairing a second machine or relay silently
-  // switched archiving off for all sessions, including on the original binding.
-  const eligible = bindings.filter((b) => b.workspaceId.length > 0 && b.relayUrl === user.relayUrl);
-  if (eligible.length === 0) return undefined;
-
+  if (bindings.length !== 1 || user === null) return undefined;
+  const [binding] = bindings;
+  if (binding === undefined || binding.workspaceId.length === 0 || binding.relayUrl !== user.relayUrl) return undefined;
   let token: string;
   const refreshToken = async (): Promise<string> => {
     token = await relayAuthenticate(user.relayUrl, user.publicKey, user.secretKey);
@@ -304,28 +302,14 @@ async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Pro
   } catch {
     return undefined;
   }
-
-  // One client per binding: each has its own base URL, though they share this user's token.
-  const clients = new Map<string, ArchiveClient>();
-  for (const binding of eligible) {
-    clients.set(binding.bindingId, new ArchiveClient({ baseUrl: binding.relayUrl, token, getToken: refreshToken }));
-  }
-  const bindingFor = (machineId: string, bindingId?: string): Binding | undefined =>
-    bindingId !== undefined
-      ? eligible.find((b) => b.bindingId === bindingId)
-      : eligible.find((b) => b.machineId === machineId);
-
-  const [first] = eligible;
+  const client = new ArchiveClient({ baseUrl: binding.relayUrl, token, getToken: refreshToken });
+  const matchesBinding = (machineId: string, bindingId?: string): boolean =>
+    bindingId !== undefined ? bindingId === binding.bindingId : machineId === binding.machineId;
   return {
-    // Fallback for callers that cannot name a binding; clientFor is the real path.
-    client: clients.get(first!.bindingId)!,
-    clientFor: (machineId, bindingId) => {
-      const binding = bindingFor(machineId, bindingId);
-      return binding ? clients.get(binding.bindingId) ?? null : null;
-    },
+    client,
     locateTranscript: locateTranscriptById,
-    ownerUserIdFor: async (machineId, bindingId) => bindingFor(machineId, bindingId) ? user.userId : null,
-    workspaceIdFor: async (machineId, bindingId) => bindingFor(machineId, bindingId)?.workspaceId ?? null,
+    ownerUserIdFor: async (machineId, bindingId) => matchesBinding(machineId, bindingId) ? user.userId : null,
+    workspaceIdFor: async (machineId, bindingId) => matchesBinding(machineId, bindingId) ? binding.workspaceId : null,
   };
 }
 

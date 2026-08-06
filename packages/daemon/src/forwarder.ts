@@ -48,6 +48,13 @@ export interface RelayForwarderOptions {
   /** 4c: structured telemetry sink. Default: console.error. */
   log?: (line: string) => void;
   sessionKeyStore: SessionKeyStore;
+  /**
+   * Hold back a session's key grants until its archive key epoch is known. Set when
+   * archiving is configured: a resumed archive claims a fresh epoch, so publishing at
+   * the default 0 would tell grantees the new key belongs to an epoch the old key
+   * sealed. The archiver publishes once it has claimed one.
+   */
+  deferSessionGrants?: boolean;
 }
 
 /** Buffers signals until the data path subscribes (the answerer is created asynchronously). */
@@ -280,6 +287,12 @@ export class RelayForwarder {
   }
 
   private publishGrant(scope: "machine" | "session", sessionId: string | undefined, key: string): void {
+    // Hold back until the archiver has established which epoch this key belongs to,
+    // otherwise a resumed session publishes its fresh key as epoch 0. republishSessionKey
+    // runs once the epoch is known.
+    if (this.options.deferSessionGrants === true
+      && scope === "session" && sessionId !== undefined
+      && !this.options.sessionKeyStore.hasKeyId(sessionId)) return;
     for (const [userId, publicKey] of this.grantees) {
       this.publishGrantTo(userId, publicKey, scope, sessionId, key);
     }
