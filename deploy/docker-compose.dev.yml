@@ -1,0 +1,56 @@
+# Dev override: swaps the relay for a source-mounted, watching container.
+#
+#   docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# Edit anything under packages/{relay,protocol,crypto}/src and the relay restarts
+# on its own. Rebuild (--build) only when pnpm-lock.yaml, a package.json, or the
+# Prisma schema changes.
+
+# Without this, the project name defaults to the directory name ("deploy") and
+# collides with any other stack that also lives in a deploy/ directory - compose
+# will happily recreate that stack's containers as if they were ours.
+name: cadre-dev
+
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/relay.dev.Dockerfile
+    environment:
+      # WEB_ROOT defaults to packages/relay/dist/web, which does not exist in a
+      # source-only container; @fastify/static throws on a missing root.
+      WEB_ROOT: /repo/relay-web-empty
+      # chokidar (under nodemon) polls instead of relying on inotify, which does
+      # not propagate across a Windows bind mount.
+      CHOKIDAR_USEPOLLING: "1"
+      CHOKIDAR_INTERVAL: "400"
+    volumes:
+      # Source only, read-only. Deliberately NOT mounting the repo root or any
+      # node_modules: those stay image-owned so the Linux/musl native builds
+      # (@node-rs/argon2, prisma engines) are never shadowed by Windows artifacts.
+      - ../packages/relay/src:/repo/packages/relay/src:ro
+      - ../packages/relay/tsconfig.json:/repo/packages/relay/tsconfig.json:ro
+      - ../packages/relay/tsconfig.dev.json:/repo/packages/relay/tsconfig.dev.json:ro
+      - ../packages/protocol/src:/repo/packages/protocol/src:ro
+      - ../packages/crypto/src:/repo/packages/crypto/src:ro
+      - ../tsconfig.base.json:/repo/tsconfig.base.json:ro
+
+  # Built locally rather than pulled: minio/minio is unreachable from this daemon.
+  # S3_BUCKET is needed in the container to provision the bucket directory.
+  minio:
+    build:
+      context: ..
+      dockerfile: deploy/minio.dev.Dockerfile
+    image: cadre-minio-dev
+    environment:
+      S3_BUCKET: ${S3_BUCKET:-cadre-archives}
+
+  # Superseded by the minio image above, which provisions the bucket itself.
+  # (minio/mc cannot be pulled here either.)
+  minio-bucket-init:
+    profiles: ["never"]
+
+  # coturn is Phase 4 signaling only and binds host networking + a wide UDP range;
+  # not needed to exercise the relay API from the desktop app.
+  coturn:
+    profiles: ["turn"]
