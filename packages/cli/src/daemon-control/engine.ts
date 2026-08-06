@@ -189,6 +189,18 @@ export function wellKnownNodePaths(env: NodeJS.ProcessEnv = process.env, home = 
   ];
 }
 
+/**
+ * The one hint worth more than the generic one: we are running on a Node the search missed, so name
+ * it. `undefined` when this interpreter would not have satisfied the gate anyway, or when it was
+ * already tried — in both cases the generic hint is the honest answer.
+ */
+function selfHint(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.CADRE_NODE !== undefined) return undefined;
+  const major = Number(process.versions.node.split(".")[0]);
+  if (!Number.isFinite(major) || major < MIN_NODE_MAJOR) return undefined;
+  return `This process is running Node ${process.version} at ${process.execPath}, which the search did not find. Set CADRE_NODE="${process.execPath}" or put it on PATH.`;
+}
+
 function tooOld(path: string, found: NodeVersion): DaemonStartError {
   return new DaemonStartError(
     "node-too-old",
@@ -254,7 +266,12 @@ export function resolveNode(options: ResolveNodeOptions = {}): ResolvedNode {
   throw new DaemonStartError(
     "node-missing",
     `no Node ${MIN_NODE_MAJOR}+ executable found. Tried: ${list}`,
-    hintFor("node-missing"),
+    // `process.execPath` is deliberately *not* a candidate: the desktop app resolves Node in Rust
+    // before this code runs, so a fifth source would not fix the case that matters, while making
+    // this failure unreachable from any Node process — including the tests that assert it. But when
+    // we are demonstrably executing a supported Node that the search could not find, saying so turns
+    // a dead end into one copyable command.
+    selfHint(env) ?? hintFor("node-missing"),
   );
 }
 

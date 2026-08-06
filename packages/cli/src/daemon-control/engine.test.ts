@@ -178,6 +178,36 @@ describe("resolveNode (§4.2)", () => {
     expect((err as DaemonStartError).hint).toContain("CADRE_NODE");
   });
 
+  // process.execPath is deliberately not a candidate (the desktop app resolves Node in Rust first),
+  // but failing while demonstrably running a supported Node is a dead end without this.
+  it("names the interpreter it is running on when the search finds nothing", () => {
+    const stateDir = tempStateDir();
+    let err: unknown;
+    try {
+      resolveNode({ stateDir, env: {}, wellKnown: [], validate: fakeVersions({}) });
+    } catch (caught) {
+      err = caught;
+    }
+
+    expect((err as DaemonStartError).hint).toContain(process.execPath);
+    expect((err as DaemonStartError).hint).toContain("CADRE_NODE");
+  });
+
+  it("does not suggest the running interpreter when CADRE_NODE was already set", () => {
+    const stateDir = tempStateDir();
+    const override = join(stateDir, "explicit-node");
+    writeFileSync(override, "");
+    let err: unknown;
+    try {
+      resolveNode({ stateDir, env: { CADRE_NODE: override }, wellKnown: [], validate: fakeVersions({}) });
+    } catch (caught) {
+      err = caught;
+    }
+
+    // The user already chose; repeating the suggestion would be noise.
+    expect((err as DaemonStartError).hint ?? "").not.toContain(process.execPath);
+  });
+
   it("reports node-too-old when every candidate is below the gate", () => {
     const stateDir = tempStateDir();
     const old = join(stateDir, "old", "node");
