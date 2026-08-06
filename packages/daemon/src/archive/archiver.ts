@@ -72,7 +72,8 @@ export async function statSize(path: string): Promise<number> {
   return (await stat(path)).size;
 }
 
-export async function readBytes(path: string, from: number, to: number): Promise<Uint8Array> {  const length = Math.max(0, to - from);
+export async function readBytes(path: string, from: number, to: number): Promise<Uint8Array> {
+  const length = Math.max(0, to - from);
   if (length === 0) return new Uint8Array(0);
   const fh = await open(path, "r");
   try {
@@ -127,6 +128,7 @@ export class SessionArchiver {
     } catch (err) {
       if (err instanceof ArchiveHttpError && (err.status === 403 || err.status === 412)) {
         this.state = this.disabledState();
+        await this.allowGrantsWithoutArchive();
         return;
       }
       throw err;
@@ -181,7 +183,15 @@ export class SessionArchiver {
       this.deps.sessionKeyStore?.setKeyId(this.init.sessionId, wrapKeyId);
       return true;
     });
-    if (!ok) return;
+    if (!ok) {
+      // Archiving is off for this session; let its grants flow at epoch 0.
+      await this.allowGrantsWithoutArchive();
+      return;
+    }
+
+    // The forwarder holds back session grants until the epoch is known, so publish now
+    // that it is. Without this a resumed session's grantees get no grant at all.
+    await this.deps.onSessionKeyRotated?.(this.init.sessionId, this.init.sessionKey);
 
     this.timer = setInterval(() => { void this.tick(); }, FLUSH_PERIOD_MS);
   }
@@ -262,6 +272,17 @@ export class SessionArchiver {
       if (err instanceof ArchiveHttpError && err.status < 500) throw err;
       return await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId);
     }
+  }
+
+  /**
+   * Archiving is off for this session, so no epoch will ever be claimed. Pin epoch 0 and
+   * publish, or the forwarder would withhold this session's grants forever.
+   */
+  private async allowGrantsWithoutArchive(): Promise<void> {
+    if (this.deps.sessionKeyStore?.hasKeyId(this.init.sessionId) === false) {
+      this.deps.sessionKeyStore.setKeyId(this.init.sessionId, 0);
+    }
+    await this.deps.onSessionKeyRotated?.(this.init.sessionId, this.init.sessionKey);
   }
 
   /** Re-reads offset/index from the relay's manifest after a lost confirmation. */

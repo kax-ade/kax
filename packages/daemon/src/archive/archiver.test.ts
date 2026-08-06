@@ -229,7 +229,9 @@ describe("SessionArchiver", () => {
     await archiver.rotateKey(1);
     const newKey = sessionKeyStore.get("S")!;
     expect(newKey).not.toBe(oldKey);
-    expect(rotated).toEqual([{ sessionId: "S", key: newKey }]);
+    // start() publishes once the epoch is established, so the rotation is the last
+    // notification rather than the only one.
+    expect(rotated.at(-1)).toEqual({ sessionId: "S", key: newKey });
     expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "owner", keyId: 1 }));
     expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ recipient: "org", keyId: 1 }));
 

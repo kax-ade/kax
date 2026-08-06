@@ -422,10 +422,16 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const ownerRec = await deps.store.getUserRecoveryKey(row.ownerUserId);
     const ws = await deps.store.findWorkspace(row.workspaceId);
 
-    // Mechanism C: an admin holding the reconstructed org secret can read any archive
-    // in an org-key workspace. Without this the org wraps the daemon writes were never
-    // handed back, so org recovery could be provisioned but never actually used.
-    if (unwraps.length === 0 && canManage(role) && ws?.recoveryMode === "org-key") {
+    // Mechanism C: a workspace manager holding the reconstructed org secret can read any
+    // archive whose chunks carry org wraps. Without this the org wraps the daemon writes
+    // were never handed back, so org recovery could be provisioned but never used.
+    //
+    // Deliberately not gated on unwraps being empty - an admin who owns the archive but
+    // has lost their USK still needs the org material, and their owner wraps would
+    // otherwise crowd it out - nor on the workspace's *current* recovery mode, since
+    // archives written while org-key was active keep their wraps and break-glass has to
+    // keep working after the mode changes.
+    if (canManage(role)) {
       for (const keyId of keyIds) {
         const orgWrap = await deps.store.findArchiveKeyWrap(row.id, "org", keyId);
         if (orgWrap === null) continue;

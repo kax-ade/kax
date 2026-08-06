@@ -14,6 +14,16 @@ export class SessionKeyStore {
     return this.epochs.get(sessionId) ?? 0;
   }
 
+  /**
+   * Whether the epoch for this session is known yet. Grants must not be published
+   * before it is: a resumed archive claims a fresh epoch, so publishing at the default
+   * 0 would hand grantees a grant claiming the new key belongs to epoch 0 - which the
+   * old key sealed - and leave the claimed epoch with no grant at all.
+   */
+  hasKeyId(sessionId: string): boolean {
+    return this.epochs.has(sessionId);
+  }
+
   setKeyId(sessionId: string, keyId: number): void {
     this.epochs.set(sessionId, keyId);
   }

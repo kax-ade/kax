@@ -18,6 +18,7 @@ function toOrgRecoveryShareInfo(row: OrgRecoveryShareRow): OrgRecoveryShareInfo 
   return {
     id: row.id,
     workspaceId: row.workspaceId,
+    ...(row.orgRecoveryPublicKey !== undefined ? { orgRecoveryPublicKey: row.orgRecoveryPublicKey } : {}),
     adminDeviceId: row.adminDeviceId,
     threshold: row.threshold,
     totalShares: row.totalShares,
