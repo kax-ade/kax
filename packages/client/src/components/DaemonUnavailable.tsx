@@ -16,6 +16,7 @@ export function DaemonUnavailable({
   reason,
   onRetry,
   actions,
+  diagnosed,
 }: {
   /** `no-daemon`: nothing answered at `url`. `failed`: the attempt failed with a stated reason. */
   variant: "no-daemon" | "failed";
@@ -26,8 +27,16 @@ export function DaemonUnavailable({
   onRetry: () => void;
   /** Reserved seam for caller-supplied capability (§4.6.3). */
   actions?: ReactNode;
+  /**
+   * Set when the caller knows *why* nothing answered and is reporting it through `actions`.
+   * The variant is chosen from connection state, which cannot tell "no daemon here" from "a daemon
+   * could not start", so without this a port held by something else is headed "Nothing answered"
+   * and told to run `cadre up` — which would fail on the same port. Suppresses the invitation, not
+   * the URL: a mistyped setting still has to explain itself.
+   */
+  diagnosed?: boolean;
 }): ReactElement {
-  const noDaemon = variant === "no-daemon";
+  const noDaemon = variant === "no-daemon" && diagnosed !== true;
 
   return (
     <section
