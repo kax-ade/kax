@@ -12,6 +12,21 @@
 
 ---
 
+## Corrections discovered during execution
+
+Two of this plan's code blocks were wrong. Both were caught by the tests they shipped with; use these forms in later tasks.
+
+1. **`ICodeEditor` is not a top-level export of `monaco-editor`.** Under the v36 alias it lives inside `namespace editor`. Anywhere this plan writes `import type { ICodeEditor } from "monaco-editor"`, write instead:
+
+   ```ts
+   import type * as monaco from "monaco-editor";
+   type ICodeEditor = monaco.editor.ICodeEditor;
+   ```
+
+2. **`normalize()` preserves drive-letter case,** so `file:///c:/x` and `file:///C:/x` produced two different paths and Task 5's own test failed. `routing.ts` now upper-cases the drive letter, but only when `caseInsensitive` is set — folding unconditionally would break the case-sensitive-platform test. Consequence for Tasks 7 and 10: `filePanelId()` receives an upper-cased drive on Windows. If `DockController`'s existing panel ids can carry a lower-cased drive, a service-initiated open could still fork a panel. Verify when wiring Task 7.
+
+A third issue found by review and already fixed: a session with an empty `cwd` matched every absolute path, because `isUnderRoot("", p)` is true. `routing.ts` now skips empty roots.
+
 ## File Structure
 
 | File | Responsibility |
