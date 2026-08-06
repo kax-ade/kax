@@ -1,4 +1,3 @@
-import { Codex } from "@openai/codex-sdk";
 import { AsyncEventQueue } from "../internal/queue.js";
 import { normalizeCodexSdk } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
@@ -9,17 +8,24 @@ export interface CodexSdkDeps {
   createCodex: CodexFactory;
 }
 
+/**
+ * Loaded on first spawn rather than at module load, so a daemon with no Codex
+ * session does not pay for the SDK's dependency graph.
+ */
+async function createDefaultCodex(): Promise<unknown> {
+  const { Codex } = await import("@openai/codex-sdk");
+  return new Codex();
+}
+
 export class CodexSdkAdapter implements AgentAdapter {
   readonly id = "codex-sdk";
   readonly vendor = "codex" as const;
   readonly capabilities = { interactiveApprovals: false };
 
-  constructor(
-    private readonly deps: CodexSdkDeps = { createCodex: () => new Codex() },
-  ) {}
+  constructor(private readonly deps?: CodexSdkDeps) {}
 
   async start(opts: SpawnOptions): Promise<AgentSession> {
-    const codex = this.deps.createCodex();
+    const codex: any = this.deps ? await this.deps.createCodex() : await createDefaultCodex();
     const thread = codex.startThread({ workingDirectory: opts.cwd });
     return new CodexSdkSession(thread, opts);
   }

@@ -1,4 +1,3 @@
-import { query as defaultQuery } from "@anthropic-ai/claude-agent-sdk";
 import { AsyncEventQueue } from "../internal/queue.js";
 import { normalizeClaude } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
@@ -9,15 +8,25 @@ export interface ClaudeDeps {
   query: QueryFn;
 }
 
+/**
+ * Loaded on first spawn rather than at module load. The SDK pulls in a large
+ * dependency graph, and a daemon with no Claude session should not pay for it.
+ */
+async function loadDefaultQuery(): Promise<QueryFn> {
+  const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  return query as unknown as QueryFn;
+}
+
 export class ClaudeAdapter implements AgentAdapter {
   readonly id = "claude";
   readonly vendor = "claude" as const;
   readonly capabilities = { interactiveApprovals: true };
 
-  constructor(private readonly deps: ClaudeDeps = { query: defaultQuery as unknown as QueryFn }) {}
+  constructor(private readonly deps?: ClaudeDeps) {}
 
   async start(opts: SpawnOptions): Promise<AgentSession> {
-    return new ClaudeSession(this.deps.query, opts);
+    const query = this.deps?.query ?? (await loadDefaultQuery());
+    return new ClaudeSession(query, opts);
   }
 }
 
