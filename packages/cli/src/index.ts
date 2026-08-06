@@ -22,6 +22,27 @@ export {
   type StopGate,
   type StopResult,
 } from "./daemon-control/control.js";
+// OS-login auto-start (§11). Exported alongside the control library so the Tauri boundary (B8) and
+// the GUI drive registration through this implementation rather than a second one.
+export {
+  LOGIN_STARTED_BY,
+  autostartState,
+  defaultAutostartHost,
+  disableAutostart,
+  enableAutostart,
+  type AutostartHost,
+  type AutostartState,
+} from "./daemon-control/autostart.js";
+export {
+  autostartIdentifier,
+  autostartMechanism,
+  launchAgentPlist,
+  systemdUnit,
+  windowsTaskXml,
+  type AutostartArtifactSpec,
+  type AutostartMechanism,
+  type AutostartSupervision,
+} from "./daemon-control/autostart-artifacts.js";
 export {
   MIN_NODE_MAJOR,
   resolveEngineCommand,

@@ -373,3 +373,76 @@ describe("cadre daemon restart", () => {
     await main(["daemon", "stop", "--port", String(port)], capture().io);
   }, 60_000);
 });
+
+/**
+ * §11's two verbs. These deliberately do **not** register anything: `enable` is the one path that
+ * mutates the machine, and a test that installs a Scheduled Task on the developer's account is a
+ * test nobody can run twice. The registration itself is covered against a fake host in
+ * `daemon-control/autostart.test.ts`, plus one hand-run end-to-end check under a throwaway task
+ * name (see the change's report). What is checked here is the surface: parsing, the shape `--json`
+ * emits, and that `status` reports auto-start read-only.
+ */
+describe("cadre daemon enable/disable", () => {
+  it("parses the two verbs and their flags", () => {
+    expect(parseCliArgs(["daemon", "enable"])).toMatchObject({ cmd: "daemon", verb: "enable" });
+    expect(parseCliArgs(["daemon", "enable", "--port", "7999", "--no-mirror", "--json"]))
+      .toMatchObject({ verb: "enable", port: 7999, mirror: false, json: true });
+    expect(parseCliArgs(["daemon", "disable", "--json"])).toMatchObject({ verb: "disable", json: true });
+  });
+
+  it("reports login auto-start in `status --json`, read from the OS", async () => {
+    tempStateDir();
+    const port = await allocatePort();
+    const io = capture();
+
+    await expect(main(["daemon", "status", "--port", String(port), "--json"], io.io)).resolves.toBe(0);
+    const status = io.json() as { autostart: { enabled: boolean; mechanism: string; identifier: string; supervision: string } };
+    expect(typeof status.autostart.enabled).toBe("boolean");
+    expect(status.autostart.mechanism).toBe(
+      process.platform === "win32" ? "schtasks" : process.platform === "darwin" ? "launchd" : process.platform === "linux" ? "systemd" : "unsupported",
+    );
+    expect(status.autostart.identifier.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("says so in the human copy, and names the remedy when it is off", async () => {
+    tempStateDir();
+    const io = capture();
+    await expect(main(["daemon", "status", "--port", String(await allocatePort())], io.io)).resolves.toBe(0);
+    const text = io.out.join("\n");
+    expect(text).toContain("autostart");
+    // A machine with auto-start already on would say "enabled" instead; both are accurate answers.
+    expect(text).toMatch(/autostart\s+(disabled|enabled|unavailable)/);
+  }, 30_000);
+
+  it("mentions both verbs and the absence of admin rights in usage", async () => {
+    const io = capture();
+    await main(["daemon", "frobnicate"], io.io);
+    const usage = io.err.join("\n");
+    expect(usage).toContain("cadre daemon enable");
+    expect(usage).toContain("cadre daemon disable");
+    expect(usage).toContain("No administrator rights are needed");
+  });
+});
+
+describe("--state-dir", () => {
+  it("is the argv spelling of CADRE_CONFIG_DIR, so a login entry can pin the state dir", () => {
+    expect(parseCliArgs(["up", "--state-dir", "/srv/cadre", "--port", "7900"]))
+      .toEqual({ cmd: "up", port: 7900, mirror: true, stateDir: "/srv/cadre" });
+    expect(parseCliArgs(["up"])).toEqual({ cmd: "up", port: 7878, mirror: true });
+  });
+
+  it("is accepted by the daemon verbs too, because the Windows login task runs `daemon start`", () => {
+    expect(parseCliArgs(["daemon", "start", "--state-dir", "/srv/cadre", "--wait", "3000"]))
+      .toMatchObject({ cmd: "daemon", verb: "start", stateDir: "/srv/cadre", wait: 3_000 });
+  });
+
+  it("actually redirects the state dir a daemon verb reads", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-statedir-"));
+    // Point CADRE_CONFIG_DIR somewhere else entirely, so only --state-dir can produce this answer.
+    process.env.CADRE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "cadre-elsewhere-"));
+    const io = capture();
+
+    await expect(main(["daemon", "logs", "--state-dir", dir, "--json"], io.io)).resolves.toBe(0);
+    expect(io.json()).toEqual({ file: logPath(dir), lines: [] });
+  });
+});

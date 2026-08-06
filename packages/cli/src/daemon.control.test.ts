@@ -6,6 +6,8 @@ import type { DaemonEventMsg, DaemonInfoResultMsg } from "@cadre/protocol";
 import { PROTOCOL_VERSION } from "@cadre/protocol";
 import { TransportClient, type SessionHost } from "@cadre/transport";
 import { startDaemon, type DaemonHandle } from "./daemon.js";
+import { LOGIN_STARTED_BY } from "./daemon-control/autostart.js";
+import { canStopDaemon } from "./daemon-control/control.js";
 import { DaemonLockHeldError, readLockRecord } from "./daemon-control/lock.js";
 import { lockPath, logPath } from "./daemon-control/paths.js";
 
@@ -91,6 +93,25 @@ describe("daemon control surface", () => {
       const handle = await start(stateDir);
       expect(handle.info().startedBy).toBe("app");
       expect(readLockRecord(stateDir)?.startedBy).toBe("app");
+    } finally {
+      delete process.env.CADRE_STARTED_BY;
+    }
+  });
+
+  /**
+   * §11's login label. `DaemonInfoResult.startedBy` is a closed enum in `@cadre/protocol` that this
+   * change does not own, so `login` narrows to `foreground` on the wire — which is the *safe*
+   * narrowing, because `foreground` is the one value `canStopDaemon` refuses unconditionally, and a
+   * supervised daemon must not be offered a Stop button that launchd or systemd would undo. Pinned
+   * so that widening the enum is a deliberate act with a failing test to update, not a silent one.
+   */
+  it("narrows an unrepresentable CADRE_STARTED_BY to foreground rather than emitting it", async () => {
+    const stateDir = tempStateDir();
+    process.env.CADRE_STARTED_BY = LOGIN_STARTED_BY;
+    try {
+      const handle = await start(stateDir);
+      expect(handle.info().startedBy).toBe("foreground");
+      expect(canStopDaemon({ startedBy: handle.info().startedBy, nonce: handle.info().nonce })).toBe(false);
     } finally {
       delete process.env.CADRE_STARTED_BY;
     }
