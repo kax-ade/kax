@@ -11,6 +11,7 @@ import { attachLive } from "./live.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
+import { sweepExpiredArchives, sweepUnconfirmedChunks } from "./archive/gc.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const JWT_SECRET = process.env.RELAY_JWT_SECRET;
@@ -98,6 +99,27 @@ await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
 attachLive(io, { store, auth, online, capabilities, presence, shareEvents, orgEvents });
+
+// Archive GC. Neither sweep had a caller, so unconfirmed chunks accumulated forever
+// and archiveRetentionDays was inert however it was configured.
+if (archive !== undefined) {
+  const gcIntervalMs = Number(process.env.ARCHIVE_GC_INTERVAL_MS ?? 3_600_000);
+  const unconfirmedTtlMs = Number(process.env.ARCHIVE_UNCONFIRMED_TTL_MS ?? 86_400_000);
+  const sweep = async (): Promise<void> => {
+    try {
+      const chunks = await sweepUnconfirmedChunks(store, archive, { unconfirmedTtlMs });
+      const archives = await sweepExpiredArchives(store, archive);
+      if (chunks > 0 || archives > 0) {
+        console.log(`[relay] archive gc: ${chunks} unconfirmed chunk(s), ${archives} expired archive(s)`);
+      }
+    } catch (err) {
+      console.error("[relay] archive gc failed:", err);
+    }
+  };
+  const timer = setInterval(() => { void sweep(); }, gcIntervalMs);
+  timer.unref();
+  void sweep();
+}
 
 await app.listen({ host: "0.0.0.0", port: PORT });
 console.log(`[relay] listening on :${PORT}`);

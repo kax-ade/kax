@@ -380,6 +380,8 @@ export interface RelayStore {
   createWorkspace(input: { name: string; ownerUserId: string }): Promise<WorkspaceRow>;
   findWorkspace(workspaceId: string): Promise<WorkspaceRow | null>;
   listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]>;
+  /** Workspaces that set a finite archive retention, for the retention sweep. */
+  listWorkspacesWithArchiveRetention(): Promise<WorkspaceRow[]>;
   renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow | null>;
   deleteWorkspace(workspaceId: string): Promise<boolean>;
   upsertWorkspaceMember(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
@@ -1087,6 +1089,12 @@ export class InMemoryRelayStore implements RelayStore {
   async findWorkspace(workspaceId: string): Promise<WorkspaceRow | null> {
     const row = this.workspaces.get(workspaceId);
     return row ? { ...row } : null;
+  }
+
+  async listWorkspacesWithArchiveRetention(): Promise<WorkspaceRow[]> {
+    return [...this.workspaces.values()]
+      .filter((ws) => (ws.archiveRetentionDays ?? 0) > 0)
+      .map((ws) => ({ ...ws }));
   }
 
   async listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]> {
