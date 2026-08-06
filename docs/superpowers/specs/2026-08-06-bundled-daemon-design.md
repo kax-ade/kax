@@ -952,44 +952,55 @@ it to open them. Conventional Commits with scopes `daemon`, `cli`, `desktop`, `p
 ## 15. Follow-up: cross-host identity duplication
 
 **Scoped follow-up (F1), not v1.** It survives the scope reduction untouched because it is
-**independent of how many daemons run per machine**, and it is a real, irreversible data-corruption
-path.
+**independent of how many daemons run per machine**. Since this section was first drafted, commit
+`04a659f` (*fix(relay,cadred): fence chunk epochs and make rotation idempotent*) closed the
+**corruption** half of it. What remains is contention, which is a nuisance rather than data loss.
+Read the two halves separately.
 
 **The scenario.** A state dir is copied or restored onto a second machine — a restored backup, a cloned
 dev VM, a synced home directory. Both hosts now hold the same `bindings/*.json`, hence the same machine
 keypair and `machineId`. Nothing local objects: §7.6's lock is per-file and the two hosts have different
 files; the port mutex is per-host. **No local check can see across hosts.** Only the relay can.
 
-**The corruption.** The epoch rotation in `2026-06-26-transcript-archival-design.md` §10 assumes a
-single writer per archive. `SessionArchiver.start()` (`packages/daemon/src/archive/archiver.ts:109`)
-resumes an archive and calls `claimEpoch()` (`:154`, wrapping `rotateKeyEpoch` at `:248`) to claim a
-fresh `keyId`, then posts
-`ArchiveKeyWrap` rows for its in-memory `K_s` at that epoch. But the relay stamps each uploaded chunk
-with **its own** `row.currentKeyId` at request time — `packages/relay/src/archive/routes.ts:250`
-(`const keyId = row.currentKeyId;`) — and `ArchiveKeyWrap` is keyed `(archiveId, keyId, recipient)` and
-**upserted**. So with two writers: host A seals a chunk with `K_s_A` believing it owns epoch 3; B
-rotates to epoch 4 in between; the relay records A's chunk under epoch 4, whose only wrap holds `K_s_B`.
-**That chunk can never be decrypted by anyone.** Two effects compound it: both compute
-`nextIndex = archive.chunkCount` (`archiver.ts:129`), so they write the same index and one overwrites
-the other's bytes; and the colliding wrap upsert destroys the only wrap that can open earlier chunks.
-The archiver's own comment (`archiver.ts:156`) — *"Better to archive nothing than to write chunks no
-wrapped key can open"* — guards exactly this invariant, and a duplicated identity breaks it from
-outside.
+**The corruption, and why it is now closed.** The epoch rotation in
+`2026-06-26-transcript-archival-design.md` §10 assumes a single writer per archive.
+`SessionArchiver.start()` (`packages/daemon/src/archive/archiver.ts:109`) resumes an archive and calls
+`claimEpoch()` (`:154`, wrapping `rotateKeyEpoch` at `:248`) to claim a fresh `keyId`, then posts
+`ArchiveKeyWrap` rows for its in-memory `K_s` at that epoch. The relay reads its own
+`row.currentKeyId` at request time (`packages/relay/src/archive/routes.ts:250`), so **before
+`04a659f`** a chunk sealed by host A under epoch 3 could be recorded under epoch 4 after B rotated,
+leaving ciphertext whose only wrap held a different key — permanently undecryptable.
 
-**The fix: relay-side fencing.** Each uplink presents a monotonically increasing **fencing token** at
-`uplink.hello`; the relay keeps the highest seen per `machineId`, **rejects every archive-mutating
-request** (`rotateKeyEpoch`, chunk register/confirm, key-wrap post) carrying a lower token, and
-disconnects the older uplink with a terminal reason the daemon logs as `identity-fenced` and does not
-retry. Last-writer-wins with the loser *provably unable to write*, and failover is automatic. The
-rejected alternative — refusing a second concurrent uplink outright — turns a duplicate-identity
-nuisance into an availability outage whenever a socket dies uncleanly. Shape of F1:
-`Machine.fenceEpoch Int @default(0)` (both stores, per the transcript-archival two-store rule);
-`UplinkHello` gains `fenceEpoch`; the daemon derives it from a monotonic counter persisted in the state
-dir and bumped on every start; the archive routes compare before mutating.
+`04a659f` makes registration a **compare-and-set**: the caller sends the epoch it sealed under, and the
+relay rejects the write with `409` when the archive has rotated since
+(`routes.ts:251-256`). The daemon then drops that ciphertext, leaves its offset untouched, and re-seals
+the same delta under the new key. Re-registering an unconfirmed slot re-stamps it; a confirmed one is
+refused outright. Rotation itself became idempotent via a caller-supplied operation id, so a lost
+response no longer burns an epoch. **A stale writer is now rejected rather than mis-stamped, so
+overlapping writers contend without corrupting.**
 
-**Honest limits.** Fencing prevents *further* corruption; it does not repair chunks a loser already
-wrote, so those sessions must be treated as truncated at the last good epoch boundary. Identifying
-*which* chunks are bad needs a separate relay-side audit (§16).
+**What is still open.** Two writers sharing an identity can still fight: each rejection sends the loser
+back to re-seal, so a pair of hosts can livelock an archive's progress, and both still compute
+`nextIndex = archive.chunkCount` (`archiver.ts:129`) so they contend for the same index. Neither
+destroys ciphertext any more, but neither is healthy. There is also no way for an operator to *notice*
+that one identity is being used twice.
+
+**The remaining fix: a relay-side writer lease.** As `04a659f`'s own message records, a proper lease
+needs **machine-scoped auth on the archive routes, which the daemon does not have today — it
+authenticates as the owning user.** That is the real prerequisite, and it is why F1 is not simply a
+matter of adding a token. Shape, once machine-scoped auth exists: each uplink presents a monotonically
+increasing **fencing token** at `uplink.hello`; the relay keeps the highest seen per `machineId`, refuses
+archive-mutating requests carrying a lower token, and disconnects the older uplink with a terminal reason
+the daemon logs as `identity-fenced` and does not retry. Last-writer-wins with the loser provably unable
+to write, and failover is automatic. The rejected alternative — refusing a second concurrent uplink
+outright — turns a duplicate-identity nuisance into an availability outage whenever a socket dies
+uncleanly. Sketch: `Machine.fenceEpoch Int @default(0)` (both stores, per the transcript-archival
+two-store rule); `UplinkHello` gains `fenceEpoch`; the daemon derives it from a monotonic counter
+persisted in the state dir and bumped on every start.
+
+**Honest limits.** A lease would prevent contention, not repair anything. Chunks written before
+`04a659f` landed may already be mis-stamped, and identifying which needs a separate relay-side audit
+(§16) — that audit is now the *only* remedial work, since new writes are fenced.
 
 **Mitigation until F1 ships, and it is documentation only:** restoring or copying a state dir onto
 another machine requires deleting `bindings/` and re-enrolling **before** starting the daemon there.
