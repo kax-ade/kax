@@ -239,3 +239,57 @@ test("tool-calls scenario exposes tool inputs and results", async ({ page }) => 
   await expandDetails(objectResultDetails);
   await expect(objectResultDetails.locator("pre").filter({ hasText: '"complete": true' })).toBeVisible();
 });
+
+/** Distinct rendered colours across the editor's token spans. */
+async function tokenColours(page: import("@playwright/test").Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const spans = document.querySelectorAll(".monaco-editor .view-line span > span");
+    return [...new Set([...spans].map((s) => getComputedStyle(s).color))];
+  });
+}
+
+/** The editor's painted background, and the CADRE token it is meant to match. */
+async function editorVsAppBackground(page: import("@playwright/test").Page): Promise<[string, string]> {
+  return page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.color = getComputedStyle(document.documentElement).getPropertyValue("--background");
+    document.body.appendChild(probe);
+    const token = getComputedStyle(probe).color;
+    probe.remove();
+    const painted = getComputedStyle(document.querySelector(".monaco-editor-background")!).backgroundColor;
+    return [painted, token] as [string, string];
+  });
+}
+
+test("editor scenario highlights with TextMate grammars under the CADRE theme", async ({ page }) => {
+  await gotoScenario(page, "editor-file");
+  await expect(page.locator(".monaco-editor")).toBeVisible();
+  await expect(page.getByText("loadBudgets")).toBeVisible();
+
+  // Uniform colour would mean the grammars never registered and every token fell
+  // back to the editor foreground.
+  expect((await tokenColours(page)).length).toBeGreaterThan(3);
+
+  const [painted, token] = await editorVsAppBackground(page);
+  expect(painted).toBe(token);
+});
+
+test("editor scenario follows the dark CADRE background, not Monaco's default", async ({ page }) => {
+  await gotoScenario(page, "editor-theme-dark");
+  const [painted, token] = await editorVsAppBackground(page);
+  expect(painted).toBe(token);
+  // vs-dark's stock #1e1e1e - a match here means the theme service overrode us.
+  expect(painted).not.toBe("rgb(30, 30, 30)");
+  expect((await tokenColours(page)).length).toBeGreaterThan(3);
+});
+
+test("editor dirty tab marks the file tab unsaved", async ({ page }) => {
+  await gotoScenario(page, "editor-file");
+  // DockTab always renders the dot and only fills it when dirty, so the filled
+  // variant is the signal - and a clean buffer must not show it.
+  await expect(page.locator("svg.fill-current")).toHaveCount(0);
+
+  await gotoScenario(page, "editor-dirty-tab");
+  await expect(page.getByText("unsaved scenario edit")).toBeVisible();
+  await expect(page.locator("svg.fill-current").first()).toBeVisible();
+});
