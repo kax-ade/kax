@@ -947,7 +947,12 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]> {
-    const rows = await this.prisma.keyGrant.findMany({ where: { machineId, granteeUserId } });
+    // Ascending epoch: consumers that keep only one live key per session (the transport
+    // client ignores keyId) must end up holding the newest, not an arbitrary older one.
+    const rows = await this.prisma.keyGrant.findMany({
+      where: { machineId, granteeUserId },
+      orderBy: { keyId: "asc" },
+    });
     return rows.map((row) => ({
       scope: row.scope === "machine" ? ("machine" as const) : ("session" as const),
       machineId: row.machineId,

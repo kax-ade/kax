@@ -84,9 +84,11 @@ export function RecoveryConfigPanel({
         // Guardian shares live on the account, so without this the workspace kept its
         // previous recoveryMode: new archives would still be wrapped to a stale org
         // key (or to nothing) while this panel reported guardians as saved.
-        if (initialMode === "org-key") {
-          await deleteOrgRecovery(relayUrl, token, workspaceId, fetchImpl);
-        }
+        //
+        // Deliberately not deleteOrgRecovery here: that drops every org share
+        // generation, and archives written under a previous org key stay wrapped to it,
+        // so break-glass recovery for them would be destroyed. Clearing the active key
+        // through archive-settings switches the mode and leaves those generations intact.
         await updateWorkspaceArchiveSettings(relayUrl, token, workspaceId, {
           recoveryMode: "guardians",
           orgRecoveryPublicKey: null,

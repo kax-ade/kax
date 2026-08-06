@@ -688,6 +688,7 @@ export class InMemoryRelayStore implements RelayStore {
   async listKeyGrants(machineId: string, granteeUserId: string): Promise<KeyGrant[]> {
     return [...this.keyGrants.values()]
       .filter((grant) => grant.machineId === machineId && grant.granteeUserId === granteeUserId)
+      .sort((a, b) => (a.keyId ?? 0) - (b.keyId ?? 0))
       .map((grant) => ({ ...grant }));
   }
 

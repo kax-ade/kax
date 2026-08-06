@@ -68,16 +68,17 @@ describe("RecoveryConfigPanel", () => {
     fireEvent.change(screen.getByLabelText("recovery mode"), { target: { value: "guardians" } });
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     const calls = fetchMock.mock.calls.map(([url, init]) => [String(url), init?.method]);
     // Shares uploaded, the stale org key torn down, and the workspace mode recorded -
     // otherwise new archives keep being wrapped to the old org key.
+    // No org-recovery DELETE: that would drop every share generation, and archives
+    // written under the old org key stay wrapped to it.
     expect(calls).toEqual([
       ["http://relay.test/auth/recovery/shares", "POST"],
-      ["http://relay.test/workspaces/w-1/org-recovery", "DELETE"],
       ["http://relay.test/workspaces/w-1/archive-settings", "PUT"],
     ]);
-    expect(JSON.parse(String(fetchMock.mock.calls[2]![1]?.body))).toMatchObject({
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body))).toMatchObject({
       recoveryMode: "guardians",
       orgRecoveryPublicKey: null,
     });
