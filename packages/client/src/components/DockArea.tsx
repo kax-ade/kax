@@ -4,6 +4,18 @@ import { createDockController, type DockController } from "../dock/controller.js
 import { useStoreApi } from "../react/context.js";
 import { DockTab } from "../dock/DockTab.js";
 
+// Reached through dynamic imports so that merely rendering the dock in a jsdom
+// test never pulls the VS Code service graph in behind it.
+async function announceDock(controller: DockController): Promise<void> {
+  const { setDockController } = await import("../workbench/services.js");
+  setDockController(controller);
+}
+
+async function failPanelId(panelId: string): Promise<void> {
+  const { failPanel } = await import("../workbench/registry.js");
+  failPanel(panelId);
+}
+
 export function DockArea({ onReady }: { onReady: (controller: DockController) => void }) {
   const store = useStoreApi();
 
@@ -24,8 +36,16 @@ export function DockArea({ onReady }: { onReady: (controller: DockController) =>
     // for disambiguation; remove prunes nav history then re-titles; activation feeds the
     // MRU group order and nav history.
     api.onDidAddPanel(() => controller.relabel());
-    api.onDidRemovePanel((panel) => controller.recordRemoval(panel.id));
+    api.onDidRemovePanel((panel) => {
+      controller.recordRemoval(panel.id);
+      // A panel removed before its editor registered would otherwise leave an
+      // openEditor waiter pending forever. See the workbench design doc 4.3.
+      void failPanelId(panel.id);
+    });
     api.onDidActivePanelChange((panel) => controller.recordActivation(panel?.id));
+    // The bridge queues file-open requests until this resolves, so it must be
+    // told about the controller however the dock came to exist.
+    void announceDock(controller);
     onReady(controller);
   }
 
