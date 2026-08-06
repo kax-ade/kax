@@ -240,11 +240,21 @@ test("tool-calls scenario exposes tool inputs and results", async ({ page }) => 
   await expect(objectResultDetails.locator("pre").filter({ hasText: '"complete": true' })).toBeVisible();
 });
 
-/** Distinct rendered colours across the editor's token spans. */
-async function tokenColours(page: import("@playwright/test").Page): Promise<string[]> {
+/**
+ * Distinct TextMate colour classes, and the colour each one paints.
+ *
+ * Counting *classes* rather than rendered colours matters: bracket-pair
+ * colourisation paints several colours onto spans that are all still `mtk1`, so
+ * a colour count alone stays green with the grammars completely dead.
+ */
+async function tokenClasses(page: import("@playwright/test").Page): Promise<Record<string, string>> {
   return page.evaluate(() => {
-    const spans = document.querySelectorAll(".monaco-editor .view-line span > span");
-    return [...new Set([...spans].map((s) => getComputedStyle(s).color))];
+    const out: Record<string, string> = {};
+    for (const el of document.querySelectorAll(".monaco-editor .view-line [class*='mtk']")) {
+      const match = /(?:^|\s)(mtk\d+)(?:\s|$)/.exec(el.className);
+      if (match) out[match[1]!] = getComputedStyle(el).color;
+    }
+    return out;
   });
 }
 
@@ -261,14 +271,20 @@ async function editorVsAppBackground(page: import("@playwright/test").Page): Pro
   });
 }
 
+const EDITOR_TAB_TITLE = "C:/work/cadre/packages/client/src/sample.ts";
+
 test("editor scenario highlights with TextMate grammars under the CADRE theme", async ({ page }) => {
   await gotoScenario(page, "editor-file");
   await expect(page.locator(".monaco-editor")).toBeVisible();
   await expect(page.getByText("loadBudgets")).toBeVisible();
 
-  // Uniform colour would mean the grammars never registered and every token fell
-  // back to the editor foreground.
-  expect((await tokenColours(page)).length).toBeGreaterThan(3);
+  // One class would mean the grammars never registered and every token fell back
+  // to the editor foreground - which is exactly how this shipped broken once.
+  const classes = await tokenClasses(page);
+  expect(Object.keys(classes).length).toBeGreaterThanOrEqual(4);
+  // Not just "some colours": the light theme's comment green, so a different
+  // colouring source cannot satisfy this by accident.
+  expect(Object.values(classes)).toContain("rgb(0, 128, 0)");
 
   const [painted, token] = await editorVsAppBackground(page);
   expect(painted).toBe(token);
@@ -276,20 +292,27 @@ test("editor scenario highlights with TextMate grammars under the CADRE theme", 
 
 test("editor scenario follows the dark CADRE background, not Monaco's default", async ({ page }) => {
   await gotoScenario(page, "editor-theme-dark");
+  // Prove the app really is in dark mode before comparing anything to it.
+  await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
+
   const [painted, token] = await editorVsAppBackground(page);
   expect(painted).toBe(token);
   // vs-dark's stock #1e1e1e - a match here means the theme service overrode us.
   expect(painted).not.toBe("rgb(30, 30, 30)");
-  expect((await tokenColours(page)).length).toBeGreaterThan(3);
+
+  const classes = await tokenClasses(page);
+  expect(Object.keys(classes).length).toBeGreaterThanOrEqual(4);
+  // The dark palette's comment green, distinct from the light theme's.
+  expect(Object.values(classes)).toContain("rgb(96, 139, 78)");
 });
 
 test("editor dirty tab marks the file tab unsaved", async ({ page }) => {
-  await gotoScenario(page, "editor-file");
   // DockTab always renders the dot and only fills it when dirty, so the filled
   // variant is the signal - and a clean buffer must not show it.
-  await expect(page.locator("svg.fill-current")).toHaveCount(0);
+  await gotoScenario(page, "editor-file");
+  await expect(page.getByTitle(EDITOR_TAB_TITLE).locator("svg.fill-current")).toHaveCount(0);
 
   await gotoScenario(page, "editor-dirty-tab");
   await expect(page.getByText("unsaved scenario edit")).toBeVisible();
-  await expect(page.locator("svg.fill-current").first()).toBeVisible();
+  await expect(page.getByTitle(EDITOR_TAB_TITLE).locator("svg.fill-current")).toBeVisible();
 });
