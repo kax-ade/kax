@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { Session } from "./session.js";
+import { approxBytes, Session } from "./session.js";
 
 const throwingAgent: AgentSession = {
   events: { async *[Symbol.asyncIterator]() { throw new Error("stream boom"); } },
@@ -128,6 +128,85 @@ describe("Session replay buffer", () => {
     queue.close();
     await flushBuffer();
     expect(closes).toEqual([{ id: "s-1", status: "ended" }]);
+  });
+});
+
+describe("Session replay ring byte cap", () => {
+  function fakeAgent(events: NormalizedEvent[]): { agent: AgentSession; queue: AsyncEventQueue<NormalizedEvent> } {
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    for (const e of events) queue.push(e);
+    const agent: AgentSession = {
+      events: queue,
+      async send() {},
+      async respondPermission() {},
+      async stop() { queue.close(); },
+    };
+    return { agent, queue };
+  }
+  const flushBuffer = () => new Promise((r) => setTimeout(r, 10));
+
+  it("evicts oldest events once the byte cap is reached, with the count cap untouched", async () => {
+    const mib = 1024 * 1024;
+    const events: NormalizedEvent[] = Array.from({ length: 5 }, (_v, i) => ({
+      kind: "transcript_line" as const,
+      data: { raw: `${i}`.padEnd(mib, "x") },
+    }));
+    const { agent, queue } = fakeAgent(events);
+    const session = new Session("s-1", agent, () => {}, () => "T", { bufferBytesLimit: 4 * mib });
+    session.begin();
+    await flushBuffer();
+    queue.close();
+    await flushBuffer();
+
+    // 6 events emitted (status + 5 × ~1MiB) and the 1000-event count cap is nowhere
+    // near reached, yet only the newest that fit in 4MiB survive.
+    expect(session.lastSeq).toBe(5);
+    expect(session.buffered(0).map((e) => e.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("keeps a single event larger than the whole cap so replay is never empty", async () => {
+    const { agent, queue } = fakeAgent([
+      { kind: "transcript_line", data: { raw: "y".repeat(2048) } },
+    ]);
+    const session = new Session("s-1", agent, () => {}, () => "T", { bufferBytesLimit: 512 });
+    session.begin();
+    await flushBuffer();
+    queue.close();
+    await flushBuffer();
+    expect(session.buffered(0).map((e) => e.seq)).toEqual([1]);
+  });
+
+  it("continues seq numbering from startSeq without re-announcing spawned", async () => {
+    const { agent, queue } = fakeAgent([{ kind: "assistant_text", data: { text: "resumed" } }]);
+    const out: DaemonEventMsg[] = [];
+    const session = new Session("s-1", agent, (e) => out.push(e), () => "T", { startSeq: 7 });
+    session.begin();
+    await flushBuffer();
+    queue.close();
+    await flushBuffer();
+
+    expect(out.map((e) => (e.type === "session.event" ? `${e.seq}:${e.event.kind}` : e.type))).toEqual([
+      "7:assistant_text",
+    ]);
+    expect(session.buffered(7).map((e) => e.seq)).toEqual([7]);
+    expect(session.buffered(8)).toEqual([]);
+  });
+});
+
+describe("approxBytes", () => {
+  it("sums string lengths and charges a flat cost per scalar", () => {
+    expect(approxBytes({ text: "abcdefghij" }, 1000)).toBe(14); // 4 (key) + 10
+    expect(approxBytes({ a: 1, b: true, c: null }, 1000)).toBe(3 + 3 * 16);
+  });
+
+  it("charges the over-budget cost for a payload deeper than the walk budget", () => {
+    let deep: unknown = "leaf";
+    for (let i = 0; i < 40; i += 1) deep = { nested: deep };
+    expect(approxBytes(deep, 4096)).toBe(4096);
+  });
+
+  it("charges the over-budget cost for a payload wider than the node budget", () => {
+    expect(approxBytes(Array.from({ length: 5000 }, () => 1), 4096)).toBe(4096);
   });
 });
 

@@ -1,3 +1,4 @@
+import { watch, type FSWatcher } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentAdapter, MirrorLocation } from "@cadre/adapter";
@@ -5,6 +6,16 @@ import type { Vendor } from "@cadre/protocol";
 import type { SessionManager } from "./manager.js";
 
 const DAY_MS = 1000 * 60 * 60 * 24;
+/** Full readdir+stat sweep interval. The watchers provide liveness; this is the safety
+ * net, so it is slow on purpose: 1,245 files cost ~74ms, which at 250ms was ~30% of a core. */
+const DEFAULT_RESCAN_MS = 15_000;
+/** Used instead when a root's recursive watch is unavailable (see start()). */
+const FALLBACK_RESCAN_MS = 2_000;
+/** Debounce for watcher wakeups: an agent writing a transcript fires many events. */
+const WATCH_DEBOUNCE_MS = 200;
+/** Listed mirrors across all sources. Generous: 200 summaries are ~60KB, and the
+ * busiest machine measured had 39. Bounds roster growth over long uptime. */
+const DEFAULT_MAX_LISTED_MIRRORS = 200;
 
 /** A per-vendor scan target: which roots to walk, how to locate a transcript's
  * session metadata, and which tail adapter mirrors it. */
@@ -31,6 +42,12 @@ export interface MirrorDiscoveryOptions {
   idleMs?: number;
   /** Tail poll interval handed to the tail adapter. Default 250ms. */
   pollMs?: number;
+  /** Full rescan sweep interval. Default 15s. */
+  rescanMs?: number;
+  /** How far back from EOF a materialised tailer backfills. Default is the tailer's. */
+  backfillBytes?: number;
+  /** Max mirrors listed at once, across all sources. Default 200. */
+  maxListedMirrors?: number;
   /** Injectable clock (ms). Default Date.now. */
   nowMs?: () => number;
 }
@@ -41,12 +58,19 @@ interface Tracked {
   lastSize: number;
   lastActivityMs: number;
   status: "running" | "ended";
+  /** False once the summary was dropped to stay under maxListedMirrors. The entry
+   * stays tracked so the next sweep does not re-adopt it and thrash the roster. */
+  listed: boolean;
 }
 
 /** Discovers human-started transcripts under each vendor source's roots and
- * adopts each into the SessionManager as a read-only mirror. scanOnce() and
- * checkIdle() are deterministic and unit-tested directly; start()/stop() drive
- * them on a chokidar watcher + interval. See Phase 2 spec section 5. */
+ * registers each into the SessionManager as a read-only mirror. Registration is
+ * summary-only: the tail adapter is handed over as a factory the manager runs on
+ * the first session.attach, so a machine with hundreds of fresh transcripts costs
+ * a readdir + stat + 64KiB locate() read per candidate and nothing more.
+ * scanOnce() and checkIdle() are deterministic and unit-tested directly;
+ * start()/stop() drive them on native recursive watchers + an interval.
+ * See Phase 2 spec section 5 and the mirror-indexing-footprint design. */
 export class MirrorDiscovery {
   private readonly tracked = new Map<string, Tracked>(); // keyed by file path
   // Paths whose stem is claimed (app-managed or taken-over). Never evicted:
@@ -55,52 +79,40 @@ export class MirrorDiscovery {
   private readonly freshnessMs: number;
   private readonly idleMs: number;
   private readonly pollMs: number;
+  private readonly rescanMs: number;
+  private readonly maxListedMirrors: number;
   private readonly nowMs: () => number;
   private interval: ReturnType<typeof setInterval> | undefined;
-  private watcher: { close(): Promise<void> } | undefined;
+  private debounce: ReturnType<typeof setTimeout> | undefined;
+  private readonly watchers: FSWatcher[] = [];
+  /** Paths reported changed since the last flush, and whether a watcher reported a
+   * change it could not name (which needs a full sweep instead). */
+  private readonly pending = new Set<string>();
+  private pendingSweep = false;
   private scanning = false;
 
   constructor(private readonly opts: MirrorDiscoveryOptions) {
     this.freshnessMs = opts.freshnessMs ?? DAY_MS;
     this.idleMs = opts.idleMs ?? 1000 * 60 * 5;
     this.pollMs = opts.pollMs ?? 250;
+    this.rescanMs = opts.rescanMs ?? DEFAULT_RESCAN_MS;
+    this.maxListedMirrors = opts.maxListedMirrors ?? DEFAULT_MAX_LISTED_MIRRORS;
     this.nowMs = opts.nowMs ?? (() => Date.now());
   }
 
-  /** One deterministic scan pass: adopt new fresh transcripts, refresh activity. */
+  /** One deterministic scan pass over every root: adopt new fresh transcripts,
+   * refresh activity. This is the safety net; watchers drive the common case. */
   async scanOnce(): Promise<void> {
     // Reentrancy guard: scanOnce() is invoked un-awaited from start()'s interval
-    // and chokidar handlers. Without this, two overlapping runs could both adopt
-    // the same new file and orphan a duplicate FileTailer poll timer.
+    // and from the watcher flush. Without this, two overlapping runs could both adopt
+    // the same new file and orphan a duplicate mirror registration.
     if (this.scanning) return;
     this.scanning = true;
     try {
       const now = this.nowMs();
       for (const source of this.opts.sources) {
         for (const root of source.roots) {
-          for (const path of await this.findJsonl(root)) {
-            if (this.claimedPaths.has(path)) continue;
-            const info = await safeStat(path);
-            if (!info) continue;
-            const existing = this.tracked.get(path);
-            if (existing) {
-              if (this.opts.manager.isClaimed(existing.sessionId)) {
-                this.claimedPaths.add(path);
-                continue;
-              }
-              if (info.size > existing.lastSize) {
-                existing.lastSize = info.size;
-                existing.lastActivityMs = now;
-                if (existing.status === "ended") {
-                  existing.status = "running";
-                  this.opts.manager.markStatus(existing.sessionId, "running");
-                }
-              }
-              continue;
-            }
-            if (now - info.mtimeMs > this.freshnessMs) continue; // stale
-            await this.adopt(source, path, info.size, now);
-          }
+          for (const path of await this.findJsonl(root)) await this.visit(source, path, now);
         }
       }
     } finally {
@@ -108,11 +120,62 @@ export class MirrorDiscovery {
     }
   }
 
+  /** Handle exactly the paths a watcher reported, with no readdir sweep. A full
+   * sweep costs ~74ms over 1,245 files; a live agent writes its transcript
+   * continuously, so sweeping per wakeup would burn several percent of a core. */
+  async scanPaths(paths: Iterable<string>): Promise<void> {
+    if (this.scanning) return;
+    this.scanning = true;
+    try {
+      const now = this.nowMs();
+      for (const path of paths) {
+        const source = this.sourceFor(path);
+        if (source) await this.visit(source, path, now);
+      }
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  private sourceFor(path: string): MirrorSource | undefined {
+    // Source roots are disjoint (see MirrorDiscoveryOptions), so the first match owns it.
+    for (const source of this.opts.sources) {
+      for (const root of source.roots) if (path.startsWith(root)) return source;
+    }
+    return undefined;
+  }
+
+  private async visit(source: MirrorSource, path: string, now: number): Promise<void> {
+    if (this.claimedPaths.has(path)) return;
+    const info = await safeStat(path);
+    if (!info) return;
+    const existing = this.tracked.get(path);
+    if (existing) {
+      if (this.opts.manager.isClaimed(existing.sessionId)) {
+        this.claimedPaths.add(path);
+        return;
+      }
+      if (info.size > existing.lastSize) {
+        existing.lastSize = info.size;
+        existing.lastActivityMs = now;
+        if (!existing.listed) await this.relist(source, existing);
+        else if (existing.status === "ended") {
+          existing.status = "running";
+          this.opts.manager.markStatus(existing.sessionId, "running");
+        }
+      }
+      return;
+    }
+    if (now - info.mtimeMs > this.freshnessMs) return; // stale
+    await this.adopt(source, path, info.size, now);
+  }
+
   /** Flip mirrors with no growth within idleMs to ended. */
   // Phase-2 tradeoff: flipping a mirror to ended deliberately does NOT stop its
-  // FileTailer, so if the file grows again scanOnce() flips it back to running
-  // seamlessly. Idle tailers keep polling until stop(), bounded by the freshness
-  // window (only ~24h-fresh transcripts are adopted); accepted for Phase 2.
+  // tailer, so if the file grows again scanOnce() flips it back to running seamlessly.
+  // A tailer only exists for a mirror someone attached to, and the manager evicts the
+  // least-recently-attached one when maxLiveMirrors is reached, so idle polling is
+  // bounded by that cap rather than by the freshness window.
   checkIdle(): void {
     const now = this.nowMs();
     for (const t of this.tracked.values()) {
@@ -124,20 +187,60 @@ export class MirrorDiscovery {
   }
 
   async start(): Promise<void> {
-    const { watch } = await import("chokidar");
+    let rescanMs = this.rescanMs;
+    for (const root of this.opts.sources.flatMap((s) => s.roots)) {
+      try {
+        // Native recursive watch instead of chokidar: chokidar tracks each path
+        // individually (2,226 paths / +51MB on the machine measured) where this costs
+        // ~0.1MB. chokidar stays a dependency for the worktree watcher.
+        const watcher = watch(root, { recursive: true }, (_event, filename) => {
+          const name = filename === null ? undefined : filename.toString();
+          // No name to act on: fall back to a sweep rather than miss the change.
+          if (name === undefined) { this.pendingSweep = true; this.scheduleFlush(); return; }
+          if (!name.endsWith(".jsonl")) return;
+          this.pending.add(join(root, name));
+          this.scheduleFlush();
+        });
+        watcher.on("error", () => {}); // a root that disappears must not take the daemon down
+        this.watchers.push(watcher);
+      } catch {
+        // Unsupported platform/filesystem, or the root does not exist yet: lean on the sweep.
+        rescanMs = Math.min(rescanMs, FALLBACK_RESCAN_MS);
+        console.warn(`[cadred] recursive watch unavailable for ${root}; falling back to a ${FALLBACK_RESCAN_MS}ms rescan`);
+      }
+    }
     this.interval = setInterval(() => {
       void this.scanOnce();
       this.checkIdle();
-    }, this.pollMs);
-    this.watcher = watch(this.opts.sources.flatMap((s) => s.roots), { ignoreInitial: true, depth: 4 })
-      .on("add", () => void this.scanOnce())
-      .on("change", () => void this.scanOnce());
+    }, rescanMs);
     void this.scanOnce(); // initial discovery, non-blocking
   }
 
   async stop(): Promise<void> {
     if (this.interval) clearInterval(this.interval);
-    await this.watcher?.close();
+    if (this.debounce) clearTimeout(this.debounce);
+    for (const watcher of this.watchers.splice(0)) watcher.close();
+  }
+
+  private scheduleFlush(): void {
+    if (this.debounce) return;
+    this.debounce = setTimeout(() => this.flushPending(), WATCH_DEBOUNCE_MS);
+  }
+
+  private flushPending(): void {
+    this.debounce = undefined;
+    // A sweep in flight covers these paths, but it may already have passed them:
+    // keep them queued and retry once it finishes.
+    if (this.scanning) { this.scheduleFlush(); return; }
+    if (this.pendingSweep) {
+      this.pendingSweep = false;
+      this.pending.clear();
+      void this.scanOnce();
+      return;
+    }
+    const paths = [...this.pending];
+    this.pending.clear();
+    void this.scanPaths(paths);
   }
 
   private async adopt(source: MirrorSource, path: string, size: number, now: number): Promise<void> {
@@ -148,18 +251,60 @@ export class MirrorDiscovery {
       this.claimedPaths.add(path);
       return;
     }
-    this.tracked.set(path, { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, status: "running" });
-    const agent = await source.adapter.start({ cwd: loc.cwd, args: { transcriptPath: path, pollMs: this.pollMs } });
-    this.opts.manager.adopt({
+    const entry: Tracked = { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, status: "running", listed: false };
+    this.tracked.set(path, entry);
+    if (!(await this.makeRoom(now))) return; // every listed mirror is more recent than this one
+    this.list(source, entry, loc);
+  }
+
+  /** Re-list a tracked mirror that had been dropped for the listed cap but is active again. */
+  private async relist(source: MirrorSource, entry: Tracked): Promise<void> {
+    const loc = await source.locate(entry.path);
+    if (!loc) return;
+    if (!(await this.makeRoom(entry.lastActivityMs))) return;
+    entry.status = "running";
+    this.list(source, entry, loc);
+  }
+
+  private list(source: MirrorSource, entry: Tracked, loc: MirrorLocation): void {
+    entry.listed = true;
+    this.opts.manager.registerDeferredMirror({
       sessionId: loc.sessionId,
       machineId: this.opts.machineId,
       vendor: loc.vendor,
       cwd: loc.cwd,
-      agent,
+      // Deferred: the tailer is built on the first session.attach, never at discovery.
+      factory: (startOffset) => source.adapter.start({
+        cwd: loc.cwd,
+        args: {
+          transcriptPath: entry.path,
+          pollMs: this.pollMs,
+          ...(this.opts.backfillBytes !== undefined ? { backfillBytes: this.opts.backfillBytes } : {}),
+          ...(startOffset !== undefined ? { startOffset } : {}),
+        },
+      }),
       sessionClass: "human-started",
       resumeId: loc.resumeId,
       bindingId: this.opts.bindingId,
     });
+  }
+
+  /** Drop the least-recently-active listed mirror if the cap is full. Returns false
+   * when the incoming candidate is itself the least recently active, in which case it
+   * stays tracked-but-unlisted rather than displacing something newer. */
+  private async makeRoom(activityMs: number): Promise<boolean> {
+    let listed = 0;
+    let victim: Tracked | undefined;
+    for (const entry of this.tracked.values()) {
+      if (!entry.listed) continue;
+      listed += 1;
+      if (victim === undefined || entry.lastActivityMs < victim.lastActivityMs) victim = entry;
+    }
+    if (listed < this.maxListedMirrors) return true;
+    if (victim === undefined || victim.lastActivityMs >= activityMs) return false;
+    victim.listed = false;
+    await this.opts.manager.dropMirror(victim.sessionId);
+    return true;
   }
 
   private async findJsonl(dir: string): Promise<string[]> {

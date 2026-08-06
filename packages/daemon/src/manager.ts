@@ -20,10 +20,29 @@ export interface SessionManagerArchiveDeps {
   workspaceIdFor(machineId: string, bindingId?: string): Promise<string | null>;
 }
 
+/** Creates the tailer for a deferred mirror. startOffset resumes an evicted tailer
+ * exactly, so a re-attach does not re-emit lines the client already saw. */
+export type MirrorFactory = (startOffset?: number) => Promise<AgentSession>;
+
+interface DeferredMirror {
+  factory: MirrorFactory;
+  /** Continues seq numbering across evict / re-materialise. */
+  startSeq: number;
+  startOffset?: number;
+  lastAttachedTick: number;
+}
+
+/** Live tailers across ALL vendors, not per source: MirrorDiscovery takes an
+ * array of sources each with an array of roots, so a per-source cap would
+ * multiply the ceiling by the number of vendors. See design D6. */
+const DEFAULT_MAX_LIVE_MIRRORS = 8;
+
 export interface SessionManagerDeps {
   registry: AdapterRegistry;
   newId?: () => string;
   now?: () => string;
+  /** Max mirrors holding a live tailer, across all vendors combined. Default 8. */
+  maxLiveMirrors?: number;
   turnTimeoutMs?: number;
   scheduleTimeout?: (cb: () => void, ms: number) => () => void;
   contactChannel?: ContactChannel;
@@ -52,6 +71,22 @@ export class SessionManager {
   private readonly turns = new Map<string, { holder: Viewer; connectionId: string; cancel: () => void; expiresAt: string }>();
   private readonly sessions = new Map<string, Session>();
   private readonly summaries = new Map<string, SessionSummary>();
+  // Mirrors discovered but not tailed: the summary is registered eagerly (so session.list
+  // and the relay roster are unchanged) while the tailer costs nothing until the first
+  // session.attach. Re-populated on eviction with the offset to resume from. See design D1/D6.
+  private readonly deferredMirrors = new Map<string, DeferredMirror>();
+  private readonly materialising = new Map<string, Promise<void>>();
+  // Mirrors with a live tailer, LRU-ordered by lastAttachedTick (a monotonic counter,
+  // so ordering needs no clock). The cap lives here because this is the only place that
+  // sees mirrors from every source.
+  private readonly liveMirrors = new Map<string, { factory: MirrorFactory; lastAttachedTick: number }>();
+  // Sessions being evicted back to deferred: their close is an internal cache decision,
+  // not an end, so it must not emit a lifecycle change. The promise lets an attach that
+  // races the eviction wait for the deferred entry instead of failing.
+  private readonly evicting = new Map<string, Promise<void>>();
+  private mirrorTick = 0;
+  private liveMirrorCapWarned = false;
+  private readonly maxLiveMirrors: number;
   private readonly sessionBindings = new Map<string, string>();
   private readonly handlers = new Set<DaemonEventHandler>();
   private readonly takenOver = new Set<string>();
@@ -92,6 +127,7 @@ export class SessionManager {
     this.registry = deps.registry;
     this.newId = deps.newId ?? (() => randomUUID());
     this.now = deps.now ?? (() => new Date().toISOString());
+    this.maxLiveMirrors = deps.maxLiveMirrors ?? DEFAULT_MAX_LIVE_MIRRORS;
     this.turnTimeoutMs = deps.turnTimeoutMs ?? 60_000;
     this.scheduleTimeout =
       deps.scheduleTimeout ??
@@ -170,9 +206,20 @@ export class SessionManager {
 
   async stop(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
-    if (!session) return;
+    // A never-materialised mirror has no Session to stop, but its summary must still
+    // be retired (takeover relies on this) — otherwise the roster keeps a phantom.
+    const deferred = this.deferredMirrors.delete(sessionId);
+    if (!session && !deferred) return;
+    this.liveMirrors.delete(sessionId);
     this.sessions.delete(sessionId);
-    await session.stop();
+    if (session) await session.stop(); // its onClose emits the ended lifecycle
+    else {
+      const summary = this.summaries.get(sessionId);
+      if (summary) {
+        summary.status = "ended";
+        this.emit({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary } });
+      }
+    }
     await this.finalizeArchiver(sessionId);
     this.summaries.delete(sessionId);
     this.sessionBindings.delete(sessionId);
@@ -193,6 +240,9 @@ export class SessionManager {
     this.stopArchiversForShutdown();
     const all = [...this.sessions.values()];
     this.sessions.clear();
+    this.deferredMirrors.clear();
+    this.liveMirrors.clear();
+    this.materialising.clear();
     await Promise.all(all.map((session) => session.stop()));
     this.summaries.clear();
     this.sessionBindings.clear();
@@ -334,18 +384,135 @@ export class SessionManager {
   }): void {
     if (this.sessions.has(params.sessionId)) return;
     if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
-    const summary: SessionSummary = {
-      sessionId: params.sessionId,
-      machineId: params.machineId,
-      vendor: params.vendor,
-      cwd: params.cwd,
-      status: "running",
-      startedAt: this.now(),
-      lastSeq: -1,
-      class: params.sessionClass ?? "human-started",
-      name: basename(params.cwd),
-    };
-    this.register(params.sessionId, summary, params.agent, params.bindingId);
+    this.register(params.sessionId, mirrorSummary(params, this.now()), params.agent, params.bindingId);
+  }
+
+  /** Register a discovered mirror by summary alone: everything the roster, takeover
+   * and status paths need, with no Session, AgentSession or tailer. The factory runs
+   * on the first session.attach. Emits the same created lifecycle as adopt(). */
+  registerDeferredMirror(params: {
+    sessionId: string;
+    machineId: string;
+    vendor: Vendor;
+    cwd: string;
+    factory: MirrorFactory;
+    sessionClass?: SessionClass;
+    resumeId?: string;
+    bindingId?: string;
+  }): void {
+    if (this.sessions.has(params.sessionId) || this.deferredMirrors.has(params.sessionId)) return;
+    if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
+    const summary = mirrorSummary(params, this.now());
+    this.summaries.set(params.sessionId, summary);
+    if (params.bindingId) this.sessionBindings.set(params.sessionId, params.bindingId);
+    this.deferredMirrors.set(params.sessionId, {
+      factory: params.factory,
+      startSeq: 0,
+      lastAttachedTick: 0,
+    });
+    this.emit({ type: "session.lifecycle", sessionId: params.sessionId, change: "created", summary: { ...summary } });
+  }
+
+  /** True while a mirror is registered but has no tailer (deferred or evicted). */
+  isDeferredMirror(sessionId: string): boolean {
+    return this.deferredMirrors.has(sessionId);
+  }
+
+  /** Retire a mirror completely: emits ended, then drops the summary and any tailer.
+   * Used by discovery to bound the listed set over long uptime (design D6). */
+  async dropMirror(sessionId: string): Promise<void> {
+    if (this.summaries.get(sessionId)?.class !== "human-started") return;
+    await this.stop(sessionId);
+  }
+
+  /** Create the tailer for a deferred mirror and register it as a live Session.
+   * De-duplicated, so N concurrent attaches produce exactly one tailer. */
+  private materialiseMirror(sessionId: string): Promise<void> {
+    const inFlight = this.materialising.get(sessionId);
+    if (inFlight) return inFlight;
+    const started = this.startDeferredMirror(sessionId).finally(() => {
+      this.materialising.delete(sessionId);
+    });
+    this.materialising.set(sessionId, started);
+    return started;
+  }
+
+  private async startDeferredMirror(sessionId: string): Promise<void> {
+    const deferred = this.deferredMirrors.get(sessionId);
+    const summary = this.summaries.get(sessionId);
+    if (!deferred || !summary) {
+      this.deferredMirrors.delete(sessionId);
+      return;
+    }
+    await this.evictLiveMirrors();
+    // A factory that throws leaves the mirror deferred: the error goes to the
+    // requester and a later attach can retry, rather than stranding a listed
+    // summary whose every attach answers `unknown session`.
+    const agent = await deferred.factory(deferred.startOffset);
+    this.deferredMirrors.delete(sessionId);
+    this.mirrorTick += 1;
+    this.liveMirrors.set(sessionId, { factory: deferred.factory, lastAttachedTick: this.mirrorTick });
+    this.register(sessionId, summary, agent, this.sessionBindings.get(sessionId), { startSeq: deferred.startSeq });
+  }
+
+  /** Free live tailers until one more fits under maxLiveMirrors. Only mirrors with
+   * zero attached connections are candidates; if every one is attached the cap is
+   * exceeded rather than enforced, because concurrency there is user-driven. */
+  private async evictLiveMirrors(): Promise<void> {
+    while (this.liveMirrors.size >= this.maxLiveMirrors) {
+      const victim = this.leastRecentlyAttachedMirror();
+      if (victim === undefined) {
+        if (!this.liveMirrorCapWarned) {
+          this.liveMirrorCapWarned = true;
+          console.warn(`[daemon] all ${this.liveMirrors.size} live mirrors are attached; exceeding maxLiveMirrors`);
+        }
+        return;
+      }
+      await this.evictMirror(victim);
+    }
+  }
+
+  private leastRecentlyAttachedMirror(): string | undefined {
+    let oldest: string | undefined;
+    let oldestTick = Number.POSITIVE_INFINITY;
+    for (const [sessionId, live] of this.liveMirrors) {
+      if (this.hasViewers(sessionId)) continue;
+      if (live.lastAttachedTick >= oldestTick) continue;
+      oldest = sessionId;
+      oldestTick = live.lastAttachedTick;
+    }
+    return oldest;
+  }
+
+  /** Stop a mirror's tailer and put it back in deferredMirrors at the byte offset and
+   * seq it reached. Emits nothing: the mirror is not ended, merely not being watched. */
+  private async evictMirror(sessionId: string): Promise<void> {
+    const live = this.liveMirrors.get(sessionId);
+    const session = this.sessions.get(sessionId);
+    this.liveMirrors.delete(sessionId);
+    if (!live || !session) return;
+    this.sessions.delete(sessionId);
+    // Marked before stopping, for two reasons: onClose fires during stop() and must
+    // not broadcast "ended", and an attach arriving mid-eviction must wait for the
+    // deferred entry rather than see `unknown session`.
+    let settle = (): void => {};
+    this.evicting.set(sessionId, new Promise<void>((resolve) => { settle = resolve; }));
+    try {
+      await session.stop();
+    } finally {
+      // Snapshot AFTER stopping: stop() drains lines already read from the file, and
+      // those consume seqs and are covered by the tailer's offset. Restored even if
+      // stop() rejected, or the mirror would be in neither map and unreachable.
+      const startOffset = session.tailOffset();
+      this.deferredMirrors.set(sessionId, {
+        factory: live.factory,
+        startSeq: session.lastSeq + 1,
+        lastAttachedTick: live.lastAttachedTick,
+        ...(startOffset !== undefined ? { startOffset } : {}),
+      });
+      this.evicting.delete(sessionId);
+      settle();
+    }
   }
 
   /** Update a session's status and broadcast a lifecycle change. Used by
@@ -378,7 +545,15 @@ export class SessionManager {
     return this.takenOver.has(id);
   }
 
-  private register(sessionId: string, summary: SessionSummary, agentSession: AgentSession, bindingId?: string): void {
+  private register(
+    sessionId: string,
+    summary: SessionSummary,
+    agentSession: AgentSession,
+    bindingId?: string,
+    /** Set when a deferred mirror materialises: continue its seq numbering and skip
+     * the created lifecycle, which registerDeferredMirror already emitted. */
+    resumed?: { startSeq: number },
+  ): void {
     this.summaries.set(sessionId, summary);
     if (bindingId) this.sessionBindings.set(sessionId, bindingId);
     const session = new Session(
@@ -396,7 +571,10 @@ export class SessionManager {
       },
       this.now,
       {
+        ...(resumed !== undefined ? { startSeq: resumed.startSeq } : {}),
         onClose: (id, status) => {
+          // An evicted mirror is being re-deferred, not ended: no lifecycle change.
+          if (this.evicting.has(id)) return;
           // s is set before sessions in register(), so it is present here; guard is defensive
           const s = this.summaries.get(id);
           if (s) {
@@ -409,7 +587,9 @@ export class SessionManager {
       },
     );
     this.sessions.set(sessionId, session);
-    this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+    if (resumed === undefined) {
+      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+    }
     session.begin();
   }
 
@@ -419,6 +599,23 @@ export class SessionManager {
   ): void {
     const session = this.sessions.get(command.sessionId);
     if (!session) {
+      // Mid-eviction: the deferred entry lands when it settles, so retry then.
+      const eviction = this.evicting.get(command.sessionId);
+      if (eviction) {
+        void eviction.then(() => this.attach(command, ctx));
+        return;
+      }
+      // First attach to a discovered mirror: build its tailer now, then attach for real.
+      if (this.deferredMirrors.has(command.sessionId)) {
+        void this.materialiseMirror(command.sessionId)
+          .catch((err) => {
+            this.replyError(ctx, command.sessionId, err instanceof Error ? err.message : String(err));
+          })
+          .then(() => {
+            if (this.sessions.has(command.sessionId)) this.attach(command, ctx);
+          });
+        return;
+      }
       // reply to the requester only (not this.emit broadcast) — emitError would broadcast
       ctx.reply({
         type: "session.event",
@@ -428,6 +625,11 @@ export class SessionManager {
         event: { kind: "error", data: { message: `unknown session ${command.sessionId}` } },
       });
       return;
+    }
+    const live = this.liveMirrors.get(command.sessionId);
+    if (live) {
+      this.mirrorTick += 1;
+      live.lastAttachedTick = this.mirrorTick;
     }
     const conn = this.connections.get(ctx.connectionId) ?? { identity: identityOf(ctx), sessions: new Set<string>() };
     conn.identity = identityOf(ctx);
@@ -580,13 +782,14 @@ export class SessionManager {
   }
 
   private input(command: Extract<ClientCommandMsg, { type: "session.input" }>, ctx: ReplyContext): void {
+    // Class first: a mirror is read-only whether or not its tailer is materialised.
+    if (this.summaries.get(command.sessionId)?.class === "human-started") {
+      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
     const session = this.sessions.get(command.sessionId);
     if (!session) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
-      return;
-    }
-    if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
       return;
     }
     if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
@@ -698,13 +901,14 @@ export class SessionManager {
   }
 
   private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>, ctx: ReplyContext): void {
+    // Class first: a mirror is read-only whether or not its tailer is materialised.
+    if (this.summaries.get(command.sessionId)?.class === "human-started") {
+      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
     const session = this.sessions.get(command.sessionId);
     if (!session) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
-      return;
-    }
-    if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
       return;
     }
     if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
@@ -886,6 +1090,23 @@ export class SessionManager {
     this.archivers.clear();
     for (const sessionId of this.sessions.keys()) this.sessionKeyStore.drop(sessionId);
   }
+}
+
+function mirrorSummary(
+  params: { sessionId: string; machineId: string; vendor: Vendor; cwd: string; sessionClass?: SessionClass },
+  startedAt: string,
+): SessionSummary {
+  return {
+    sessionId: params.sessionId,
+    machineId: params.machineId,
+    vendor: params.vendor,
+    cwd: params.cwd,
+    status: "running",
+    startedAt,
+    lastSeq: -1,
+    class: params.sessionClass ?? "human-started",
+    name: basename(params.cwd),
+  };
 }
 
 function defaultIdHint(vendor: Vendor): string {

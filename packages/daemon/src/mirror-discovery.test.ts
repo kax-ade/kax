@@ -3,11 +3,11 @@ import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { AsyncEventQueue } from "@cadre/adapter";
-import type { NormalizedEvent } from "@cadre/adapter";
+import { AsyncEventQueue, locateClaude, locateCodex } from "@cadre/adapter";
+import type { AgentAdapter, NormalizedEvent } from "@cadre/adapter";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
-import { MirrorDiscovery } from "./mirror-discovery.js";
+import { MirrorDiscovery, type MirrorSource } from "./mirror-discovery.js";
 import { claudeSource, codexSource } from "./testing/mirror-sources.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -27,12 +27,52 @@ async function writeTranscript(root: string, sessionId: string, cwd: string): Pr
   return path;
 }
 
-function makeManager() {
+async function writeRollout(root: string, id: string, cwd: string): Promise<string> {
+  const day = join(root, "2026", "06", "08");
+  await mkdir(day, { recursive: true });
+  const path = join(day, `rollout-2026-06-08T10-00-00-${id}.jsonl`);
+  await writeFile(path, JSON.stringify({ type: "session_meta", payload: { id, cwd, originator: "codex-tui" } }) + "\n");
+  return path;
+}
+
+function makeManager(deps: { maxLiveMirrors?: number } = {}) {
   const events: DaemonEventMsg[] = [];
-  const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+  const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T", ...deps });
   mgr.onEvent((e) => events.push(e));
   return { mgr, events };
 }
+
+interface FakeTail {
+  args: Record<string, unknown> | undefined;
+  queue: AsyncEventQueue<NormalizedEvent>;
+  /** Byte offset the daemon reads back on eviction; tests set it explicitly. */
+  offset: number;
+}
+
+/** A source whose adapter counts start() calls instead of tailing a real file. */
+function countingSource(vendor: "claude" | "codex", roots: string[]): { source: MirrorSource; tails: FakeTail[] } {
+  const tails: FakeTail[] = [];
+  const adapter: AgentAdapter = {
+    id: `${vendor}-tail-fake`, vendor, capabilities: { interactiveApprovals: false },
+    async start(opts) {
+      const tail: FakeTail = { args: opts.args, queue: new AsyncEventQueue<NormalizedEvent>(), offset: 0 };
+      tails.push(tail);
+      return {
+        events: tail.queue,
+        async send() {}, async respondPermission() {},
+        async stop() { tail.queue.close(); },
+        tailOffset: () => tail.offset,
+      };
+    },
+  };
+  return { source: { vendor, roots, locate: vendor === "claude" ? locateClaude : locateCodex, adapter }, tails };
+}
+
+const ctx = (connectionId: string) => ({ connectionId, reply: () => {} });
+const attach = (mgr: SessionManager, sessionId: string, connectionId: string) =>
+  mgr.handle({ type: "session.attach", sessionId, fromSeq: 0 }, ctx(connectionId));
+const detach = (mgr: SessionManager, sessionId: string, connectionId: string) =>
+  mgr.handle({ type: "session.detach", sessionId }, ctx(connectionId));
 
 describe("MirrorDiscovery", () => {
   it("adopts a fresh transcript as a human-started session", async () => {
@@ -206,6 +246,262 @@ describe("MirrorDiscovery", () => {
     );
     // created (adopt), ended (idle), created (regrowth)
     expect(lifecycles.map((e) => e.change)).toEqual(["created", "ended", "created"]);
+    await disc.stop();
+  });
+});
+
+describe("MirrorDiscovery deferred adoption", () => {
+  it("registers a fresh transcript without starting a tailer", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "defer-1", "/home/me/proj");
+    const { mgr, events } = makeManager();
+    const { source, tails } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+    await disc.scanOnce();
+    await flush();
+
+    const created = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
+        e.type === "session.lifecycle" && e.change === "created",
+    );
+    expect(created?.summary).toMatchObject({ sessionId: "defer-1", class: "human-started", cwd: "/home/me/proj", lastSeq: -1 });
+    expect(tails).toHaveLength(0);
+    expect(mgr.isDeferredMirror("defer-1")).toBe(true);
+    await disc.stop();
+  });
+
+  it("materialises one tailer for concurrent attaches and streams its events", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "mat-1", "/x");
+    const { mgr, events } = makeManager();
+    const { source, tails } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+    await disc.scanOnce();
+    await flush();
+
+    attach(mgr, "mat-1", "c-1");
+    attach(mgr, "mat-1", "c-2");
+    await flush();
+    expect(tails).toHaveLength(1);
+    expect(tails[0]?.args).toMatchObject({ transcriptPath: expect.stringContaining("mat-1.jsonl"), pollMs: 5 });
+    expect(tails[0]?.args).not.toHaveProperty("startOffset");
+
+    tails[0]?.queue.push({ kind: "assistant_text", data: { text: "hi" } });
+    await flush();
+    expect(events.some((e) => e.type === "session.event" && e.event.kind === "assistant_text")).toBe(true);
+    await disc.stop();
+  });
+
+  it("caps live tailers across sources, not per source", async () => {
+    const claudeRoot = await tmpRoot();
+    const codexRoot = await tmpRoot();
+    for (const id of ["c-a", "c-b", "c-c"]) await writeTranscript(claudeRoot, id, "/x");
+    const codexIds = ["019ea295-811a-7ec2-9e24-84a4b0ea0001", "019ea295-811a-7ec2-9e24-84a4b0ea0002", "019ea295-811a-7ec2-9e24-84a4b0ea0003"];
+    for (const id of codexIds) await writeRollout(codexRoot, id, "/y");
+    const { mgr } = makeManager({ maxLiveMirrors: 2 });
+    const claude = countingSource("claude", [claudeRoot]);
+    const codex = countingSource("codex", [codexRoot]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [claude.source, codex.source] });
+    await disc.scanOnce();
+    await flush();
+    expect(mgr.listSessionSummaries()).toHaveLength(6);
+
+    // Attach to both vendors alternately, releasing each so it becomes evictable.
+    for (const [i, id] of ["c-a", codexIds[0], "c-b", codexIds[1], "c-c", codexIds[2]].entries()) {
+      attach(mgr, id as string, `conn-${i}`);
+      await flush();
+      detach(mgr, id as string, `conn-${i}`);
+    }
+    // 2 live in total, not 2 per vendor, and every summary is still listed.
+    expect(mgr.listSessions()).toHaveLength(2);
+    expect(mgr.listSessionSummaries()).toHaveLength(6);
+    expect(claude.tails.length + codex.tails.length).toBe(6);
+    await disc.stop();
+  });
+
+  it("never evicts an attached mirror, exceeding the cap instead", async () => {
+    const root = await tmpRoot();
+    for (const id of ["a-1", "a-2", "a-3"]) await writeTranscript(root, id, "/x");
+    const { mgr } = makeManager({ maxLiveMirrors: 2 });
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+    await disc.scanOnce();
+    await flush();
+    for (const [i, id] of ["a-1", "a-2", "a-3"].entries()) {
+      attach(mgr, id, `conn-${i}`); // stays attached
+      await flush();
+    }
+    expect(mgr.listSessions()).toHaveLength(3);
+    await disc.stop();
+  });
+
+  it("evicts silently and resumes from the stored offset, continuing the seq counter", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "ev-1", "/x");
+    await writeTranscript(root, "ev-2", "/x");
+    const { mgr, events } = makeManager({ maxLiveMirrors: 1 });
+    const { source, tails } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+    await disc.scanOnce();
+    await flush();
+
+    attach(mgr, "ev-1", "c-1");
+    await flush();
+    tails[0]?.queue.push({ kind: "assistant_text", data: { text: "one" } }); // seq 1 (0 = spawned)
+    await flush();
+    if (tails[0]) tails[0].offset = 4242;
+    detach(mgr, "ev-1", "c-1");
+
+    events.length = 0;
+    attach(mgr, "ev-2", "c-2"); // forces ev-1 out
+    await flush();
+    expect(mgr.listSessions()).toEqual(["ev-2"]);
+    // Eviction is an internal cache decision: no lifecycle change, summary retained.
+    expect(events.some((e) => e.type === "session.lifecycle" && e.sessionId === "ev-1")).toBe(false);
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId).sort()).toEqual(["ev-1", "ev-2"]);
+    detach(mgr, "ev-2", "c-2");
+
+    events.length = 0;
+    attach(mgr, "ev-1", "c-3"); // back again: resumes where the tailer stopped
+    await flush();
+    expect(tails.at(-1)?.args).toMatchObject({ startOffset: 4242 });
+    tails.at(-1)?.queue.push({ kind: "assistant_text", data: { text: "two" } });
+    await flush();
+    const seqs = events
+      .filter((e): e is Extract<DaemonEventMsg, { type: "session.event" }> => e.type === "session.event" && e.sessionId === "ev-1")
+      .map((e) => `${e.seq}:${e.event.kind}`);
+    expect(seqs).toEqual(["2:assistant_text"]); // no replayed spawned, no seq rewind
+    await disc.stop();
+  });
+
+  it("drops the least recently active summary at maxListedMirrors, ended first", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "old-list", "/x");
+    const { mgr, events } = makeManager();
+    let clock = 1000;
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({
+      manager: mgr, machineId: "local", pollMs: 5, maxListedMirrors: 1,
+      nowMs: () => clock, sources: [source],
+    });
+    await disc.scanOnce();
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["old-list"]);
+
+    clock = 2000;
+    await writeTranscript(root, "new-list", "/x");
+    events.length = 0;
+    await disc.scanOnce();
+    await flush();
+
+    const lifecycles = events.filter(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle",
+    );
+    expect(lifecycles.map((e) => `${e.change}:${e.sessionId}`)).toEqual(["ended:old-list", "created:new-list"]);
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["new-list"]);
+    await disc.stop();
+  });
+
+  it("keeps the listed cap global across sources", async () => {
+    const claudeRoot = await tmpRoot();
+    const codexRoot = await tmpRoot();
+    await writeTranscript(claudeRoot, "g-1", "/x");
+    await writeTranscript(claudeRoot, "g-2", "/x");
+    await writeRollout(codexRoot, "019ea295-811a-7ec2-9e24-84a4b0ea1111", "/y");
+    await writeRollout(codexRoot, "019ea295-811a-7ec2-9e24-84a4b0ea2222", "/y");
+    const { mgr } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr, machineId: "local", pollMs: 5, maxListedMirrors: 2,
+      sources: [countingSource("claude", [claudeRoot]).source, countingSource("codex", [codexRoot]).source],
+    });
+    await disc.scanOnce();
+    await flush();
+    expect(mgr.listSessionSummaries()).toHaveLength(2); // 2 in total, not 2 per source
+    await disc.stop();
+  });
+
+  it("assigns no duplicate seq when eviction drains queued lines, and lets a racing attach through", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "race-1", "/x");
+    await writeTranscript(root, "race-2", "/x");
+    const { mgr, events } = makeManager({ maxLiveMirrors: 1 });
+    const { source, tails } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+    await disc.scanOnce();
+    await flush();
+
+    attach(mgr, "race-1", "c-1");
+    await flush();
+    detach(mgr, "race-1", "c-1");
+    // Queued but not yet pumped: eviction must account for it before snapshotting seq.
+    tails[0]?.queue.push({ kind: "assistant_text", data: { text: "queued" } });
+    attach(mgr, "race-2", "c-2"); // evicts race-1
+    attach(mgr, "race-1", "c-3"); // races that eviction
+    await flush();
+    await flush();
+
+    const seqs = events
+      .filter((e): e is Extract<DaemonEventMsg, { type: "session.event" }> => e.type === "session.event" && e.sessionId === "race-1")
+      .map((e) => e.seq);
+    expect(new Set(seqs).size).toBe(seqs.length); // no seq reused across evict/resume
+    expect([...seqs]).toEqual([...seqs].sort((a, b) => a - b));
+    expect(events.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(false);
+    expect(mgr.listSessions()).toContain("race-1"); // the racing attach materialised it
+    await disc.stop();
+  });
+
+  it("keeps a mirror attachable after its factory throws once", async () => {
+    const { mgr, events } = makeManager();
+    let attempts = 0;
+    mgr.registerDeferredMirror({
+      sessionId: "flaky-1", machineId: "local", vendor: "claude", cwd: "/x",
+      factory: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("transcript busy");
+        const queue = new AsyncEventQueue<NormalizedEvent>();
+        return { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } };
+      },
+    });
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle({ type: "session.attach", sessionId: "flaky-1", fromSeq: 0 }, { connectionId: "c-1", reply: (e) => replies.push(e) });
+    await flush();
+    expect(replies.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(true);
+    expect(mgr.isDeferredMirror("flaky-1")).toBe(true);
+
+    attach(mgr, "flaky-1", "c-2");
+    await flush();
+    expect(attempts).toBe(2);
+    expect(mgr.listSessions()).toEqual(["flaky-1"]);
+    expect(events.filter((e) => e.type === "session.lifecycle")).toHaveLength(1); // created, once
+    await mgr.stopAll();
+  });
+
+  it("scanPaths handles only the reported paths, not the whole root", async () => {
+    const root = await tmpRoot();
+    const changed = await writeTranscript(root, "seen-1", "/x");
+    await writeTranscript(root, "unseen-1", "/x");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+
+    await disc.scanPaths([changed, join(root, "not-a-source-of-ours.jsonl")]);
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["seen-1"]);
+    await disc.stop();
+  });
+
+  it("start() still resolves and scans when a root cannot be watched recursively", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "watch-1", "/x");
+    const { mgr, events } = makeManager();
+    const { source } = countingSource("claude", [join(root, "missing-root")]);
+    const disc = new MirrorDiscovery({
+      manager: mgr, machineId: "local", pollMs: 5, rescanMs: 20,
+      sources: [source, countingSource("claude", [root]).source],
+    });
+    await expect(disc.start()).resolves.toBeUndefined();
+    await flush();
+    expect(events.some((e) => e.type === "session.lifecycle" && e.sessionId === "watch-1")).toBe(true);
     await disc.stop();
   });
 });

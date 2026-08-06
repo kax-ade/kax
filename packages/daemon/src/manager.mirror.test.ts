@@ -160,6 +160,36 @@ describe("SessionManager takeover", () => {
     expect(mgr.isClaimed("human-9")).toBe(true);
   });
 
+  it("forks a mirror whose tailer was never materialised", async () => {
+    const { adapter: claude, starts } = recordingAdapter("claude", "claude");
+    const registry = new AdapterRegistry();
+    registry.register(claude);
+    let n = 0;
+    const mgr = new SessionManager({ registry, newId: () => `gen-${++n}`, now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+
+    mgr.registerDeferredMirror({
+      sessionId: "human-lazy", machineId: "local", vendor: "claude", cwd: "/x", resumeId: "human-lazy",
+      factory: async () => { throw new Error("takeover must not materialise the mirror"); },
+    });
+    await flush();
+    events.length = 0;
+
+    mgr.handle({ type: "session.takeover", sessionId: "human-lazy", userId: "u", clientMsgId: "c" });
+    await flush();
+
+    const changes = events
+      .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
+      .map((e) => `${e.change}:${e.summary.class}`);
+    expect(changes).toContain("ended:human-started");
+    expect(changes).toContain("created:app-managed");
+    expect(starts.at(-1)).toMatchObject({ resume: "human-lazy", forkSession: true, sessionId: "gen-1" });
+    expect(mgr.isClaimed("human-lazy")).toBe(true);
+    // The retired mirror leaves no phantom summary behind.
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["gen-1"]);
+  });
+
   it("ignores a concurrent duplicate takeover (only forks once)", async () => {
     const { adapter: claude, starts } = recordingAdapter("claude", "claude");
     const registry = new AdapterRegistry();

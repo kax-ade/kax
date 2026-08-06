@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { z } from "zod";
 import {
   AdapterRegistry,
   GitProvider,
@@ -68,6 +70,40 @@ export async function locateTranscriptById(vendor: Vendor, sessionId: string, ve
   return null;
 }
 
+/** `~/.cadre/config.json` (honouring CADRE_CONFIG_DIR): all optional, absent file
+ * means every default. The bounds are per daemon, never per vendor source. */
+const MirrorConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  freshnessHours: z.number().positive().optional(),
+  maxLiveMirrors: z.number().int().positive().optional(),
+  maxListedMirrors: z.number().int().positive().optional(),
+  backfillBytes: z.number().int().positive().optional(),
+  rescanMs: z.number().int().positive().optional(),
+});
+const CadreConfigSchema = z.object({ mirror: MirrorConfigSchema.optional() });
+export type MirrorConfig = z.infer<typeof MirrorConfigSchema>;
+
+export function cadreConfigPath(configDir: string): string {
+  return join(configDir, "config.json");
+}
+
+/** Read the optional mirror section of config.json. An unreadable or invalid file
+ * falls back to defaults rather than failing the daemon's start. */
+export function readMirrorConfig(configDir: string): MirrorConfig {
+  let raw: string;
+  try {
+    raw = readFileSync(cadreConfigPath(configDir), "utf8");
+  } catch {
+    return {};
+  }
+  try {
+    return CadreConfigSchema.parse(JSON.parse(raw)).mirror ?? {};
+  } catch {
+    console.error("[cadre] config.json is invalid -- ignoring it and using mirror defaults");
+    return {};
+  }
+}
+
 export interface SessionHostOptions {
   /** Enable read-only mirroring of human-started sessions. Off by default so
    * tests do not scan the real home directory. */
@@ -80,6 +116,8 @@ export interface SessionHostOptions {
   sessionKeyStore?: SessionKeyStore;
   archive?: SessionManagerArchiveDeps;
   onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
+  /** Mirror bounds; read from config.json under stateDir when omitted. */
+  mirrorConfig?: MirrorConfig;
 }
 
 export interface SessionHostHandle {
@@ -103,6 +141,7 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const projectManager = new ProjectManager({ vcs, store, worktreeRoot });
   const fsManager = new FsManager();
   const registry = options.adapterRegistry ?? createAdapterRegistry();
+  const mirrorConfig = options.mirrorConfig ?? readMirrorConfig(stateDir);
   const managerDeps: ConstructorParameters<typeof SessionManager>[0] = {
     registry,
     resolveTarget: (target) => projectManager.resolveSpawnTarget(target),
@@ -110,10 +149,12 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   if (options.sessionKeyStore !== undefined) managerDeps.sessionKeyStore = options.sessionKeyStore;
   if (options.archive !== undefined) managerDeps.archive = options.archive;
   if (options.onSessionKeyRotated !== undefined) managerDeps.onSessionKeyRotated = options.onSessionKeyRotated;
+  if (mirrorConfig.maxLiveMirrors !== undefined) managerDeps.maxLiveMirrors = mirrorConfig.maxLiveMirrors;
   const manager = new SessionManager(managerDeps);
   const availableVendors = () => registry.availableVendors();
-  if (!options.mirror) return { manager, availableVendors, projectManager, fsManager };
-  const discovery = new MirrorDiscovery({
+  // --no-mirror (options.mirror === false) wins over config.json, which wins over the default on.
+  if (!options.mirror || mirrorConfig.enabled === false) return { manager, availableVendors, projectManager, fsManager };
+  const discoveryOptions: ConstructorParameters<typeof MirrorDiscovery>[0] = {
     manager,
     machineId: options.machineId ?? "local",
     bindingId: options.mirrorBindingId,
@@ -121,7 +162,12 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
       { vendor: "claude", roots: [claudeProjectsRoot()], locate: locateClaude, adapter: new ClaudeTailAdapter() },
       { vendor: "codex", roots: [codexSessionsRoot()], locate: locateCodex, adapter: new CodexTailAdapter() },
     ],
-  });
+  };
+  if (mirrorConfig.freshnessHours !== undefined) discoveryOptions.freshnessMs = mirrorConfig.freshnessHours * 60 * 60 * 1000;
+  if (mirrorConfig.maxListedMirrors !== undefined) discoveryOptions.maxListedMirrors = mirrorConfig.maxListedMirrors;
+  if (mirrorConfig.backfillBytes !== undefined) discoveryOptions.backfillBytes = mirrorConfig.backfillBytes;
+  if (mirrorConfig.rescanMs !== undefined) discoveryOptions.rescanMs = mirrorConfig.rescanMs;
+  const discovery = new MirrorDiscovery(discoveryOptions);
   return { manager, availableVendors, discovery, projectManager, fsManager };
 }
 
