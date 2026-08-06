@@ -131,4 +131,33 @@ describe("TransportClient", () => {
     fake.emit("message", { data: JSON.stringify({ type: "nope" }) });
     expect(got).toEqual([]);
   });
+
+  // A socket that never fires open *or* error — a firewall DROP, or a squatter that accepts TCP and
+  // never upgrades — used to leave connect() pending forever, hanging the caller with nothing to
+  // report.
+  it("rejects when the socket never opens or errors", async () => {
+    const fake = fakeSocket();
+    const client = new TransportClient("ws://silent", {
+      socketFactory: () => fake.socket,
+      connectTimeoutMs: 20,
+    });
+
+    await expect(client.connect()).rejects.toThrow(/timed out after 20ms/);
+    expect(fake.isClosed()).toBe(true);
+  });
+
+  it("does not reject a connection that opened before the deadline", async () => {
+    const fake = fakeSocket();
+    const client = new TransportClient("ws://x", {
+      socketFactory: () => fake.socket,
+      connectTimeoutMs: 30,
+    });
+    const connected = client.connect();
+    fake.emit("open", {});
+    await connected;
+
+    // Outliving the deadline must not retroactively close a live socket.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fake.isClosed()).toBe(false);
+  });
 });

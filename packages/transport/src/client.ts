@@ -20,6 +20,9 @@ export type SocketFactory = (url: string) => ClientSocket;
 
 const globalWebSocket = (globalThis as { WebSocket?: new (url: string) => unknown }).WebSocket;
 
+/** Generous for a loopback daemon, short enough that a UI can report the failure. */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
 export class TransportClient {
   private socket: ClientSocket | undefined;
   private readonly handlers = new Set<EventHandler>();
@@ -27,7 +30,13 @@ export class TransportClient {
   /** Set to true when connect() rejects due to an error event. */
   private connectErrored = false;
 
-  constructor(private readonly url: string, options: { socketFactory?: SocketFactory } = {}) {
+  private readonly connectTimeoutMs: number;
+
+  constructor(
+    private readonly url: string,
+    options: { socketFactory?: SocketFactory; connectTimeoutMs?: number } = {},
+  ) {
+    this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.socketFactory =
       options.socketFactory ??
       ((u) => {
@@ -40,10 +49,22 @@ export class TransportClient {
     return new Promise((resolve, reject) => {
       const socket = this.socketFactory(this.url);
       this.socket = socket;
-      socket.addEventListener("open", () => resolve(), { once: true });
+      // A refused connection fires `error` promptly, but a host that accepts the TCP connection and
+      // never completes the upgrade — a firewall DROP, or something squatting the port that is not
+      // a daemon — fires nothing at all, and this promise would never settle. Callers then hang
+      // with no way to report why.
+      const timer = setTimeout(() => {
+        this.connectErrored = true;
+        try { socket.close(); } catch { /* already gone */ }
+        reject(new Error(`connection to ${this.url} timed out after ${this.connectTimeoutMs}ms`));
+      }, this.connectTimeoutMs);
+      const settle = () => clearTimeout(timer);
+
+      socket.addEventListener("open", () => { settle(); resolve(); }, { once: true });
       socket.addEventListener(
         "error",
         () => {
+          settle();
           this.connectErrored = true;
           reject(new Error("websocket connection error"));
         },
