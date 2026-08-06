@@ -196,11 +196,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   });
 
+  /**
+   * Connection attempts are not cancellable — `engine.connect` owns the socket and settles on its
+   * own schedule — so each attempt instead claims a generation and writes state only while it is
+   * still the newest. Without this, a slow attempt that is superseded (boot dialling the local
+   * daemon while the user switches to a relay, a Retry pressed twice) reports its own outcome over
+   * the winner's: a connected relay flips to `error` when the abandoned local socket finally
+   * rejects. Bumped by every connect path and by `disconnectEngine`, so a disconnect also orphans
+   * whatever is in flight.
+   */
+  let connectGeneration = 0;
+  function beginConnectAttempt(): () => boolean {
+    const mine = ++connectGeneration;
+    return () => mine === connectGeneration;
+  }
+
   async function connectLocal(): Promise<void> {
+    const isCurrent = beginConnectAttempt();
     const { daemonUrl, userId, name, setConnection } = store.getState();
     setConnection("connecting");
     try {
       await engine.connect(daemonUrl);
+      if (!isCurrent()) return;
       setConnection("connected");
       store.getState().setMachines([LOCAL_MACHINE], "local");
       store.getState().setTransportMode(engine.transportInfo());
@@ -208,6 +225,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
     } catch (err) {
+      if (!isCurrent()) return;
       const message = err instanceof Error ? err.message : String(err);
       // Suppress the transport's one content-free rejection string so DaemonUnavailable can
       // split cleanly into "nothing is listening" (no reason) vs. a real, stated reason.
@@ -218,6 +236,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   async function connectRelayMachine(machineId: string): Promise<void> {
     const account = requireActiveRelayAccount();
+    const isCurrent = beginConnectAttempt();
     store.getState().setConnection("connecting");
     try {
       await engine.connectWith(new RelayTransportClient({
@@ -228,6 +247,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: account.relayOnly,
       }));
+      if (!isCurrent()) return;
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
       engine.send({ type: "client.hello", userId: account.userId, name: account.displayName });
@@ -235,12 +255,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "project.list" });
       void refreshOrgTree();
     } catch (err) {
+      if (!isCurrent()) return;
       store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
     }
   }
 
   async function connectRelayFanoutActive(): Promise<void> {
     const account = requireActiveRelayAccount();
+    const isCurrent = beginConnectAttempt();
     store.getState().setConnection("connecting");
     try {
       disposeFanoutReconciler();
@@ -253,12 +275,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         relayOnly: account.relayOnly,
       });
       await engine.connectWith(fanoutTransport);
+      if (!isCurrent()) return;
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
       fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
       reconcileFanout();
       void refreshOrgTree();
     } catch (err) {
+      if (!isCurrent()) return;
       fanoutTransport = undefined;
       disposeFanoutReconciler();
       store.getState().setConnection("error", err instanceof Error ? err.message : String(err));
@@ -266,6 +290,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function disconnectEngine(): Promise<void> {
+    beginConnectAttempt(); // orphan any attempt still in flight
     disposeFanoutReconciler();
     fanoutTransport = undefined;
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";

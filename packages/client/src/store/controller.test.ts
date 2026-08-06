@@ -594,3 +594,61 @@ describe("connectLocal + the synthesized local machine", () => {
     expect(store.getState().machines.size).toBe(0);
   });
 });
+
+describe("superseded connection attempts", () => {
+  /** An engine whose local `connect` never settles until the test decides how it ends. */
+  function deferredLocalEngine() {
+    let settle!: { resolve: () => void; reject: (e: unknown) => void };
+    const pending = new Promise<void>((resolve, reject) => { settle = { resolve, reject }; });
+    const engine = fakeEngine();
+    return { engine: { ...engine, connect: () => pending }, settle };
+  }
+
+  /** `switchContext` awaits a real disconnect first, so "connecting" is several ticks away. */
+  async function untilConnecting(store: ReturnType<typeof createSessionStore>): Promise<void> {
+    for (let i = 0; i < 50 && store.getState().connection !== "connecting"; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(store.getState().connection).toBe("connecting");
+  }
+
+  it("does not let an abandoned local attempt overwrite the context that replaced it", async () => {
+    const { engine, settle } = deferredLocalEngine();
+    const store = createSessionStore();
+    const controller = createController(store, engine as unknown as Engine);
+    const account = relayUser();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+
+    const boot = controller.switchContext({ contextId: "local" });
+    await untilConnecting(store);
+
+    await controller.switchContext({ contextId: account.relayUrl });
+    expect(store.getState().connection).toBe("connected");
+
+    // The orphaned local socket finally fails. Before the generation guard this reported its own
+    // failure over the relay that had already won, leaving a connected app claiming "error".
+    settle.reject(new Error("websocket connection error"));
+    await boot;
+
+    expect(store.getState().active.contextId).toBe(account.relayUrl);
+    expect(store.getState().connection).toBe("connected");
+  });
+
+  it("does not let an abandoned local attempt report success after a disconnect", async () => {
+    const { engine, settle } = deferredLocalEngine();
+    const store = createSessionStore();
+    const controller = createController(store, engine as unknown as Engine);
+
+    const boot = controller.switchContext({ contextId: "local" });
+    await untilConnecting(store);
+    await controller.disconnect();
+    expect(store.getState().connection).toBe("disconnected");
+
+    settle.resolve();
+    await boot;
+
+    expect(store.getState().connection).toBe("disconnected");
+    expect(store.getState().machines.size).toBe(0);
+  });
+});
