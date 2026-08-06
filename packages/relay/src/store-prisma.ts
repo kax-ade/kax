@@ -1454,6 +1454,13 @@ export class PrismaRelayStore implements RelayStore {
     return row ? toWorkspace(row) : null;
   }
 
+  async listWorkspacesWithArchiveRetention(): Promise<WorkspaceRow[]> {
+    return (await this.prisma.workspace.findMany({
+      where: { archiveRetentionDays: { gt: 0 } },
+      orderBy: { createdAt: "asc" },
+    })).map(toWorkspace);
+  }
+
   async listWorkspacesForUser(userId: string): Promise<{ workspace: WorkspaceRow; role: WorkspaceRole }[]> {
     const rows = await this.prisma.workspaceMember.findMany({
       where: { userId },
