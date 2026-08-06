@@ -270,6 +270,9 @@ importers:
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@cadre/transport':
+        specifier: workspace:*
+        version: link:../transport
       chokidar:
         specifier: ^3.6.0
         version: 3.6.0
@@ -277,9 +280,6 @@ importers:
         specifier: ^4.8.0
         version: 4.8.3
     devDependencies:
-      '@cadre/transport':
-        specifier: workspace:*
-        version: link:../transport
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.20
