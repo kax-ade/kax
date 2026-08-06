@@ -494,6 +494,42 @@ describe("project + worktree slice", () => {
     expect(store.getState().projects.has("p-1")).toBe(false);
   });
 
+  // `project.list` is broadcast to every pooled client, so with two machines online each answers
+  // with only its own projects. A wholesale replace left just the last responder's.
+  it("keeps other machines' projects when one machine answers project.list", () => {
+    const store = createSessionStore();
+    const onA = { ...project, projectId: "p-a", machineId: "m-a", name: "on-a" };
+    const onB = { ...project, projectId: "p-b", machineId: "m-b", name: "on-b" };
+
+    store.getState().applyEvent({ type: "project.list.result", projects: [onA] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [onB] });
+
+    expect([...store.getState().projects.keys()].sort()).toEqual(["p-a", "p-b"]);
+  });
+
+  it("replaces a machine's own projects rather than accumulating them", () => {
+    const store = createSessionStore();
+    const before = { ...project, projectId: "p-old", machineId: "m-a" };
+    const after = { ...project, projectId: "p-new", machineId: "m-a" };
+
+    store.getState().applyEvent({ type: "project.list.result", projects: [before] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [after] });
+
+    expect([...store.getState().projects.keys()]).toEqual(["p-new"]);
+  });
+
+  it("removeMachineProjects drops a departed machine's projects and their worktrees", () => {
+    const store = createSessionStore();
+    const onA = { ...project, projectId: "p-a", machineId: "m-a" };
+    const onB = { ...project, projectId: "p-b", machineId: "m-b" };
+    store.getState().applyEvent({ type: "project.list.result", projects: [onA, onB] });
+
+    store.getState().removeMachineProjects("m-a");
+
+    expect([...store.getState().projects.keys()]).toEqual(["p-b"]);
+    expect(store.getState().worktrees.has("p-a")).toBe(false);
+  });
+
   it("project.lifecycle:health updates only the health field", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [project] });
