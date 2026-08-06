@@ -177,6 +177,8 @@ export class SessionArchiver {
       }
       // Advertised only once its wraps exist.
       state.keyId = wrapKeyId;
+      // Grants published from here on are stamped with this epoch.
+      this.deps.sessionKeyStore?.setKeyId(this.init.sessionId, wrapKeyId);
       return true;
     });
     if (!ok) return;
@@ -234,7 +236,7 @@ export class SessionArchiver {
         this.state.status = "failed";
         throw err;
       }
-      this.deps.sessionKeyStore?.rotate(this.init.sessionId, newSessionKey);
+      this.deps.sessionKeyStore?.rotate(this.init.sessionId, newSessionKey, newKeyId);
       this.state.keyId = newKeyId;
       this.init.sessionKey = newSessionKey;
       return newSessionKey;

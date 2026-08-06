@@ -297,6 +297,11 @@ export class RelayForwarder {
       granteeUserId,
       boxedKey: sealed.ciphertext, nonce: sealed.nonce,
       senderPublicKey: this.options.publicKey,
+      // Stamped so a rotation adds a grant for the new epoch and leaves the grantee's
+      // existing one - which still opens the older chunks - in place.
+      keyId: scope === "session" && sessionId !== undefined
+        ? this.options.sessionKeyStore.keyIdOf(sessionId)
+        : 0,
     };
     this.socket?.emit("uplink", { type: "uplink.key.grant", grant });
   }

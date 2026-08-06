@@ -1,8 +1,22 @@
 import { generateSymmetricKey } from "@cadre/crypto";
 
-/** Manager-owned registry of per-session symmetric keys (K_s). */
+/** Manager-owned registry of per-session symmetric keys (K_s) and their key epochs. */
 export class SessionKeyStore {
   private readonly keys = new Map<string, string>();
+  /** Archive key epoch each live key belongs to; absent means epoch 0. */
+  private readonly epochs = new Map<string, number>();
+
+  /**
+   * The epoch the current key belongs to. Grants are stamped with it so a grantee
+   * accumulates one grant per epoch instead of having the previous one overwritten.
+   */
+  keyIdOf(sessionId: string): number {
+    return this.epochs.get(sessionId) ?? 0;
+  }
+
+  setKeyId(sessionId: string, keyId: number): void {
+    this.epochs.set(sessionId, keyId);
+  }
 
   get(sessionId: string): string | undefined {
     return this.keys.get(sessionId);
@@ -25,12 +39,14 @@ export class SessionKeyStore {
     this.keys.set(sessionId, key);
   }
 
-  rotate(sessionId: string, key: string): void {
+  rotate(sessionId: string, key: string, keyId?: number): void {
     this.keys.set(sessionId, key);
+    if (keyId !== undefined) this.epochs.set(sessionId, keyId);
   }
 
   drop(sessionId: string): void {
     this.keys.delete(sessionId);
+    this.epochs.delete(sessionId);
   }
 
   entries(): ReadonlyArray<readonly [string, string]> {
