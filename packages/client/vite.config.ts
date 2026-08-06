@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
@@ -32,8 +33,20 @@ export default defineConfig(({ mode }) => {
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
     worker: { format: "es" },
-    // Published CommonJS-only, and used from inside a worker.
-    optimizeDeps: { include: ["vscode-textmate", "vscode-oniguruma"] },
+    // The TextMate tokenizer locates its oniguruma WASM with
+    // `new URL("...onig.wasm", import.meta.url)`. Once esbuild pre-bundles the
+    // dependency into .vite/deps that relative URL points at nothing and the
+    // fetch returns index.html, so WebAssembly.instantiate fails and the whole
+    // buffer renders in one colour. This plugin rewrites those URLs to real
+    // asset paths.
+    // @vscode/diff is excluded because it writes `new URL("worker.js?esm",
+    // import.meta.url)` with no leading "./", which the plugin resolves as a
+    // bare package name and fails on. Left un-prebundled it is served from
+    // node_modules, where that URL is already correct.
+    optimizeDeps: {
+      exclude: ["@vscode/diff"],
+      esbuildOptions: { plugins: [importMetaUrlPlugin] },
+    },
     // Emit an ASCII-only bundle: non-ASCII glyphs become \uXXXX escapes
     // instead of raw multibyte UTF-8.
     esbuild: { charset: "ascii" },
