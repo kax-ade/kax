@@ -1005,6 +1005,18 @@ describe("InMemoryRelayStore key grants + lookups", () => {
     expect(await store.listKeyGrants("m-1", "u-3")).toEqual([]);
   });
 
+  it("keeps one grant per key epoch rather than replacing the previous one", async () => {
+    const store = new InMemoryRelayStore();
+    await store.upsertKeyGrant(grant({ keyId: 0, boxedKey: "bk-e0" }));
+    await store.upsertKeyGrant(grant({ keyId: 1, boxedKey: "bk-e1" }));
+    // Same epoch replaces, as before.
+    await store.upsertKeyGrant(grant({ keyId: 1, boxedKey: "bk-e1b" }));
+
+    const grants = await store.listKeyGrants("m-1", "u-1");
+    // The epoch-0 grant survives, so the grantee can still open the older chunks.
+    expect(grants.map((g) => [g.keyId, g.boxedKey])).toEqual([[0, "bk-e0"], [1, "bk-e1b"]]);
+  });
+
   it("finds machines, users, and sessions by id", async () => {
     const store = new InMemoryRelayStore();
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");

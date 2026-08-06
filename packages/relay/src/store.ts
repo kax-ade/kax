@@ -504,8 +504,10 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly authKeys = new Map<string, AuthKeyRow>();
   private readonly deviceAuthRequests = new Map<string, DeviceAuthRequestRow>();
 
-  private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId">): string {
-    return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId].join("\0");
+  private static grantKey(grant: Pick<KeyGrant, "machineId" | "scope" | "sessionId" | "granteeUserId" | "keyId">): string {
+    // keyId is part of the identity: a rotation must add a grant, not replace the one
+    // that still opens the grantee's older chunks.
+    return [grant.machineId, grant.scope, grant.sessionId ?? "", grant.granteeUserId, grant.keyId ?? 0].join("\0");
   }
 
   private copyUser(user: UserRow): UserRow {

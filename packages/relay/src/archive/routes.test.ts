@@ -231,6 +231,65 @@ describe("archive routes", () => {
     }]);
   });
 
+  it("keeps a plain workspace member out of another user's archive control plane", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const { owner, workspace, archive } = await createEnabledArchive(ctx, "S-acl");
+    const member = await createUser(ctx.store, "acl-member@example.com", "Member");
+    await ctx.store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: member.id, role: "member" });
+    const asMember = { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` };
+
+    // A member could otherwise pre-confirm the owner's next index or end the archive.
+    for (const call of [
+      { method: "POST" as const, url: "/archives/S-acl/chunks", payload: { index: 0 } },
+      { method: "PUT" as const, url: "/archives/S-acl/chunks/0", payload: { nonce: "n", size: 1 } },
+      { method: "PATCH" as const, url: "/archives/S-acl", payload: { status: "complete" } },
+    ]) {
+      const res = await app.inject({ ...call, headers: asMember });
+      expect(res.statusCode).toBe(403);
+    }
+    expect(await ctx.store.listArchiveChunks(archive.id)).toEqual([]);
+    expect(await ctx.store.findSessionArchiveById(archive.id)).toMatchObject({ status: "active" });
+
+    // The owner - which is how the daemon authenticates - still can.
+    const asOwner = { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` };
+    expect((await app.inject({ method: "POST", url: "/archives/S-acl/chunks", headers: asOwner, payload: { index: 0 } })).statusCode).toBe(200);
+  });
+
+  it("lets a machine-shared non-member read an archive from that machine", async () => {
+    const ctx = await buildTestApp();
+    app = ctx.app;
+    const owner = await createUser(ctx.store, "share-owner@example.com", "Owner");
+    const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+    await ctx.store.setUserRecoveryKey({ userId: owner.id, recoveryPublicKey: "UPK", recoveryCodeWrap: "{}" });
+    const machine = await ctx.store.createMachine("pk-shared", "shared-box", owner.id, workspace.id);
+    const archive = await ctx.store.createSessionArchive({
+      sessionId: "S-shared", workspaceId: workspace.id, ownerUserId: owner.id,
+      vendor: "claude", machineId: machine.id,
+    });
+    await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "cs" });
+    await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "ns", size: 5 });
+
+    // Shared onto the machine only - deliberately not a workspace member.
+    const sharee = await createUser(ctx.store, "sharee@example.com", "Sharee");
+    await ctx.store.upsertShare(machine.id, sharee.id, "collaborator");
+    await ctx.store.upsertKeyGrant({
+      scope: "session", machineId: machine.id, sessionId: "S-shared",
+      granteeUserId: sharee.id, keyId: 0,
+      boxedKey: "boxed-sharee", nonce: "n-sharee", senderPublicKey: "sender",
+    });
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/archives/S-shared/contents",
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, sharee.id)}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().unwraps).toMatchObject([{ kind: "grant", keyId: 0, boxed: "boxed-sharee" }]);
+  });
+
   it("rejects a chunk registration whose expectedKeyId is no longer current", async () => {
     const ctx = await buildTestApp();
     app = ctx.app;
@@ -908,6 +967,49 @@ describe("archive routes", () => {
           { kind: "owner", keyId: 1, boxed: "boxed-1" },
         ],
       });
+    });
+
+    it("returns one grant unwrap per epoch the chunks span", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const owner = await createUser(ctx.store, "epoch-grants@example.com", "Owner");
+      const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+      await ctx.store.setUserRecoveryKey({ userId: owner.id, recoveryPublicKey: "UPK", recoveryCodeWrap: "{}" });
+      const machine = await ctx.store.createMachine("pk-epoch", "epoch-box", owner.id, workspace.id);
+      const archive = await ctx.store.createSessionArchive({
+        sessionId: "S-epoch-grants", workspaceId: workspace.id, ownerUserId: owner.id,
+        vendor: "claude", machineId: machine.id,
+      });
+
+      // Chunks written across a rotation: epoch 0 then epoch 1.
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 0, keyId: 0, objectKey: "c0" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 0, nonce: "n0", size: 10 });
+      await ctx.store.incrementArchiveKeyId(archive.id);
+      await ctx.store.registerArchiveChunk({ archiveId: archive.id, index: 1, keyId: 1, objectKey: "c1" });
+      await ctx.store.confirmArchiveChunk({ archiveId: archive.id, index: 1, nonce: "n1", size: 20 });
+
+      // The reader held the key across the rotation, so holds a grant for each epoch.
+      for (const keyId of [0, 1]) {
+        await ctx.store.upsertKeyGrant({
+          scope: "session", machineId: machine.id, sessionId: "S-epoch-grants",
+          granteeUserId: owner.id, keyId,
+          boxedKey: `boxed-${keyId}`, nonce: `n-${keyId}`, senderPublicKey: "sender",
+        });
+      }
+
+      const res = await app.inject({
+        method: "GET",
+        url: `/archives/S-epoch-grants/contents?grantMachineId=${machine.id}&grantSessionId=S-epoch-grants`,
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+      });
+
+      expect(res.statusCode).toBe(200);
+      // Both epochs, so the whole transcript is decryptable - not just the newest.
+      expect(res.json().unwraps).toMatchObject([
+        { kind: "grant", keyId: 0, boxed: "boxed-0" },
+        { kind: "grant", keyId: 1, boxed: "boxed-1" },
+      ]);
     });
 
     it("returns a selected fork grant unwrap for the target machine and new session id", async () => {

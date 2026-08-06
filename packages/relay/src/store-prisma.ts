@@ -929,15 +929,16 @@ export class PrismaRelayStore implements RelayStore {
 
   async upsertKeyGrant(grant: KeyGrant): Promise<void> {
     const where = {
-      machineId_scope_sessionId_granteeUserId_granteeDeviceId: {
+      machineId_scope_sessionId_granteeUserId_granteeDeviceId_keyId: {
         machineId: grant.machineId, scope: grant.scope,
         sessionId: grant.sessionId ?? "", granteeUserId: grant.granteeUserId,
-        granteeDeviceId: "",
+        granteeDeviceId: "", keyId: grant.keyId ?? 0,
       },
     };
     const data = {
       machineId: grant.machineId, scope: grant.scope, sessionId: grant.sessionId ?? "",
-      granteeUserId: grant.granteeUserId, granteeDeviceId: "", boxedKey: grant.boxedKey, nonce: grant.nonce,
+      granteeUserId: grant.granteeUserId, granteeDeviceId: "", keyId: grant.keyId ?? 0,
+      boxedKey: grant.boxedKey, nonce: grant.nonce,
       senderPublicKey: grant.senderPublicKey,
     };
     await this.prisma.keyGrant.upsert({ where, create: data, update: data });
@@ -951,6 +952,7 @@ export class PrismaRelayStore implements RelayStore {
       sessionId: row.sessionId === "" ? undefined : row.sessionId,
       granteeUserId: row.granteeUserId,
       boxedKey: row.boxedKey, nonce: row.nonce, senderPublicKey: row.senderPublicKey,
+      keyId: row.keyId,
     }));
   }
 

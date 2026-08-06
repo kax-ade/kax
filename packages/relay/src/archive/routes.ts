@@ -13,13 +13,14 @@ import {
   type SessionForkEvent,
   type SessionRotateKeyEvent,
   type ArchiveUnwrapMaterial,
+  type KeyGrant,
 } from "@cadre/protocol";
 import type { EventEmitter } from "node:events";
 import type { FastifyInstance } from "fastify";
 import { readUserPrincipal, sendUnauthorized } from "../app-helpers.js";
 import type { RelayAuth } from "../auth.js";
 import { canManage, canRead, canWrite, effectiveRole } from "../effective-role.js";
-import type { RelayStore, SessionArchiveRow } from "../store.js";
+import type { RelayStore, SessionArchiveRow, WorkspaceRole } from "../store.js";
 import type { ArchiveStorage } from "./s3.js";
 
 const BAD_REQUEST = { error: "bad request" } as const;
@@ -39,6 +40,38 @@ interface Deps {
   auth: RelayAuth;
   archive?: ArchiveStorage;
   shareEvents?: EventEmitter;
+}
+
+/**
+ * Who may write an archive's control plane (register/confirm chunks, patch status).
+ *
+ * Deliberately narrower than `canWrite`: an ordinary workspace member has no business
+ * writing another user's transcript archive, and could otherwise pre-confirm the
+ * owner's next chunk index or mark the archive complete, stalling or corrupting it.
+ * The daemon authenticates as the owning user, so it is unaffected. Mirrors the
+ * owner-or-manager rule the keywraps route already applies.
+ */
+function canMutateArchive(principalId: string, row: SessionArchiveRow, role: WorkspaceRole | null): boolean {
+  return principalId === row.ownerUserId || canManage(role);
+}
+
+/**
+ * One unwrap per epoch the archive's chunks actually span, so a reader who held the
+ * session key across a rotation can open the whole transcript. Emitting a single grant
+ * tagged with the current epoch left every earlier chunk undecryptable.
+ */
+function grantUnwrapsFor(grants: KeyGrant[], sessionId: string, keyIds: number[]): ArchiveUnwrapMaterial[] {
+  const wanted = new Set(keyIds);
+  return grants
+    .filter((grant) => grant.scope === "session" && grant.sessionId === sessionId && wanted.has(grant.keyId ?? 0))
+    .sort((a, b) => (a.keyId ?? 0) - (b.keyId ?? 0))
+    .map((grant) => ({
+      kind: "grant" as const,
+      boxed: grant.boxedKey,
+      nonce: grant.nonce,
+      senderPublicKey: grant.senderPublicKey,
+      keyId: grant.keyId ?? 0,
+    }));
 }
 
 function toArchiveInfo(row: SessionArchiveRow, ownerUpk: string | null, orgUpk: string | null): ArchiveInfo {
@@ -226,7 +259,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const ws = await deps.store.findWorkspace(row.workspaceId);
     if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
-    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
     const updated = await deps.store.updateSessionArchiveStatus(row.id, parsed.data.status);
     if (updated === null) return reply.code(404).send(NOT_FOUND);
     const ownerRec = await deps.store.getUserRecoveryKey(updated.ownerUserId);
@@ -246,7 +279,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
-    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
     const keyId = row.currentKeyId;
     // Fast rejection; the authoritative check is inside registerArchiveChunk, which
     // compares the epoch and writes in one transaction so a rotation cannot land
@@ -284,7 +317,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
-    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
     const chunk = await deps.store.confirmArchiveChunk({
       archiveId: row.id,
       index: chunkIndex,
@@ -326,7 +359,14 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const { sessionId } = request.params as { sessionId: string };
     const row = await deps.store.findSessionArchive(sessionId);
     if (row === null) return reply.code(404).send(NOT_FOUND);
-    const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
+    // Scope includes the source machine so a user shared onto that machine, but not a
+    // member of the workspace, still resolves a role. They hold valid session key
+    // material via a KeyGrant below, so rejecting them here made that grant unusable.
+    const role = await effectiveRole(deps.store, principal.id, {
+      workspaceId: row.workspaceId,
+      sessionId,
+      ...(row.machineId !== undefined ? { machineId: row.machineId } : {}),
+    });
     if (!canRead(role)) return reply.code(403).send(FORBIDDEN);
     const query = request.query as { grantMachineId?: string; grantSessionId?: string };
     const grantMachineId = typeof query.grantMachineId === "string" && query.grantMachineId.length > 0
@@ -352,17 +392,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const keyIds = [...new Set(chunks.map((chunk) => chunk.keyId))].sort((a, b) => a - b);
     const unwraps: ArchiveUnwrapMaterial[] = [];
     if (grantMachineId !== undefined && grantSessionId !== undefined) {
-      const grants = await deps.store.listKeyGrants(grantMachineId, principal.id);
-      const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === grantSessionId) ?? null;
-      if (grant !== null) {
-        unwraps.push({
-          kind: "grant",
-          boxed: grant.boxedKey,
-          nonce: grant.nonce,
-          senderPublicKey: grant.senderPublicKey,
-          keyId: row.currentKeyId,
-        });
-      }
+      unwraps.push(...grantUnwrapsFor(await deps.store.listKeyGrants(grantMachineId, principal.id), grantSessionId, keyIds));
     }
     if (unwraps.length === 0 && principal.id === row.ownerUserId) {
       for (const keyId of keyIds) {
@@ -385,17 +415,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
         machineId = (await deps.store.findSession(sessionId))?.machineId;
       }
       if (machineId !== undefined) {
-        const grants = await deps.store.listKeyGrants(machineId, principal.id);
-        const grant = grants.find((candidate) => candidate.scope === "session" && candidate.sessionId === sessionId) ?? null;
-        if (grant !== null) {
-          unwraps.push({
-            kind: "grant",
-            boxed: grant.boxedKey,
-            nonce: grant.nonce,
-            senderPublicKey: grant.senderPublicKey,
-            keyId: row.currentKeyId,
-          });
-        }
+        unwraps.push(...grantUnwrapsFor(await deps.store.listKeyGrants(machineId, principal.id), sessionId, keyIds));
       }
     }
 

@@ -143,6 +143,16 @@ export const KeyGrant = z.object({
   nonce: z.string().min(1),
   /** Machine ed25519 public key (b64) the grantee unboxes against. Relay-asserted in 0b; client-side pinning is a deferred follow-up. */
   senderPublicKey: z.string().min(1),
+  /**
+   * Archive key epoch this grant's key belongs to. Grants are stored per epoch: a
+   * grantee present across a rotation accumulates one grant per epoch, and so keeps
+   * access to the chunks written while they had access. Overwriting a single grant
+   * would silently revoke their ability to read everything older.
+   *
+   * Optional on the wire: a daemon predating per-epoch grants omits it, and such
+   * grants are treated as epoch 0.
+   */
+  keyId: z.number().int().nonnegative().optional(),
 });
 export type KeyGrant = z.infer<typeof KeyGrant>;
 

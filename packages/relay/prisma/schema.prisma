@@ -77,11 +77,14 @@ model KeyGrant {
   sessionId        String @default("")
   granteeUserId    String
   granteeDeviceId  String @default("")
+  // Archive key epoch. Part of the identity so a rotation adds a grant rather than
+  // replacing one, which would revoke the grantee's access to older chunks.
+  keyId            Int    @default(0)
   boxedKey         String
   nonce            String
   senderPublicKey  String
 
-  @@id([machineId, scope, sessionId, granteeUserId, granteeDeviceId])
+  @@id([machineId, scope, sessionId, granteeUserId, granteeDeviceId, keyId])
   @@index([machineId, granteeUserId])
 }
 model Share {
