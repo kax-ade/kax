@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import type { VcsProvider } from "../vcs/provider.js";
-import { WorktreeWatcher } from "./worktree-watcher.js";
+import { UNWATCHED_DIR_PATTERN, WorktreeWatcher } from "./worktree-watcher.js";
 
 const project: ProjectInfo = {
   projectId: "prj-1",
@@ -83,5 +83,39 @@ describe("WorktreeWatcher", () => {
       worktreeId: "wt-1",
       status: { state: "dirty", changedFiles: 1, ahead: 1, behind: 0 },
     });
+  });
+});
+
+describe("watcher exclusions", () => {
+  // A recursive watch costs one handle per directory, so watching node_modules is the difference
+  // between tens of paths and tens of thousands. Everything excluded is generated or installed, so
+  // git ignores it and a change inside cannot alter the reported status.
+  it("excludes dependency and build directories at any depth, on either separator", () => {
+    for (const path of [
+      "/repo/node_modules",
+      "/repo/node_modules/ws/index.js",
+      "/repo/packages/cli/node_modules/x",
+      "C:\\repo\\node_modules\\ws\\index.js",
+      "/repo/.git/HEAD",
+      "/repo/packages/cli/dist/bin.js",
+      "/repo/packages/cli/dist-engine/cadre.js",
+      "/repo/src-tauri/target/debug/x",
+      "/repo/coverage/lcov.info",
+      "C:\\repo\\packages\\client\\.next\\cache",
+    ]) {
+      expect(UNWATCHED_DIR_PATTERN.test(path), path).toBe(true);
+    }
+  });
+
+  it("does not exclude source that merely contains an excluded name", () => {
+    for (const path of [
+      "/repo/src/index.ts",
+      "/repo/src/node_modules_loader.ts",
+      "/repo/src/distribute.ts",
+      "/repo/src/targeting.ts",
+      "/repo/packages/client/src/build.ts",
+    ]) {
+      expect(UNWATCHED_DIR_PATTERN.test(path), path).toBe(false);
+    }
   });
 });

@@ -4,6 +4,32 @@ import type { VcsProvider } from "../vcs/provider.js";
 
 export type WorktreeStatusEvent = Extract<DaemonEventMsg, { type: "worktree.status" }>;
 
+/**
+ * Directories a status watcher must not walk. `.git` was always excluded; the rest matter for the
+ * same reason mirror discovery had to stop using chokidar at depth 4 — a recursive watch registers
+ * one handle per directory, and `node_modules` in this repo alone is 1.1 GB. Everything here is
+ * either generated or dependency-installed, so git already ignores it and a change inside cannot
+ * alter the status this watcher reports.
+ */
+const UNWATCHED_DIRS = [
+  ".git",
+  "node_modules",
+  "dist",
+  "dist-engine",
+  "build",
+  "target",
+  ".venv",
+  "__pycache__",
+  ".next",
+  ".turbo",
+  "coverage",
+];
+
+/** Matches those names as a whole path segment, on either path separator. */
+export const UNWATCHED_DIR_PATTERN = new RegExp(
+  `(^|[\\\\/])(${UNWATCHED_DIRS.map((dir) => dir.replace(".", "\\.")).join("|")})([\\\\/]|$)`,
+);
+
 export interface WorktreeWatcherOptions {
   provider: VcsProvider;
   project: ProjectInfo;
@@ -46,7 +72,10 @@ export class WorktreeWatcher {
   async start(): Promise<void> {
     if (this.watcher) return;
     const { watch } = await import("chokidar");
-    this.watcher = watch(this.worktree.path, { ignored: /\.git\//, ignoreInitial: true }).on("all", () => {
+    this.watcher = watch(this.worktree.path, {
+      ignored: UNWATCHED_DIR_PATTERN,
+      ignoreInitial: true,
+    }).on("all", () => {
       this.scheduleRefresh();
     });
   }
