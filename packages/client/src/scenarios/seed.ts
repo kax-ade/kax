@@ -7,6 +7,7 @@ import type {
   Viewer,
 } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
+import type { FileSystem } from "../fs/types.js";
 import type { SessionState } from "../store/store.js";
 
 export const FIXED_NOW = "2026-06-15T09:30:00.000Z";
@@ -123,6 +124,74 @@ export function transcriptSample(): SeedTranscriptEvent[] {
     { kind: "tool_result", data: { toolCallId: "tool-1", content: "AppShell renders the client frame." } },
     { kind: "assistant_text", data: { text: "Next I will tighten the focused scenarios around real store state." } },
   ];
+}
+
+/** The cwd every editor scenario seeds its session with. */
+export const EDITOR_CWD = "C:/work/cadre";
+/** The file the editor scenarios open, absolute and under EDITOR_CWD. */
+export const EDITOR_FILE_PATH = `${EDITOR_CWD}/packages/client/src/sample.ts`;
+
+/**
+ * Deliberately dense in TextMate scopes: a block comment, a line comment, string
+ * literals, numbers, `const`/`export`/`interface` keywords, a type annotation and
+ * a template literal. If a screenshot of this renders in one uniform colour, the
+ * grammars did not register (design doc 3.3).
+ */
+export const EDITOR_FILE_SOURCE = `/**
+ * Sample module used by the GUI editor scenarios.
+ */
+import { readFile } from "node:fs/promises";
+
+export interface Budget {
+  label: string;
+  ceilingBytes: number;
+  enabled: boolean;
+}
+
+const DEFAULT_CEILING = 2_000_000;
+
+// Reads a manifest and folds it into one budget per entry.
+export async function loadBudgets(path: string): Promise<Budget[]> {
+  const raw = await readFile(path, "utf8");
+  const parsed = JSON.parse(raw) as Record<string, number>;
+  return Object.entries(parsed).map(([label, ceilingBytes]) => ({
+    label,
+    ceilingBytes: ceilingBytes ?? DEFAULT_CEILING,
+    enabled: ceilingBytes > 0,
+  }));
+}
+
+export function describe(budget: Budget): string {
+  return \`\${budget.label}: \${budget.ceilingBytes} bytes\`;
+}
+`;
+
+/**
+ * An in-memory FileSystem keyed by absolute path, so a scenario can open a file
+ * panel without a daemon or a Tauri host. Writes are kept so an edited buffer
+ * still saves.
+ */
+export function memoryFileSystem(files: Record<string, string>): FileSystem {
+  const contents = new Map(Object.entries(files));
+  return {
+    async readDir(dir) {
+      const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+      return [...contents.keys()]
+        .filter((p) => p.startsWith(prefix))
+        .map((p) => ({ name: p.slice(prefix.length), path: p, isDir: false }));
+    },
+    async readFile(path) {
+      const found = contents.get(path);
+      if (found === undefined) throw new Error(`ENOENT: ${path}`);
+      return found;
+    },
+    async writeFile(path, next) { contents.set(path, next); },
+    async stat(path) {
+      const found = contents.get(path);
+      if (found === undefined) throw new Error(`ENOENT: ${path}`);
+      return { size: found.length, isDir: false };
+    },
+  };
 }
 
 export function permissionRequestEvent(requestId: string, tool: string): SeedTranscriptEvent {

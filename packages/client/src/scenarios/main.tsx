@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
-import { SCENARIOS } from "./registry.js";
+import { SCENARIOS, scenarioSessionSource } from "./registry.js";
+import { initWorkbench, setSessionSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -51,5 +52,20 @@ const scenarioId = new URLSearchParams(window.location.search).get("scenario") ?
 const scenario = scenarioId ? SCENARIOS.find((item) => item.id === scenarioId) : undefined;
 const root = createRoot(document.getElementById("root")!);
 
-root.render(scenario ? scenario.render() : <ScenarioIndex unknownId={scenarioId} />);
+// This is a separate rollup entry from src/main.tsx, so it must boot the
+// workbench itself: MonacoEditor awaits workbenchReady(), which rejects outright
+// if initWorkbench() was never called.
+const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenarioId} />;
+
+// Module-level, not an effect: StrictMode double-invokes effects and Vite HMR
+// re-runs them, and VS Code can only be initialized once per page.
+//
+// After scenario.render(), which is what seeds the store and writes the theme
+// tokens onto :root - registerCadreThemes snapshots those tokens, so starting
+// the workbench first would register colourless themes and the editor would fall
+// back to Monaco's stock palette.
+setSessionSource(scenarioSessionSource);
+void initWorkbench();
+
+root.render(element);
 void markReady();

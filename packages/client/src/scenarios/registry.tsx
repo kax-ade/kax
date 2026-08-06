@@ -13,6 +13,11 @@ import type { ArchiveContentsResponse, ProjectInfo, WorktreeInfo } from "@cadre/
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
+import type { DockController } from "../dock/controller.js";
+import { filePanelId } from "../dock/controller.js";
+import { PlatformProvider } from "../platform/context.js";
+import type { Platform } from "../platform/types.js";
+import type { RoutableSession } from "../workbench/routing.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
@@ -36,8 +41,12 @@ import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { MockSessionTransport } from "./mock-transport.js";
 import {
+  EDITOR_CWD,
+  EDITOR_FILE_PATH,
+  EDITOR_FILE_SOURCE,
   claudeSession,
   machine,
+  memoryFileSystem,
   mirrorSession,
   permissionRequestEvent,
   seedMachines,
@@ -99,6 +108,14 @@ const SIDE_RELAY_USER: RelayUser = {
 const App = lazy(async () => {
   const module = await import("../App.js");
   return { default: module.App };
+});
+
+// Lazy for the same reason App is: e2e/screenshots.spec.ts imports this file in
+// Node to enumerate SCENARIO_IDS, and DockArea statically reaches MonacoEditor,
+// whose "monaco-editor" and "?worker" imports only resolve inside Vite.
+const DockArea = lazy(async () => {
+  const module = await import("../components/DockArea.js");
+  return { default: module.DockArea };
 });
 
 const MACHINES = [
@@ -167,8 +184,41 @@ function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser 
   store.getState().setConnection("connected");
 }
 
+// The store belonging to the scenario currently on screen. Exactly one scenario
+// renders per page, so a single slot is enough; scenarios/main.tsx feeds it to
+// the workbench so the openEditor bridge can route URIs the same way the real
+// app does.
+let activeScenarioStore: StoreApi<SessionState> | undefined;
+
+export function scenarioSessionSource(): { sessions: RoutableSession[]; localMachineId: string } {
+  const state = activeScenarioStore?.getState();
+  const sessions = [...(state?.sessions.values() ?? [])].map((session) => ({
+    sessionId: session.sessionId, cwd: session.cwd, machineId: session.machineId,
+  }));
+  // Scenarios have no daemon to name the local machine, so the active session's
+  // machine stands in for it - that is the machine whose files a scenario can
+  // actually open.
+  const active = state?.activeSessionId ? state.sessions.get(state.activeSessionId) : undefined;
+  return { sessions, localMachineId: active?.machineId ?? "local" };
+}
+
+/** A Platform whose local filesystem is an in-memory fixture. */
+function scenarioPlatform(files: Record<string, string>): Platform {
+  const fs = memoryFileSystem(files);
+  return {
+    kind: "web",
+    hasLocalDaemon: false,
+    async getAppVersion() { return "scenario"; },
+    themeReader() { return null; },
+    async exportTheme() {},
+    async createLocalFileSystem() { return fs; },
+    openExternal() {},
+  };
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
+  activeScenarioStore = store;
   const mock = new MockSessionTransport();
   const engine = createEngine();
   void engine.connectWith(mock);
@@ -273,6 +323,85 @@ function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * How many distinct `mtkN` colour classes Monaco has painted. TextMate
+ * tokenization is asynchronous - it runs after the editor first renders - and
+ * one class means every token still carries the editor foreground.
+ */
+function paintedTokenClasses(): number {
+  const seen = new Set<string>();
+  for (const element of document.querySelectorAll(".monaco-editor [class*='mtk']")) {
+    const match = /(?:^|\s)(mtk\d+)(?:\s|$)/.exec(element.className);
+    if (match) seen.add(match[1]!);
+  }
+  return seen.size;
+}
+
+/**
+ * A real dock with one file panel open. Everything below this point is the
+ * production path: DockArea builds the dockview, DockTab draws the tab and its
+ * dirty dot, and EditorPanel mounts the VS Code editor.
+ *
+ * `dirty` is produced by editing the model rather than by writing params.dirty
+ * directly, so the dot in the screenshot is evidence that the whole
+ * change -> onDirtyChange -> updateParameters chain works.
+ */
+function DockedFile({ sessionId, path, dirty }: { sessionId: string; path: string; dirty?: boolean }) {
+  const [ready, setReady] = useState(false);
+
+  async function open(dock: DockController): Promise<void> {
+    dock.openFile(sessionId, path);
+    const { awaitEditor } = await import("../workbench/registry.js");
+    // The registry settles on removal or a terminal panel state, but a service
+    // that never boots would leave it pending; the scenario must still settle.
+    const editor = await Promise.race([
+      awaitEditor(filePanelId(path)),
+      sleep(20_000).then(() => undefined),
+    ]);
+    if (editor && dirty) {
+      const model = editor.getModel();
+      model?.applyEdits([{
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 },
+        text: "// unsaved scenario edit\n",
+      }]);
+    }
+    // Bounded, so broken tokenization still settles the scenario and fails its
+    // assertions instead of hanging the whole screenshot run.
+    for (let attempts = 0; attempts < 200 && paintedTokenClasses() < 2; attempts += 1) await sleep(25);
+    // One more frame so the edit reaches the tab before the shot is taken.
+    await sleep(0);
+    setReady(true);
+  }
+
+  return (
+    <>
+      {!ready ? <div data-scenario-loading className="sr-only" /> : null}
+      <Suspense fallback={<div data-scenario-loading className="h-full bg-background" />}>
+        <DockArea onReady={(dock) => { void open(dock); }} />
+      </Suspense>
+    </>
+  );
+}
+
+function editorScenario(options: ScenarioOptions & { dirty?: boolean }): ReactElement {
+  const { store, controller } = createScenarioContext(options);
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(
+    store,
+    claudeSession("session-editor", EDITOR_CWD, { machineId: "machine-studio", lastSeq: 1 }),
+    { active: true },
+  );
+  return (
+    <PlatformProvider value={scenarioPlatform({ [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE })}>
+      {renderComponent(
+        store,
+        controller,
+        <DockedFile sessionId="session-editor" path={EDITOR_FILE_PATH} dirty={options.dirty} />,
+      )}
+    </PlatformProvider>
+  );
 }
 
 function AutoLoginPanel({
@@ -1425,6 +1554,30 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <AutoLoginPanel fetchImpl={mockFetch} readyText="Recover with code" revealRecoveryForm />,
       );
+    },
+  },
+  {
+    id: "editor-file",
+    title: "Editor - file open",
+    description: "A file panel with TextMate highlighting and the CADRE theme applied.",
+    render() {
+      return editorScenario({ themeMode: "light" });
+    },
+  },
+  {
+    id: "editor-dirty-tab",
+    title: "Editor - unsaved changes",
+    description: "An edited buffer showing the DockTab dirty dot.",
+    render() {
+      return editorScenario({ themeMode: "light", dirty: true });
+    },
+  },
+  {
+    id: "editor-theme-dark",
+    title: "Editor - dark theme",
+    description: "The same file under the dark theme tokens, proving editor colours follow CADRE.",
+    render() {
+      return editorScenario({ themeMode: "dark" });
     },
   },
   {
