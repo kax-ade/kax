@@ -102,6 +102,8 @@ export type SessionArchiveRow = {
   vendor: ArchiveVendor;
   status: SessionArchiveStatus;
   currentKeyId: number;
+  /** Last applied rotation operation id; makes rotate-key retries idempotent. */
+  lastRotationId?: string;
   chunkCount: number;
   totalBytes: number;
   parentSessionId?: string;
@@ -309,7 +311,12 @@ export interface RelayStore {
   findSessionArchive(sessionId: string): Promise<SessionArchiveRow | null>;
   findSessionArchiveById(archiveId: string): Promise<SessionArchiveRow | null>;
   updateSessionArchiveStatus(archiveId: string, status: SessionArchiveStatus): Promise<SessionArchiveRow | null>;
-  incrementArchiveKeyId(archiveId: string): Promise<number | null>;
+  /**
+   * Advances the archive's key epoch. When `operationId` is supplied the increment
+   * happens at most once per id: a retry after a lost response returns the epoch the
+   * first attempt created, so a caller can retry safely instead of burning an epoch.
+   */
+  incrementArchiveKeyId(archiveId: string, operationId?: string): Promise<number | null>;
   listSessionArchivesByWorkspace(workspaceId: string): Promise<SessionArchiveRow[]>;
   deleteSessionArchive(archiveId: string): Promise<boolean>;
 
@@ -873,10 +880,12 @@ export class InMemoryRelayStore implements RelayStore {
     return { ...row };
   }
 
-  async incrementArchiveKeyId(archiveId: string): Promise<number | null> {
+  async incrementArchiveKeyId(archiveId: string, operationId?: string): Promise<number | null> {
     const row = this.archives.get(archiveId);
     if (!row) return null;
+    if (operationId !== undefined && row.lastRotationId === operationId) return row.currentKeyId;
     row.currentKeyId += 1;
+    if (operationId !== undefined) row.lastRotationId = operationId;
     row.updatedAt = Date.now();
     return row.currentKeyId;
   }
@@ -909,7 +918,14 @@ export class InMemoryRelayStore implements RelayStore {
   }): Promise<ArchiveChunkRow> {
     const key = InMemoryRelayStore.chunkKey(input.archiveId, input.index);
     const existing = this.archiveChunks.get(key);
-    if (existing) return { ...existing };
+    if (existing) {
+      // Confirmed chunks are immutable; an unconfirmed slot left by a predecessor is
+      // re-stamped so the caller does not upload under a stale epoch/object key.
+      if (existing.confirmed) return { ...existing };
+      existing.keyId = input.keyId;
+      existing.objectKey = input.objectKey;
+      return { ...existing };
+    }
     const row: ArchiveChunkRow = {
       archiveId: input.archiveId,
       index: input.index,

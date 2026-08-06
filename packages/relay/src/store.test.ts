@@ -753,6 +753,29 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.incrementArchiveKeyId("missing")).toBeNull();
     });
 
+    it("applies a rotation operation id at most once", async () => {
+      const store = await makeStore();
+      const owner = await store.createUserWithPassword({ email: "epoch-idem@e.co", passwordHash: "h", displayName: "Idem" });
+      const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
+      const archive = await store.createSessionArchive({ sessionId: "S-epoch-idem", workspaceId: ws.id, ownerUserId: owner.id, vendor: "claude" });
+
+      // First use of the id rotates even though lastRotationId starts null.
+      expect(await store.incrementArchiveKeyId(archive.id, "op-1")).toBe(1);
+      // A retry after a lost response must return the same epoch, not burn another.
+      expect(await store.incrementArchiveKeyId(archive.id, "op-1")).toBe(1);
+      expect(await store.findSessionArchiveById(archive.id)).toMatchObject({ currentKeyId: 1 });
+
+      // A genuinely new operation still advances.
+      expect(await store.incrementArchiveKeyId(archive.id, "op-2")).toBe(2);
+      // Concurrent retries of one id collapse to a single increment.
+      const [a, b] = await Promise.all([
+        store.incrementArchiveKeyId(archive.id, "op-3"),
+        store.incrementArchiveKeyId(archive.id, "op-3"),
+      ]);
+      expect([a, b]).toEqual([3, 3]);
+      expect(await store.incrementArchiveKeyId("missing", "op-4")).toBeNull();
+    });
+
     it("persists machine id on a session archive when supplied", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "u-machine@e.co", passwordHash: "h", displayName: "U" });
@@ -784,19 +807,26 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect((await store.findSessionArchive("S-no-machine"))?.machineId).toBeUndefined();
     });
 
-    it("registers + confirms chunks (idempotent register, idempotent confirm, accumulates counters)", async () => {
+    it("registers + confirms chunks (re-stamps unconfirmed, freezes confirmed, accumulates counters)", async () => {
       const store = await makeStore();
       const owner = await store.createUserWithPassword({ email: "x@e.co", passwordHash: "h", displayName: "X" });
       const ws = await store.createWorkspace({ name: "W", ownerUserId: owner.id });
       const a = await store.createSessionArchive({ sessionId: "S2", workspaceId: ws.id, ownerUserId: owner.id, vendor: "codex" });
 
       const c1 = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "ws/W/sess/S2/0-0.bin" });
-      const c1b = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 0, objectKey: "x" });
-      expect(c1.objectKey).toBe(c1b.objectKey);
       expect(c1.confirmed).toBe(false);
+      // An unconfirmed slot belongs to a writer that abandoned it, so re-registering
+      // re-stamps epoch and object key: the new writer seals under its own key, and
+      // handing back the old stamp would pair its ciphertext with the wrong wrap.
+      const c1b = await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 1, objectKey: "x" });
+      expect(c1b).toMatchObject({ objectKey: "x", keyId: 1, confirmed: false });
 
       expect(await store.confirmArchiveChunk({ archiveId: a.id, index: 0, nonce: "n0", size: 100 })).toMatchObject({ confirmed: true, size: 100 });
       expect(await store.confirmArchiveChunk({ archiveId: a.id, index: 0, nonce: "n0", size: 100 })).toMatchObject({ confirmed: true });
+
+      // Confirmed ciphertext is immutable - re-registering must not move it.
+      expect(await store.registerArchiveChunk({ archiveId: a.id, index: 0, keyId: 7, objectKey: "moved" }))
+        .toMatchObject({ objectKey: "x", keyId: 1, confirmed: true });
 
       const fresh = await store.findSessionArchiveById(a.id);
       expect(fresh?.chunkCount).toBe(1);

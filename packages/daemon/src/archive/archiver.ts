@@ -35,7 +35,7 @@ export interface ArchiveClientLike {
   registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse>;
   confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void>;
   postKeyWrap(sessionId: string, body: ArchiveKeyWrapPostRequest): Promise<void>;
-  rotateKeyEpoch(sessionId: string): Promise<ArchiveRotateKeyResponse>;
+  rotateKeyEpoch(sessionId: string, operationId?: string): Promise<ArchiveRotateKeyResponse>;
   putObject(putUrl: string, ciphertext: Uint8Array): Promise<void>;
 }
 
@@ -147,13 +147,13 @@ export class SessionArchiver {
       const state = this.state!;
       let wrapKeyId = archive.currentKeyId;
       if (resumed) {
+        // One id for both attempts: the relay applies it at most once, so a retry
+        // after a lost response returns the same epoch rather than burning another.
+        const operationId = `resume-${this.init.sessionId}-${this.deps.now()}`;
         try {
-          const rotated = await this.deps.client.rotateKeyEpoch(this.init.sessionId);
-          wrapKeyId = rotated.newKeyId;
+          wrapKeyId = (await this.claimEpoch(operationId)).newKeyId;
         } catch {
           // Better to archive nothing than to write chunks no wrapped key can open.
-          // Not retried: rotation is not idempotent, so a retry after a lost
-          // response would burn another epoch.
           this.state = this.disabledState();
           return false;
         }
@@ -238,8 +238,22 @@ export class SessionArchiver {
     }
   }
 
-  private createArchiveBody(): ArchiveCreateRequest {
-    const body: ArchiveCreateRequest = {
+  /**
+   * Claims a fresh key epoch, retrying once. Safe because `operationId` makes the
+   * relay apply the rotation at most once, so the retry either lands the original
+   * rotation or returns the epoch it already created.
+   */
+  private async claimEpoch(operationId: string): Promise<ArchiveRotateKeyResponse> {
+    try {
+      return await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId);
+    } catch (err) {
+      // A 4xx is a decision, not a blip; only retry transport/server failures.
+      if (err instanceof ArchiveHttpError && err.status < 500) throw err;
+      return await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId);
+    }
+  }
+
+  private createArchiveBody(): ArchiveCreateRequest {    const body: ArchiveCreateRequest = {
       sessionId: this.init.sessionId,
       machineId: this.init.machineId,
       workspaceId: this.init.workspaceId,
@@ -306,7 +320,19 @@ export class SessionArchiver {
       const sealed = secretboxSeal(b64(delta), this.init.sessionKey);
       const cipherBytes = b64decode(sealed.ciphertext);
       const index = state.nextIndex;
-      const registered = await this.deps.client.registerChunk(this.init.sessionId, { index });
+      let registered: ChunkRegisterResponse;
+      try {
+        registered = await this.deps.client.registerChunk(this.init.sessionId, {
+          index,
+          expectedKeyId: state.keyId,
+        });
+      } catch (err) {
+        // 409 means the archive rotated between sealing and registering. Drop this
+        // ciphertext and leave lastOffset untouched: the next tick re-seals the same
+        // delta under the new key. Expected during rotation, so it is not a failure.
+        if (err instanceof ArchiveHttpError && err.status === 409) return;
+        throw err;
+      }
       await this.deps.client.putObject(registered.putUrl, cipherBytes);
       await this.deps.client.confirmChunk(this.init.sessionId, index, {
         nonce: sealed.nonce,

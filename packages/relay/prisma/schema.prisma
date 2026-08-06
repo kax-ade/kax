@@ -199,6 +199,9 @@ model SessionArchive {
   vendor          String                          // "claude" | "codex"
   status          String                          // "active" | "complete" | "failed"
   currentKeyId    Int      @default(0)
+  // Last rotation operation applied, so a retried rotate-key request returns the
+  // epoch it already created instead of burning another one.
+  lastRotationId  String?
   chunkCount      Int      @default(0)
   totalBytes      BigInt   @default(0)
   parentSessionId String?

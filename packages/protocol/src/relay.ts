@@ -521,6 +521,12 @@ export type ArchiveStatusPatch = z.infer<typeof ArchiveStatusPatch>;
 
 export const ArchiveRotateKeyRequest = z.object({
   reason: z.string().optional(),
+  /**
+   * Caller-generated id making the rotation idempotent. Retrying with the same id
+   * returns the epoch the first attempt created rather than advancing again, so a
+   * lost response does not burn an epoch.
+   */
+  operationId: z.string().min(1).max(200).optional(),
 });
 export type ArchiveRotateKeyRequest = z.infer<typeof ArchiveRotateKeyRequest>;
 
@@ -531,12 +537,21 @@ export type ArchiveRotateKeyResponse = z.infer<typeof ArchiveRotateKeyResponse>;
 
 export const ChunkRegisterRequest = z.object({
   index: z.number().int().nonnegative(),
+  /**
+   * The key epoch the caller sealed this chunk under. The relay rejects the
+   * registration when it no longer matches the archive's current epoch, so a
+   * rotation that landed after sealing cannot stamp the chunk with an epoch
+   * whose wraps hold a different key.
+   */
+  expectedKeyId: z.number().int().nonnegative().optional(),
 });
 export type ChunkRegisterRequest = z.infer<typeof ChunkRegisterRequest>;
 
 export const ChunkRegisterResponse = z.object({
   index: z.number(),
   objectKey: z.string(),
+  /** The epoch actually stamped on the chunk. */
+  keyId: z.number(),
   putUrl: z.string().url(),
   ttlSeconds: z.number(),
 });

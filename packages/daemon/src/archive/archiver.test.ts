@@ -159,7 +159,7 @@ describe("SessionArchiver", () => {
     bytes = new Uint8Array(FLUSH_SIZE_THRESHOLD).fill(7);
     size = bytes.length;
     await archiver.pokeOnSize(size);
-    expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0 });
+    expect(client.registerChunk).toHaveBeenCalledWith("S", { index: 0, expectedKeyId: 0 });
     expect(client.putObject).toHaveBeenCalledWith("http://m/u", expect.any(Uint8Array));
     expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining({ size: bytes.length }));
     const registerOrder = client.registerChunk.mock.invocationCallOrder[0]!;
@@ -240,8 +240,8 @@ describe("SessionArchiver", () => {
     size = combined.length;
     await archiver.pokeOnSize(size);
 
-    expect(client.registerChunk).toHaveBeenNthCalledWith(1, "S", { index: 0 });
-    expect(client.registerChunk).toHaveBeenNthCalledWith(2, "S", { index: 1 });
+    expect(client.registerChunk).toHaveBeenNthCalledWith(1, "S", { index: 0, expectedKeyId: 0 });
+    expect(client.registerChunk).toHaveBeenNthCalledWith(2, "S", { index: 1, expectedKeyId: 1 });
     const secondCipher = client.putObject.mock.calls[1]![1] as Uint8Array;
     const secondNonce = client.confirmChunk.mock.calls[1]![2].nonce;
     expect(secretboxOpen({ nonce: secondNonce, ciphertext: b64(secondCipher) }, oldKey)).toBeNull();
@@ -364,7 +364,7 @@ describe("SessionArchiver", () => {
 
     await archiver.start();
 
-    expect(client.rotateKeyEpoch).toHaveBeenCalledWith("S");
+    expect(client.rotateKeyEpoch).toHaveBeenCalledWith("S", expect.stringContaining("resume-S-"));
     expect(client.postKeyWrap).toHaveBeenCalledTimes(2);
     for (const [, body] of client.postKeyWrap.mock.calls) {
       expect((body as { keyId: number }).keyId).toBe(3);
@@ -421,6 +421,42 @@ describe("SessionArchiver", () => {
     archiver.stop();
   });
 
+  it("re-seals instead of uploading when registration reports the epoch moved", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(null);
+    client.createArchive.mockResolvedValue(archiveInfo());
+    client.postKeyWrap.mockResolvedValue(undefined);
+    // The archive rotated between sealing and registering.
+    client.registerChunk
+      .mockRejectedValueOnce(new ArchiveHttpError(409, "key epoch changed"))
+      .mockResolvedValueOnce({ index: 0, objectKey: "o", keyId: 1, putUrl: "u", ttlSeconds: 60 });
+    client.putObject.mockResolvedValue(undefined);
+    client.confirmChunk.mockResolvedValue(undefined);
+
+    const payload = new Uint8Array([5, 6, 7, 8]);
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async (_p, from, to) => payload.slice(from, to), statSize: async () => payload.length, now: () => 0 },
+    );
+
+    await archiver.start();
+    await archiver.tick();
+
+    // Nothing uploaded under the stale epoch, and the offset did not advance...
+    expect(client.putObject).not.toHaveBeenCalled();
+    expect(client.confirmChunk).not.toHaveBeenCalled();
+
+    // ...so the same delta is re-sealed and uploaded on the next tick.
+    await archiver.tick();
+    expect(client.registerChunk).toHaveBeenNthCalledWith(2, "S", { index: 0, expectedKeyId: 0 });
+    expect(client.putObject).toHaveBeenCalledTimes(1);
+    expect(client.confirmChunk).toHaveBeenCalledWith("S", 0, expect.objectContaining({ size: payload.length }));
+    archiver.stop();
+  });
+
   it("does not seal a queued flush after a rotation failed to publish its wraps", async () => {
     // The relay has already advanced the epoch by the time the event arrives, so a
     // flush that was queued while the rotation was in flight must not go on to seal
@@ -454,6 +490,53 @@ describe("SessionArchiver", () => {
 
     expect(client.registerChunk).not.toHaveBeenCalled();
     expect(client.putObject).not.toHaveBeenCalled();
+    archiver.stop();
+  });
+
+  it("retries the epoch claim once with the same operation id", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(archiveInfo({ currentKeyId: 2, chunkCount: 1 }));
+    client.postKeyWrap.mockResolvedValue(undefined);
+    client.rotateKeyEpoch
+      .mockRejectedValueOnce(new ArchiveHttpError(503, "unavailable"))
+      .mockResolvedValueOnce({ newKeyId: 3 });
+
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => new Uint8Array(0), statSize: async () => 0, now: () => 1234 },
+    );
+
+    await archiver.start();
+
+    // Same operation id both times, so the relay cannot burn two epochs.
+    const ids = client.rotateKeyEpoch.mock.calls.map(([, operationId]) => operationId);
+    expect(ids).toEqual(["resume-S-1234", "resume-S-1234"]);
+    expect(client.postKeyWrap).toHaveBeenCalledWith("S", expect.objectContaining({ keyId: 3 }));
+    archiver.stop();
+  });
+
+  it("does not retry the epoch claim when the relay refuses it", async () => {
+    const client = makeClientMock();
+    client.findArchive.mockResolvedValue(archiveInfo({ currentKeyId: 1, chunkCount: 1 }));
+    client.rotateKeyEpoch.mockRejectedValue(new ArchiveHttpError(403, "forbidden"));
+
+    const archiver = new SessionArchiver(
+      {
+        sessionId: "S", machineId: "M", workspaceId: "W", ownerUserId: "U",
+        vendor: "claude", transcriptPath: "/tmp/jsonl", sessionKey: generateSymmetricKey(),
+      },
+      { client, readBytes: async () => new Uint8Array(8), statSize: async () => 8, now: () => 1 },
+    );
+
+    await archiver.start();
+    await archiver.tick();
+
+    expect(client.rotateKeyEpoch).toHaveBeenCalledTimes(1);
+    expect(client.postKeyWrap).not.toHaveBeenCalled();
+    expect(client.registerChunk).not.toHaveBeenCalled();
     archiver.stop();
   });
 
