@@ -1,6 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { relayAuthenticate, TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
-import type { Vendor } from "@cadre/protocol";
+import { PROTOCOL_VERSION, type DaemonInfoResultMsg, type Vendor } from "@cadre/protocol";
 import { createSessionHostHandle, locateTranscriptById } from "./host.js";
+import { acquireDaemonLock, type DaemonLock } from "./daemon-control/lock.js";
+import { logPath } from "./daemon-control/paths.js";
+import { CADRE_VERSION } from "./version.js";
 import type { ClientCommandMsg } from "@cadre/protocol";
 import {
   ArchiveClient,
@@ -27,7 +31,57 @@ async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
 export interface DaemonHandle {
   port: number;
   forwarders: RelayForwarder[];
+  /**
+   * The `daemon.info` payload (§7.3). Answered here rather than in the transport, which cannot know
+   * the state dir, the log path, the bindings or the boot nonce — those live in this composition
+   * root. `TransportServer` only exempts `daemon.info` from the token requirement and forwards it
+   * like any other command.
+   */
+  info(): DaemonInfoResultMsg;
+  /** Resolves when a client asks for a graceful exit with `daemon.shutdown` (§7.5). */
+  shutdownRequested: Promise<void>;
+  /** The loopback capability token, also written into `daemon.lock` (§12.3). */
+  token: string;
   stop(): Promise<void>;
+}
+
+/** Long enough for the `daemon.shutdown.ack` frame to leave the socket before it is closed. */
+const SHUTDOWN_ACK_FLUSH_MS = 50;
+
+const STARTED_BY_VALUES = new Set<DaemonInfoResultMsg["startedBy"]>(["app", "cli", "foreground"]);
+
+/** `CADRE_STARTED_BY`, defaulting to `foreground` so a hand-run `cadre up` labels itself (§7.3). */
+function resolveStartedBy(explicit?: DaemonInfoResultMsg["startedBy"]): DaemonInfoResultMsg["startedBy"] {
+  if (explicit !== undefined) return explicit;
+  const fromEnv = process.env.CADRE_STARTED_BY as DaemonInfoResultMsg["startedBy"] | undefined;
+  return fromEnv !== undefined && STARTED_BY_VALUES.has(fromEnv) ? fromEnv : "foreground";
+}
+
+/** Intercepts the two control commands; everything else goes to the session core untouched. */
+function controlHost(
+  inner: SessionHost,
+  deps: { info: () => DaemonInfoResultMsg; requestShutdown: () => void },
+): SessionHost {
+  return {
+    handle(command, ctx) {
+      if (command.type === "daemon.info") {
+        ctx.reply(deps.info());
+        return;
+      }
+      if (command.type === "daemon.shutdown") {
+        ctx.reply({ type: "daemon.shutdown.ack", accepted: true });
+        deps.requestShutdown();
+        return;
+      }
+      inner.handle(command, ctx);
+    },
+    onEvent(handler) {
+      return inner.onEvent(handler);
+    },
+    onDisconnect(connectionId) {
+      inner.onDisconnect?.(connectionId);
+    },
+  };
 }
 
 type VcsCommand = Extract<ClientCommandMsg, {
@@ -66,6 +120,13 @@ export async function startDaemon(
     stateDir?: string;
     worktreeRoot?: string;
     adapterRegistry?: AdapterRegistry;
+    /** Enforce one daemon per state directory (§7.6). `cadre up` sets it; tests do not. */
+    lock?: boolean;
+    /** Require the loopback capability token in `client.hello` (§12.3). */
+    requireToken?: boolean;
+    startedBy?: DaemonInfoResultMsg["startedBy"];
+    token?: string;
+    nonce?: string;
   } = {},
 ): Promise<DaemonHandle> {
   let discovery: MirrorDiscovery | undefined;
@@ -76,96 +137,153 @@ export async function startDaemon(
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
   const configDir = defaultConfigDir();
-  const bindings = options.relay && !options.host ? readBindings(configDir) : [];
-  const userConfig = options.relay && !options.host ? readUserConfig(configDir) : null;
-  const sessionKeyStore = new SessionKeyStore();
-  const archive = await archiveDepsFor(bindings, userConfig);
-  if (options.host) {
-    host = options.host;
-  } else {
-    const hostOptions: Parameters<typeof createSessionHostHandle>[0] = {
-      mirror: options.mirror,
-      // Path-based per-binding mirror routing needs a relay machine-checkouts endpoint.
-      mirrorBindingId: bindings[0]?.bindingId,
-      stateDir: options.stateDir,
-      worktreeRoot: options.worktreeRoot,
-      adapterRegistry: options.adapterRegistry,
-      sessionKeyStore,
-      onSessionKeyRotated: (sessionId, newKey) => {
-        for (const forwarder of forwarders) void forwarder.republishSessionKey(sessionId, newKey);
-      },
-    };
-    if (archive !== undefined) hostOptions.archive = archive;
-    const handle = createSessionHostHandle(hostOptions);
-    host = handle.manager;
-    manager = handle.manager;
-    discovery = handle.discovery;
-    availableVendors = handle.availableVendors;
-    projectManager = handle.projectManager;
-    fsManager = handle.fsManager;
-  }
-  const composite = projectManager && fsManager ? compositeHost(host, projectManager, fsManager) : host;
-  const server = new TransportServer(composite, { port: options.port ?? 7878 });
-  await server.start();
+  const stateDir = options.stateDir ?? configDir;
+  // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
+  // (§7.6). 32 for the loopback token (§12.3).
+  const nonce = options.nonce ?? randomBytes(16).toString("hex");
+  const token = options.token ?? randomBytes(32).toString("hex");
+  const startedAt = new Date().toISOString();
+  const startedBy = resolveStartedBy(options.startedBy);
+  // Before server.start(), so the operator gets the lock's actionable error (holder pid, port)
+  // rather than a bare EADDRINUSE. The port stays the OS-enforced backstop underneath (§7.6).
+  const lock: DaemonLock | undefined = options.lock === true
+    ? await acquireDaemonLock({ stateDir, port: options.port ?? 7878, nonce, token, startedAt, startedBy })
+    : undefined;
   try {
-    await discovery?.start();
-  } catch (err) {
-    await server.stop();
-    throw err;
-  }
-  if (bindings.length > 0 && manager) {
-    const relayManager = manager;
-    const peerFactory = await loadNodePeerFactory();
-    for (const binding of bindings) {
-      const forwarder = new RelayForwarder({
+    const bindings = options.relay && !options.host ? readBindings(configDir) : [];
+    const userConfig = options.relay && !options.host ? readUserConfig(configDir) : null;
+    const sessionKeyStore = new SessionKeyStore();
+    const archive = await archiveDepsFor(bindings, userConfig);
+    if (options.host) {
+      host = options.host;
+    } else {
+      const hostOptions: Parameters<typeof createSessionHostHandle>[0] = {
+        mirror: options.mirror,
+        // Path-based per-binding mirror routing needs a relay machine-checkouts endpoint.
+        mirrorBindingId: bindings[0]?.bindingId,
+        stateDir: options.stateDir,
+        worktreeRoot: options.worktreeRoot,
+        adapterRegistry: options.adapterRegistry,
+        sessionKeyStore,
+        onSessionKeyRotated: (sessionId, newKey) => {
+          for (const forwarder of forwarders) void forwarder.republishSessionKey(sessionId, newKey);
+        },
+      };
+      if (archive !== undefined) hostOptions.archive = archive;
+      const handle = createSessionHostHandle(hostOptions);
+      host = handle.manager;
+      manager = handle.manager;
+      discovery = handle.discovery;
+      availableVendors = handle.availableVendors;
+      projectManager = handle.projectManager;
+      fsManager = handle.fsManager;
+    }
+    const composite = projectManager && fsManager ? compositeHost(host, projectManager, fsManager) : host;
+    let boundPort = 0;
+    const info = (): DaemonInfoResultMsg => ({
+      type: "daemon.info.result",
+      pid: process.pid,
+      port: boundPort,
+      url: `ws://127.0.0.1:${boundPort}`,
+      stateDir,
+      logFile: logPath(stateDir),
+      nonce,
+      cadreVersion: CADRE_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+      nodeVersion: process.version,
+      startedBy,
+      startedAt,
+      capabilities: availableVendors(),
+      // Ids and URLs only — never key material (§7.3).
+      bindings: bindings.map((binding) => ({
+        bindingId: binding.bindingId,
         relayUrl: binding.relayUrl,
         machineId: binding.machineId,
-        bindingId: binding.bindingId,
-        publicKey: binding.publicKey,
-        secretKey: binding.secretKey,
-        listSessions: () => relayManager.listSessionSummariesFor(binding.bindingId),
-        capabilities: availableVendors,
-        onEvent: (cb) => composite.onEvent(cb),
-        handle: (command, ctx) => composite.handle(command, ctx),
-        listLocalPresence: () => relayManager.listLocalPresence(),
-        emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
-        setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
-        handleSessionFork: (event) => {
-          void relayManager.handleSessionFork(event, {
-            machineId: binding.machineId,
-            machineSecretKey: binding.secretKey,
-            bindingId: binding.bindingId,
-          });
-        },
-        handleSessionRotateKey: (event) => {
-          // Rotation rejects when its key wraps cannot be published; the archiver
-          // has already stopped itself, so log rather than take the daemon down
-          // with an unhandled rejection.
-          relayManager.handleSessionRotateKey(event).catch((err) => {
-            console.error(`[cadred] key rotation for ${event.sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        },
-        peerFactory,
-        relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
-        sessionKeyStore,
-      });
-      forwarders.push(forwarder);
-      forwarder.start().catch((err) => {
-        console.error(`[cadred] relay forwarder ${binding.bindingId} failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
-    }
-  }
-  return {
-    port: server.port,
-    forwarders,
-    stop: async () => {
-      for (const forwarder of forwarders) forwarder.stop();
-      await discovery?.stop();
-      await projectManager?.stopAll();
-      await manager?.stopAll();
+        ...(binding.workspaceId.length > 0 ? { workspaceId: binding.workspaceId } : {}),
+      })),
+    });
+    let requestShutdown = (): void => {};
+    const shutdownRequested = new Promise<void>((resolve) => {
+      requestShutdown = () => {
+        setTimeout(resolve, SHUTDOWN_ACK_FLUSH_MS).unref();
+      };
+    });
+    const server = new TransportServer(controlHost(composite, { info, requestShutdown: () => requestShutdown() }), {
+      port: options.port ?? 7878,
+      ...(options.requireToken === true ? { requireToken: token } : {}),
+    });
+    await server.start();
+    boundPort = server.port;
+    // The lock record and the log banner are written only once the server is answering, so a client
+    // never dials a port that is bound but not yet serving (§7.4).
+    lock?.setPort(boundPort);
+    try {
+      await discovery?.start();
+    } catch (err) {
       await server.stop();
-    },
-  };
+      throw err;
+    }
+    if (bindings.length > 0 && manager) {
+      const relayManager = manager;
+      const peerFactory = await loadNodePeerFactory();
+      for (const binding of bindings) {
+        const forwarder = new RelayForwarder({
+          relayUrl: binding.relayUrl,
+          machineId: binding.machineId,
+          bindingId: binding.bindingId,
+          publicKey: binding.publicKey,
+          secretKey: binding.secretKey,
+          listSessions: () => relayManager.listSessionSummariesFor(binding.bindingId),
+          capabilities: availableVendors,
+          onEvent: (cb) => composite.onEvent(cb),
+          handle: (command, ctx) => composite.handle(command, ctx),
+          listLocalPresence: () => relayManager.listLocalPresence(),
+          emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
+          setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
+          handleSessionFork: (event) => {
+            void relayManager.handleSessionFork(event, {
+              machineId: binding.machineId,
+              machineSecretKey: binding.secretKey,
+              bindingId: binding.bindingId,
+            });
+          },
+          handleSessionRotateKey: (event) => {
+            // Rotation rejects when its key wraps cannot be published; the archiver
+            // has already stopped itself, so log rather than take the daemon down
+            // with an unhandled rejection.
+            relayManager.handleSessionRotateKey(event).catch((err) => {
+              console.error(`[cadred] key rotation for ${event.sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          },
+          peerFactory,
+          relayOnly: ["1", "true"].includes(process.env.CADRE_RELAY_ONLY ?? ""),
+          sessionKeyStore,
+        });
+        forwarders.push(forwarder);
+        forwarder.start().catch((err) => {
+          console.error(`[cadred] relay forwarder ${binding.bindingId} failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    }
+    return {
+      port: server.port,
+      forwarders,
+      info,
+      shutdownRequested,
+      token,
+      stop: async () => {
+        for (const forwarder of forwarders) forwarder.stop();
+        await discovery?.stop();
+        await projectManager?.stopAll();
+        await manager?.stopAll();
+        await server.stop();
+        lock?.release();
+      },
+    };
+  } catch (err) {
+    lock?.release();
+    throw err;
+  }
 }
 
 async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Promise<SessionManagerArchiveDeps | undefined> {
