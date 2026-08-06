@@ -121,6 +121,9 @@ importers:
       '@codingame/monaco-vscode-keybindings-service-override':
         specifier: 36.0.0
         version: 36.0.0
+      '@codingame/monaco-vscode-languages-service-override':
+        specifier: 36.0.0
+        version: 36.0.0
       '@codingame/monaco-vscode-markdown-basics-default-extension':
         specifier: 36.0.0
         version: 36.0.0
@@ -196,6 +199,9 @@ importers:
       '@tauri-apps/plugin-fs':
         specifier: ^2.5.1
         version: 2.5.1
+      '@vscode/diff':
+        specifier: 0.0.2-7
+        version: 0.0.2-7
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -239,6 +245,9 @@ importers:
       '@cadre/adapter':
         specifier: workspace:*
         version: link:../adapter
+      '@codingame/esbuild-import-meta-url-plugin':
+        specifier: 1.0.3
+        version: 1.0.3
       '@playwright/test':
         specifier: ^1.60.0
         version: 1.60.0
@@ -760,6 +769,9 @@ packages:
     resolution: {integrity: sha512-4zBIxpPzowiZpusoFkyGVwakdRJUyuH5PxQ/PrqghfdFWWasvnCdPfQXHrenDai+gyLARulZjZowCOj6fjT4pA==}
     engines: {node: '>=6.9.0'}
 
+  '@codingame/esbuild-import-meta-url-plugin@1.0.3':
+    resolution: {integrity: sha512-SAIOsWZteIWYAk04BCqQ+ugu8KiJm8EplQbMvxJl905uZv3r+21+XjtGg/zzrbxlVAY1cP+hGAG7z7sBPmy63w==}
+
   '@codingame/monaco-vscode-api@36.0.0':
     resolution: {integrity: sha512-bDse4v0w7B6EWPGT/vgFTer9rdOCEoEUzRcHKbs71Ow04OxNlFfvdFL8UgP1Yui8RSJdAwfc7YFdQ1g0ZZl5TQ==}
 
@@ -807,6 +819,9 @@ packages:
 
   '@codingame/monaco-vscode-keybindings-service-override@36.0.0':
     resolution: {integrity: sha512-6TbJrEVesP/3R9cfSnE/WnYjH7OK1S8GrsHuOq/3saW+jqlSsC5jvBSrCPxzlN1Y0Gfo9VklOB/IPAr+HbrV5A==}
+
+  '@codingame/monaco-vscode-languages-service-override@36.0.0':
+    resolution: {integrity: sha512-KW/o6D94+PZskKXhrMyTOFCNv1mOiJExK4Z7TGae0dCYWIy26612EM02ETgBYQH88YNdnkXf8muGXtyoplTW8Q==}
 
   '@codingame/monaco-vscode-layout-service-override@36.0.0':
     resolution: {integrity: sha512-GBGDkOiECf3DQNCc2cBwX91+2IwWVJC7Ng3L2MhMA8CFbBG+Zi1MIcKD4xxQVZWWsjP50h9s/5kJDV+DvpJfnw==}
@@ -3065,6 +3080,9 @@ packages:
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
 
+  import-meta-resolve@4.2.0:
+    resolution: {integrity: sha512-Iqv2fzaTQN28s/FwZAoFq0ZSs/7hMAHJVX+w8PZl3cY19Pxk6jFFalxQoIfW2826i/fDLXv8IiEZRIT0lDuWcg==}
+
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
 
@@ -4700,6 +4718,11 @@ snapshots:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
 
+  '@codingame/esbuild-import-meta-url-plugin@1.0.3':
+    dependencies:
+      esbuild: 0.28.0
+      import-meta-resolve: 4.2.0
+
   '@codingame/monaco-vscode-api@36.0.0':
     dependencies:
       '@codingame/monaco-vscode-base-service-override': 36.0.0
@@ -4775,6 +4798,11 @@ snapshots:
       '@codingame/monaco-vscode-api': 36.0.0
 
   '@codingame/monaco-vscode-keybindings-service-override@36.0.0':
+    dependencies:
+      '@codingame/monaco-vscode-api': 36.0.0
+      '@codingame/monaco-vscode-files-service-override': 36.0.0
+
+  '@codingame/monaco-vscode-languages-service-override@36.0.0':
     dependencies:
       '@codingame/monaco-vscode-api': 36.0.0
       '@codingame/monaco-vscode-files-service-override': 36.0.0
@@ -6888,6 +6916,8 @@ snapshots:
       safer-buffer: 2.1.2
 
   ieee754@1.2.1: {}
+
+  import-meta-resolve@4.2.0: {}
 
   inherits@2.0.4: {}
 

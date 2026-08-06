@@ -88,6 +88,7 @@ export function initWorkbench(): Promise<void> {
       { default: getEditorServiceOverride },
       { default: getFilesServiceOverride },
       { default: getKeybindingsServiceOverride },
+      { default: getLanguagesServiceOverride },
       { default: getModelServiceOverride },
       { default: getQuickAccessServiceOverride },
       { default: getTextmateServiceOverride },
@@ -98,6 +99,7 @@ export function initWorkbench(): Promise<void> {
       import("@codingame/monaco-vscode-editor-service-override"),
       import("@codingame/monaco-vscode-files-service-override"),
       import("@codingame/monaco-vscode-keybindings-service-override"),
+      import("@codingame/monaco-vscode-languages-service-override"),
       import("@codingame/monaco-vscode-model-service-override"),
       import("@codingame/monaco-vscode-quickaccess-service-override"),
       import("@codingame/monaco-vscode-textmate-service-override"),
@@ -109,6 +111,11 @@ export function initWorkbench(): Promise<void> {
       ...getFilesServiceOverride(),
       ...getModelServiceOverride(),
       ...getEditorServiceOverride(openEditor),
+      // Without this the standalone ILanguageService stays in place, nothing
+      // handles `contributes.languages`, and every grammar extension is rejected
+      // with "Unknown language in contributes.grammars.language" - leaving the
+      // whole buffer one colour (design doc 3.3).
+      ...getLanguagesServiceOverride(),
       ...getTextmateServiceOverride(),
       ...getThemeServiceOverride(),
       ...getKeybindingsServiceOverride(),
