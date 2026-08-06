@@ -33,7 +33,16 @@ export interface DaemonStatus {
     nodeVersion: string;
     capabilities: string[];
   };
-  error?: { kind: string; message: string; hint?: string; logTail?: string[] };
+  error?: {
+    kind: string;
+    message: string;
+    hint?: string;
+    logTail?: string[];
+    /** Present for `port-in-use`: who actually holds it, so the UI need not parse `message`. */
+    conflict?: { pid: number; processName?: string; port: number };
+  };
+  /** Set when the daemon's protocol version differs from the app's. */
+  skew?: { daemonProtocol: string; appProtocol: string };
 }
 
 export interface LocalDaemon {
@@ -54,18 +63,30 @@ interface ExecResult {
   timedOut: boolean;
 }
 
+function tryParse(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseJson<T>(result: ExecResult, what: string): T {
   if (result.timedOut) throw new Error(`${what} timed out`);
-  const text = result.stdout.trim();
-  if (!text) {
-    // A verb that printed nothing failed before it could produce JSON; stderr is the only clue.
-    throw new Error(result.stderr.trim() || `${what} produced no output`);
+
+  const out = tryParse(result.stdout.trim());
+  if (out !== undefined) return out as T;
+
+  // A failing verb prints its `{ error: … }` body to stderr and exits non-zero, so the structured
+  // diagnosis lives there, not in stdout. Returning it keeps `state: "failed"` reachable as a value
+  // instead of forcing every caller to reconstruct a status from a thrown string.
+  const err = tryParse(result.stderr.trim());
+  if (err !== undefined && typeof err === "object" && err !== null && "error" in err) {
+    return err as T;
   }
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error(`${what} produced output that is not JSON: ${text.slice(0, 200)}`);
-  }
+
+  const detail = result.stderr.trim() || result.stdout.trim();
+  throw new Error(detail ? `${what} failed: ${detail.slice(0, 400)}` : `${what} produced no output`);
 }
 
 export function createTauriLocalDaemon(): LocalDaemon {
@@ -80,8 +101,19 @@ export function createTauriLocalDaemon(): LocalDaemon {
   const portArgs = (port?: number) => (port === undefined ? [] : ["--port", String(port)]);
 
   // Every verb is asked for --json; the human-readable form exists for the terminal, not for us.
-  const statusLike = async (verb: string, port?: number, timeoutMs?: number): Promise<DaemonStatus> =>
-    parseJson<DaemonStatus>(await exec(["daemon", verb, ...portArgs(port), "--json"], timeoutMs), `daemon ${verb}`);
+  const statusLike = async (verb: string, port?: number, timeoutMs?: number): Promise<DaemonStatus> => {
+    const parsed = parseJson<Partial<DaemonStatus>>(
+      await exec(["daemon", verb, ...portArgs(port), "--json"], timeoutMs),
+      `daemon ${verb}`,
+    );
+    // A stderr-derived body is just `{ error }` — it never restates the state or the URL it was
+    // asked about, so fill both in rather than handing callers a partial status.
+    return {
+      ...parsed,
+      state: parsed.state ?? (parsed.error ? "failed" : "stopped"),
+      url: parsed.url ?? (port === undefined ? "" : `ws://127.0.0.1:${port}`),
+    } as DaemonStatus;
+  };
 
   return {
     async paths() {

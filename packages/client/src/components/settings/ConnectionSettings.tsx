@@ -1,6 +1,7 @@
 import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
 import { selectActiveRelayAccount } from "../../store/context.js";
+import { LocalDaemonSettings } from "../DaemonControls.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { Switch } from "../ui/switch.js";
@@ -35,6 +36,11 @@ export function ConnectionSettings() {
         <Label htmlFor="settings-display-name" className="text-xs font-medium text-muted-foreground">Display name</Label>
         <Input id="settings-display-name" aria-label="display name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
+
+      {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
+          offers for a daemon this session started. Renders nothing where there is no local daemon
+          to manage (the web build, and any caller that did not mount `LocalDaemonProvider`). */}
+      <LocalDaemonSettings />
 
       {hasRelayAccount && account ? (
         <div className="flex items-center gap-2">

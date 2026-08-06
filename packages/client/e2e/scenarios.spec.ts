@@ -140,6 +140,90 @@ test("local connection settings keep local fields and drop the relay toggle", as
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 });
 
+test("a stopped daemon offers Start in the panel's actions seam", async ({ page }) => {
+  await gotoScenario(page, "daemon-stopped");
+
+  const panel = page.getByLabel("daemon unavailable");
+  await expect(panel).toBeVisible();
+  // The seam is additive: Retry and the cadre up hint the panel owns are both still there.
+  await expect(panel.getByLabel("retry daemon connection")).toBeVisible();
+  await expect(panel.getByText("cadre up")).toBeVisible();
+
+  const start = panel.getByLabel("start daemon");
+  await expect(start).toBeVisible();
+  await expect(start).toBeEnabled();
+  await expect(start).toHaveText("Start daemon");
+});
+
+test("a start in flight disables the button and says so", async ({ page }) => {
+  await gotoScenario(page, "daemon-starting");
+
+  const start = page.getByLabel("start daemon");
+  await expect(start).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveText(/Starting/);
+});
+
+test("a start with no Node reports the engine's reason and hint, and offers no start", async ({ page }) => {
+  await gotoScenario(page, "daemon-error-node-missing");
+
+  const failure = page.getByLabel("daemon failure");
+  await expect(failure).toContainText("CADRE needs Node.js 22 or newer");
+  await expect(failure).toContainText("set CADRE_NODE");
+  await expect(page.getByLabel("start daemon")).toHaveCount(0);
+});
+
+test("a port held by a stranger names it and offers a port change, never a start", async ({ page }) => {
+  await gotoScenario(page, "daemon-error-port-in-use");
+
+  await expect(page.getByLabel("daemon failure")).toContainText("in use by pid 4216 (node.exe)");
+  await expect(page.getByLabel("change daemon port")).toBeVisible();
+  await expect(page.getByLabel("start daemon")).toHaveCount(0);
+});
+
+test("a crash on start shows the log tail inline with the log affordances", async ({ page }) => {
+  await gotoScenario(page, "daemon-error-crash-on-start");
+
+  await expect(page.getByLabel("daemon failure")).toContainText("started and then exited (code 1)");
+  const tail = page.getByLabel("daemon log tail");
+  await expect(tail).toBeVisible();
+  await expect(tail).toContainText("FATAL daemon Error: EPERM");
+  await expect(page.getByLabel("open daemon log folder")).toBeVisible();
+  await expect(page.getByLabel("show full daemon log")).toBeVisible();
+});
+
+test("an adopted foreground daemon says where to stop it and offers no Stop", async ({ page }) => {
+  await gotoScenario(page, "daemon-adopted-foreground");
+
+  const block = page.getByLabel("local daemon");
+  await expect(block).toBeVisible();
+  await expect(block.getByLabel("daemon state")).toContainText("running");
+  await expect(block.getByLabel("daemon origin"))
+    .toHaveText("This daemon was started from a terminal (cadre up, pid 61176) - stop it there.");
+  await expect(page.getByLabel("stop daemon")).toHaveCount(0);
+  await expect(page.getByLabel("restart daemon")).toHaveCount(0);
+});
+
+test("a daemon this app started is the one case Stop is offered", async ({ page }) => {
+  await gotoScenario(page, "daemon-app-started");
+
+  const block = page.getByLabel("local daemon");
+  await expect(block.getByLabel("daemon state")).toContainText("pid 61176, port 7878");
+  await expect(block).toContainText("node v22.14.0");
+  await expect(page.getByLabel("stop daemon")).toBeVisible();
+  await expect(page.getByLabel("daemon origin")).toHaveCount(0);
+});
+
+test("protocol skew warns and offers Restart while keeping the connection", async ({ page }) => {
+  await gotoScenario(page, "daemon-version-skew");
+
+  await expect(page.getByLabel("daemon protocol skew"))
+    .toContainText("This daemon speaks protocol 0.0.9; the app expects 0.1.0.");
+  await expect(page.getByLabel("restart daemon")).toBeVisible();
+  // Kept, not refused: the panel is for a broken connection and this connection is fine.
+  await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
+});
+
 test("tool-calls scenario exposes tool inputs and results", async ({ page }) => {
   await gotoScenario(page, "tool-calls");
 

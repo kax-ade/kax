@@ -88,3 +88,47 @@ test("worktree overflow menu triggers merge", async ({ page }) => {
   // selecting the item dispatches through the controller and closes the menu
   await expect(page.getByRole("menuitem", { name: "merge feat/x" })).toHaveCount(0);
 });
+
+test("Start daemon runs the engine's start and then reconnects through the controller", async ({ page }) => {
+  await gotoScenario(page, "daemon-stopped");
+
+  await page.getByLabel("start daemon").click();
+
+  // The engine was asked to start, and the running result drove exactly one reconnect (7.8: a poll
+  // that merely notices a daemon must not dial on its own).
+  await expect(page.getByLabel("stop daemon")).toBeVisible();
+  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
+  expect(calls).toContain("start");
+  expect(await page.evaluate(() => window.__cadreDaemonReconnects ?? 0)).toBe(1);
+});
+
+test("Stop is sent only for a daemon this app started", async ({ page }) => {
+  await gotoScenario(page, "daemon-app-started");
+  await page.getByLabel("stop daemon").click();
+  await expect
+    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
+    .toBe(true);
+  await expect(page.getByLabel("daemon state")).toContainText("stopped");
+});
+
+test("an adopted daemon is never asked to stop, whatever the user clicks", async ({ page }) => {
+  await gotoScenario(page, "daemon-adopted-foreground");
+
+  await expect(page.getByLabel("stop daemon")).toHaveCount(0);
+  // The log affordance is still there, so the panel is live rather than merely missing controls.
+  await page.getByLabel("open daemon log folder").click();
+  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
+  expect(calls).toContain("reveal");
+  expect(calls).not.toContain("stop");
+});
+
+test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) => {
+  await gotoScenario(page, "daemon-error-port-in-use");
+  const before = (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length;
+
+  await page.getByLabel("retry daemon connection").click();
+
+  await expect
+    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length)
+    .toBeGreaterThan(before);
+});
