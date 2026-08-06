@@ -118,6 +118,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingFanoutAdds.delete(machineId);
       transport.removeMachine(machineId);
       store.getState().removeMachineSessions(machineId);
+      store.getState().removeMachineProjects(machineId);
     }
   }
 

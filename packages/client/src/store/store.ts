@@ -92,6 +92,7 @@ export interface SessionState {
   setMachines(machines: MachineInfo[], contextId?: ContextId): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
+  removeMachineProjects(machineId: string, contextId?: ContextId): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
@@ -394,6 +395,22 @@ export function createSessionStore(): StoreApi<SessionState> {
           ctx.turns.delete(sessionId);
         }
       }),
+    /**
+     * The projects analogue of `removeMachineSessions`: a machine leaving the pool takes its
+     * projects with it, since nothing will refresh them and a stale row offers actions that cannot
+     * reach anything. Worktrees are keyed by `projectId`, so they go too.
+     */
+    removeMachineProjects: (machineId, contextId) =>
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+        const dropped = [...ctx.projects.values()]
+          .filter((project) => project.machineId === machineId)
+          .map((project) => project.projectId);
+        if (dropped.length === 0) return;
+        for (const projectId of dropped) {
+          ctx.projects.delete(projectId);
+          ctx.worktrees.delete(projectId);
+        }
+      }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
@@ -443,7 +460,14 @@ export function createSessionStore(): StoreApi<SessionState> {
         }
         case "project.list.result": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-            ctx.projects = new Map<string, ProjectInfo>();
+            // Merge per machine rather than replacing. `project.list` is broadcast to every pooled
+            // client, so under fan-out each machine answers with only its own projects and a
+            // wholesale replace left just the last responder's. The incoming batch names the
+            // machines it speaks for, so drop only those and insert.
+            const machineIds = new Set(event.projects.map((p) => p.machineId));
+            for (const [projectId, project] of ctx.projects) {
+              if (machineIds.has(project.machineId)) ctx.projects.delete(projectId);
+            }
             for (const p of event.projects) ctx.projects.set(p.projectId, p);
           });
           break;
