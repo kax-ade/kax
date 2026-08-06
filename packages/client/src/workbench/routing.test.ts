@@ -33,6 +33,15 @@ describe("resolveTarget", () => {
     expect(resolveTarget("file:///C:/nowhere/a.ts", opts)).toBeUndefined();
   });
 
+  it("ignores a session with no cwd rather than letting it capture everything", () => {
+    const withEmpty = {
+      ...opts,
+      sessions: [...sessions, { sessionId: "empty", cwd: "", machineId: "local" }],
+    };
+    expect(resolveTarget("file:///C:/nowhere/a.ts", withEmpty)).toBeUndefined();
+    expect(resolveTarget("file:///C:/work/repo/README.md", withEmpty)?.sessionId).toBe("outer");
+  });
+
   it("refuses sessions on a non-local machine", () => {
     expect(resolveTarget("file:///C:/elsewhere/a.ts", opts)).toBeUndefined();
   });

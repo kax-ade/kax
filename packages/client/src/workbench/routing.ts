@@ -51,6 +51,9 @@ export function resolveTarget(uri: string, opts: ResolveOpts): Target | undefine
   for (const session of opts.sessions) {
     if (session.machineId !== opts.localMachineId) continue;
     const root = fold(normalize(session.cwd));
+    // isUnderRoot("", p) is true for any absolute path, so a session with no cwd
+    // would capture every file in the workspace. Skip it instead.
+    if (!root) continue;
     // isUnderRoot does a real path-boundary check, so /work/repo2 does not
     // match a /work/repo root.
     if (!isUnderRoot(root, probe)) continue;
