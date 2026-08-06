@@ -101,6 +101,20 @@ async function createRotateFixture(ctx: TestContext) {
   return { owner, admin, member, outsider, workspace, machine, archive };
 }
 
+/** An archive owned by a machine, so the F1 writer lease applies to it. */
+async function createFencedFixture(ctx: TestContext, sessionId = "S-fence") {
+  const owner = await createUser(ctx.store, `${sessionId}@example.com`, "Owner");
+  const workspace = await ctx.store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+  await ctx.store.updateWorkspaceArchiveSettings({ workspaceId: workspace.id, archiveEnabled: true });
+  await ctx.store.setUserRecoveryKey({ userId: owner.id, recoveryPublicKey: "UPK", recoveryCodeWrap: "{}" });
+  const machine = await ctx.store.createMachine(`pk-${sessionId}`, "box", owner.id, workspace.id);
+  const archive = await ctx.store.createSessionArchive({
+    sessionId, workspaceId: workspace.id, ownerUserId: owner.id, machineId: machine.id, vendor: "claude",
+  });
+  const headers = { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` };
+  return { owner, workspace, machine, archive, headers };
+}
+
 describe("archive routes", () => {
   let app: FastifyInstance | undefined;
 
@@ -1256,6 +1270,211 @@ describe("archive routes", () => {
 
       expect(res.statusCode).toBe(409);
       expect(res.json()).toEqual({ error: "archive storage not configured" });
+    });
+  });
+
+  describe("writer lease (F1)", () => {
+    const LEASE_A = { fenceEpoch: 1, writerId: "w-a" };
+    const LEASE_B = { fenceEpoch: 2, writerId: "w-b" };
+
+    /** Every archive-mutating route, with a body that succeeds when the lease is valid. */
+    const mutations = (sessionId: string) => [
+      { name: "chunk register", method: "POST" as const, url: `/archives/${sessionId}/chunks`, payload: { index: 0 } },
+      { name: "chunk confirm", method: "PUT" as const, url: `/archives/${sessionId}/chunks/0`, payload: { nonce: "n", size: 4 } },
+      { name: "rotate key", method: "POST" as const, url: `/archives/${sessionId}/rotate-key`, payload: { reason: "resume" } },
+      { name: "key wrap", method: "POST" as const, url: `/archives/${sessionId}/keywraps`, payload: keyWrapPayload("owner") },
+      { name: "status patch", method: "PATCH" as const, url: `/archives/${sessionId}`, payload: { status: "complete" } },
+    ];
+
+    it("refuses every archive-mutating route from a stale lease", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-stale");
+      // A restarted daemon on the same identity claimed a higher epoch over its
+      // machine-authenticated uplink.
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_B, now: 100 });
+
+      for (const mutation of mutations("S-stale")) {
+        const res = await app.inject({
+          method: mutation.method, url: mutation.url, headers: fx.headers,
+          payload: { ...mutation.payload, ...LEASE_A },
+        });
+        expect(res.statusCode, mutation.name).toBe(409);
+        expect(res.json(), mutation.name).toMatchObject({ code: "identity_fenced" });
+      }
+      // Nothing the loser sent reached the archive.
+      expect(await ctx.store.listArchiveChunks(fx.archive.id)).toEqual([]);
+      expect(await ctx.store.listArchiveKeyWraps(fx.archive.id)).toEqual([]);
+      expect(await ctx.store.findSessionArchiveById(fx.archive.id)).toMatchObject({ status: "active", currentKeyId: 0 });
+    });
+
+    it("hands writes to the highest lease and locks the previous holder out", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-failover");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+
+      // A writes while it holds the lease.
+      const beforeFailover = await app.inject({
+        method: "POST", url: "/archives/S-failover/chunks", headers: fx.headers,
+        payload: { index: 0, ...LEASE_A },
+      });
+      expect(beforeFailover.statusCode).toBe(200);
+
+      // The daemon restarts (or a second host starts) and claims a higher epoch.
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_B, now: 200 });
+
+      const afterFailover = await app.inject({
+        method: "POST", url: "/archives/S-failover/chunks", headers: fx.headers,
+        payload: { index: 1, ...LEASE_A },
+      });
+      expect(afterFailover.statusCode).toBe(409);
+      expect(afterFailover.json()).toMatchObject({ code: "identity_fenced" });
+
+      // The new holder writes normally: failover is automatic, not an outage.
+      const winner = await app.inject({
+        method: "POST", url: "/archives/S-failover/chunks", headers: fx.headers,
+        payload: { index: 1, ...LEASE_B },
+      });
+      expect(winner.statusCode).toBe(200);
+    });
+
+    it("keeps admitting a reconnecting daemon presenting the lease it already holds", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-reconnect");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+      // Socket died uncleanly; the same process reconnects with the identical lease.
+      const reclaim = await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 200 });
+      expect(reclaim).toMatchObject({ outcome: "held" });
+
+      for (const mutation of mutations("S-reconnect")) {
+        const res = await app.inject({
+          method: mutation.method, url: mutation.url, headers: fx.headers,
+          payload: { ...mutation.payload, ...LEASE_A },
+        });
+        expect(res.statusCode, mutation.name).toBe(200);
+      }
+      expect((await ctx.store.getMachineFence(fx.machine.id))!.conflictCount).toBe(0);
+    });
+
+    it("refuses a data write from a lease the relay has never seen claimed", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-early");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+
+      // A bigger number is not proof of anything: only a claim over the machine-
+      // authenticated uplink moves the mark. Otherwise a host whose uplink is partitioned
+      // (or any holder of the owning user's token) could write alongside the real holder.
+      const early = await app.inject({
+        method: "POST", url: "/archives/S-early/chunks", headers: fx.headers,
+        payload: { index: 0, ...LEASE_B },
+      });
+      expect(early.statusCode).toBe(409);
+      expect(early.json()).toMatchObject({ code: "lease_not_established" });
+      // Retryable, not a fence: no conflict recorded, and the mark is untouched.
+      expect(await ctx.store.getMachineFence(fx.machine.id)).toMatchObject({
+        fenceEpoch: 1, writerId: "w-a", conflictCount: 0,
+      });
+      expect(await ctx.store.listArchiveChunks(fx.archive.id)).toEqual([]);
+    });
+
+    it("archives normally while no daemon has ever claimed the identity", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-unclaimed");
+      // A daemon whose uplink cannot connect (websocket blocked, say) still holds a locally
+      // minted lease. With no holder on record there is nothing to fence it against, so it
+      // keeps archiving exactly as it did before F1.
+      const res = await app.inject({
+        method: "POST", url: "/archives/S-unclaimed/chunks", headers: fx.headers,
+        payload: { index: 0, ...LEASE_B },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(await ctx.store.getMachineFence(fx.machine.id)).toMatchObject({ fenceEpoch: 0, conflictCount: 0 });
+    });
+
+    it("refuses a chunk write whose writer id is not the holder, even at the right epoch", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-guess");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, fenceEpoch: 1, writerId: "w-secret", now: 100 });
+
+      const guess = await app.inject({
+        method: "POST", url: "/archives/S-guess/chunks", headers: fx.headers,
+        payload: { index: 0, fenceEpoch: 1, writerId: "w-guessed" },
+      });
+      expect(guess.statusCode).toBe(409);
+      expect(guess.json()).toMatchObject({ code: "identity_fenced" });
+      // Omitting the writer id is not a way around it either.
+      const omitted = await app.inject({
+        method: "POST", url: "/archives/S-guess/chunks", headers: fx.headers,
+        payload: { index: 0, fenceEpoch: 1 },
+      });
+      expect(omitted.statusCode).toBe(409);
+      expect(await ctx.store.listArchiveChunks(fx.archive.id)).toEqual([]);
+    });
+
+    it("refuses an unfenced chunk write once a daemon holds the lease", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-unfenced");
+      const before = await app.inject({
+        method: "POST", url: "/archives/S-unfenced/chunks", headers: fx.headers, payload: { index: 0 },
+      });
+      expect(before.statusCode).toBe(200); // pre-F1 daemon, nothing has claimed yet
+
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+      const after = await app.inject({
+        method: "POST", url: "/archives/S-unfenced/chunks", headers: fx.headers, payload: { index: 1 },
+      });
+      expect(after.statusCode).toBe(409);
+      expect(after.json()).toMatchObject({ code: "lease_not_established" });
+      // Not attributed to a duplicate host: an upgraded relay in front of an older daemon
+      // looks the same, and a false alarm would make the operator signal useless.
+      expect((await ctx.store.getMachineFence(fx.machine.id))!.conflictCount).toBe(0);
+    });
+
+    it("still lets a user device with no lease rotate a key", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-device");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+
+      // Revocation-driven rotation is initiated by a user device, which holds no lease.
+      const rotate = await app.inject({
+        method: "POST", url: "/archives/S-device/rotate-key", headers: fx.headers, payload: { reason: "revocation" },
+      });
+      expect(rotate.statusCode).toBe(200);
+      expect(rotate.json()).toEqual({ newKeyId: 1 });
+    });
+
+    it("makes duplicate identity use visible to the machine owner", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-visible");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_B, now: 100 });
+
+      const clean = await app.inject({ method: "GET", url: `/machines/${fx.machine.id}/fence`, headers: fx.headers });
+      expect(clean.statusCode).toBe(200);
+      expect(clean.json()).toMatchObject({ machineId: fx.machine.id, fenceEpoch: 2, writerId: "w-b", conflictCount: 0 });
+
+      await app.inject({
+        method: "POST", url: "/archives/S-visible/chunks", headers: fx.headers, payload: { index: 0, ...LEASE_A },
+      });
+
+      const dirty = await app.inject({ method: "GET", url: `/machines/${fx.machine.id}/fence`, headers: fx.headers });
+      expect(dirty.json()).toMatchObject({ machineId: fx.machine.id, fenceEpoch: 2, conflictCount: 1 });
+      expect(dirty.json().conflictAt).toEqual(expect.any(Number));
+
+      // Not readable by an unrelated user.
+      const outsider = await createUser(ctx.store, "fence-outsider@example.com", "Outsider");
+      const denied = await app.inject({
+        method: "GET", url: `/machines/${fx.machine.id}/fence`,
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, outsider.id)}` },
+      });
+      expect(denied.statusCode).toBe(401);
     });
   });
 });

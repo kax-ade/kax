@@ -2,6 +2,7 @@ export { SessionArchiver, FLUSH_PERIOD_MS, FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE
 export type { ArchiveClientLike, ArchiverDeps, ArchiverInit, ArchiverState } from "./archiver.js";
 export { ArchiveClient, ArchiveHttpError } from "./client.js";
 export type { ArchiveClientOptions } from "./client.js";
+export { claimWriterLease, fenceCounterPath, publishWriterLease, revokeWriterLease, writerLeaseFor } from "./fence.js";
 export { downloadAndDecrypt, restoreForkTranscript } from "./fork.js";
 export type { ForkArchiveClient, RestoreForkTranscript, RestoreForkTranscriptDeps } from "./fork.js";
 export { SessionKeyStore } from "./key-store.js";

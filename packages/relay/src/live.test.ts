@@ -213,4 +213,93 @@ describe("relay live layer", () => {
     expect(offline).toEqual({ type: "registry.machine.offline", machineId });
     expect(online.has(machineId)).toBe(false);
   });
+
+  describe("writer lease (F1)", () => {
+    const helloWith = (lease: { fenceEpoch: number; writerId: string }) => ({
+      type: "uplink.hello", sessions: [], capabilities: [], ...lease,
+    });
+
+    it("records the lease a claiming uplink presents", async () => {
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      machine.emit("uplink", helloWith({ fenceEpoch: 3, writerId: "w-a" }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await store.getMachineFence(machineId)).toMatchObject({ fenceEpoch: 3, writerId: "w-a", conflictCount: 0 });
+    });
+
+    it("fences the previous uplink when a higher lease arrives, and disconnects it", async () => {
+      const token = await auth.issueToken({ kind: "machine", id: machineId });
+      const first = connect(token);
+      await once(first, "connect");
+      first.emit("uplink", helloWith({ fenceEpoch: 1, writerId: "w-a" }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const fenced = once<{ type: string; reason: string; fenceEpoch: number; machineId: string }>(first, "fenced");
+      const disconnected = once<string>(first, "disconnect");
+      const second = connect(token);
+      await once(second, "connect");
+      second.emit("uplink", helloWith({ fenceEpoch: 2, writerId: "w-b" }));
+
+      expect(await fenced).toEqual({
+        type: "machine.fenced", machineId, reason: "identity-fenced", fenceEpoch: 2,
+      });
+      await disconnected;
+      expect(await store.getMachineFence(machineId)).toMatchObject({ fenceEpoch: 2, writerId: "w-b", conflictCount: 1 });
+    });
+
+    it("fences a stale uplink that claims an epoch it no longer holds", async () => {
+      const token = await auth.issueToken({ kind: "machine", id: machineId });
+      await store.claimMachineFence({ machineId, fenceEpoch: 5, writerId: "w-b", now: Date.now() });
+      const loser = connect(token);
+      await once(loser, "connect");
+      const fenced = once<{ fenceEpoch: number }>(loser, "fenced");
+      const disconnected = once<string>(loser, "disconnect");
+      loser.emit("uplink", helloWith({ fenceEpoch: 4, writerId: "w-a" }));
+      expect((await fenced).fenceEpoch).toBe(5);
+      await disconnected;
+      // The loser's hello is dropped whole: it must not repopulate the registry either.
+      expect(await store.getMachineFence(machineId)).toMatchObject({ fenceEpoch: 5, writerId: "w-b" });
+    });
+
+    it("does not fence a reconnect from the daemon that already holds the lease", async () => {
+      const token = await auth.issueToken({ kind: "machine", id: machineId });
+      const lease = { fenceEpoch: 1, writerId: "w-a" };
+      const first = connect(token);
+      await once(first, "connect");
+      first.emit("uplink", helloWith(lease));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // Same process, new socket after an unclean close - the case that makes "refuse a
+      // second concurrent uplink" wrong. It must be admitted, and it must not fence itself.
+      let fencedEvents = 0;
+      const second = connect(token);
+      second.on("fenced", () => { fencedEvents += 1; });
+      first.on("fenced", () => { fencedEvents += 1; });
+      await once(second, "connect");
+      second.emit("uplink", {
+        ...helloWith(lease),
+        sessions: [{
+          sessionId: "s-live", machineId, class: "app-managed", status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(fencedEvents).toBe(0);
+      expect(second.connected).toBe(true);
+      expect(await store.listSessions(machineId)).toHaveLength(1);
+      expect(await store.getMachineFence(machineId)).toMatchObject({ fenceEpoch: 1, writerId: "w-a", conflictCount: 0 });
+    });
+
+    it("leaves an older daemon that presents no lease alone", async () => {
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      let fencedEvents = 0;
+      machine.on("fenced", () => { fencedEvents += 1; });
+      machine.emit("uplink", { type: "uplink.hello", sessions: [], capabilities: [] });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(fencedEvents).toBe(0);
+      expect(await store.getMachineFence(machineId)).toMatchObject({ fenceEpoch: 0, conflictCount: 0 });
+    });
+  });
 });

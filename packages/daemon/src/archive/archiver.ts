@@ -15,12 +15,15 @@ import type {
   ArchiveInfo,
   ArchiveKeyWrapPostRequest,
   ArchiveRotateKeyResponse,
+  ArchiveStatusPatch,
   ArchiveVendor,
   ChunkConfirmRequest,
   ChunkRegisterRequest,
   ChunkRegisterResponse,
+  WriterLease,
 } from "@cadre/protocol";
 import { ArchiveHttpError } from "./client.js";
+import { writerLeaseFor } from "./fence.js";
 import type { SessionKeyStore } from "./key-store.js";
 
 export const FLUSH_PERIOD_MS = 10_000;
@@ -31,16 +34,23 @@ export interface ArchiveClientLike {
   createArchive(body: ArchiveCreateRequest): Promise<ArchiveInfo>;
   findArchive(sessionId: string): Promise<ArchiveInfo | null>;
   getArchiveContents(sessionId: string, options?: { grantMachineId?: string; grantSessionId?: string }): Promise<ArchiveContentsResponse>;
-  patchStatus(sessionId: string, body: { status: "active" | "complete" | "failed" }): Promise<ArchiveInfo>;
+  patchStatus(sessionId: string, body: ArchiveStatusPatch): Promise<ArchiveInfo>;
   registerChunk(sessionId: string, body: ChunkRegisterRequest): Promise<ChunkRegisterResponse>;
   confirmChunk(sessionId: string, index: number, body: ChunkConfirmRequest): Promise<void>;
   postKeyWrap(sessionId: string, body: ArchiveKeyWrapPostRequest): Promise<void>;
-  rotateKeyEpoch(sessionId: string, operationId?: string): Promise<ArchiveRotateKeyResponse>;
+  rotateKeyEpoch(sessionId: string, operationId?: string, lease?: WriterLease): Promise<ArchiveRotateKeyResponse>;
   putObject(putUrl: string, ciphertext: Uint8Array): Promise<void>;
 }
 
 export interface ArchiverDeps {
   client: ArchiveClientLike;
+  /**
+   * F1: the writer lease this daemon presents on every archive-mutating call
+   * (bundled-daemon design §15). Defaults to the lease the machine's forwarder claimed at
+   * startup; injectable for tests. Absent means "present no lease", which is what a
+   * daemon that never reached the relay does.
+   */
+  writerLease?: () => WriterLease | undefined;
   sessionKeyStore?: SessionKeyStore;
   onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
   readBytes: (path: string, from: number, to: number) => Promise<Uint8Array>;
@@ -65,7 +75,8 @@ export interface ArchiverState {
   nextIndex: number;
   keyId: number;
   consecutiveFailures: number;
-  status: "active" | "disabled" | "failed" | "complete";
+  /** `fenced`: another writer holds this machine identity's lease (F1). Terminal. */
+  status: "active" | "disabled" | "failed" | "complete" | "fenced";
 }
 
 export async function statSize(path: string): Promise<number> {
@@ -98,6 +109,8 @@ function errorCodeOf(err: ArchiveHttpError): string | undefined {
 export class SessionArchiver {
   private state?: ArchiverState;
   private timer?: ReturnType<typeof setInterval>;
+  /** F1: so a permanently unclaimed lease is reported once, not every tick or never. */
+  private reportedUnestablishedLease = false;
   private currentFlush: Promise<void> | undefined;
   private keyOp: Promise<unknown> = Promise.resolve();
 
@@ -210,7 +223,7 @@ export class SessionArchiver {
     await this.flush();
     if (this.state.status !== "active") return;
     try {
-      await this.deps.client.patchStatus(this.init.sessionId, { status: "complete" });
+      await this.deps.client.patchStatus(this.init.sessionId, { status: "complete", ...this.lease() });
       this.state.status = "complete";
     } catch {
       // Leave active; a future daemon run can resume and finalize.
@@ -260,17 +273,65 @@ export class SessionArchiver {
   }
 
   /**
+   * F1: the lease proving this process is the writer for its machine identity, spread into
+   * every mutating request body. Empty before the forwarder has claimed one (or on a
+   * daemon whose uplink never came up), which the relay tolerates until some daemon does.
+   */
+  private lease(): WriterLease | Record<string, never> {
+    return this.currentLease() ?? {};
+  }
+
+  private currentLease(): WriterLease | undefined {
+    if (this.deps.writerLease !== undefined) return this.deps.writerLease();
+    return writerLeaseFor(this.init.machineId);
+  }
+
+  /** Rotation builds its body inside the client, so the lease rides a third argument. */
+  private async rotate(operationId: string): Promise<ArchiveRotateKeyResponse> {
+    const lease = this.currentLease();
+    return lease === undefined
+      ? await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId)
+      : await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId, lease);
+  }
+
+  /**
+   * F1: the relay refused this write because another writer holds the machine identity's
+   * lease — a state dir running on two hosts. Terminal by design: retrying is what turns a
+   * duplicate identity into a livelock, and every remaining route (including the status
+   * patch that would otherwise report *the survivor's* archive as failed) is fenced too.
+   */
+  /**
+   * An unestablished lease is retried indefinitely, so without this the archive would sit
+   * "active" and make no progress with nothing said. Logged once per archiver: the usual
+   * cause is a startup window that resolves in seconds, the pathological one is an uplink
+   * that never connects.
+   */
+  private reportUnestablishedLease(): void {
+    if (this.reportedUnestablishedLease) return;
+    this.reportedUnestablishedLease = true;
+    console.error(
+      `[cadred:archive] ${this.init.sessionId}: the relay has not seen this machine's writer lease claimed; ` +
+      `retrying every flush. Archiving stays paused until the relay uplink connects.`,
+    );
+  }
+
+  private fenceOut(): void {
+    this.stop();
+    if (this.state !== undefined) this.state.status = "fenced";
+  }
+
+  /**
    * Claims a fresh key epoch, retrying once. Safe because `operationId` makes the
    * relay apply the rotation at most once, so the retry either lands the original
    * rotation or returns the epoch it already created.
    */
   private async claimEpoch(operationId: string): Promise<ArchiveRotateKeyResponse> {
     try {
-      return await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId);
+      return await this.rotate(operationId);
     } catch (err) {
       // A 4xx is a decision, not a blip; only retry transport/server failures.
       if (err instanceof ArchiveHttpError && err.status < 500) throw err;
-      return await this.deps.client.rotateKeyEpoch(this.init.sessionId, operationId);
+      return await this.rotate(operationId);
     }
   }
 
@@ -326,6 +387,7 @@ export class SessionArchiver {
       boxed: sealed.ciphertext,
       nonce: sealed.nonce,
       senderPublicKey: eph.publicKey,
+      ...this.lease(),
     });
   }
 
@@ -367,10 +429,22 @@ export class SessionArchiver {
         registered = await this.deps.client.registerChunk(this.init.sessionId, {
           index,
           expectedKeyId: state.keyId,
+          ...this.lease(),
         });
       } catch (err) {
         if (err instanceof ArchiveHttpError && err.status === 409) {
           const code = errorCodeOf(err);
+          if (code === "identity_fenced") {
+            this.fenceOut();
+            return;
+          }
+          if (code === "lease_not_established") {
+            // Our uplink has not claimed the lease yet (just started, or partitioned).
+            // Drop this ciphertext, leave the offset alone and re-seal on the next tick -
+            // the same shape as a rotation landing mid-flush, and explicitly not a failure.
+            this.reportUnestablishedLease();
+            return;
+          }
           if (code === "key_epoch_changed") {
             // The archive rotated between sealing and registering. Drop this
             // ciphertext and leave lastOffset alone: the next tick re-seals the same
@@ -392,6 +466,7 @@ export class SessionArchiver {
         nonce: sealed.nonce,
         size: delta.byteLength,
         expectedKeyId: registered.keyId,
+        ...this.lease(),
       });
 
       state.lastOffset = from + delta.byteLength;
@@ -404,6 +479,20 @@ export class SessionArchiver {
 
   private async handleFlushError(err: unknown): Promise<void> {
     if (this.state === undefined || this.state.status !== "active") return;
+    // Lease verdicts are decisions about who the writer is, not flush failures, so they are
+    // classified before consecutiveFailures moves: counting an unestablished lease would
+    // mark the archive failed after five ticks of an ordinary slow start.
+    if (err instanceof ArchiveHttpError && err.status === 409) {
+      const code = errorCodeOf(err);
+      if (code === "identity_fenced") {
+        this.fenceOut();
+        return;
+      }
+      if (code === "lease_not_established") {
+        this.reportUnestablishedLease();
+        return;
+      }
+    }
     this.state.consecutiveFailures += 1;
     if (err instanceof ArchiveHttpError && err.status === 403) {
       this.state.status = "disabled";
@@ -412,7 +501,7 @@ export class SessionArchiver {
     if (this.state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
       this.state.status = "failed";
       try {
-        await this.deps.client.patchStatus(this.init.sessionId, { status: "failed" });
+        await this.deps.client.patchStatus(this.init.sessionId, { status: "failed", ...this.lease() });
       } catch {
         // Session archiving is best-effort; the live session continues.
       }

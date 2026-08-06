@@ -20,6 +20,7 @@ import type { FastifyInstance } from "fastify";
 import { readUserPrincipal, sendUnauthorized } from "../app-helpers.js";
 import type { RelayAuth } from "../auth.js";
 import { canManage, canRead, canWrite, effectiveRole } from "../effective-role.js";
+import { isDuplicateIdentity, verifyPresentedLease } from "../fence.js";
 import type { RelayStore, SessionArchiveRow, WorkspaceRole } from "../store.js";
 import type { ArchiveStorage } from "./s3.js";
 
@@ -28,6 +29,8 @@ const FORBIDDEN = { error: "forbidden" } as const;
 const NOT_FOUND = { error: "not found" } as const;
 const ARCHIVE_DISABLED = { error: "archive disabled for workspace" } as const;
 const KEY_EPOCH_CHANGED = { error: "key epoch changed", code: "key_epoch_changed" } as const;
+const IDENTITY_FENCED = { error: "identity fenced", code: "identity_fenced" } as const;
+const LEASE_NOT_ESTABLISHED = { error: "writer lease not established", code: "lease_not_established" } as const;
 const CHUNK_ALREADY_CONFIRMED = { error: "chunk already confirmed", code: "chunk_already_confirmed" } as const;
 const OWNER_NO_RECOVERY = { error: "session owner has no recovery key" } as const;
 const STORAGE_UNCONFIGURED = { error: "archive storage not configured" } as const;
@@ -40,6 +43,126 @@ interface Deps {
   auth: RelayAuth;
   archive?: ArchiveStorage;
   shareEvents?: EventEmitter;
+  /** F1: operator-visible warning sink for refused writes. */
+  log?: (line: string) => void;
+  now?: () => number;
+}
+
+/**
+ * F1: which machine identity owns this archive's write path. `machineId` is persisted on
+ * new archives; the live `Session` row is the fallback for archives written before T4.
+ */
+async function archiveMachineId(store: RelayStore, row: SessionArchiveRow): Promise<string | undefined> {
+  if (row.machineId !== undefined) return row.machineId;
+  return (await store.findSession(row.sessionId))?.machineId;
+}
+
+/**
+ * F1 — cross-host writer lease (bundled-daemon design §15).
+ *
+ * `allow`        — this caller may mutate the archive.
+ * `fenced`       — a superseded writer: terminal, the daemon must stop rather than retry.
+ * `unestablished`— the caller has not (yet) proven it is the writer: retryable, because the
+ *                  usual cause is a daemon whose uplink claim has not landed yet.
+ *
+ * Two hosts restored from one state dir share a `machineId`, so `04a659f`'s epoch
+ * compare-and-set makes them contend rather than corrupt — each rejection sends the loser
+ * back to re-seal, and both derive the same `nextIndex`. The lease breaks that: only the
+ * current holder writes, and the loser is refused rather than asked to retry.
+ *
+ * `strict` is for the routes that write archive data and that only a daemon ever calls
+ * (chunk register/confirm). There, being the writer must be *proven*: the presented epoch
+ * has to equal the mark and the writer id has to be the one that claimed it. Since the
+ * mark only ever moves on a machine-authenticated uplink claim, and the writer id is a
+ * 128-bit random the relay only ever learns from that claim, a caller holding nothing but
+ * the owning user's token cannot write - which is what makes this sound despite the
+ * archive routes authenticating as the user.
+ *
+ * `lenient` is for routes a user device legitimately calls with no lease at all
+ * (revocation-driven rotation, re-wraps, marking an archive complete). A presented lease
+ * is still enforced there, and a stock daemon always presents one, so a superseded host is
+ * fenced on those routes too; a lease whose claim has not landed is treated the same as
+ * no lease, because refusing it would abort a resuming archiver outright.
+ *
+ * This never *raises* the high-water mark: an HTTP caller cannot take the lease by
+ * asserting a larger number.
+ */
+async function checkWriterLease(
+  deps: Deps,
+  row: SessionArchiveRow,
+  presented: { fenceEpoch?: number; writerId?: string },
+  mode: "strict" | "lenient",
+): Promise<"allow" | "fenced" | "unestablished"> {
+  const machineId = await archiveMachineId(deps.store, row);
+  // Fail open when no machine identity resolves: archives written before T4 persisted no
+  // machineId and their session may be long gone. Those keep the pre-F1 behaviour (contend
+  // without corrupting) rather than becoming unwritable.
+  if (machineId === undefined) return "allow";
+  const fence = await deps.store.getMachineFence(machineId);
+  if (fence === null) return "allow";
+  const now = deps.now?.() ?? Date.now();
+  const warn = deps.log ?? ((line: string) => console.warn(line));
+  const fenceOut = async (why: string): Promise<"fenced"> => {
+    const updated = await deps.store.recordMachineFenceConflict(machineId, now);
+    warn(
+      `[relay] identity-fenced: refused archive write for session=${row.sessionId} machine=${machineId} ` +
+      `(${why}; presented epoch=${presented.fenceEpoch ?? "none"}, holder epoch=${fence.fenceEpoch}, ` +
+      `conflicts=${updated?.conflictCount ?? "?"}). Only the writer holding this machine's ` +
+      `lease may write - check whether its state dir was copied to another host.`,
+    );
+    return "fenced";
+  };
+  const notEstablished = (why: string): "unestablished" => {
+    warn(
+      `[relay] writer lease not established for session=${row.sessionId} machine=${machineId} ` +
+      `(${why}; presented epoch=${presented.fenceEpoch ?? "none"}, holder epoch=${fence.fenceEpoch}). ` +
+      `The caller may retry once its uplink has claimed the lease.`,
+    );
+    return "unestablished";
+  };
+
+  if (presented.fenceEpoch === undefined) {
+    if (mode === "lenient" || fence.fenceEpoch === 0) return "allow";
+    // A daemon that has never reached the relay, or one predating F1. Not evidence of a
+    // duplicate identity, so no conflict is recorded.
+    return notEstablished("no lease presented");
+  }
+
+  const lease = { fenceEpoch: presented.fenceEpoch, ...(presented.writerId !== undefined ? { writerId: presented.writerId } : {}) };
+  switch (verifyPresentedLease(fence, lease)) {
+    case "stale":
+      return await fenceOut("superseded lease");
+    case "not-holder":
+      return await fenceOut("another process holds this epoch");
+    case "ahead":
+      // The claim has not reached the relay. Allowing it on the data routes would let a
+      // host whose uplink is partitioned write alongside the holder for as long as the
+      // partition lasts, which is exactly the contention this feature exists to remove.
+      //
+      // Unless nothing has ever claimed this identity: then there is no holder to contend
+      // with, and refusing would break a daemon whose uplink cannot connect at all (a proxy
+      // that blocks websockets, say) even though its archive HTTP works - which used to
+      // archive fine. The first successful claim moves the mark off 0 and enforcement
+      // starts, at which point such a writer is fenced or refused on its next write.
+      if (mode === "strict" && fence.fenceEpoch > 0) return notEstablished("lease not claimed over the uplink yet");
+      if (isDuplicateIdentity(fence, lease)) {
+        const updated = await deps.store.recordMachineFenceConflict(machineId, now);
+        warn(
+          `[relay] identity-fenced: machine=${machineId} accepted a control-plane write from a second writer ` +
+          `(holder epoch ${fence.fenceEpoch}, presented ${lease.fenceEpoch}, conflicts=${updated?.conflictCount ?? "?"})`,
+        );
+      }
+      return "allow";
+    case "holder":
+      return "allow";
+  }
+}
+
+/** Maps a lease verdict onto its reply, so every route refuses identically. */
+function leaseRefusal(verdict: "allow" | "fenced" | "unestablished"): typeof IDENTITY_FENCED | typeof LEASE_NOT_ESTABLISHED | null {
+  if (verdict === "fenced") return IDENTITY_FENCED;
+  if (verdict === "unestablished") return LEASE_NOT_ESTABLISHED;
+  return null;
 }
 
 /**
@@ -227,6 +350,12 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
 
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: archive.workspaceId, sessionId });
     if (principal.id !== archive.ownerUserId && !canManage(role)) return reply.code(403).send(FORBIDDEN);
+    // Lenient: a user device rotates on revocation and holds no lease. A daemon always
+    // presents one, so a superseded host cannot burn epochs here.
+    {
+      const refusal = leaseRefusal(await checkWriterLease(deps, archive, parsed.data, "lenient"));
+      if (refusal !== null) return reply.code(409).send(refusal);
+    }
 
     const newKeyId = await deps.store.incrementArchiveKeyId(archive.id, parsed.data.operationId);
     if (newKeyId === null) return reply.code(404).send(NOT_FOUND);
@@ -260,6 +389,12 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (ws?.archiveEnabled !== true) return reply.code(403).send(ARCHIVE_DISABLED);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
+    // Lenient: the desktop may complete or fail an archive. A fenced writer marking the
+    // archive failed would stall the surviving one, so a presented lease is enforced.
+    {
+      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "lenient"));
+      if (refusal !== null) return reply.code(409).send(refusal);
+    }
     const updated = await deps.store.updateSessionArchiveStatus(row.id, parsed.data.status);
     if (updated === null) return reply.code(404).send(NOT_FOUND);
     const ownerRec = await deps.store.getUserRecoveryKey(updated.ownerUserId);
@@ -280,6 +415,12 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
+    // Strict: only a daemon registers chunks, so once the identity has been claimed an
+    // unfenced registration is a writer that is not the lease holder.
+    {
+      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "strict"));
+      if (refusal !== null) return reply.code(409).send(refusal);
+    }
     const keyId = row.currentKeyId;
     // Fast rejection; the authoritative check is inside registerArchiveChunk, which
     // compares the epoch and writes in one transaction so a rotation cannot land
@@ -318,6 +459,10 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (row.status !== "active") return reply.code(409).send(BAD_REQUEST);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
+    {
+      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "strict"));
+      if (refusal !== null) return reply.code(409).send(refusal);
+    }
     const chunk = await deps.store.confirmArchiveChunk({
       archiveId: row.id,
       index: chunkIndex,
@@ -348,7 +493,14 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
       return reply.code(403).send(FORBIDDEN);
     }
     if (parsed.data.recipient === "org" && !canManage(role)) return reply.code(403).send(FORBIDDEN);
-    await deps.store.upsertArchiveKeyWrap({ archiveId: row.id, ...parsed.data });
+    // Lenient: a user device re-wraps after recovery changes. A fenced daemon's wrap would
+    // overwrite the surviving writer's wrap for the same epoch, so its lease is enforced.
+    {
+      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "lenient"));
+      if (refusal !== null) return reply.code(409).send(refusal);
+    }
+    const { fenceEpoch: _fenceEpoch, writerId: _writerId, ...wrap } = parsed.data;
+    await deps.store.upsertArchiveKeyWrap({ archiveId: row.id, ...wrap });
     return { ok: true };
   });
 

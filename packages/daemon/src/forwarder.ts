@@ -4,13 +4,15 @@ import {
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineShareInfo, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
+import type { WriterLease } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import { WebRTCDataPath } from "@cadre/transport";
 import type { CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
 
 export interface RelayForwarderOptions {
@@ -48,6 +50,16 @@ export interface RelayForwarderOptions {
   /** 4c: structured telemetry sink. Default: console.error. */
   log?: (line: string) => void;
   sessionKeyStore: SessionKeyStore;
+  /**
+   * F1 (bundled-daemon design §15): mint this process's archive writer lease. Defaults to
+   * bumping the monotonic counter in the daemon's state dir; injectable for tests.
+   */
+  claimWriterLease?: () => Promise<WriterLease>;
+  /**
+   * F1: the relay closed this uplink because another writer holds the machine identity.
+   * Terminal — the forwarder does not reconnect.
+   */
+  onFenced?: (event: MachineFencedEvent) => void;
   /**
    * Hold back a session's key grants until its archive key epoch is known. Set when
    * archiving is configured: a resumed archive claims a fresh epoch, so publishing at
@@ -95,6 +107,10 @@ export class RelayForwarder {
   private readonly signalBuses = new Map<string, SignalBus>();
   private restToken = "";
   private readonly ownedSessionIds = new Set<string>();
+  /** F1: the lease presented on hello; absent when the state-dir counter is unusable. */
+  private lease?: WriterLease;
+  /** F1: set once the relay fences this identity. Blocks every further (re)connect. */
+  private fenced = false;
 
   constructor(private readonly options: RelayForwarderOptions) {}
 
@@ -122,6 +138,7 @@ export class RelayForwarder {
   async start(): Promise<void> {
     const { relayUrl, machineId } = this.options;
     const fetchImpl = this.options.fetchImpl ?? fetch;
+    await this.claimLease();
     await this.authenticate();
 
     const ownerRes = await fetchImpl(`${relayUrl}/machines/${machineId}/owner`, {
@@ -144,6 +161,9 @@ export class RelayForwarder {
     this.socket = socket;
 
     socket.on("connect", () => {
+      // A fenced identity must not re-announce itself: the surviving host holds the lease
+      // and every archive write here is refused anyway.
+      if (this.fenced) { socket.disconnect(); return; }
       void this.syncShares().catch(() => undefined); // catch shares created while disconnected
       // Republished on every (re)connect: grants are idempotent upserts, hello replaces the snapshot.
       // Order matters: republish EXISTING keys first (no-op on first connect), then build the
@@ -156,7 +176,12 @@ export class RelayForwarder {
         if (this.ownsSession(sessionId)) this.publishGrant("session", sessionId, key);
       }
       const sessions = summaries.map((summary) => this.toRegistrySession(summary));
-      socket.emit("uplink", { type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [] });
+      // The lease rides hello because this socket authenticated with the machine keypair:
+      // it is the only channel on which the relay may raise the fencing high-water mark.
+      socket.emit("uplink", {
+        type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [],
+        ...(this.lease ?? {}),
+      });
       for (const presence of this.options.listLocalPresence?.() ?? []) {
         if (!this.ownsSession(presence.sessionId)) continue;
         socket.emit("uplink", { type: "uplink.presence", sessionId: presence.sessionId, viewers: presence.viewers });
@@ -184,6 +209,7 @@ export class RelayForwarder {
       if (!parsed.success) return;
       this.options.handleSessionRotateKey?.(parsed.data);
     });
+    socket.on("fenced", (raw: unknown) => this.onFenced(raw));
 
     this.unsubscribe = this.options.onEvent((event) => {
       const sessionId = eventSessionId(event);
@@ -207,6 +233,53 @@ export class RelayForwarder {
       (socket as unknown as { connect?: () => void }).connect?.();
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
+  }
+
+  /**
+   * F1: bump the state-dir fencing counter and publish the resulting lease so the archive
+   * client presents it. A counter that cannot be persisted leaves this daemon unfenced
+   * rather than unable to start — pre-F1 behaviour — but is logged, because the relay
+   * refuses unfenced chunk writes once any daemon has claimed this identity.
+   */
+  private async claimLease(): Promise<void> {
+    const claim = this.options.claimWriterLease ?? (() => claimWriterLease());
+    try {
+      this.lease = await claim();
+      publishWriterLease(this.options.machineId, this.lease);
+    } catch (err) {
+      const log = this.options.log ?? ((line: string) => console.error(line));
+      log(`[cadred:relay] could not claim an archive writer lease: ${err instanceof Error ? err.message : String(err)} - archiving may be refused if another writer holds this machine identity`);
+    }
+  }
+
+  /**
+   * F1: terminal. Another uplink for this machine id presented a higher lease, so this
+   * daemon is no longer the writer — its state dir is evidently running on a second host.
+   * Deliberately does not retry: reconnecting would only be fenced again, and the point of
+   * last-writer-wins is that the survivor keeps archiving without an outage.
+   */
+  private onFenced(raw: unknown): void {
+    const parsed = MachineFencedEvent.safeParse(raw);
+    if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+    // Stale notice: a fence broadcast for an epoch this daemon has already superseded. With
+    // two relay nodes the broadcast is asynchronous, so a notice aimed at our predecessor
+    // can arrive after we took the lease - honouring it would stop the actual winner.
+    if (parsed.data.fenceEpoch < (this.lease?.fenceEpoch ?? 0)) return;
+    this.fenced = true;
+    // Remember how far ahead the winner is, so the next start is ordered past it instead of
+    // being fenced again. Without this a restored backup would fence its own only host out
+    // permanently (its counter rolled back below the relay's mark).
+    void recordObservedEpoch(parsed.data.fenceEpoch).catch(() => undefined);
+    revokeWriterLease(this.options.machineId);
+    this.lease = undefined;
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    log(
+      `[cadred:relay] identity-fenced: machine=${parsed.data.machineId} lost its archive writer lease to epoch ` +
+      `${parsed.data.fenceEpoch} - this machine's state dir is in use on another host. Not reconnecting; ` +
+      `delete bindings/ and re-enroll on one of the hosts.`,
+    );
+    this.options.onFenced?.(parsed.data);
+    this.stop();
   }
 
   stop(): void {

@@ -96,12 +96,59 @@ export const RegistryEvent = z.discriminatedUnion("type", [
 ]);
 export type RegistryEvent = z.infer<typeof RegistryEvent>;
 
+// ---- cross-host writer lease (F1, bundled-daemon design §15) ----
+/**
+ * Proof that a daemon is the current archive writer for its machine identity.
+ *
+ * A state dir copied onto a second host hands both hosts the same machine keypair and
+ * `machineId`, so nothing local can tell them apart. The lease gives the relay a total
+ * order over them: `fenceEpoch` comes from a counter in the state dir bumped on every
+ * daemon start, and `writerId` is a per-process random that identifies *which* host
+ * holds the epoch — necessary because both hosts copied the same counter, so their
+ * epochs collide rather than being globally unique.
+ *
+ * The epoch may only be raised over the machine-authenticated uplink socket
+ * (`uplink.hello`). Archive-mutating HTTP requests merely *present* the lease they
+ * already hold; presenting one never advances the relay's high-water mark.
+ */
+export const WriterLease = z.object({
+  /**
+   * 1-based; 0 is the relay-side "no daemon has ever claimed this identity" sentinel.
+   * Bounded to the signed 32-bit range the relay's `Machine.fenceEpoch` column holds, so a
+   * corrupt or absurd counter is rejected at the edge instead of failing an INSERT.
+   */
+  fenceEpoch: z.number().int().positive().max(2147483647),
+  writerId: z.string().min(1).max(64),
+});
+export type WriterLease = z.infer<typeof WriterLease>;
+
+/** Both halves optional so an older daemon (and any user device) simply presents no lease. */
+export const WriterLeaseFields = z.object({
+  fenceEpoch: WriterLease.shape.fenceEpoch.optional(),
+  writerId: WriterLease.shape.writerId.optional(),
+});
+
+/**
+ * Terminal disconnect reason: another uplink for this machine id presented a higher
+ * lease, so this daemon is no longer the writer. The daemon logs it and must not
+ * reconnect — a retry would only be fenced again, and the surviving host is already
+ * archiving.
+ */
+export const MachineFencedEvent = z.object({
+  type: z.literal("machine.fenced"),
+  machineId: MachineId,
+  reason: z.literal("identity-fenced"),
+  /** The epoch that now holds the lease (always >= the one this daemon presented). */
+  fenceEpoch: z.number().int().nonnegative(),
+});
+export type MachineFencedEvent = z.infer<typeof MachineFencedEvent>;
+
 // ---- daemon uplink (socket, machine -> relay) ----
 export const UplinkHello = z.object({
   type: z.literal("uplink.hello"),
   sessions: z.array(RegistrySession),
   capabilities: z.array(Vendor).default([]),
-});
+}).merge(WriterLeaseFields);
 export type UplinkHello = z.infer<typeof UplinkHello>;
 
 export const UplinkSessionUpsert = z.object({ type: z.literal("uplink.session.upsert"), session: RegistrySession });
@@ -533,7 +580,7 @@ export type ArchiveInfo = z.infer<typeof ArchiveInfo>;
 
 export const ArchiveStatusPatch = z.object({
   status: ArchiveStatusSchema,
-});
+}).merge(WriterLeaseFields);
 export type ArchiveStatusPatch = z.infer<typeof ArchiveStatusPatch>;
 
 export const ArchiveRotateKeyRequest = z.object({
@@ -545,7 +592,7 @@ export const ArchiveRotateKeyRequest = z.object({
    * recently applied id only.
    */
   operationId: z.string().min(1).max(200).optional(),
-});
+}).merge(WriterLeaseFields);
 export type ArchiveRotateKeyRequest = z.infer<typeof ArchiveRotateKeyRequest>;
 
 export const ArchiveRotateKeyResponse = z.object({
@@ -562,7 +609,7 @@ export const ChunkRegisterRequest = z.object({
    * whose wraps hold a different key.
    */
   expectedKeyId: z.number().int().nonnegative().optional(),
-});
+}).merge(WriterLeaseFields);
 export type ChunkRegisterRequest = z.infer<typeof ChunkRegisterRequest>;
 
 export const ChunkRegisterResponse = z.object({
@@ -584,7 +631,7 @@ export const ChunkConfirmRequest = z.object({
    * was superseded cannot attach its nonce to someone else's ciphertext.
    */
   expectedKeyId: z.number().int().nonnegative().optional(),
-});
+}).merge(WriterLeaseFields);
 export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
 
 export const ChunkInfo = z.object({
@@ -664,7 +711,7 @@ export const ArchiveKeyWrapPostRequest = z.object({
   boxed: z.string().min(1),
   nonce: z.string().min(1),
   senderPublicKey: z.string().min(1),
-});
+}).merge(WriterLeaseFields);
 export type ArchiveKeyWrapPostRequest = z.infer<typeof ArchiveKeyWrapPostRequest>;
 
 export const WorkspaceArchiveSettingsRequest = z

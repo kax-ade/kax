@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type RegistryEvent, type RegistrySession, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
@@ -17,6 +17,8 @@ export type LiveDeps = {
   /** U6: REST org mutations arrive here; forwarded to affected user rooms. */
   orgEvents?: EventEmitter;
   touchIntervalMs?: number;
+  /** F1: operator-visible warning sink for fenced uplinks. */
+  log?: (line: string) => void;
 };
 
 type MachineRow = Awaited<ReturnType<RelayStore["listMachines"]>>[number];
@@ -49,6 +51,23 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     if (!sessionBelongsToMachine(session, machineId)) return;
     await deps.store.upsertSession(session);
     broadcast({ type: "registry.session.upsert", session });
+  };
+
+  /**
+   * F1: hand the terminal `identity-fenced` reason to every *other* uplink for this
+   * machine id and close them. Emitted before the close so the daemon can log it and
+   * stop retrying; the close is deferred one tick so the packet reaches the wire first.
+   * Returns how many live uplinks were fenced — a non-zero count is the duplicate-identity
+   * signature, since a plain daemon restart has no second live uplink.
+   */
+  const fenceOtherUplinks = async (machineId: string, keepSocketId: string, event: MachineFencedEvent): Promise<number> => {
+    const others = (await io.in(`uplink:${machineId}`).fetchSockets()).filter((sock) => sock.id !== keepSocketId);
+    if (others.length === 0) return 0;
+    for (const other of others) other.emit("fenced", event);
+    setTimeout(() => {
+      for (const other of others) other.disconnect(true);
+    }, 0);
+    return others.length;
   };
 
   const removeSession = async (machineId: string, sessionId: string): Promise<void> => {
@@ -255,7 +274,48 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         if (!parsed.success) return;
 
         switch (parsed.data.type) {
-          case "uplink.hello":
+          case "uplink.hello": {
+            // F1: the lease claim. This socket authenticated with the machine keypair
+            // (`principal.kind === "machine"`), which is why raising the high-water mark is
+            // only ever allowed here and never from an archive HTTP request.
+            const { fenceEpoch, writerId } = parsed.data;
+            if (fenceEpoch !== undefined && writerId !== undefined) {
+              const now = Date.now();
+              const warn = deps.log ?? ((line: string) => console.warn(line));
+              const claim = await deps.store.claimMachineFence({ machineId, fenceEpoch, writerId, now });
+              if (claim !== null && claim.outcome === "fenced") {
+                // A newer writer holds this identity. Drop the hello whole - a superseded
+                // writer must not repopulate the registry either - and close this uplink
+                // with the terminal reason.
+                const event: MachineFencedEvent = {
+                  type: "machine.fenced", machineId, reason: "identity-fenced", fenceEpoch: claim.fence.fenceEpoch,
+                };
+                socket.emit("fenced", event);
+                warn(
+                  `[relay] identity-fenced: closing uplink for machine=${machineId} - it claimed epoch ${fenceEpoch} ` +
+                  `but epoch ${claim.fence.fenceEpoch} holds the lease (conflicts=${claim.fence.conflictCount}). ` +
+                  `This machine's state dir appears to be running on more than one host.`,
+                );
+                setTimeout(() => socket.disconnect(true), 0);
+                return;
+              }
+              if (claim !== null && claim.outcome === "claimed" && claim.supersededWriterId !== undefined) {
+                const event: MachineFencedEvent = {
+                  type: "machine.fenced", machineId, reason: "identity-fenced", fenceEpoch: claim.fence.fenceEpoch,
+                };
+                const fenced = await fenceOtherUplinks(machineId, socket.id, event);
+                if (fenced > 0) {
+                  // Two uplinks live at once under different writer ids: a restart cannot
+                  // produce this, so it is worth recording for the operator.
+                  const updated = await deps.store.recordMachineFenceConflict(machineId, now);
+                  warn(
+                    `[relay] identity-fenced: machine=${machineId} has ${fenced + 1} live uplink(s) under one identity; ` +
+                    `epoch ${fenceEpoch} took the lease and the older writer was disconnected ` +
+                    `(conflicts=${updated?.conflictCount ?? "?"}).`,
+                  );
+                }
+              }
+            }
             deps.capabilities.set(machineId, parsed.data.capabilities);
             for (const session of parsed.data.sessions) {
               await upsertSession(machineId, session);
@@ -265,6 +325,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
               if (machine) broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.capabilities) });
             }
             break;
+          }
           case "uplink.session.upsert":
             await upsertSession(machineId, parsed.data.session);
             break;
