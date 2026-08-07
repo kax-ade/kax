@@ -225,11 +225,39 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(POLICY).not.toMatch(/ {2}/);
 });
 
-test("the built HTML carries the same policy, so the relay-served web build is covered too", () => {
+/**
+ * The Tauri build must NOT carry a meta policy, and this is the assertion that keeps the app from
+ * booting to a blank window.
+ *
+ * Tauri delivers the policy as a response header and rewrites `script-src` to carry a nonce so its
+ * own injected bootstrap can run. A document with both a header and a meta enforces *both*, taking
+ * the strictest source list per directive — so a meta without that nonce vetoes exactly the scripts
+ * the nonce was added for. IPC never initializes and the window is blank, with nothing in the app's
+ * own logs to say why.
+ *
+ * Measured, not inferred: with the header alone a nonce'd inline script runs; with this meta also
+ * present the same script is refused.
+ */
+test("the Tauri build leaves the policy to Tauri's own header", () => {
   for (const page of ["index.html", "scenarios.html"]) {
     const html = readFileSync(join(DIST, page), "utf8");
+    expect(
+      html,
+      `${page} must not carry a meta CSP: it would intersect with Tauri's nonce-bearing header and block Tauri's bootstrap`,
+    ).not.toMatch(/<meta http-equiv="Content-Security-Policy"/i);
+  }
+});
+
+test("the web build carries the policy itself, since the relay sends no header", () => {
+  const webDist = join(DIST, "web");
+  if (!existsSync(join(webDist, "index.html"))) {
+    test.skip(true, "run `pnpm --filter @cadre/client build:web` to cover the web target");
+    return;
+  }
+  for (const page of ["index.html", "scenarios.html"]) {
+    const html = readFileSync(join(webDist, page), "utf8");
     const match = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/i);
-    expect(match, `${page} must carry a meta CSP`).not.toBeNull();
+    expect(match, `web/${page} must carry a meta CSP`).not.toBeNull();
     expect(match![1]).toBe(META_POLICY);
     // It only governs what is parsed after it, so no script or link may precede it.
     expect(html.slice(0, match!.index)).not.toMatch(/<(script|link)\b/i);
