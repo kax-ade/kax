@@ -111,3 +111,32 @@ describe("SessionPanel", () => {
     expect(screen.queryByText("Allow")).toBeNull();
   });
 });
+
+describe("a session the daemon no longer lists", () => {
+  // Mirrored sessions leave the listing once they fall outside the freshness window or off the LRU,
+  // while a panel for one stays open. Attaching anyway returned `unknown session <id>`, which landed
+  // in the transcript as a red line that never cleared and explained nothing.
+  it("does not attach, and says the session is gone", () => {
+    const store = createSessionStore();
+    store.getState().setConnection("connected");
+    const controller = noop();
+
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-missing" /></AppProvider>);
+
+    expect(controller.attach).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("session unavailable")).toBeDefined();
+    expect(screen.getByText(/no longer available/)).toBeDefined();
+  });
+
+  // Before the list arrives there is nothing to conclude, so it must not claim the session is gone.
+  it("waits rather than declaring a session missing while still connecting", () => {
+    const store = createSessionStore();
+    store.getState().setConnection("connecting");
+    const controller = noop();
+
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-pending" /></AppProvider>);
+
+    expect(controller.attach).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("session unavailable")).toBeNull();
+  });
+});
