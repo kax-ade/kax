@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { groupSessionsByMachine } from "./machine-overview.js";
 
 function machine(machineId: string, online: boolean, capabilities: MachineInfo["capabilities"] = []): MachineInfo {
@@ -55,5 +55,81 @@ describe("groupSessionsByMachine", () => {
     expect(groups[2]!.machine).toMatchObject({ machineId: "missing-a", name: "Unknown machine", online: false });
     expect(groups[2]!.sessions.map((item) => item.sessionId)).toEqual(["s-unknown-1", "s-unknown-2"]);
     expect(groups[3]!.sessions.map((item) => item.sessionId)).toEqual(["s-unknown-3"]);
+  });
+});
+
+function project(projectId: string, machineId: string, name: string): ProjectInfo {
+  return {
+    projectId,
+    machineId,
+    name,
+    path: `/work/${name}`,
+    vcs: {
+      kind: "git",
+      refKind: "branch",
+      capabilities: {
+        isolation: "worktree",
+        branches: true,
+        aheadBehind: true,
+        merge: true,
+        fileStatus: true,
+        stage: true,
+        needsConnection: false,
+      },
+    },
+    defaultRef: "main",
+    health: "ok",
+  };
+}
+
+function sessionIn(sessionId: string, machineId: string, projectId?: string) {
+  return { ...session(sessionId, machineId), ...(projectId === undefined ? {} : { projectId }) };
+}
+
+describe("grouping sessions by project", () => {
+  it("splits a machine's sessions by project instead of one flat list", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [
+        sessionIn("s-api-1", "studio", "p-api"),
+        sessionIn("s-web", "studio", "p-web"),
+        sessionIn("s-api-2", "studio", "p-api"),
+      ],
+      [project("p-api", "studio", "api"), project("p-web", "studio", "web")],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api", "web"]);
+    expect(groups[0]!.projects[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-api-1", "s-api-2"]);
+    expect(groups[0]!.projects[1]!.sessions.map((s) => s.sessionId)).toEqual(["s-web"]);
+  });
+
+  it("collects sessions with no project into a trailing group rather than hiding them", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [sessionIn("s-loose", "studio"), sessionIn("s-api", "studio", "p-api")],
+      [project("p-api", "studio", "api")],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api", "No project"]);
+    expect(groups[0]!.projects.at(-1)!.projectId).toBeNull();
+    expect(groups[0]!.projects.at(-1)!.sessions.map((s) => s.sessionId)).toEqual(["s-loose"]);
+  });
+
+  // Two machines can hold projects of the same name; a session must not be filed under the other's.
+  it("never files a session under another machine's project of the same id", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true), machine("lab", true)],
+      [sessionIn("s-lab", "lab", "p-shared")],
+      [project("p-shared", "studio", "shared")],
+    );
+
+    const lab = groups.find((g) => g.machine.machineId === "lab")!;
+    expect(lab.projects.map((p) => p.name)).toEqual(["No project"]);
+  });
+
+  it("shows no project headings for a machine with no sessions", () => {
+    const groups = groupSessionsByMachine([machine("studio", true)], [], [project("p-api", "studio", "api")]);
+
+    expect(groups[0]!.projects).toEqual([]);
   });
 });

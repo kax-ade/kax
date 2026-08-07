@@ -14,12 +14,21 @@ function folderName(path: string): string {
   return path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path;
 }
 
+/** A heading earns its row only when it distinguishes one group from another. */
+function showProjectHeadings(projects: { projectId: string | null }[]): boolean {
+  return projects.length > 1 || projects[0]?.projectId !== null;
+}
+
 export function MachineOverview() {
   const controller = useController();
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
+  const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const activeSessionId = useSessionState((s) => s.activeSessionId);
-  const groups = useMemo(() => groupSessionsByMachine(machines, sessions), [machines, sessions]);
+  const groups = useMemo(
+    () => groupSessionsByMachine(machines, sessions, projects),
+    [machines, sessions, projects],
+  );
 
   return (
     <section aria-label="machine overview" className="min-w-0 p-2 text-sm">
@@ -43,49 +52,67 @@ export function MachineOverview() {
                 ))}
               </div>
             ) : null}
-            <ul className="mt-1 space-y-0.5">
-              {group.sessions.length > 0 ? (
-                group.sessions.map((session) => {
-                  const cwdName = folderName(session.cwd);
-                  return (
-                    <li key={session.sessionId}>
-                      <button
-                        type="button"
-                        aria-label={`open ${session.vendor} session ${cwdName} on ${group.machine.name}`}
-                        className={cn(
-                          "flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1 text-left hover:bg-accent",
-                          session.sessionId === activeSessionId && "bg-accent",
-                        )}
-                        onClick={() => controller.openSession(session.sessionId)}
-                      >
-                        <span
-                          aria-label={`${session.status} session`}
-                          className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="font-medium">{session.vendor}</span>
-                          <span className="ml-2 text-foreground">{cwdName}</span>
-                          {session.class === "human-started" ? (
+            {group.projects.length > 0 ? (
+              group.projects.map((project) => (
+                <div key={project.projectId ?? "__none"} className="mt-1">
+                  {/* One machine's sessions are almost always spread across several checkouts, so
+                      the project is the heading that makes the list navigable. Suppressed when the
+                      only group is the project-less one: a lone "No project" heading over every
+                      session names nothing and just adds a row. */}
+                  {showProjectHeadings(group.projects) ? (
+                    <h3
+                      className="px-5 pt-1 text-[10px] uppercase tracking-wider text-muted-foreground"
+                      title={project.projectId === null ? "Sessions that name no project" : project.name}
+                    >
+                      {project.name}
+                    </h3>
+                  ) : null}
+                  <ul className="space-y-0.5">
+                    {project.sessions.map((session) => {
+                      const cwdName = folderName(session.cwd);
+                      return (
+                        <li key={session.sessionId}>
+                          <button
+                            type="button"
+                            aria-label={`open ${session.vendor} session ${cwdName} on ${group.machine.name}`}
+                            className={cn(
+                              "flex w-full min-w-0 items-start gap-2 rounded-md py-1 pl-5 pr-2 text-left hover:bg-accent",
+                              session.sessionId === activeSessionId && "bg-accent",
+                            )}
+                            onClick={() => controller.openSession(session.sessionId)}
+                          >
                             <span
-                              role="img"
-                              aria-label="read-only"
-                              className="ml-1 rounded border border-border px-1 text-[10px] text-muted-foreground"
-                            >
-                              read-only
+                              aria-label={`${session.status} session`}
+                              className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="font-medium">{session.vendor}</span>
+                              <span className="ml-2 text-foreground">{cwdName}</span>
+                              {session.class === "human-started" ? (
+                                <span
+                                  role="img"
+                                  aria-label="read-only"
+                                  className="ml-1 rounded border border-border px-1 text-[10px] text-muted-foreground"
+                                >
+                                  read-only
+                                </span>
+                              ) : null}
+                              <span title={session.cwd} className="block truncate text-[10px] text-muted-foreground">
+                                {session.cwd}
+                              </span>
                             </span>
-                          ) : null}
-                          <span title={session.cwd} className="block truncate text-[10px] text-muted-foreground">
-                            {session.cwd}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })
-              ) : (
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            ) : (
+              <ul className="mt-1">
                 <li className="px-5 py-1 text-xs text-muted-foreground">no sessions</li>
-              )}
-            </ul>
+              </ul>
+            )}
           </div>
         ))}
       </div>
