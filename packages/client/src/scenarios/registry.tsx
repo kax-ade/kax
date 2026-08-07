@@ -975,6 +975,54 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-overview-projects",
+    title: "Machine Overview — sessions grouped by project",
+    description: "Several sessions on one machine, split by project, with a trailing no-project group.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]!]);
+      const projects = [
+        { projectId: "p-cadre", name: "cadre", path: "C:/work/cadre" },
+        { projectId: "p-relay", name: "relay-infra", path: "C:/work/relay-infra" },
+      ].map((p) => ({
+        ...p,
+        machineId: "machine-studio",
+        vcs: {
+          kind: "git",
+          refKind: "branch",
+          capabilities: {
+            isolation: "worktree" as const,
+            branches: true,
+            aheadBehind: true,
+            merge: true,
+            fileStatus: true,
+            stage: true,
+            needsConnection: false,
+          },
+        },
+        defaultRef: "main",
+        health: "ok" as const,
+      }));
+      store.getState().applyEvent({ type: "project.list.result", projects });
+      seedSession(
+        store,
+        claudeSession("s-cadre-main", "C:/work/cadre", { machineId: "machine-studio", projectId: "p-cadre", lastSeq: 4 }),
+        { active: true },
+      );
+      seedSession(
+        store,
+        claudeSession("s-cadre-fix", "C:/work/cadre-fix", { machineId: "machine-studio", projectId: "p-cadre", vendor: "codex", lastSeq: 2 }),
+      );
+      seedSession(
+        store,
+        claudeSession("s-relay", "C:/work/relay-infra", { machineId: "machine-studio", projectId: "p-relay", lastSeq: 1 }),
+      );
+      // No projectId: a session started somewhere nobody added. It must still be reachable.
+      seedSession(store, claudeSession("s-scratch", "C:/tmp/scratch", { machineId: "machine-studio", lastSeq: 0 }));
+      return renderComponent(store, controller, <MachineOverview />);
+    },
+  },
+  {
     id: "machine-overview",
     title: "Machine Overview",
     description: "Machine-grouped session overview with idle and read-only states.",
