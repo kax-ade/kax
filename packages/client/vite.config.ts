@@ -29,6 +29,19 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
  * console warning); it survives on the Tauri header, and the relay should send it
  * as a header for the web build.
  */
+/**
+ * Carry the policy into the **web** build, which the relay serves with no CSP header of its own.
+ *
+ * Registered for `--mode web` only, and that restriction is load-bearing rather than tidiness. In a
+ * Tauri window the policy already arrives as a response header, and Tauri rewrites `script-src` to
+ * carry a nonce so its own injected bootstrap can run. A second policy in a meta tag does not
+ * replace that header — a document with both enforces *both*, and the strictest wins per directive.
+ * This meta has no nonce, so it vetoes exactly the scripts Tauri added the nonce for: IPC never
+ * initializes and the window comes up blank.
+ *
+ * Verified rather than reasoned about: with Tauri's header alone a nonce'd inline script runs, and
+ * with this meta also present the same script is refused.
+ */
 const cspMeta: Plugin = {
   name: "csp-meta-from-tauri-conf",
   apply: "build",
@@ -103,7 +116,9 @@ export default defineConfig(({ mode }) => {
   const isWeb = mode === "web";
 
   return {
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react(), cspMeta],
+    // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
+    // build is not merely redundant but breaks the app outright.
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react(), ...(isWeb ? [cspMeta] : [])],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
