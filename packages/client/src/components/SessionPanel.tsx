@@ -17,6 +17,7 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
+  const connection = useSessionState((s) => s.connection);
   const userId = useSessionState((s) => s.userId);
   const myUserId = userId;
   const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
@@ -54,14 +55,46 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
       })()
     : undefined;
 
+  /**
+   * Only attach a session the daemon has told us about.
+   *
+   * Attaching unconditionally meant a panel for a session the daemon no longer knows asked for it
+   * anyway and got `unknown session <id>` back, which landed in the transcript as a red line that
+   * never went away and explained nothing. That is reachable in normal use: mirrored sessions leave
+   * the listing once they fall outside the freshness window or off the end of the LRU, while a panel
+   * for one stays open.
+   *
+   * Waiting for the session to appear also means the attach cannot race the connection: at boot the
+   * list arrives over the socket, so by the time there is a session to attach to, the socket is open.
+   */
+  const known = session !== undefined;
   useEffect(() => {
+    if (!known) return;
     controller.attach(sessionId);
     return () => controller.detach(sessionId);
-  }, [controller, sessionId]);
+  }, [controller, sessionId, known]);
 
   useEffect(() => {
     if (!canDiff && mode !== "chat") setMode("chat");
   }, [canDiff, mode]);
+
+  // Connected, and the daemon still does not list it: the session is gone rather than slow to
+  // arrive. Say that, and offer the only useful action, instead of leaving an empty panel.
+  if (!known && connection === "connected") {
+    return (
+      <div
+        aria-label="session unavailable"
+        className="flex h-full min-w-0 flex-col items-center justify-center gap-3 bg-background px-6 text-center"
+      >
+        <p className="text-sm text-foreground">This session is no longer available.</p>
+        <p className="max-w-md text-xs text-muted-foreground">
+          The daemon no longer lists it. Mirrored sessions drop out once they fall outside the
+          freshness window, and a session that ended is not kept forever. Close this tab to dismiss
+          it.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
