@@ -6,6 +6,8 @@ import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
  * a directory nobody has added — which are common enough that hiding them would lose work.
  */
 export interface ProjectGroup {
+  /** Stable identity for rendering: a project id, or the directory the sessions share. */
+  key: string;
   projectId: string | null;
   name: string;
   sessions: SessionSummary[];
@@ -22,9 +24,43 @@ export interface MachineGroup {
 const UNKNOWN_MACHINE = "Unknown machine";
 const NO_PROJECT = "No project";
 
+/** The last path segment — what a person calls the folder. */
+function folderName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed.split(/[\\/]/).pop() || path;
+}
+
+/** Compare paths the way a filesystem does here: separator-agnostic and case-insensitive. */
+function normalizePath(path: string): string {
+  return path.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
 /**
- * Split a machine's sessions by project, in the order the projects were listed, project-less ones
- * last.
+ * Which project a session sits in, when it does not say.
+ *
+ * Mirrored sessions — the ones picked up from a human's own `claude` or `codex` run — carry no
+ * `projectId` at all, and on a working machine they are the majority. Filing them all under "no
+ * project" reproduces exactly the flat list this grouping exists to replace, so the project is
+ * recovered from the working directory instead.
+ *
+ * Longest match wins, so a session inside a worktree nested under another project's path lands in
+ * the innermost one rather than whichever happened to be listed first.
+ */
+function projectIdForCwd(cwd: string, projects: ProjectInfo[]): string | undefined {
+  const path = normalizePath(cwd);
+  let best: { id: string; length: number } | undefined;
+  for (const project of projects) {
+    const root = normalizePath(project.path);
+    // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
+    if (path !== root && !path.startsWith(`${root}/`)) continue;
+    if (!best || root.length > best.length) best = { id: project.projectId, length: root.length };
+  }
+  return best?.id;
+}
+
+/**
+ * Split a machine's sessions by project, in the order the projects were listed, with directories
+ * that belong to no registered project after them.
  *
  * Grouping by machine alone put everything under one heading — and with a single local daemon,
  * which is the normal case now, that means *every* session in one flat list. The project is the
@@ -35,14 +71,30 @@ function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): Project
 
   const named = new Map<string, ProjectGroup>();
   for (const project of projects) {
-    named.set(project.projectId, { projectId: project.projectId, name: project.name, sessions: [] });
+    named.set(project.projectId, {
+      key: project.projectId,
+      projectId: project.projectId,
+      name: project.name,
+      sessions: [],
+    });
   }
 
+  /** Registered projects first, so the structure someone deliberately set up leads the list. */
   const groups: ProjectGroup[] = [];
-  let orphans: ProjectGroup | undefined;
+  const unregistered: ProjectGroup[] = [];
+  /**
+   * Sessions belonging to no registered project, keyed by the directory they run in.
+   *
+   * One shared "no project" bucket was not enough. A machine with nothing registered is the normal
+   * state — it is where every machine starts, and where mirrored sessions live permanently — and it
+   * put every session back into a single flat list, which is the thing this grouping exists to
+   * prevent. The working directory is what a person recognises anyway, so it stands in.
+   */
+  const byDirectory = new Map<string, ProjectGroup>();
 
   for (const session of sessions) {
-    const existing = session.projectId === undefined ? undefined : named.get(session.projectId);
+    const declared = session.projectId === undefined ? undefined : named.get(session.projectId);
+    const existing = declared ?? named.get(projectIdForCwd(session.cwd, projects) ?? "");
     if (existing) {
       // Pushed on first use so the order follows the sessions, and a project with nothing running
       // does not take up a heading here — the sidebar is where the full project list lives.
@@ -50,14 +102,18 @@ function byProject(sessions: SessionSummary[], projects: ProjectInfo[]): Project
       existing.sessions.push(session);
       continue;
     }
-    // A projectId naming a project we have not been told about is treated as no project rather than
-    // invented: a bare id is not something worth showing a person.
-    orphans ??= { projectId: null, name: NO_PROJECT, sessions: [] };
-    orphans.sessions.push(session);
+
+    const directory = normalizePath(session.cwd);
+    let group = byDirectory.get(directory);
+    if (!group) {
+      group = { key: `cwd:${directory}`, projectId: null, name: folderName(session.cwd) || NO_PROJECT, sessions: [] };
+      byDirectory.set(directory, group);
+      unregistered.push(group);
+    }
+    group.sessions.push(session);
   }
 
-  if (orphans) groups.push(orphans);
-  return groups;
+  return [...groups, ...unregistered];
 }
 
 export function groupSessionsByMachine(

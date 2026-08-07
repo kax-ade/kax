@@ -54,7 +54,7 @@ export function MachineOverview() {
             ) : null}
             {group.projects.length > 0 ? (
               group.projects.map((project) => (
-                <div key={project.projectId ?? "__none"} className="mt-1">
+                <div key={project.key} className="mt-1">
                   {/* One machine's sessions are almost always spread across several checkouts, so
                       the project is the heading that makes the list navigable. Suppressed when the
                       only group is the project-less one: a lone "No project" heading over every

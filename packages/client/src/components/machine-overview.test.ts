@@ -110,7 +110,7 @@ describe("grouping sessions by project", () => {
       [project("p-api", "studio", "api")],
     );
 
-    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api", "No project"]);
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api", "s-loose"]);
     expect(groups[0]!.projects.at(-1)!.projectId).toBeNull();
     expect(groups[0]!.projects.at(-1)!.sessions.map((s) => s.sessionId)).toEqual(["s-loose"]);
   });
@@ -124,12 +124,88 @@ describe("grouping sessions by project", () => {
     );
 
     const lab = groups.find((g) => g.machine.machineId === "lab")!;
-    expect(lab.projects.map((p) => p.name)).toEqual(["No project"]);
+    expect(lab.projects.map((p) => p.name)).toEqual(["s-lab"]);
   });
 
   it("shows no project headings for a machine with no sessions", () => {
     const groups = groupSessionsByMachine([machine("studio", true)], [], [project("p-api", "studio", "api")]);
 
     expect(groups[0]!.projects).toEqual([]);
+  });
+});
+
+describe("recovering the project from the working directory", () => {
+  // Mirrored sessions carry no projectId and are the majority on a working machine; filing them all
+  // under "No project" reproduces the flat list this grouping exists to replace.
+  it("groups a project-less session by the project containing its cwd", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [{ ...session("s-mirror", "studio"), cwd: "/work/api/src" }],
+      [project("p-api", "studio", "api")],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api"]);
+  });
+
+  it("matches regardless of separator or case, as the filesystem here does", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [{ ...session("s-win", "studio"), cwd: "C:\\Work\\API\\packages" }],
+      [{ ...project("p-api", "studio", "api"), path: "c:/work/api" }],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api"]);
+  });
+
+  it("does not treat a sibling sharing a prefix as inside the project", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [{ ...session("s-sibling", "studio"), cwd: "/work/api-scratch" }],
+      [project("p-api", "studio", "api")],
+    );
+
+    // Its own directory group, not filed under "api".
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["api-scratch"]);
+    expect(groups[0]!.projects[0]!.projectId).toBeNull();
+  });
+
+  it("prefers the innermost project when one nests inside another", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [{ ...session("s-nested", "studio"), cwd: "/work/api/vendor/tool/src" }],
+      [project("p-api", "studio", "api"), { ...project("p-tool", "studio", "tool"), path: "/work/api/vendor/tool" }],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["tool"]);
+  });
+
+  it("still prefers an explicit projectId over the path", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [{ ...session("s-explicit", "studio"), cwd: "/work/api/src", projectId: "p-web" }],
+      [project("p-api", "studio", "api"), project("p-web", "studio", "web")],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["web"]);
+  });
+});
+
+describe("grouping when nothing is registered", () => {
+  // The state the app actually starts in: no projects added, every session mirrored. Before this,
+  // all of them landed in one "No project" bucket, which is the flat list all over again.
+  it("groups by directory when no projects are registered at all", () => {
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)],
+      [
+        { ...session("s-a", "studio"), cwd: "C:/Users/me/projects/cadre" },
+        { ...session("s-b", "studio"), cwd: "C:/Users/me/projects/cadre" },
+        { ...session("s-c", "studio"), cwd: "C:/Users/me/projects/other" },
+      ],
+      [],
+    );
+
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["cadre", "other"]);
+    expect(groups[0]!.projects[0]!.sessions).toHaveLength(2);
+    expect(groups[0]!.projects[1]!.sessions).toHaveLength(1);
   });
 });
