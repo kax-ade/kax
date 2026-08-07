@@ -36,11 +36,24 @@ Division of labor for development work in this repo:
     already sets sane defaults),
   - a concrete artifact to review (the diff, measured numbers, test output) and a demand
     for a **specific defect list** rather than a verdict.
-- For reviewing a **diff**, prefer `codex review` — it takes `--uncommitted`,
-  `--base <branch>`, or `--commit <sha>` and extracts the diff itself, which avoids the
-  file-read failures below. Custom review instructions go in its `PROMPT` argument (or
-  via stdin with `-`). Use the MCP server or `codex exec` for reviews that aren't
-  diff-shaped, such as critiquing a spec or a measurement.
+- For reviewing a **diff** with no custom instructions, `codex review` is the least
+  effort — it takes `--uncommitted`, `--base <branch>` or `--commit <sha>` and extracts
+  the diff itself, which avoids the file-read failures below.
+  **Those flags cannot be combined with a `PROMPT` argument**; the CLI exits with
+  `error: the argument '--uncommitted' cannot be used with '[PROMPT]'`. So whenever the
+  review needs steering — which is most of the time, since a bare review returns
+  whatever Codex finds interesting rather than what you need — pipe the diff into
+  `codex exec` instead and keep the file-read problem solved:
+
+  ```sh
+  { cat <<'PROMPT'
+  <what the diff does, and the specific defect classes to hunt for>
+  PROMPT
+  git diff --cached; } | codex exec -c model="gpt-5.6-sol" --sandbox read-only -
+  ```
+
+  Use the MCP server or `codex exec` for reviews that aren't diff-shaped, such as
+  critiquing a spec or a measurement.
 - Two quirks of Codex on this machine:
   - Its sandbox frequently fails to read files (Windows error 1312), so **paste the
     relevant excerpts into the prompt** instead of relying on it to open them.
@@ -57,9 +70,10 @@ Run this before committing anything non-trivial — a spec, a plan, or a diff:
    (spec self-review, or the superpowers spec-compliance + code-quality reviews). Don't
    send Codex something you haven't read yourself; you'll get feedback on defects you
    would have caught anyway.
-2. **Then one independent Codex pass.** `codex review --uncommitted` / `--base main` for a
-   diff; the MCP server or `codex exec` with the relevant excerpts pasted in for a spec,
-   plan, or measurement. Ask for a specific defect list, ranked, with a file/section
+2. **Then one independent Codex pass.** A diff piped into `codex exec` (or bare
+   `codex review --uncommitted` when you need no steering); the MCP server or `codex exec`
+   with the relevant excerpts pasted in for a spec, plan, or measurement. Ask for a
+   specific defect list, ranked, with a file/section
    anchor per item.
 3. **Triage every finding against the source.** For each: confirmed, rejected with a
    reason, or needs a user decision. Codex states wrong things with total confidence, so

@@ -71,16 +71,16 @@ function seed(store: ReturnType<typeof createSessionStore>): void {
   });
 }
 
-function renderSidebar(store = createSessionStore(), controller = stubController(), onOpenSession = vi.fn()) {
+function renderSidebar(store = createSessionStore(), controller = stubController(), onOpenSession = vi.fn(), onOpenSettings = vi.fn()) {
   render(
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
-        <WorkspaceRail />
+        <WorkspaceRail onOpenSettings={onOpenSettings} />
         <WorkspaceSidebar onOpenSession={onOpenSession} />
       </AppProvider>
     </PlatformProvider>,
   );
-  return { store, controller, onOpenSession };
+  return { store, controller, onOpenSession, onOpenSettings };
 }
 
 // Section visibility and the project selection are persisted, so one test's choice would otherwise
@@ -88,13 +88,60 @@ function renderSidebar(store = createSessionStore(), controller = stubController
 beforeEach(() => localStorage.clear());
 
 describe("WorkspaceSidebar sections", () => {
-  it("shows the chat list and the explorer by default", () => {
+  it("shows the chat list and the projects tree by default", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     expect(screen.getByLabelText("chats")).toBeDefined();
-    expect(screen.getByLabelText("explorer")).toBeDefined();
+    expect(screen.getByLabelText("projects")).toBeDefined();
+    expect(screen.queryByLabelText("explorer")).toBeNull();
+  });
+
+  // §10.1: the label is "Projects" while the persisted id stays "explorer". Both halves matter -
+  // the rail must say Projects, and an existing user's stored preference must keep resolving.
+  it("labels the section Projects on the rail while persisting it under the explorer key", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    const toggle = screen.getByLabelText("toggle projects");
+    expect(toggle.getAttribute("title")).toBe("Projects");
+    expect(screen.queryByLabelText("toggle explorer")).toBeNull();
+
+    await user.click(toggle);
+
+    expect(screen.queryByLabelText("projects")).toBeNull();
+    expect(store.getState().sidebarSections.explorer).toBe(false);
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: true, explorer: false });
+  });
+
+  // §10.2: a preference persisted under the old key still hides the renamed section.
+  it("honours a persisted explorer:false written before the rename", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: true, explorer: false } }));
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    expect(screen.queryByLabelText("projects")).toBeNull();
+    expect(screen.getByLabelText("chats")).toBeDefined();
+  });
+
+  // §10.2: settings moved out of the sidebar footer and onto the rail. The aria-label is unchanged
+  // on purpose - it is how the e2e gate opens settings.
+  it("opens settings from the rail, and the sidebar footer button is gone", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    const { onOpenSettings } = renderSidebar(store);
+
+    const button = screen.getByLabelText("open settings");
+    expect(screen.getByRole("navigation", { name: "workspaces" }).contains(button)).toBe(true);
+
+    await user.click(button);
+
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
   it("the rail toggles a section off and on, and persists the choice", async () => {

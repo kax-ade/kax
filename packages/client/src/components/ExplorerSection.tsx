@@ -32,11 +32,16 @@ import type {
 const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-foreground", error: "text-destructive" };
 
 /**
- * The project / worktree / session tree, unchanged, as one stacked sidebar section.
+ * The project / worktree / session tree, as one stacked sidebar section.
  *
  * Lifted out of `WorkspaceSidebar` when the sidebar became a stack of sections: the shell owns the
- * project switcher, the section list and the settings footer, and each section owns its own scroll
- * area. Nothing about the tree itself moved.
+ * project switcher and the section list, and each section owns its own scroll area. Nothing about
+ * the tree itself moved.
+ *
+ * It is labeled **Projects**, not "Explorer": this is projects, worktrees and sessions, and
+ * "Explorer" is reserved for the file view. Its `SidebarSectionId` is still `"explorer"` because
+ * that id is a persisted settings key (`cadre.settings` -> `sidebarSections`); renaming it would
+ * silently reset the section-visibility preference of anyone who had ever toggled it.
  */
 export function ExplorerSection({
   onOpenSession,
@@ -46,8 +51,8 @@ export function ExplorerSection({
   const org = useSessionState((s) => s.org);
 
   return (
-    <section aria-label="explorer" className="flex min-h-0 flex-auto flex-col">
-      <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Explorer</h2>
+    <section aria-label="projects" className="flex min-h-0 flex-auto flex-col">
+      <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Projects</h2>
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-2">
         {org
           ? <OrgWorkspaceContents org={org} onOpenSession={onOpenSession} />
@@ -70,7 +75,6 @@ function LegacyWorkspaceContents({ onOpenSession }: { onOpenSession: (sessionId:
 
   return (
     <>
-      <AddProjectRow />
       {projects.map((project) => (
         <ProjectBlock
           key={`${project.machineId}:${project.projectId}`}
@@ -103,7 +107,6 @@ function OrgWorkspaceContents({
   const active = useSessionState((s) => s.activeSessionId);
   const activeScope = useSessionState((s) => s.active);
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
-  const [projectDialogWorkspace, setProjectDialogWorkspace] = useState<OrgWorkspaceNode | undefined>();
   const [checkoutProject, setCheckoutProject] = useState<OrgProjectNode | undefined>();
 
   const activeWorkspace = org.workspaces.find((w) => w.workspaceId === activeScope.workspaceId) ?? org.workspaces[0];
@@ -137,21 +140,12 @@ function OrgWorkspaceContents({
 
       {activeWorkspace ? (
         <div className="mb-3 rounded border border-border/70 p-2">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-xs font-medium">{activeWorkspace.name}</p>
-              <RoleBadge role={activeWorkspace.role} />
-            </div>
-            {canWrite(activeWorkspace.role) ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1 text-xs"
-                onClick={() => setProjectDialogWorkspace(activeWorkspace)}
-              >
-                <Plus className="h-3 w-3" aria-hidden /> Project
-              </Button>
-            ) : null}
+          {/* Adding a project lives in the project switcher, and only there. This branch used to
+              carry its own "+ Project" for the active workspace - the same action, on the same
+              workspace, twice in one sidebar. */}
+          <div className="mb-2 min-w-0">
+            <p className="truncate text-xs font-medium">{activeWorkspace.name}</p>
+            <RoleBadge role={activeWorkspace.role} />
           </div>
           {activeWorkspace.projects.length === 0 ? (
             <p className="px-1 py-3 text-xs text-muted-foreground">No projects</p>
@@ -191,9 +185,6 @@ function OrgWorkspaceContents({
       ) : null}
 
       {workspaceDialog ? <NewWorkspaceDialog onClose={() => setWorkspaceDialog(false)} /> : null}
-      {projectDialogWorkspace ? (
-        <NewOrgProjectDialog workspace={projectDialogWorkspace} onClose={() => setProjectDialogWorkspace(undefined)} />
-      ) : null}
       {checkoutProject ? <AddCheckoutDialog project={checkoutProject} onClose={() => setCheckoutProject(undefined)} /> : null}
     </>
   );
@@ -296,49 +287,6 @@ function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
           <Label className="text-xs">Name</Label>
           <input
             aria-label="workspace name"
-            className="rounded border border-border bg-background px-2 py-1 text-sm outline-none"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>Create</Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWorkspaceNode; onClose: () => void }) {
-  const controller = useController();
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-
-  async function submit() {
-    if (!name.trim()) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      await controller.createOrgProject(workspace.workspaceId, name.trim());
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">New project</DialogTitle></DialogHeader>
-        <div className="flex flex-col gap-2">
-          <Label className="text-xs">Name</Label>
-          <input
-            aria-label="project name"
             className="rounded border border-border bg-background px-2 py-1 text-sm outline-none"
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -464,83 +412,6 @@ function RoleBadge({ role }: { role: WorkspaceRole }) {
 function machineForWorkspace(machine: MachineInfo, workspaceId: string): boolean {
   const scoped = machine as MachineInfo & { workspaceId?: string };
   return !scoped.workspaceId || scoped.workspaceId === workspaceId;
-}
-
-function AddProjectRow() {
-  const controller = useController();
-  const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
-  const [open, setOpen] = useState(false);
-  const [path, setPath] = useState("");
-  // §4.2.2: derived from the store rather than hard-coded "local". Resolves to the synthesized
-  // local machine in a local context and to the first relay machine in a relay context, where a
-  // hard-coded "local" produced a project.add addressed to a machine the pool has no client for.
-  const [selectedMachineId, setSelectedMachineId] = useState("");
-  const defaultMachineId = machines[0]?.machineId ?? "";
-  const machineId = machines.some((machine) => machine.machineId === selectedMachineId)
-    ? selectedMachineId
-    : defaultMachineId;
-
-  if (!open) {
-    return (
-      <Button
-        variant="outline"
-        size="sm"
-        className="mb-2 w-full justify-start border-dashed text-muted-foreground"
-        onClick={() => setOpen(true)}
-      >
-        Add project...
-      </Button>
-    );
-  }
-
-  return (
-    <div className="mb-2 rounded border border-border p-2">
-      <Select value={machineId} onValueChange={setSelectedMachineId}>
-        <SelectTrigger aria-label="project machine" className="mb-1 w-full text-xs">
-          <SelectValue placeholder="No machine available" />
-        </SelectTrigger>
-        <SelectContent>
-          {machines.map((machine) => (
-            <SelectItem key={machine.machineId} value={machine.machineId}>
-              {machine.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <input
-        aria-label="project path"
-        className="w-full bg-background text-xs outline-none"
-        placeholder="/absolute/path"
-        value={path}
-        onChange={(e) => setPath(e.target.value)}
-      />
-      <div className="mt-1 flex justify-end gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setOpen(false);
-            setPath("");
-            setSelectedMachineId("");
-          }}
-        >
-          Cancel
-        </Button>
-        <Button
-          size="sm"
-          disabled={machineId === ""}
-          onClick={() => {
-            controller.addProject(machineId, path);
-            setOpen(false);
-            setPath("");
-            setSelectedMachineId("");
-          }}
-        >
-          Add
-        </Button>
-      </div>
-    </div>
-  );
 }
 
 function ProjectBlock({

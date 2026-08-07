@@ -153,6 +153,28 @@ function seed(store: ReturnType<typeof createSessionStore>) {
 }
 
 describe("ExplorerSection", () => {
+  // §10.1: this section is the project/worktree/session tree, so it is called Projects. "Explorer"
+  // is reserved for the file view; only the persisted `SidebarSectionId` keeps the old word.
+  it("is labeled Projects, not Explorer", () => {
+    const store = createSessionStore();
+    seed(store);
+    render(<AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByRole("region", { name: "projects" })).toBeDefined();
+    expect(screen.queryByRole("region", { name: "explorer" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Projects" })).toBeDefined();
+  });
+
+  // §10.3: the affordance lives in the project switcher now. Two entry points for one action in one
+  // sidebar is what this correction removes.
+  it("offers no add-project affordance of its own", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
+    render(<AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByText(/^Add project/i)).toBeNull();
+  });
+
   it("groups VCS project sessions by worktree sorted by lastActivityAt desc", () => {
     const store = createSessionStore();
     seed(store);
@@ -255,71 +277,6 @@ describe("ExplorerSection", () => {
     const projectName = screen.getByText("cadre");
     const block = projectName.closest("div.mb-2");
     expect(block?.className).toMatch(/opacity-60/);
-  });
-
-  it("AddProjectRow picks a machine from the machines map", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-      { machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" },
-    ]);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    await user.click(screen.getByLabelText(/project machine/i));
-    await user.click(await screen.findByRole("option", { name: "dev-box" }));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
-
-    expect(controller.addProject).toHaveBeenCalledWith("m-1", "/repo");
-  });
-
-  // §4.2.2: no hard-coded "local" option - one `SelectItem` per store machine, or the row is
-  // unusable. Two items with value="local" in one Radix Select would be a duplicate-value bug.
-  it("AddProjectRow renders exactly one option per store machine and none hard-coded", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-    ]);
-    render(<AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    await user.click(screen.getByLabelText(/project machine/i));
-
-    expect(await screen.findAllByRole("option")).toHaveLength(1);
-    expect(screen.queryByText("this machine")).toBeNull();
-  });
-
-  it("AddProjectRow defaults to the synthesized local machine and submits its id", () => {
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-    ]);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
-
-    expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
-  });
-
-  it("AddProjectRow disables Add when the store has no machines", () => {
-    const store = createSessionStore();
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    const add = screen.getByRole("button", { name: /^Add$/ });
-
-    expect(add.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(add);
-    expect(controller.addProject).not.toHaveBeenCalled();
   });
 
   // §4.2.2: the old `project.machineId !== "local"` clause was dead; a local project on a
