@@ -63,6 +63,8 @@ describe("App mount", () => {
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    expect(screen.getByText("/proj")).toBeDefined();
+    // The cwd is now shown twice by design: once as the file-tree root, once as the project title
+    // in the sidebar's switcher (the one place a path belongs).
+    expect(screen.getAllByText("/proj").length).toBeGreaterThan(0);
   });
 });

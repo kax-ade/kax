@@ -19,17 +19,78 @@ test("multi-machine roster shows both seeded machines", async ({ page }) => {
   await expect(page.locator("li").filter({ hasText: "Travel Laptop" }).first()).toBeVisible();
 });
 
-test("machine overview groups machines and selects sessions", async ({ page }) => {
-  await gotoScenario(page, "machine-overview");
-  await expect(page.getByLabel("machine overview")).toBeVisible();
-  await expect(page.getByText("Offline Lab Box")).toBeVisible();
-  await expect(page.getByText("no sessions")).toBeVisible();
-  await expect(page.getByLabel("read-only")).toBeVisible();
 
-  const laptopRow = page.getByRole("button", { name: /open codex session api on Travel Laptop/i });
-  await expect(laptopRow).toBeVisible();
-  await laptopRow.click();
-  await expect(laptopRow).toHaveClass(/bg-accent/);
+test("sidebar chat list groups by host, dates rows and keeps paths off them", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats).toBeVisible();
+  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+
+  // Host headings, and most-recent-first inside the busy one.
+  await expect(chats.getByText("Studio Workstation")).toBeVisible();
+  await expect(chats.getByText("Travel Laptop")).toBeVisible();
+  const titles = await chats.locator("li button[aria-label^='open session']").allInnerTexts();
+  expect(titles[0]).toContain("Fix the transport race");
+  expect(titles[0]).toContain("2m ago");
+
+  // The complaint this redesign fixes: the checkout path belongs to the project title only.
+  await expect(page.getByLabel("active project")).toContainText("C:/work/cadre");
+  await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
+
+  // A mirrored session is badged, and one with neither a name nor a user message still reads.
+  await expect(chats.getByLabel("read-only")).toHaveCount(1);
+  await expect(chats.getByText("Untitled session").first()).toBeVisible();
+  await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
+});
+
+test("sidebar sections are hidden one at a time", async ({ page }) => {
+  await gotoScenario(page, "sidebar-explorer-collapsed");
+  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "explorer" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveAttribute("aria-pressed", "false");
+
+  await gotoScenario(page, "sidebar-chat-collapsed");
+  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("project switcher offers registered, inferred and pathless projects", async ({ page }) => {
+  await gotoScenario(page, "sidebar-project-menu");
+
+  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toBeVisible();
+  const api = page.getByRole("menuitem", { name: "select project api" });
+  await expect(api).toContainText("D:/scratch/api");
+  await expect(api).toContainText("unregistered");
+  await expect(page.getByRole("menuitem", { name: "select project Not in project" })).toBeVisible();
+});
+
+test("one org project spanning two machines is one entry with both hosts under it", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+
+  // One entry, not one per checkout - and the sessions of both checkouts under it.
+  await expect(page.getByLabel("active project")).toContainText("cadre");
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats.getByText("Studio Workstation")).toBeVisible();
+  await expect(chats.getByText("Travel Laptop")).toBeVisible();
+  await expect(chats.getByText("Fix the transport race")).toBeVisible();
+  await expect(chats.getByText("Port the CLI smoke test")).toBeVisible();
+  // The other workspace's project is out of scope entirely.
+  await expect(chats.getByText("Side quest")).toHaveCount(0);
+
+  await gotoScenario(page, "sidebar-org-project-menu");
+  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toHaveCount(1);
+  await expect(page.getByRole("menuitem", { name: "select project side-quest" })).toHaveCount(0);
+});
+
+test("an unregistered directory scopes the window like a project", async ({ page }) => {
+  await gotoScenario(page, "sidebar-unregistered-project");
+
+  await expect(page.getByLabel("active project")).toContainText("D:/scratch/api");
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats.getByText("Sketch the ingest endpoint")).toBeVisible();
+  await expect(chats.getByText("Fix the transport race")).toHaveCount(0);
 });
 
 test("transport p2p scenario shows privacy indicator", async ({ page }) => {
@@ -62,7 +123,9 @@ test("workspace rail switches between pinned relay workspaces", async ({ page })
 
   await page.getByRole("button", { name: "Side" }).click();
 
-  await expect(page.getByText("Side Project")).toBeVisible();
+  await expect(page.getByLabel("explorer", { exact: true }).getByText("Side Project")).toBeVisible();
+  // The switcher is scoped to the active workspace, so switching workspace re-scopes the window.
+  await expect(page.getByLabel("active project")).toContainText("Side Project");
 });
 
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
@@ -82,12 +145,14 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
   await expect(page.locator(".dv-dockview")).toBeVisible();
 
-  // One synthesized machine, the local session grouped under it, no "Unknown machine".
-  const overview = page.getByLabel("machine overview");
-  await expect(overview).toBeVisible();
-  await expect(overview.getByText("This machine")).toBeVisible();
-  await expect(overview.getByRole("button", { name: /open claude session cadre on This machine/i })).toBeVisible();
-  await expect(overview.getByText("Unknown machine")).toHaveCount(0);
+  // One synthesized host, the local session grouped under it, no "Unknown machine".
+  const chats = page.getByLabel("chats", { exact: true });
+  await expect(chats).toBeVisible();
+  await expect(chats.getByText("This machine")).toBeVisible();
+  await expect(chats.getByRole("button", { name: /open session/i }).first()).toBeVisible();
+  await expect(chats.getByText("Unknown machine")).toHaveCount(0);
+  // The complaint this redesign fixes: a row shows a title, never the working directory.
+  await expect(chats.getByText(/C:[\\/]/)).toHaveCount(0);
 
   await expect(page.getByLabel("transport")).toContainText("Direct");
 

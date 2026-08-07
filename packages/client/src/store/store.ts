@@ -34,6 +34,18 @@ export interface KeyBindings { navBack: string; navForward: string }
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
 
+/**
+ * The stacked sections of the sidebar, in render order. Adding a third is a new member here plus
+ * one entry in `SIDEBAR_SECTIONS` (components/sidebar-sections.tsx) - the rail renders one toggle
+ * per registry entry and the sidebar renders one body per visible entry, so neither has a list to
+ * grow by hand.
+ */
+export type SidebarSectionId = "chat" | "explorer";
+export type SidebarSections = Record<SidebarSectionId, boolean>;
+
+/** Both sections visible: a first run should show the whole sidebar, not an empty column. */
+export const DEFAULT_SIDEBAR_SECTIONS: SidebarSections = { chat: true, explorer: true };
+
 export interface RelayUser {
   relayUrl: string;
   userId: string;
@@ -53,6 +65,14 @@ export interface SessionState {
   active: ActiveScope;
   /** Context id restored at boot (§4.5). Only the id is persisted; the workspace comes from pins. */
   lastContextId?: string;
+  /** Which sidebar sections are shown. Persisted alongside `lastContextId`. */
+  sidebarSections: SidebarSections;
+  /**
+   * The project the window is scoped to - a `ProjectEntry.key`, so either a registered project id
+   * or a `cwd:` key for a directory inferred from session cwds. Persisted like `lastContextId`;
+   * an unknown key simply falls back to the first entry rather than emptying the list.
+   */
+  activeProjectKey?: string;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -101,6 +121,8 @@ export interface SessionState {
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
+  setSidebarSection(id: SidebarSectionId, visible: boolean): void;
+  setActiveProjectKey(key: string | undefined): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
@@ -119,6 +141,8 @@ interface PersistedSettings {
   fonts: FontSelection;
   dockLayout?: unknown;
   keybindings: KeyBindings;
+  sidebarSections: SidebarSections;
+  activeProjectKey?: string;
 }
 
 function isRelayUser(value: unknown): value is RelayUser {
@@ -144,6 +168,7 @@ function loadSettings(): PersistedSettings {
     relayAccounts: [],
     pinnedWorkspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
+    sidebarSections: DEFAULT_SIDEBAR_SECTIONS,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -184,6 +209,9 @@ function loadSettings(): PersistedSettings {
       ...persistedFields,
       relayAccounts,
       pinnedWorkspaces,
+      // Merged, not replaced: settings written before a section existed carry no flag for it, and
+      // spreading a partial record straight in would leave that section `undefined` (hidden).
+      sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(persistedFields.sidebarSections ?? {}) },
     };
     if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
@@ -217,6 +245,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     fonts: s.fonts,
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
+    sidebarSections: s.sidebarSections,
+    activeProjectKey: s.activeProjectKey,
   };
 }
 
@@ -258,6 +288,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
+    sidebarSections: initial.sidebarSections,
+    activeProjectKey: initial.activeProjectKey,
     ...activeProjection,
     availableThemes: [],
     activeSessionId: undefined,
@@ -418,6 +450,11 @@ export function createSessionStore(): StoreApi<SessionState> {
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
+    setSidebarSection: (id, visible) => {
+      set((s) => ({ sidebarSections: { ...s.sidebarSections, [id]: visible } }));
+      saveSettings(currentSettings(get));
+    },
+    setActiveProjectKey: (key) => { set({ activeProjectKey: key }); saveSettings(currentSettings(get)); },
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.org = org;

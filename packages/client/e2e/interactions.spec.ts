@@ -76,7 +76,8 @@ test("the rail sign-in opens a dismissible login modal without hiding the shell"
 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "sign in" })).toHaveCount(0);
-  await expect(page.getByLabel("machine overview")).toBeVisible();
+  // The shell is still behind the dismissed dialog, not blanked.
+  await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });
 
 test("worktree overflow menu triggers merge", async ({ page }) => {
@@ -131,4 +132,49 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
   await expect
     .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length)
     .toBeGreaterThan(before);
+});
+
+test("the rail toggles a sidebar section off and persists the choice", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+
+  await page.getByRole("button", { name: "toggle chats" }).click();
+
+  await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
+  expect(persisted).toEqual({ chat: false, explorer: true });
+
+  await page.getByRole("button", { name: "toggle chats" }).click();
+  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+});
+
+test("choosing a project re-scopes the chat list and persists the selection", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toBeVisible();
+
+  await page.getByLabel("active project").click();
+  await page.getByRole("menuitem", { name: "select project api" }).click();
+
+  await expect(page.getByLabel("active project")).toContainText("D:/scratch/api");
+  await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
+  await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
+  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey);
+  expect(persisted).toBe("cwd:d:/scratch/api");
+});
+
+test("renaming a session from its row sends session.rename", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  await page.getByRole("button", { name: "rename session Fix the transport race" }).click();
+  const input = page.getByLabel("session name");
+  await input.fill("Transport race");
+  await input.press("Enter");
+
+  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  expect(sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "session.rename", sessionId: "chat-race", name: "Transport race" }),
+    ]),
+  );
 });

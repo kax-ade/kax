@@ -7,6 +7,7 @@ import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext 
 import { AccountMenu } from "./AccountMenu.js";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 import { LoginDialog } from "./LoginDialog.js";
+import { SIDEBAR_SECTIONS, type SidebarSectionDef } from "./sidebar-sections.js";
 
 export function WorkspaceRail() {
   const platform = usePlatform();
@@ -25,6 +26,13 @@ export function WorkspaceRail() {
 
   return (
     <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-card py-2 text-xs">
+      {/* Sidebar sections first: what the column beside the rail shows is the thing a person
+          reaches for most, and it is not tied to which account or context is active. */}
+      <div className="flex w-full flex-col items-center gap-1">
+        {SIDEBAR_SECTIONS.map((section) => <SectionToggle key={section.id} section={section} />)}
+      </div>
+      <div className="my-2 h-px w-8 bg-border" />
+
       {platform.hasLocalDaemon ? (
         <RailButton
           ariaLabel="local workspace"
@@ -79,6 +87,31 @@ export function WorkspaceRail() {
       </div>
       {loginOpen ? <LoginDialog onClose={() => setLoginOpen(false)} /> : null}
     </nav>
+  );
+}
+
+/**
+ * Show/hide one sidebar section. Driven off `SIDEBAR_SECTIONS`, so a new section appears here
+ * without touching this component.
+ */
+function SectionToggle({ section }: { section: SidebarSectionDef }) {
+  const visible = useSessionState((s) => s.sidebarSections[section.id]);
+  const setSidebarSection = useSessionState((s) => s.setSidebarSection);
+  const Icon = section.icon;
+  return (
+    <button
+      type="button"
+      aria-label={`toggle ${section.label.toLowerCase()}`}
+      aria-pressed={visible}
+      title={section.label}
+      className={cn(
+        "flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground",
+        visible && "bg-accent text-foreground",
+      )}
+      onClick={() => setSidebarSection(section.id, !visible)}
+    >
+      <Icon className="h-4 w-4" aria-hidden />
+    </button>
   );
 }
 
