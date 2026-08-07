@@ -25,7 +25,7 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible();
-  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
 
   // Host headings, and most-recent-first inside the busy one.
   await expect(chats.getByText("Studio Workstation")).toBeVisible();
@@ -45,13 +45,13 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
 });
 
 test("sidebar sections are hidden one at a time", async ({ page }) => {
-  await gotoScenario(page, "sidebar-explorer-collapsed");
+  await gotoScenario(page, "sidebar-projects-collapsed");
   await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "explorer" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "toggle projects" })).toHaveAttribute("aria-pressed", "false");
 
   await gotoScenario(page, "sidebar-chat-collapsed");
-  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
 });
@@ -123,7 +123,7 @@ test("workspace rail switches between pinned relay workspaces", async ({ page })
 
   await page.getByRole("button", { name: "Side" }).click();
 
-  await expect(page.getByLabel("explorer", { exact: true }).getByText("Side Project")).toBeVisible();
+  await expect(page.getByLabel("projects", { exact: true }).getByText("Side Project")).toBeVisible();
   // The switcher is scoped to the active workspace, so switching workspace re-scopes the window.
   await expect(page.getByLabel("active project")).toContainText("Side Project");
 });

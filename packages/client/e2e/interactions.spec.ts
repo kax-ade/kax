@@ -36,7 +36,7 @@ test("submitting composer text records session input", async ({ page }) => {
   );
 });
 
-test("opens settings from the sidebar footer and changes theme mode", async ({ page }) => {
+test("opens settings from the rail and changes theme mode", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
   await page.getByRole("button", { name: "open settings" }).click();
@@ -141,8 +141,10 @@ test("the rail toggles a sidebar section off and persists the choice", async ({ 
   await page.getByRole("button", { name: "toggle chats" }).click();
 
   await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "explorer" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
+  // Still `explorer` on disk though the section reads "Projects": the id is a persisted settings
+  // key, and renaming it would silently reset every existing user's choice.
   expect(persisted).toEqual({ chat: false, explorer: true });
 
   await page.getByRole("button", { name: "toggle chats" }).click();
@@ -161,6 +163,36 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey);
   expect(persisted).toBe("cwd:d:/scratch/api");
+});
+
+// Radix hands focus back to the menu trigger as it closes; opening a dialog in the same tick is
+// the documented way to lose focus behind the modal. Typing straight into the dialog - no explicit
+// click into the field - is what proves the handoff landed where the user expects.
+test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  await page.getByLabel("active project").click();
+  await page.getByRole("menuitem", { name: "add project" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  // Focus is inside the dialog, not restored to the switcher trigger sitting behind the overlay.
+  const focusInsideDialog = await page.evaluate(() => {
+    const node = document.querySelector('[role="dialog"]');
+    return !!node && !!document.activeElement && node.contains(document.activeElement);
+  });
+  expect(focusInsideDialog).toBe(true);
+
+  await dialog.getByLabel("project path").fill("C:/work/new-thing");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  expect(sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "project.add", machineId: "machine-studio", path: "C:/work/new-thing" }),
+    ]),
+  );
 });
 
 test("renaming a session from its row sends session.rename", async ({ page }) => {

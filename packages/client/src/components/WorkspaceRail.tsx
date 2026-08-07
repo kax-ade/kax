@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { LogIn, Monitor, Plus } from "lucide-react";
+import { LogIn, Monitor, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -9,7 +9,11 @@ import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 import { LoginDialog } from "./LoginDialog.js";
 import { SIDEBAR_SECTIONS, type SidebarSectionDef } from "./sidebar-sections.js";
 
-export function WorkspaceRail() {
+/**
+ * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
+ * without a handler would be an enabled control that silently does nothing.
+ */
+export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }) {
   const platform = usePlatform();
   const controller = useController();
   const relayAccounts = useSessionState((s) => s.relayAccounts);
@@ -70,7 +74,10 @@ export function WorkspaceRail() {
         {addOpen ? <AddWorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
       </div>
 
-      <div className="mt-auto pt-2">
+      {/* Pinned to the foot of the rail, separated from the identity affordances above it: settings
+          is a global app action, not a workspace or an account. It replaced a full-width labeled
+          button in the sidebar footer, which spent a row of the sidebar on something opened once. */}
+      <div className="mt-auto flex w-full flex-col items-center pt-2">
         {hasRelayAccount ? (
           <AccountMenu />
         ) : (
@@ -84,6 +91,16 @@ export function WorkspaceRail() {
             <LogIn className="h-4 w-4" aria-hidden />
           </button>
         )}
+        <div className="my-2 h-px w-8 bg-border" />
+        <button
+          type="button"
+          aria-label="open settings"
+          title="Settings"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+          onClick={onOpenSettings}
+        >
+          <Settings className="h-4 w-4" aria-hidden />
+        </button>
       </div>
       {loginOpen ? <LoginDialog onClose={() => setLoginOpen(false)} /> : null}
     </nav>

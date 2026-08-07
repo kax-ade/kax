@@ -71,11 +71,8 @@ export function AppShell() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
-        <WorkspaceRail />
-        <WorkspaceSidebar
-          onOpenSession={(id) => controller.openSession(id)}
-          onOpenSettings={() => setSettingsOpen(true)}
-        />
+        <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
+        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)} />
         {session ? <Explorer session={session} dock={dock} /> : null}
         <div className="relative min-w-0 flex-1">
           <DockArea onReady={setDock} />

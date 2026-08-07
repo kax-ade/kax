@@ -6,7 +6,7 @@ import { ExplorerSection } from "./ExplorerSection.js";
 
 export interface SidebarSectionProps {
   onOpenSession: (sessionId: string) => void;
-  /** Extra content the shell hands down; only the explorer takes any today. */
+  /** Extra content the shell hands down; only the projects tree takes any today. */
 }
 
 export interface SidebarSectionDef {
@@ -25,5 +25,9 @@ export interface SidebarSectionDef {
  */
 export const SIDEBAR_SECTIONS: readonly SidebarSectionDef[] = [
   { id: "chat", label: "Chats", icon: MessagesSquare, Section: ChatList },
-  { id: "explorer", label: "Explorer", icon: FolderTree, Section: ExplorerSection },
+  // The id and the label deliberately differ. `explorer` is a persisted settings key
+  // (`cadre.settings` -> `sidebarSections`), so renaming it would silently reset the preference of
+  // anyone who has toggled this section; the label is "Projects" because that is what the section
+  // holds, and "Explorer" is reserved for the file view.
+  { id: "explorer", label: "Projects", icon: FolderTree, Section: ExplorerSection },
 ];

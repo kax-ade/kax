@@ -59,7 +59,7 @@ describe("WorkspaceRail", () => {
     store.getState().setActiveScope({ contextId: accountA.relayUrl, workspaceId: "w-a" });
     const { controller, switchContext } = controllerWithSpy();
 
-    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     expect(screen.getByRole("button", { name: "local workspace" })).toBeDefined();
     expect(screen.getByText("a.example")).toBeDefined();
@@ -77,7 +77,7 @@ describe("WorkspaceRail", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
-    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     expect(screen.getByRole("button", { name: "sign in" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "add workspace" })).toBeNull();
@@ -96,7 +96,7 @@ describe("WorkspaceRail", () => {
     }, { workspaces: [] });
     const { controller } = controllerWithSpy();
 
-    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     expect(screen.queryByRole("button", { name: "sign in" })).toBeNull();
     expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
@@ -107,7 +107,7 @@ describe("WorkspaceRail", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
-    render(<AppProvider value={{ store, controller }}><WorkspaceRail /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
     expect(screen.queryByRole("dialog", { name: "sign in" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "sign in" }));

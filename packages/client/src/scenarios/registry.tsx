@@ -692,8 +692,8 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
 function sidebarFrame(): ReactNode {
   return (
     <div className="flex h-full">
-      <WorkspaceRail />
-      <WorkspaceSidebar onOpenSession={() => {}} onOpenSettings={() => {}} />
+      <WorkspaceRail onOpenSettings={() => {}} />
+      <WorkspaceSidebar onOpenSession={() => {}} />
     </div>
   );
 }
@@ -2009,7 +2009,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-default",
     title: "Sidebar Default",
-    description: "Rail toggles plus both stacked sections: project switcher, chat list by host, explorer.",
+    description: "Rail toggles plus both stacked sections: project switcher, chat list by host, projects tree.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
@@ -2017,9 +2017,9 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-explorer-collapsed",
-    title: "Sidebar Explorer Collapsed",
-    description: "Explorer hidden from the rail; the chat list takes the whole sidebar.",
+    id: "sidebar-projects-collapsed",
+    title: "Sidebar Projects Collapsed",
+    description: "The projects tree hidden from the rail; the chat list takes the whole sidebar.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
@@ -2030,7 +2030,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-chat-collapsed",
     title: "Sidebar Chat Collapsed",
-    description: "Chat list hidden from the rail; only the project switcher and the explorer remain.",
+    description: "Chat list hidden from the rail; only the project switcher and the projects tree remain.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
