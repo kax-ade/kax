@@ -202,3 +202,61 @@ describe("TransportClient.close", () => {
     expect(terminated).toBe(false);
   });
 });
+
+describe("TransportClient.send before the socket opens", () => {
+  function connectingSocket() {
+    const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
+    const sent: string[] = [];
+    const socket = {
+      readyState: 0, // CONNECTING
+      send(data: string) {
+        if (this.readyState !== 1) throw new Error("InvalidStateError: Still in CONNECTING state.");
+        sent.push(data);
+      },
+      close() {},
+      addEventListener(type: string, l: (ev: { data?: unknown }) => void) { (listeners[type] ??= []).push(l); },
+    };
+    const open = () => { socket.readyState = 1; for (const l of listeners["open"] ?? []) l({}); };
+    const fail = () => { for (const l of listeners["error"] ?? []) l({}); };
+    return { socket, sent, open, fail };
+  }
+
+  // The real symptom: a mount effect attached a session while the handshake was still in flight,
+  // WebSocket.send threw InvalidStateError, the throw escaped the effect and React unmounted the
+  // whole tree — a blank window.
+  it("does not throw when a command is sent while still connecting", () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    void client.connect();
+
+    expect(() => client.send({ type: "session.list" })).not.toThrow();
+  });
+
+  it("delivers the held commands, in order, once the socket opens", async () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const connected = client.connect();
+
+    client.send({ type: "client.hello", userId: "u-1", name: "U" });
+    client.send({ type: "session.list" });
+    expect(fake.sent).toEqual([]);
+
+    fake.open();
+    await connected;
+
+    expect(fake.sent.map((raw) => JSON.parse(raw).type)).toEqual(["client.hello", "session.list"]);
+  });
+
+  it("drops held commands when the connection fails rather than replaying them onto the next socket", async () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const connected = client.connect();
+    client.send({ type: "session.list" });
+
+    fake.fail();
+    await expect(connected).rejects.toThrow();
+    fake.open();
+
+    expect(fake.sent).toEqual([]);
+  });
+});

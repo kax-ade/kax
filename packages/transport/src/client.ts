@@ -32,12 +32,30 @@ export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 /** How long a graceful close may take before the connection is dropped outright. */
 export const CLOSE_HANDSHAKE_GRACE_MS = 1_000;
 
+/** `WebSocket.readyState` values, named rather than compared as bare numbers. */
+const CONNECTING = 0;
+const OPEN = 1;
+
 export class TransportClient {
   private socket: ClientSocket | undefined;
   private readonly handlers = new Set<EventHandler>();
   private readonly socketFactory: SocketFactory;
   /** Set to true when connect() rejects due to an error event. */
   private connectErrored = false;
+
+  /**
+   * Commands handed over before the socket finished opening.
+   *
+   * `WebSocket.send` throws `InvalidStateError` while the socket is CONNECTING, and a caller has no
+   * reasonable way to know: `connect()` has been called, the transport looks alive, and the handshake
+   * is a few milliseconds it cannot observe. That throw escaped a React mount effect and unmounted
+   * the whole tree, so the app came up blank whenever a session panel attached during boot.
+   *
+   * Buffering rather than dropping, because the racing command is usually a `session.attach` — a
+   * dropped one leaves a panel that never receives its transcript, which is a subtler failure than
+   * the crash it replaced.
+   */
+  private pending: ClientCommandMsg[] = [];
 
   private readonly connectTimeoutMs: number;
 
@@ -69,12 +87,23 @@ export class TransportClient {
       }, this.connectTimeoutMs);
       const settle = () => clearTimeout(timer);
 
-      socket.addEventListener("open", () => { settle(); resolve(); }, { once: true });
+      socket.addEventListener(
+        "open",
+        () => {
+          settle();
+          this.flushPending(socket);
+          resolve();
+        },
+        { once: true },
+      );
       socket.addEventListener(
         "error",
         () => {
           settle();
           this.connectErrored = true;
+          // Nothing will carry these now; holding them would replay a dead session's commands onto
+          // whatever socket comes next.
+          this.pending = [];
           reject(new Error("websocket connection error"));
         },
         { once: true },
@@ -87,8 +116,25 @@ export class TransportClient {
     });
   }
 
+  private flushPending(socket: ClientSocket): void {
+    const queued = this.pending;
+    this.pending = [];
+    for (const command of queued) socket.send(encodeFrame(command));
+  }
+
   send(command: ClientCommandMsg): void {
-    this.socket?.send(encodeFrame(command));
+    const socket = this.socket;
+    if (!socket) return;
+    // `readyState` is optional on the structural socket type used by tests, where a fake is always
+    // ready; a real WebSocket always reports it.
+    const state = socket.readyState;
+    if (state !== undefined && state !== OPEN) {
+      // CONNECTING: hold it for the open handler. CLOSING/CLOSED: there is nothing to hold it for,
+      // and queueing would leak commands for a connection that is never coming back.
+      if (state === CONNECTING) this.pending.push(command);
+      return;
+    }
+    socket.send(encodeFrame(command));
   }
 
   transportInfo(): TransportInfo {
