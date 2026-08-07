@@ -22,6 +22,18 @@ function fixedTimestamp(offsetSeconds: number): string {
   return new Date(BASE_TIME + offsetSeconds * 1000).toISOString();
 }
 
+/**
+ * An ISO timestamp `minutes` before the wall clock.
+ *
+ * The chat list dates a row relatively ("2m ago"), against `Date.now()`, so a fixture pinned to
+ * `FIXED_NOW` would render the same absolute date on every row and show nothing about the ordering
+ * the design asks for. Seeding relative to now keeps the *rendered string* stable - which is what a
+ * screenshot and a DOM assertion actually read - where a fixed instant would not.
+ */
+export function minutesAgo(minutes: number): string {
+  return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
 export function seedMachines(store: StoreApi<SessionState>, machines: MachineInfo[]): void {
   store.getState().setMachines(machines);
 }
@@ -120,8 +132,8 @@ export function transcriptSample(): SeedTranscriptEvent[] {
     { kind: "status", data: { phase: "session started" } },
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Review the sidebar layout." } },
     { kind: "assistant_text", data: { text: "I found the session list and transcript rendering paths." } },
-    { kind: "tool_call", data: { id: "tool-1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
-    { kind: "tool_result", data: { toolCallId: "tool-1", content: "AppShell renders the client frame." } },
+    { kind: "tool_call", data: { toolCallId: "tool-1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
+    { kind: "tool_result", data: { toolCallId: "tool-1", output: "AppShell renders the client frame." } },
     { kind: "assistant_text", data: { text: "Next I will tighten the focused scenarios around real store state." } },
   ];
 }
