@@ -75,6 +75,13 @@ function LegacyWorkspaceContents({ onOpenSession }: { onOpenSession: (sessionId:
 
   return (
     <>
+      {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
+          and an empty sidebar that says nothing leaves a first-run user with no way to guess it. */}
+      {projects.length === 0 ? (
+        <p className="px-1 py-3 text-xs text-muted-foreground">
+          No projects yet. Open the project menu at the top of the sidebar and choose "Add project…".
+        </p>
+      ) : null}
       {projects.map((project) => (
         <ProjectBlock
           key={`${project.machineId}:${project.projectId}`}
