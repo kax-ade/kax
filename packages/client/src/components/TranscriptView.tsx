@@ -76,15 +76,19 @@ function ToolEventView({ event }: { event: SessionEventMsg }) {
   if (kind === "tool_result") {
     const toolCallId = String(d.toolCallId ?? "result");
     const summary = `[ok] ${toolCallId}`;
-    const content = d.content;
+    // `output` is the field every adapter emits - claude, codex-app-server, codex-sdk and
+    // codex-tail all normalize to it. This read was `d.content`, which no adapter has ever
+    // produced, so every real tool result rendered as a bare `[ok] <id>` with its body dropped;
+    // only the fixtures looked right, because they were written against the same wrong name.
+    const output = d.output;
 
-    if (typeof content === "string") {
-      if (content.length === 0) return summary;
-      if (content.length <= DETAIL_THRESHOLD) return `[ok] ${content}`;
-      return <ToolDetails summary={summary} body={content} open={false} />;
+    if (typeof output === "string") {
+      if (output.length === 0) return summary;
+      if (output.length <= DETAIL_THRESHOLD) return `[ok] ${output}`;
+      return <ToolDetails summary={summary} body={output} open={false} />;
     }
 
-    const json = prettyJson(content);
+    const json = prettyJson(output);
     if (!json) return summary;
     return <ToolDetails summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
   }

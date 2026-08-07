@@ -1081,7 +1081,7 @@ export const SCENARIOS: Scenario[] = [
         {
           kind: "tool_call",
           data: {
-            id: "tool-read-transcript",
+            toolCallId: "tool-read-transcript",
             name: "Read",
             input: {
               file_path: "packages/client/src/components/TranscriptView.tsx",
@@ -1097,7 +1097,7 @@ export const SCENARIOS: Scenario[] = [
           kind: "tool_result",
           data: {
             toolCallId: "tool-read-transcript",
-            content:
+            output:
               "TranscriptView.tsx currently routes every event through lineFor.\n" +
               "The tool_call branch only prints the tool name, and the tool_result branch only prints the tool call id.\n" +
               "Both event payloads already include structured data that can be shown in a details block while preserving the existing transcript container and color classes.",
@@ -1105,13 +1105,13 @@ export const SCENARIOS: Scenario[] = [
         },
         {
           kind: "tool_call",
-          data: { id: "tool-summary", name: "Summarize", input: { target: "TranscriptView", format: "json" } },
+          data: { toolCallId: "tool-summary", name: "Summarize", input: { target: "TranscriptView", format: "json" } },
         },
         {
           kind: "tool_result",
           data: {
             toolCallId: "tool-summary",
-            content: {
+            output: {
               files: ["packages/client/src/components/TranscriptView.tsx"],
               changes: ["render tool input JSON", "render result content", "preserve non-tool output"],
               complete: true,

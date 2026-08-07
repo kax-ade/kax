@@ -43,8 +43,8 @@ describe("TranscriptView tool events", () => {
       <TranscriptView
         events={[
           evt(0, "assistant_text", { text: "plain assistant line" }),
-          evt(1, "tool_result", { toolCallId: "tool-1", content: "AppShell renders the client frame." }),
-          evt(2, "tool_result", { toolCallId: "tool-2", content: { ok: true, files: ["TranscriptView.tsx"] } }),
+          evt(1, "tool_result", { toolCallId: "tool-1", output: "AppShell renders the client frame." }),
+          evt(2, "tool_result", { toolCallId: "tool-2", output: { ok: true, files: ["TranscriptView.tsx"] } }),
         ]}
       />,
     );
