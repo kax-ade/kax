@@ -3,7 +3,6 @@ import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 import { SettingsModal } from "./SettingsModal.js";
-import { MachineOverview } from "./MachineOverview.js";
 import { Explorer } from "./Explorer.js";
 import { DockArea } from "./DockArea.js";
 import { LoginPanel } from "./LoginPanel.js";
@@ -76,11 +75,7 @@ export function AppShell() {
         <WorkspaceSidebar
           onOpenSession={(id) => controller.openSession(id)}
           onOpenSettings={() => setSettingsOpen(true)}
-        >
-          {/* Nothing about the machine list is relay-specific: it is meaningful exactly when
-              the active context is live, local or relay. */}
-          {connection === "connected" ? <MachineOverview /> : null}
-        </WorkspaceSidebar>
+        />
         {session ? <Explorer session={session} dock={dock} /> : null}
         <div className="relative min-w-0 flex-1">
           <DockArea onReady={setDock} />

@@ -1,387 +1,256 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import type { OrgTree, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import { PlatformProvider } from "../platform/context.js";
+import type { Platform } from "../platform/types.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
+import { WorkspaceRail } from "./WorkspaceRail.js";
 
-function noop(): Controller {
+/** Only the two calls these tests make are real; the rest of the surface is never reached. */
+function stubController(): Controller {
+  return { openSession: vi.fn(), renameSession: vi.fn() } as unknown as Controller;
+}
+
+const webPlatform: Platform = {
+  kind: "web",
+  hasLocalDaemon: false,
+  localDaemon: null,
+  async getAppVersion() { return "test"; },
+  themeReader() { return null; },
+  async exportTheme() {},
+  async createLocalFileSystem() { throw new Error("no fs"); },
+  openExternal() {},
+};
+
+function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {
   return {
-    connect: vi.fn(async () => {}),
-    connectRelay: vi.fn(async () => {}),
-    connectRelayFanout: vi.fn(async () => {}),
-    disconnect: vi.fn(async () => {}),
-    switchContext: vi.fn(async () => {}),
-    disconnectContext: vi.fn(async () => {}),
-    spawn: vi.fn(),
-    spawnTo: vi.fn(),
-    openSession: vi.fn(),
-    renameSession: vi.fn(),
-    attach: vi.fn(),
-    detach: vi.fn(),
-    sendInput: vi.fn(),
-    decide: vi.fn(),
-    takeover: vi.fn(),
-    grantRole: vi.fn(),
-    acquireTurn: vi.fn(),
-    releaseTurn: vi.fn(),
-    addProject: vi.fn(),
-    removeProject: vi.fn(),
-    reconnectProject: vi.fn(),
-    listProjects: vi.fn(),
-    listWorktrees: vi.fn(),
-    createWorktree: vi.fn(),
-    removeWorktree: vi.fn(),
-    mergeWorktree: vi.fn(),
-    openReview: vi.fn(),
-    browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
-    browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
-    addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
-    createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
-    joinWorkspace: vi.fn(async () => {}),
-    createOrgProject: vi.fn(async () => ({ projectId: "", workspaceId: "", name: "", createdAt: "", checkouts: [] })),
-    createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
-    deleteCheckout: vi.fn(async () => {}),
+    sessionId,
+    machineId: "m-1",
+    vendor: "claude",
+    cwd: "C:/work/cadre",
+    name: "",
+    status: "running",
+    startedAt: "2026-06-15T09:00:00.000Z",
+    lastSeq: -1,
+    class: "app-managed",
+    ...over,
   };
 }
 
-function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
-}
-
-const gitProject: ProjectInfo = {
+const cadreProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
   name: "cadre",
-  path: "/repo",
+  path: "C:/work/cadre",
   vcs: {
     kind: "git",
     refKind: "branch",
-    capabilities: {
-      isolation: "worktree",
-      branches: true,
-      aheadBehind: true,
-      merge: true,
-      fileStatus: true,
-      stage: true,
-      needsConnection: false,
-    },
+    capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
   },
   defaultRef: "main",
   health: "ok",
 };
 
-const plainProject: ProjectInfo = {
-  projectId: "p-2",
-  machineId: "m-1",
-  name: "notes",
-  path: "/notes",
-  vcs: {
-    kind: "none",
-    refKind: "none",
-    capabilities: {
-      isolation: "none",
-      branches: false,
-      aheadBehind: false,
-      merge: false,
-      fileStatus: false,
-      stage: false,
-      needsConnection: false,
-    },
-  },
-  health: "ok",
-};
-
-const wt1: WorktreeInfo = {
-  worktreeId: "w-1",
-  projectId: "p-1",
-  ref: "main",
-  path: "/repo",
-  isPrimary: true,
-  status: { state: "clean", changedFiles: 0 },
-  lastActivityAt: "2026-06-24T08:00:00Z",
-};
-
-const wt2: WorktreeInfo = {
-  worktreeId: "w-2",
-  projectId: "p-1",
-  ref: "feat/x",
-  path: "/wt/feat-x",
-  isPrimary: false,
-  status: { state: "dirty", changedFiles: 3 },
-  lastActivityAt: "2026-06-24T10:00:00Z",
-};
-
-function seed(store: ReturnType<typeof createSessionStore>) {
-  store.getState().applyEvent({ type: "project.list.result", projects: [gitProject, plainProject] });
-  store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt1, wt2] });
+function seed(store: ReturnType<typeof createSessionStore>): void {
+  store.getState().setMachines([
+    { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    { machineId: "m-2", name: "Laptop", online: true, capabilities: ["codex"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+  ]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
   store.getState().applyEvent({
     type: "session.list.result",
     sessions: [
-      {
-        sessionId: "s-1",
-        machineId: "m-1",
-        vendor: "claude",
-        cwd: "/wt/feat-x",
-        name: "Refactor scheduler",
-        projectId: "p-1",
-        worktreeId: "w-2",
-        status: "running",
-        startedAt: "2026-06-24T10:00:00Z",
-        lastSeq: 0,
-        class: "app-managed",
-      },
-      {
-        sessionId: "s-2",
-        machineId: "m-1",
-        vendor: "codex",
-        cwd: "/notes",
-        name: "Triage",
-        projectId: "p-2",
-        status: "ended",
-        startedAt: "2026-06-24T09:00:00Z",
-        lastSeq: 0,
-        class: "app-managed",
-      },
+      session("s-1", { projectId: "p-1", name: "Fix the transport race" }),
+      session("s-2", { projectId: "p-1", machineId: "m-2", vendor: "codex", class: "human-started" }),
+      session("s-3", { cwd: "D:/scratch/api" }),
     ],
   });
 }
 
-describe("WorkspaceSidebar", () => {
-  it("groups VCS project sessions by worktree sorted by lastActivityAt desc", () => {
+function renderSidebar(store = createSessionStore(), controller = stubController(), onOpenSession = vi.fn()) {
+  render(
+    <PlatformProvider value={webPlatform}>
+      <AppProvider value={{ store, controller }}>
+        <WorkspaceRail />
+        <WorkspaceSidebar onOpenSession={onOpenSession} />
+      </AppProvider>
+    </PlatformProvider>,
+  );
+  return { store, controller, onOpenSession };
+}
+
+// Section visibility and the project selection are persisted, so one test's choice would otherwise
+// be the next test's starting state.
+beforeEach(() => localStorage.clear());
+
+describe("WorkspaceSidebar sections", () => {
+  it("shows the chat list and the explorer by default", () => {
     const store = createSessionStore();
     seed(store);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+    renderSidebar(store);
 
-    expect(screen.getByText("cadre")).toBeDefined();
-    const worktrees = screen.getAllByRole("treeitem", { name: /^(feat\/x|main)$/ });
-    expect(worktrees.map((node) => node.getAttribute("aria-label"))).toEqual(["feat/x", "main"]);
-    expect(screen.getByText("Refactor scheduler")).toBeDefined();
-    expect(screen.getByText(/3$/)).toBeDefined();
+    expect(screen.getByLabelText("chats")).toBeDefined();
+    expect(screen.getByLabelText("explorer")).toBeDefined();
   });
 
-  it("plain project lists named sessions directly", () => {
+  it("the rail toggles a section off and on, and persists the choice", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+    renderSidebar(store);
 
-    expect(screen.getByText("notes")).toBeDefined();
-    expect(screen.getByText("Triage")).toBeDefined();
+    await user.click(screen.getByLabelText("toggle chats"));
+    expect(screen.queryByLabelText("chats")).toBeNull();
+    expect(store.getState().sidebarSections.chat).toBe(false);
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: true });
+
+    await user.click(screen.getByLabelText("toggle chats"));
+    expect(screen.getByLabelText("chats")).toBeDefined();
   });
 
-  it("opens a clicked session", () => {
+  it("says so when every section is hidden", () => {
+    const store = createSessionStore();
+    store.getState().setSidebarSection("chat", false);
+    store.getState().setSidebarSection("explorer", false);
+    renderSidebar(store);
+
+    expect(screen.getByText(/Every section is hidden/)).toBeDefined();
+  });
+});
+
+describe("project switcher", () => {
+  it("offers registered projects, inferred directories and the sessions with no path", async () => {
+    const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
-    const onOpenSession = vi.fn();
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={onOpenSession} /></AppProvider>);
+    store.getState().applyEvent({ type: "session.list.result", sessions: [session("s-4", { cwd: "" })] });
+    renderSidebar(store);
 
-    fireEvent.click(screen.getByText("Refactor scheduler"));
+    await user.click(screen.getByLabelText("active project"));
+    expect(screen.getByLabelText("select project cadre")).toBeDefined();
+    const api = screen.getByLabelText("select project api");
+    expect(within(api).getByText("unregistered")).toBeDefined();
+    expect(screen.getByLabelText("select project Not in project")).toBeDefined();
+  });
+
+  it("scopes the chat list to the selected project and persists the selection", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
+    expect(within(chats).getByText("Fix the transport race")).toBeDefined();
+
+    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("select project api"));
+
+    expect(store.getState().activeProjectKey).toBe("cwd:d:/scratch/api");
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey).toBe("cwd:d:/scratch/api");
+    expect(within(screen.getByLabelText("chats")).queryByText("Fix the transport race")).toBeNull();
+  });
+
+  it("shows the path once, in the project title, and never on a session row", () => {
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    expect(screen.getByLabelText("active project").textContent).toContain("C:/work/cadre");
+    expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/cadre/)).toBeNull();
+  });
+});
+
+describe("chat list rows", () => {
+  it("groups by host and marks mirrored sessions read-only", () => {
+    const store = createSessionStore();
+    seed(store);
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
+    expect(within(chats).getByText("Studio")).toBeDefined();
+    expect(within(chats).getByText("Laptop")).toBeDefined();
+    expect(within(chats).getAllByLabelText("read-only")).toHaveLength(1);
+    expect(within(chats).getByLabelText("codex session")).toBeDefined();
+  });
+
+  it("opens a session from its row", () => {
+    const store = createSessionStore();
+    seed(store);
+    const { onOpenSession } = renderSidebar(store);
+
+    fireEvent.click(screen.getByLabelText("open session Fix the transport race"));
     expect(onOpenSession).toHaveBeenCalledWith("s-1");
   });
 
-  it("uses provider refKind label literally", () => {
-    const store = createSessionStore();
-    seed(store);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.getByText(/branch/i)).toBeDefined();
-  });
-
-  it("merge button on a worktree calls mergeWorktree when capabilities.merge", async () => {
+  it("renames a session from the row", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+    const { controller } = renderSidebar(store);
 
-    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
-    await user.click(screen.getByLabelText(/merge feat\/x/i));
-    expect(controller.mergeWorktree).toHaveBeenCalledWith("w-2");
+    await user.click(screen.getByLabelText("rename session Fix the transport race"));
+    const input = screen.getByLabelText("session name");
+    await user.clear(input);
+    await user.type(input, "Transport race{Enter}");
+
+    expect(controller.renameSession).toHaveBeenCalledWith("s-1", "Transport race");
   });
 
-  it("merge button is absent when capabilities.merge is false", async () => {
-    const user = userEvent.setup();
-    const noMerge: ProjectInfo = {
-      ...gitProject,
-      projectId: "p-3",
-      name: "no-merge",
-      vcs: { ...gitProject.vcs, capabilities: { ...gitProject.vcs.capabilities, merge: false } },
-    };
-    const wt3: WorktreeInfo = { ...wt2, projectId: "p-3", worktreeId: "w-3" };
-    const store = createSessionStore();
-    store.getState().applyEvent({ type: "project.list.result", projects: [noMerge] });
-    store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-3", worktrees: [wt3] });
+  it("re-dates a row from the clock alone, with nothing in the store changing", () => {
+    vi.useFakeTimers();
+    try {
+      // 30s after the seeded session started, so the row opens on the boundary that goes stale.
+      vi.setSystemTime(new Date("2026-06-15T09:00:30.000Z"));
+      const store = createSessionStore();
+      seed(store);
+      renderSidebar(store);
 
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+      const row = screen.getByLabelText("open session Fix the transport race");
+      expect(row.textContent).toContain("just now");
 
-    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
-    expect(screen.queryByLabelText(/merge feat\/x/i)).toBeNull();
+      const before = JSON.stringify(store.getState().sessions.get("s-1"));
+      act(() => { vi.advanceTimersByTime(60_000); });
+
+      expect(row.textContent).toContain("1m ago");
+      expect(JSON.stringify(store.getState().sessions.get("s-1"))).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("non-primary worktree shows Discard; primary worktree does not", async () => {
-    const user = userEvent.setup();
+  it("runs no clock while the chat section is hidden", () => {
+    vi.useFakeTimers();
+    try {
+      const store = createSessionStore();
+      seed(store);
+      renderSidebar(store);
+      const withChat = vi.getTimerCount();
+
+      act(() => { store.getState().setSidebarSection("chat", false); });
+
+      expect(screen.queryByLabelText("chats")).toBeNull();
+      expect(vi.getTimerCount()).toBe(withChat - 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("titles a session with no name from its first user message", () => {
     const store = createSessionStore();
     seed(store);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
+    store.getState().applyEvent({
+      type: "session.event",
+      sessionId: "s-2",
+      seq: 0,
+      ts: "2026-06-15T09:02:00.000Z",
+      event: { kind: "user_message", data: { text: "Mirror the codex run" } },
+    });
+    renderSidebar(store);
 
-    await user.click(screen.getByLabelText(/worktree actions feat\/x/i));
-    await user.click(screen.getByLabelText(/discard feat\/x/i));
-    expect(controller.removeWorktree).toHaveBeenCalledWith("w-2");
-    await user.click(screen.getByLabelText(/worktree actions main/i));
-    expect(screen.queryByLabelText(/discard main/i)).toBeNull();
-  });
-
-  it("shows a machine badge on each project header", () => {
-    const store = createSessionStore();
-    seed(store);
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.getAllByText("dev-box")).toHaveLength(2);
-  });
-
-  it("dims a project block when its machine is offline", () => {
-    const store = createSessionStore();
-    seed(store);
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: false, lastSeenAt: "2026-06-24T10:00:00Z" }]);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    const projectName = screen.getByText("cadre");
-    const block = projectName.closest("div.mb-2");
-    expect(block?.className).toMatch(/opacity-60/);
-  });
-
-  it("AddProjectRow picks a machine from the machines map", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-      { machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" },
-    ]);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    await user.click(screen.getByLabelText(/project machine/i));
-    await user.click(await screen.findByRole("option", { name: "dev-box" }));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
-
-    expect(controller.addProject).toHaveBeenCalledWith("m-1", "/repo");
-  });
-
-  // §4.2.2: no hard-coded "local" option - one `SelectItem` per store machine, or the row is
-  // unusable. Two items with value="local" in one Radix Select would be a duplicate-value bug.
-  it("AddProjectRow renders exactly one option per store machine and none hard-coded", async () => {
-    const user = userEvent.setup();
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-    ]);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    await user.click(screen.getByLabelText(/project machine/i));
-
-    expect(await screen.findAllByRole("option")).toHaveLength(1);
-    expect(screen.queryByText("this machine")).toBeNull();
-  });
-
-  it("AddProjectRow defaults to the synthesized local machine and submits its id", () => {
-    const store = createSessionStore();
-    store.getState().setMachines([
-      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
-    ]);
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Add$/ }));
-
-    expect(controller.addProject).toHaveBeenCalledWith("local", "/repo");
-  });
-
-  it("AddProjectRow disables Add when the store has no machines", () => {
-    const store = createSessionStore();
-    const controller = noop();
-    render(<AppProvider value={{ store, controller }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    fireEvent.click(screen.getByText(/^Add project/i));
-    fireEvent.change(screen.getByLabelText(/project path/i), { target: { value: "/repo" } });
-    const add = screen.getByRole("button", { name: /^Add$/ });
-
-    expect(add.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(add);
-    expect(controller.addProject).not.toHaveBeenCalled();
-  });
-
-  // §4.2.2: the old `project.machineId !== "local"` clause was dead; a local project on a
-  // relay-known machine is now shareable purely on `machineKnown`.
-  it("shows Share for a project whose machine is in the map, including machineId 'local'", () => {
-    const store = createSessionStore();
-    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
-    const localProject: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", name: "localrepo" };
-    store.getState().applyEvent({ type: "project.list.result", projects: [localProject] });
-    store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.getByLabelText(/share localrepo/i)).toBeDefined();
-  });
-
-  it("omits the org workspace dropdown and renders the active workspace content", () => {
-    const store = createSessionStore();
-    const org: OrgTree = {
-      workspaces: [
-        {
-          workspaceId: "w-1",
-          name: "Core",
-          role: "owner",
-          createdAt: "2026-06-25T00:00:00.000Z",
-          projects: [{ projectId: "op-1", workspaceId: "w-1", name: "Core Project", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
-        },
-        {
-          workspaceId: "w-2",
-          name: "Side",
-          role: "member",
-          createdAt: "2026-06-25T00:00:00.000Z",
-          projects: [{ projectId: "op-2", workspaceId: "w-2", name: "Side Project", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] }],
-        },
-      ],
-    };
-    store.getState().setOrgTree(org);
-    store.getState().setActiveScope({ contextId: "local", workspaceId: "w-2" });
-
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.queryByLabelText("active workspace")).toBeNull();
-    expect(screen.getByText("Side Project")).toBeDefined();
-    expect(screen.queryByText("Core Project")).toBeNull();
-  });
-
-  it("shows a Share button on a project hosted on a known relay machine", () => {
-    const store = createSessionStore();
-    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
-    store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
-    store.getState().setMachines([{ machineId: "m-1", name: "dev-box", capabilities: ["claude"], online: true, lastSeenAt: "2026-06-24T10:00:00Z" }]);
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.getByLabelText(/share cadre/i)).toBeDefined();
-  });
-
-  it("hides the Share button on a local project", () => {
-    const store = createSessionStore();
-    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-me", publicKey: "pk", secretKey: "sk", displayName: "Me" });
-    const localProject: ProjectInfo = { ...gitProject, projectId: "p-local", machineId: "local", name: "local" };
-    store.getState().applyEvent({ type: "project.list.result", projects: [localProject] });
-    render(<AppProvider value={{ store, controller: noop() }}><WorkspaceSidebar onOpenSession={vi.fn()} /></AppProvider>);
-
-    expect(screen.queryByLabelText(/share .*local/i)).toBeNull();
+    expect(within(screen.getByLabelText("chats")).getByText("Mirror the codex run")).toBeDefined();
   });
 });

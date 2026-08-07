@@ -24,14 +24,17 @@ export interface MachineGroup {
 const UNKNOWN_MACHINE = "Unknown machine";
 const NO_PROJECT = "No project";
 
+/** The key `byProject` gives the bucket for sessions whose cwd names nothing at all. */
+export const NO_DIRECTORY_KEY = "cwd:";
+
 /** The last path segment — what a person calls the folder. */
-function folderName(path: string): string {
+export function folderName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
   return trimmed.split(/[\\/]/).pop() || path;
 }
 
 /** Compare paths the way a filesystem does here: separator-agnostic and case-insensitive. */
-function normalizePath(path: string): string {
+export function normalizePath(path: string): string {
   return path.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
@@ -46,7 +49,7 @@ function normalizePath(path: string): string {
  * Longest match wins, so a session inside a worktree nested under another project's path lands in
  * the innermost one rather than whichever happened to be listed first.
  */
-function projectIdForCwd(cwd: string, projects: ProjectInfo[]): string | undefined {
+export function projectIdForCwd(cwd: string, projects: ProjectInfo[]): string | undefined {
   const path = normalizePath(cwd);
   let best: { id: string; length: number } | undefined;
   for (const project of projects) {

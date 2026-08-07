@@ -9,7 +9,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
@@ -21,7 +21,6 @@ import type { RoutableSession } from "../workbench/routing.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
-import { MachineOverview } from "../components/MachineOverview.js";
 import { LoginPanel } from "../components/LoginPanel.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
@@ -30,6 +29,7 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
+import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { WorkspaceSidebar } from "../components/WorkspaceSidebar.js";
 import { AppProvider } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
@@ -47,6 +47,7 @@ import {
   claudeSession,
   machine,
   memoryFileSystem,
+  minutesAgo,
   mirrorSession,
   permissionRequestEvent,
   seedMachines,
@@ -234,6 +235,12 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
   state.setKeybindings(DEFAULT_KEYBINDINGS);
+  // Sidebar layout and project scope are persisted to the same origin every scenario shares, so a
+  // scenario that hides a section would otherwise leak into the next one navigated to in the same
+  // test. Reset to the documented defaults; a scenario that wants otherwise says so after seeding.
+  state.setSidebarSection("chat", true);
+  state.setSidebarSection("explorer", true);
+  state.setActiveProjectKey(undefined);
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
   state.setThemeMode(options.themeMode ?? "dark");
@@ -505,6 +512,189 @@ function AutoClickByLabel({ label, children }: { label: string; children: ReactN
       {!done ? <div data-scenario-loading className="sr-only" /> : null}
       {children}
     </>
+  );
+}
+
+/**
+ * Opens a Radix menu by aria-label and holds the scenario "loading" until its animation settles.
+ *
+ * `AutoClickByLabel` is not enough here: a Radix trigger opens on `pointerdown`, which
+ * `HTMLElement.click()` never dispatches. Doing it from the scenario keeps the production
+ * component free of an `open`/`defaultOpen` prop that would exist only for screenshots.
+ */
+function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
+  const [done, setDone] = useState(false);
+
+  useLayoutEffect(() => {
+    let cancelled = false;
+
+    async function run(): Promise<void> {
+      for (let attempts = 0; attempts < 240 && !cancelled; attempts += 1) {
+        const trigger = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+        if (trigger) {
+          trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+          // Long enough for the menu's open animation to finish, so the shot is not a half-faded
+          // panel; markReady only waits two frames.
+          await sleep(400);
+          break;
+        }
+        await sleep(25);
+      }
+      if (!cancelled) setDone(true);
+    }
+
+    void run();
+    return () => { cancelled = true; };
+  }, [label]);
+
+  return (
+    <>
+      {!done ? <div data-scenario-loading className="sr-only" /> : null}
+      {children}
+    </>
+  );
+}
+
+/** The registered project the sidebar scenarios scope to. */
+const SIDEBAR_PROJECT: ProjectInfo = {
+  projectId: "project-cadre",
+  machineId: "machine-studio",
+  name: "cadre",
+  path: "C:/work/cadre",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const SIDEBAR_WORKTREES: WorktreeInfo[] = [
+  { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
+  { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: "C:/work/cadre-sidebar", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
+];
+
+/**
+ * One registered project with a spread of session shapes - named, titled from its first user
+ * message, untitled, mirrored, errored - across two hosts, plus sessions in a directory nobody
+ * registered and one with no cwd at all, so the project switcher has all three kinds of entry.
+ */
+function seedSidebar(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+
+  const inCadre = (id: string, overrides: Partial<SessionSummary>): SessionSummary =>
+    claudeSession(id, "C:/work/cadre", { machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", name: "", ...overrides });
+
+  seedSession(store, inCadre("chat-race", { name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24 }), { active: true });
+  seedSession(store, inCadre("chat-frames", { startedAt: minutesAgo(18), lastSeq: 9 }));
+  seedTranscript(store, "chat-frames", [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the relay drop frames after a reconnect?" } },
+  ]);
+  seedSession(store, inCadre("chat-untitled", { startedAt: minutesAgo(190), status: "ended" }));
+  seedSession(store, inCadre("chat-mirror", { vendor: "codex", class: "human-started", startedAt: minutesAgo(41), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
+  // Same checkout path, other machine: the project spans hosts, which is what the host headings
+  // in the chat list are for.
+  seedSession(store, claudeSession("chat-laptop", "C:/work/cadre", {
+    machineId: "machine-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(7), lastSeq: 5,
+  }));
+
+  seedSession(store, claudeSession("chat-api", "D:/scratch/api", {
+    machineId: "machine-studio", name: "Sketch the ingest endpoint", startedAt: minutesAgo(26), lastSeq: 2,
+  }));
+  seedSession(store, claudeSession("chat-api-2", "D:/scratch/api", {
+    machineId: "machine-studio", name: "", startedAt: minutesAgo(300), status: "ended",
+  }));
+  seedSession(store, claudeSession("chat-nowhere", "", { machineId: "machine-studio", name: "", startedAt: minutesAgo(75) }));
+}
+
+/**
+ * A relay workspace whose one project is checked out on both machines, plus a second workspace the
+ * window is not scoped to.
+ *
+ * `project.list.result` carries one daemon `ProjectInfo` *per checkout*, so listing it directly gave
+ * two identically named projects, each scoped to a single host. The org tree is what says the two
+ * checkouts are one project - and only then can the chat list group its sessions by host.
+ */
+function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
+  // After the account, not before: everything below has to land in the relay context this scopes to.
+  activateRelayAccount(store);
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().setOrgTree({
+    workspaces: [
+      {
+        workspaceId: "workspace-core",
+        name: "Core",
+        role: "owner",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [{
+          projectId: "org-project-cadre",
+          workspaceId: "workspace-core",
+          name: "cadre",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          checkouts: [
+            { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: "daemon-cadre-studio", createdAt: "2026-06-25T00:00:00.000Z" },
+            { checkoutId: "co-laptop", projectId: "org-project-cadre", machineId: "machine-laptop", path: "D:/work/cadre", daemonProjectId: "daemon-cadre-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
+          ],
+        }],
+      },
+      {
+        workspaceId: "workspace-side",
+        name: "Side",
+        role: "member",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [{
+          projectId: "org-project-side",
+          workspaceId: "workspace-side",
+          name: "side-quest",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          checkouts: [{ checkoutId: "co-side", projectId: "org-project-side", machineId: "machine-studio", path: "C:/work/side-quest", daemonProjectId: "daemon-side", createdAt: "2026-06-25T00:00:00.000Z" }],
+        }],
+      },
+    ],
+  }, RELAY_USER.relayUrl);
+  store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-core" });
+
+  const daemonProject = (projectId: string, machineId: string, path: string): ProjectInfo => ({
+    ...SIDEBAR_PROJECT,
+    projectId,
+    machineId,
+    path,
+  });
+  store.getState().applyEvent({
+    type: "project.list.result",
+    projects: [
+      daemonProject("daemon-cadre-studio", "machine-studio", "C:/work/cadre"),
+      daemonProject("daemon-cadre-laptop", "machine-laptop", "D:/work/cadre"),
+      daemonProject("daemon-side", "machine-studio", "C:/work/side-quest"),
+    ],
+  });
+
+  seedSession(store, claudeSession("chat-org-race", "C:/work/cadre", {
+    machineId: "machine-studio", projectId: "daemon-cadre-studio", name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24,
+  }), { active: true });
+  seedSession(store, claudeSession("chat-org-budget", "C:/work/cadre", {
+    machineId: "machine-studio", projectId: "daemon-cadre-studio", name: "Bump the bundle budget", startedAt: minutesAgo(95), status: "ended",
+  }));
+  seedSession(store, claudeSession("chat-org-cli", "D:/work/cadre", {
+    machineId: "machine-laptop", projectId: "daemon-cadre-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(7), lastSeq: 5,
+  }));
+  // Another workspace's project: the switcher must not offer it and the list must not carry it.
+  seedSession(store, claudeSession("chat-org-side", "C:/work/side-quest", {
+    machineId: "machine-studio", projectId: "daemon-side", name: "Side quest", startedAt: minutesAgo(15),
+  }));
+}
+
+/** The rail beside the sidebar, which is where the section toggles live. */
+function sidebarFrame(): ReactNode {
+  return (
+    <div className="flex h-full">
+      <WorkspaceRail />
+      <WorkspaceSidebar onOpenSession={() => {}} onOpenSettings={() => {}} />
+    </div>
   );
 }
 
@@ -972,78 +1162,6 @@ export const SCENARIOS: Scenario[] = [
           </div>
         </div>,
       );
-    },
-  },
-  {
-    id: "machine-overview-projects",
-    title: "Machine Overview — sessions grouped by project",
-    description: "Several sessions on one machine, split by project, with a trailing no-project group.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      seedMachines(store, [MACHINES[0]!]);
-      const projects = [
-        { projectId: "p-cadre", name: "cadre", path: "C:/work/cadre" },
-        { projectId: "p-relay", name: "relay-infra", path: "C:/work/relay-infra" },
-      ].map((p) => ({
-        ...p,
-        machineId: "machine-studio",
-        vcs: {
-          kind: "git",
-          refKind: "branch",
-          capabilities: {
-            isolation: "worktree" as const,
-            branches: true,
-            aheadBehind: true,
-            merge: true,
-            fileStatus: true,
-            stage: true,
-            needsConnection: false,
-          },
-        },
-        defaultRef: "main",
-        health: "ok" as const,
-      }));
-      store.getState().applyEvent({ type: "project.list.result", projects });
-      seedSession(
-        store,
-        claudeSession("s-cadre-main", "C:/work/cadre", { machineId: "machine-studio", projectId: "p-cadre", lastSeq: 4 }),
-        { active: true },
-      );
-      seedSession(
-        store,
-        claudeSession("s-cadre-fix", "C:/work/cadre-fix", { machineId: "machine-studio", projectId: "p-cadre", vendor: "codex", lastSeq: 2 }),
-      );
-      seedSession(
-        store,
-        claudeSession("s-relay", "C:/work/relay-infra", { machineId: "machine-studio", projectId: "p-relay", lastSeq: 1 }),
-      );
-      // No projectId: a session started somewhere nobody added. It must still be reachable.
-      seedSession(store, claudeSession("s-scratch", "C:/tmp/scratch", { machineId: "machine-studio", lastSeq: 0 }));
-      return renderComponent(store, controller, <MachineOverview />);
-    },
-  },
-  {
-    id: "machine-overview",
-    title: "Machine Overview",
-    description: "Machine-grouped session overview with idle and read-only states.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      seedMachines(store, MACHINES);
-      seedSession(
-        store,
-        claudeSession("session-overview-studio", "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
-        { active: true },
-      );
-      seedSession(store, mirrorSession("session-overview-human"));
-      seedSession(
-        store,
-        claudeSession("session-overview-laptop", "D:/clients/api", {
-          machineId: "machine-laptop",
-          vendor: "codex",
-          lastSeq: 1,
-        }),
-      );
-      return renderComponent(store, controller, <MachineOverview />);
     },
   },
   {
@@ -1886,6 +2004,79 @@ export const SCENARIOS: Scenario[] = [
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
       );
+    },
+  },
+  {
+    id: "sidebar-default",
+    title: "Sidebar Default",
+    description: "Rail toggles plus both stacked sections: project switcher, chat list by host, explorer.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-explorer-collapsed",
+    title: "Sidebar Explorer Collapsed",
+    description: "Explorer hidden from the rail; the chat list takes the whole sidebar.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSidebarSection("explorer", false);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-chat-collapsed",
+    title: "Sidebar Chat Collapsed",
+    description: "Chat list hidden from the rail; only the project switcher and the explorer remain.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setSidebarSection("chat", false);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-project-menu",
+    title: "Sidebar Project Menu",
+    description: "The project switcher open: a registered project, a directory inferred from cwds, and Not in project.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="active project">{sidebarFrame()}</AutoOpenMenu>);
+    },
+  },
+  {
+    id: "sidebar-unregistered-project",
+    title: "Sidebar Unregistered Project",
+    description: "Scoped to a directory nobody registered - the case a user with no projects lives in.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSidebar(store);
+      store.getState().setActiveProjectKey("cwd:d:/scratch/api");
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-org-project",
+    title: "Sidebar Org Project",
+    description: "One org project checked out on two machines: a single switcher entry, sessions under both hosts.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgSpannedProject(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-org-project-menu",
+    title: "Sidebar Org Project Menu",
+    description: "The switcher in a relay workspace: one entry per org project, none from other workspaces.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgSpannedProject(store);
+      return renderComponent(store, controller, <AutoOpenMenu label="active project">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {

@@ -1,0 +1,471 @@
+import { describe, expect, it } from "vitest";
+import type {
+  MachineInfo,
+  OrgCheckoutInfo,
+  OrgProjectNode,
+  OrgTree,
+  ProjectInfo,
+  SessionEventMsg,
+  SessionSummary,
+} from "@cadre/protocol";
+import {
+  ORG_PROJECT_PREFIX,
+  UNTITLED_SESSION,
+  buildChatListModel,
+  lastActivityAt,
+  relativeTime,
+  sessionTitle,
+} from "./session-list.js";
+
+function machine(machineId: string, name: string, online = true): MachineInfo {
+  return { machineId, name, online, capabilities: [], lastSeenAt: "2026-06-15T09:00:00.000Z" };
+}
+
+function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    sessionId,
+    machineId: "m-1",
+    vendor: "claude",
+    cwd: "C:/work/cadre",
+    name: "",
+    status: "running",
+    startedAt: "2026-06-15T09:00:00.000Z",
+    lastSeq: -1,
+    class: "app-managed",
+    ...over,
+  };
+}
+
+function project(projectId: string, name: string, path: string, machineId = "m-1"): ProjectInfo {
+  return {
+    projectId,
+    machineId,
+    name,
+    path,
+    vcs: {
+      kind: "git",
+      refKind: "branch",
+      capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+    },
+    defaultRef: "main",
+    health: "ok",
+  };
+}
+
+function transcript(sessionId: string, events: { kind: SessionEventMsg["event"]["kind"]; data: unknown; ts: string }[]): [string, SessionEventMsg[]] {
+  return [sessionId, events.map((event, seq) => ({ type: "session.event", sessionId, seq, ts: event.ts, event: { kind: event.kind, data: event.data } }))];
+}
+
+function checkout(
+  projectId: string,
+  machineId: string,
+  path: string,
+  daemonProjectId: string | null,
+): OrgCheckoutInfo {
+  return {
+    checkoutId: `co-${projectId}-${machineId}`,
+    projectId,
+    machineId,
+    path,
+    daemonProjectId,
+    createdAt: "2026-06-25T00:00:00.000Z",
+  };
+}
+
+function orgProject(projectId: string, workspaceId: string, name: string, checkouts: OrgCheckoutInfo[]): OrgProjectNode {
+  return { projectId, workspaceId, name, createdAt: "2026-06-25T00:00:00.000Z", checkouts };
+}
+
+function orgTree(workspaces: { workspaceId: string; name: string; projects: OrgProjectNode[] }[]): OrgTree {
+  return {
+    workspaces: workspaces.map((workspace) => ({
+      ...workspace,
+      role: "owner" as const,
+      createdAt: "2026-06-25T00:00:00.000Z",
+    })),
+  };
+}
+
+/**
+ * One logical project, checked out on two machines, each checkout registered with its own daemon -
+ * which is what a relay `project.list.result` actually returns.
+ */
+function spannedTree(): OrgTree {
+  return orgTree([{
+    workspaceId: "ws-core",
+    name: "Core",
+    projects: [orgProject("op-cadre", "ws-core", "cadre", [
+      checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
+      checkout("op-cadre", "m-2", "D:/work/cadre", "daemon-b"),
+    ])],
+  }]);
+}
+
+const SPANNED_PROJECTS: ProjectInfo[] = [
+  project("daemon-a", "cadre", "C:/work/cadre", "m-1"),
+  project("daemon-b", "cadre", "D:/work/cadre", "m-2"),
+];
+
+const SPANNED_SESSIONS: SessionSummary[] = [
+  session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+  session("s-2", { machineId: "m-2", projectId: "daemon-b", cwd: "D:/work/cadre" }),
+];
+
+const SPANNED_MACHINES = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
+
+describe("buildChatListModel with an org tree", () => {
+  it("gives one entry to a project whose checkouts span two machines, with both hosts under it", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.entries.map((entry) => [entry.key, entry.name])).toEqual([[`${ORG_PROJECT_PREFIX}op-cadre`, "cadre"]]);
+    expect(model.entries[0]!.sessionCount).toBe(2);
+    expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+    expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1", "s-2"]);
+  });
+
+  // Both lookups have to apply the same precedence. The path index guarded this; the id index did
+  // not, so an inactive workspace visited later overwrote the live entry with `null` and took the
+  // active project's sessions off the list with it.
+  it("keeps the active workspace's project when another workspace claims the same checkout", () => {
+    const org = orgTree([
+      {
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+      },
+      {
+        workspaceId: "ws-other",
+        name: "Other",
+        projects: [orgProject("op-fork", "ws-other", "fork", [checkout("op-fork", "m-1", "C:/work/cadre", "daemon-a")])],
+      },
+    ]);
+
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" })],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+      transcripts: new Map(),
+      org,
+      workspaceId: "ws-core",
+    });
+
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+    expect(model.entries[0]!.sessionCount).toBe(1);
+    expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
+  });
+
+  // The reported defect, exactly: selecting either per-machine entry scoped the list to one host.
+  it("no longer offers one entry per machine, whichever daemon project id is persisted", () => {
+    for (const activeKey of ["daemon-a", "daemon-b"]) {
+      const model = buildChatListModel({
+        machines: SPANNED_MACHINES,
+        sessions: SPANNED_SESSIONS,
+        projects: SPANNED_PROJECTS,
+        transcripts: new Map(),
+        org: spannedTree(),
+        workspaceId: "ws-core",
+        activeKey,
+      });
+
+      expect(model.entries.filter((entry) => entry.name === "cadre")).toHaveLength(1);
+      // A key that no longer resolves still falls back to the first entry, sessions and all.
+      expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+      expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+    }
+  });
+
+  it("matches a checkout the daemon has not registered by its path", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: [
+        session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+        // No projectId and no ProjectInfo on m-2: the checkout path is the only link there is.
+        session("s-2", { machineId: "m-2", cwd: "D:/work/cadre/packages/relay" }),
+      ],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
+          checkout("op-cadre", "m-2", "D:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.entries).toHaveLength(1);
+    expect(model.entries[0]!.sessionCount).toBe(2);
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+  });
+
+  it("offers only the active workspace's projects, and hides the other workspace's sessions", () => {
+    const tree = orgTree([
+      {
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+      },
+      {
+        workspaceId: "ws-side",
+        name: "Side",
+        projects: [orgProject("op-api", "ws-side", "api", [checkout("op-api", "m-1", "D:/scratch/api", "daemon-api")])],
+      },
+    ]);
+    const input = {
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-1", { machineId: "m-1", projectId: "daemon-a" }),
+        session("s-2", { machineId: "m-1", projectId: "daemon-api", cwd: "D:/scratch/api" }),
+      ],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre"), project("daemon-api", "api", "D:/scratch/api")],
+      transcripts: new Map(),
+      org: tree,
+    };
+
+    const core = buildChatListModel({ ...input, workspaceId: "ws-core" });
+    expect(core.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(core.entries[0]!.sessionCount).toBe(1);
+    expect(core.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
+
+    // Switching workspace switches the offer; neither leaks into the other as a stray directory.
+    const side = buildChatListModel({ ...input, workspaceId: "ws-side" });
+    expect(side.entries.map((entry) => entry.name)).toEqual(["api"]);
+    expect(side.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-2"]);
+  });
+
+  it("falls back to the first workspace when the active one names nothing", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: SPANNED_SESSIONS,
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-removed",
+    });
+
+    expect(model.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(model.hosts).toHaveLength(2);
+  });
+
+  it("leaves a registered sub-project of a checkout as its own entry", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-1", { machineId: "m-1", projectId: "daemon-a" }),
+        // Registered in its own right: it must not disappear inside the checkout that contains it.
+        session("s-2", { machineId: "m-1", projectId: "daemon-relay", cwd: "C:/work/cadre/packages/relay" }),
+        // Inside the checkout and registered to nothing narrower: it belongs to the org project.
+        session("s-3", { machineId: "m-1", cwd: "C:/work/cadre/docs" }),
+      ],
+      projects: [
+        project("daemon-a", "cadre", "C:/work/cadre"),
+        project("daemon-relay", "relay", "C:/work/cadre/packages/relay"),
+      ],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+      }]),
+      workspaceId: "ws-core",
+      activeKey: `${ORG_PROJECT_PREFIX}op-cadre`,
+    });
+
+    expect(model.entries.map((entry) => [entry.name, entry.sessionCount])).toEqual([["cadre", 2], ["relay", 1]]);
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1", "s-3"]);
+  });
+
+  it("still shows work the tree says nothing about, as a directory and as Not in project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-1", { machineId: "m-1", projectId: "daemon-a" }),
+        session("s-2", { machineId: "m-1", cwd: "D:/scratch/api" }),
+        session("s-3", { machineId: "m-1", cwd: "" }),
+      ],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.entries.map((entry) => [entry.name, entry.kind])).toEqual([
+      ["cadre", "registered"],
+      ["api", "inferred"],
+      ["Not in project", "none"],
+    ]);
+  });
+});
+
+describe("buildChatListModel entries", () => {
+  it("lists registered projects first, then inferred directories, then Not in project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-1", { projectId: "p-1" }),
+        session("s-2", { cwd: "D:/scratch/api" }),
+        session("s-3", { cwd: "" }),
+      ],
+      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+    });
+
+    expect(model.entries.map((entry) => [entry.name, entry.kind])).toEqual([
+      ["cadre", "registered"],
+      ["api", "inferred"],
+      ["Not in project", "none"],
+    ]);
+    expect(model.entries[0]!.path).toBe("C:/work/cadre");
+    expect(model.entries[1]!.path).toBe("D:/scratch/api");
+  });
+
+  it("keeps a registered project with no sessions - it is what the user set up", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [],
+      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+    });
+
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-1"]);
+    expect(model.entries[0]!.sessionCount).toBe(0);
+    expect(model.active?.key).toBe("p-1");
+    expect(model.hosts).toEqual([]);
+  });
+
+  it("folds a second machine's checkout of the same path into the registered project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
+      sessions: [session("s-1", { projectId: "p-1" }), session("s-2", { machineId: "m-2" })],
+      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+      activeKey: "p-1",
+    });
+
+    expect(model.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+  });
+
+  it("counts a directory's sessions across machines under one entry", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
+      sessions: [session("s-1"), session("s-2", { machineId: "m-2" })],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    expect(model.entries).toHaveLength(1);
+    expect(model.entries[0]!.sessionCount).toBe(2);
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+  });
+});
+
+describe("buildChatListModel hosts", () => {
+  it("hides sessions outside the selected project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1", { projectId: "p-1" }), session("s-2", { cwd: "D:/scratch/api" })],
+      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      transcripts: new Map(),
+      activeKey: "p-1",
+    });
+
+    expect(model.hosts).toHaveLength(1);
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
+  });
+
+  it("falls back to the first entry when the persisted key names nothing", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [session("s-1")],
+      projects: [],
+      transcripts: new Map(),
+      activeKey: "p-removed",
+    });
+
+    expect(model.active?.name).toBe("cadre");
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
+  });
+
+  it("orders a host's sessions by most recent activity, transcripts beating startedAt", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-old", [{ kind: "assistant_text", data: { text: "hi" }, ts: "2026-06-15T09:05:00.000Z" }]),
+    ]);
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-old", { startedAt: "2026-06-15T08:00:00.000Z" }),
+        session("s-new", { startedAt: "2026-06-15T09:01:00.000Z" }),
+      ],
+      projects: [],
+      transcripts,
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-old", "s-new"]);
+  });
+});
+
+describe("lastActivityAt", () => {
+  it("uses startedAt when no transcript has arrived", () => {
+    expect(lastActivityAt(session("s-1"), new Map())).toBe("2026-06-15T09:00:00.000Z");
+  });
+
+  it("never goes backwards from startedAt", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [{ kind: "status", data: {}, ts: "2026-06-15T08:00:00.000Z" }]),
+    ]);
+    expect(lastActivityAt(session("s-1"), transcripts)).toBe("2026-06-15T09:00:00.000Z");
+  });
+});
+
+describe("sessionTitle", () => {
+  it("prefers the session name", () => {
+    expect(sessionTitle(session("s-1", { name: "Fix the transport race" }), new Map())).toBe("Fix the transport race");
+  });
+
+  it("derives from the first user message and truncates it", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [
+        { kind: "status", data: { phase: "started" }, ts: "2026-06-15T09:00:00.000Z" },
+        { kind: "user_message", data: { text: "  Fix   the transport race\nplease  " }, ts: "2026-06-15T09:01:00.000Z" },
+        { kind: "user_message", data: { text: "second" }, ts: "2026-06-15T09:02:00.000Z" },
+      ]),
+    ]);
+    expect(sessionTitle(session("s-1"), transcripts)).toBe("Fix the transport race please");
+
+    const long = "x".repeat(200);
+    const [id, events] = transcript("s-2", [{ kind: "user_message", data: { text: long }, ts: "2026-06-15T09:01:00.000Z" }]);
+    const title = sessionTitle(session("s-2"), new Map([[id, events]]));
+    expect(title).toHaveLength(64);
+    expect(title.endsWith("…")).toBe(true);
+  });
+
+  it("falls back to a neutral placeholder, never the path", () => {
+    expect(sessionTitle(session("s-1"), new Map())).toBe(UNTITLED_SESSION);
+  });
+});
+
+describe("relativeTime", () => {
+  const now = Date.parse("2026-06-15T09:30:00.000Z");
+  it("formats the short forms a two-line row can hold", () => {
+    expect(relativeTime("2026-06-15T09:29:40.000Z", now)).toBe("just now");
+    expect(relativeTime("2026-06-15T09:28:00.000Z", now)).toBe("2m ago");
+    expect(relativeTime("2026-06-15T06:30:00.000Z", now)).toBe("3h ago");
+    expect(relativeTime("2026-06-13T09:30:00.000Z", now)).toBe("2d ago");
+    expect(relativeTime("2026-01-02T09:30:00.000Z", now)).toMatch(/Jan/);
+  });
+});

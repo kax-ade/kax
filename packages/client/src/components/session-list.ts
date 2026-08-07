@@ -1,0 +1,342 @@
+import type { MachineInfo, OrgTree, ProjectInfo, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath, type ProjectGroup } from "./machine-overview.js";
+
+/**
+ * The chat list's model: one project at a time, its sessions grouped by the machine they run on.
+ *
+ * The grouping itself is `machine-overview.ts`'s - machine, then project, with directories standing
+ * in for projects nobody registered. This module only re-cuts that same tree the other way round
+ * (project first, host second) and adds the two things a conversation list needs and the protocol
+ * does not carry: a title and a last-activity time.
+ */
+
+/** A "Not in project" entry: sessions whose cwd names nothing we can turn into a folder. */
+export const NO_PROJECT_KEY = "no-project";
+
+export type ProjectEntryKind =
+  /** A project the user added, from `state.projects`. */
+  | "registered"
+  /** A directory inferred from session cwds; nobody registered it. */
+  | "inferred"
+  /** The catch-all for sessions with no usable cwd. */
+  | "none";
+
+export interface ProjectEntry {
+  /** Stable across renders: a project id, a `cwd:` directory key, or `NO_PROJECT_KEY`. */
+  key: string;
+  name: string;
+  /** The one place a path is shown. Absent for the "Not in project" entry. */
+  path?: string;
+  kind: ProjectEntryKind;
+  sessionCount: number;
+}
+
+export interface HostGroup {
+  machineId: string;
+  name: string;
+  online: boolean;
+  /** Most recent activity first. */
+  sessions: SessionSummary[];
+}
+
+export interface ChatListModel {
+  /**
+   * Projects first - the active workspace's, when an org tree names them, else the daemon's
+   * registered ones - then inferred directories, then "Not in project".
+   */
+  entries: ProjectEntry[];
+  /** The selected entry, or the first one when the persisted key names nothing. */
+  active?: ProjectEntry;
+  /** The active entry's sessions, by host. Hosts with no sessions in this project are dropped. */
+  hosts: HostGroup[];
+}
+
+export interface ChatListInput {
+  machines: MachineInfo[];
+  sessions: SessionSummary[];
+  projects: ProjectInfo[];
+  /** Used only to date sessions; a session with no transcript falls back to `startedAt`. */
+  transcripts: Map<string, SessionEventMsg[]>;
+  activeKey?: string;
+  /**
+   * The relay context's org tree, when there is one. It, not `projects`, names the projects a relay
+   * user picks between: `projects` holds one daemon `ProjectInfo` *per checkout*, so one logical
+   * project with checkouts on two machines arrives as two entries with the same name.
+   */
+  org?: OrgTree;
+  /** The active workspace. Falls back to the tree's first, the way the explorer does. */
+  workspaceId?: string;
+}
+
+/**
+ * When a session was last heard from.
+ *
+ * `SessionSummary` carries `startedAt` and `lastSeq` but no last-activity timestamp, so this is
+ * recovered from the transcript the client already holds: the newest event's `ts`. That only works
+ * for sessions this client has attached to - everything else dates from its start, which is why the
+ * ordering below is "most recent *known* activity first" rather than a true recency sort.
+ */
+export function lastActivityAt(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
+  const events = transcripts.get(session.sessionId);
+  const newest = events && events.length > 0 ? events[events.length - 1]!.ts : undefined;
+  if (!newest) return session.startedAt;
+  return time(newest) > time(session.startedAt) ? newest : session.startedAt;
+}
+
+function time(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+const TITLE_LIMIT = 64;
+
+/** Fallback title for a session with no name and nothing a human said in it yet. */
+export const UNTITLED_SESSION = "Untitled session";
+
+/**
+ * What to call a session: its name, else the first thing the human asked it - the same rule the
+ * Claude and Codex desktop apps use for a conversation list - else a neutral placeholder. The path
+ * is deliberately not a candidate; it belongs to the project title and nowhere else.
+ */
+export function sessionTitle(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
+  const named = session.name.trim();
+  if (named) return named;
+
+  for (const event of transcripts.get(session.sessionId) ?? []) {
+    if (event.event.kind !== "user_message") continue;
+    const data = event.event.data as { text?: unknown } | null;
+    const text = typeof data?.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
+    if (text) return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text;
+  }
+  return UNTITLED_SESSION;
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** "2m ago" - short enough for the second line of a two-line row. */
+export function relativeTime(iso: string, now: number = Date.now()): string {
+  const at = time(iso);
+  if (at === 0) return "";
+  const elapsed = now - at;
+  if (elapsed < MINUTE) return "just now";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m ago`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)}h ago`;
+  if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)}d ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function entryFor(key: string, name: string, path: string | undefined, kind: ProjectEntryKind): ProjectEntry {
+  return { key, name, path, kind, sessionCount: 0 };
+}
+
+/**
+ * Namespaces an org project's key. Org project ids and daemon project ids come from different
+ * servers, so an unprefixed key could collide with a persisted `activeProjectKey` from a local
+ * context and silently select the wrong thing.
+ */
+export const ORG_PROJECT_PREFIX = "org:";
+
+/**
+ * `null` marks a checkout of a project in *another* workspace: it resolves, so its sessions are not
+ * re-offered as an unregistered directory, but it has no entry and nothing under it is listed.
+ */
+type OrgMatch = ProjectEntry | null;
+
+interface OrgIndex {
+  /** One entry per project of the active workspace, in tree order. */
+  entries: ProjectEntry[];
+  /** `machineId:daemonProjectId` of every checkout in the tree. */
+  byDaemonProject: Map<string, OrgMatch>;
+  /** Normalized checkout path of every checkout in the tree. */
+  byPath: Map<string, OrgMatch>;
+}
+
+/**
+ * Turn the org tree into one entry per project of the active workspace, plus the two lookups that
+ * decide which entry a daemon-side group belongs to.
+ *
+ * A checkout carries `daemonProjectId` when the machine has registered it, and only a path when it
+ * has not, so both are indexed: the id is exact, the path is what is left when the daemon knows
+ * nothing about the checkout yet. Both are per-machine for the id (two machines can hand out the
+ * same project id) and machine-agnostic for the path (matching the same checkout path on a second
+ * machine is exactly the fold this wants).
+ */
+/**
+ * Index one checkout, keeping the active workspace's entry when two workspaces claim the same one.
+ *
+ * Both lookups go through this. Writing the rule twice is what let them drift: the path index kept
+ * the live entry, the id index took whichever workspace it happened to visit last, so an unrelated
+ * workspace could null out a project on screen and silently empty its chat list.
+ */
+function claim(index: Map<string, OrgMatch>, key: string, entry: OrgMatch): void {
+  if (!index.has(key) || (entry && index.get(key) === null)) index.set(key, entry);
+}
+
+function indexOrg(org: OrgTree, workspaceId: string | undefined): OrgIndex {
+  const active = org.workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? org.workspaces[0];
+  const entries: ProjectEntry[] = [];
+  const byDaemonProject = new Map<string, OrgMatch>();
+  const byPath = new Map<string, OrgMatch>();
+
+  for (const workspace of org.workspaces) {
+    const listed = workspace.workspaceId === active?.workspaceId;
+    for (const project of workspace.projects) {
+      // Projects of the other workspaces are indexed but never offered - the window is scoped to
+      // one workspace, and the switcher must not be a way around that.
+      const entry: OrgMatch = listed
+        ? entryFor(`${ORG_PROJECT_PREFIX}${project.projectId}`, project.name, project.checkouts[0]?.path, "registered")
+        : null;
+      if (entry) entries.push(entry);
+      for (const checkout of project.checkouts) {
+        if (checkout.daemonProjectId) claim(byDaemonProject, `${checkout.machineId}:${checkout.daemonProjectId}`, entry);
+        const path = normalizePath(checkout.path);
+        if (path) claim(byPath, path, entry);
+      }
+    }
+  }
+
+  return { entries, byDaemonProject, byPath };
+}
+
+/**
+ * The org project a path sits in. `undefined` means the tree says nothing about it.
+ *
+ * `nested` widens the match to the longest enclosing checkout - the rule `projectIdForCwd` uses, so
+ * a directory *inside* a checkout lands in its project rather than beside it as a look-alike. It is
+ * deliberately off for a registered daemon project: that is a project someone set up, and swallowing
+ * `…/packages/relay` into a checkout of the repo root would hide it behind its own parent.
+ */
+function orgMatchForPath(index: OrgIndex, path: string, nested = false): OrgMatch | undefined {
+  const normalized = normalizePath(path);
+  if (!normalized) return undefined;
+  if (!nested) return index.byPath.get(normalized);
+
+  let best: { match: OrgMatch; length: number } | undefined;
+  for (const [root, match] of index.byPath) {
+    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
+    if (!best || root.length > best.length) best = { match, length: root.length };
+  }
+  return best?.match;
+}
+
+/** Which org project a daemon-side group belongs to, by registered id first and by path second. */
+function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: string, path: string | undefined): OrgMatch | undefined {
+  if (group.projectId !== null) {
+    const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
+    if (byId !== undefined) return byId;
+    return path ? orgMatchForPath(index, path) : undefined;
+  }
+  if (group.key === NO_DIRECTORY_KEY) return undefined;
+  return orgMatchForPath(index, group.key.slice(NO_DIRECTORY_KEY.length), true);
+}
+
+/**
+ * Build the whole model in one pass over `groupSessionsByMachine`.
+ *
+ * Registered projects are listed whether or not anything runs in them - they are what the user
+ * deliberately set up. Inferred directories follow, because a machine with nothing registered is
+ * the normal case and a registered-only list would put every session under one heading, which is
+ * the flat list this redesign exists to remove.
+ *
+ * With an org tree the *tree* supplies those first entries, one per project of the active
+ * workspace, each owning every checkout's daemon project. A relay `projects` map holds one
+ * `ProjectInfo` per checkout, so listing it directly gave one "cadre" per machine and scoped the
+ * list to a single host - unreachable grouping in exactly the multi-machine case it is for. The
+ * two tails are unchanged either way: a session in a directory no project claims still gets an
+ * entry, and one with no usable cwd still lands in "Not in project".
+ */
+export function buildChatListModel(input: ChatListInput): ChatListModel {
+  const { machines, sessions, projects, transcripts, activeKey, org, workspaceId } = input;
+  const groups = groupSessionsByMachine(machines, sessions, projects);
+  const index = org ? indexOrg(org, workspaceId) : undefined;
+
+  /** Where each daemon project is, so an org checkout can be matched by path when it has no id. */
+  const daemonPaths = new Map<string, string>();
+  for (const project of projects) daemonPaths.set(`${project.machineId}:${project.projectId}`, project.path);
+
+  const registered = new Map<string, ProjectEntry>();
+  /**
+   * Registered project paths, so a checkout of the same directory on a second machine joins the
+   * project instead of appearing beside it as an unregistered look-alike. `ProjectInfo` is
+   * per-machine by construction - `machine-overview` files a session only under its own machine's
+   * projects - and without this the switcher would list "cadre" twice and the host grouping below
+   * would never have more than one host to group.
+   */
+  const byPath = new Map<string, ProjectEntry>();
+  for (const project of projects) {
+    // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
+    // one-entry-per-machine duplication the tree exists to collapse.
+    if (index && orgMatchForPath(index, project.path) !== undefined) continue;
+    if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
+    const entry = entryFor(project.projectId, project.name, project.path, "registered");
+    registered.set(project.projectId, entry);
+    const path = normalizePath(project.path);
+    if (path && !byPath.has(path)) byPath.set(path, entry);
+  }
+  const inferred = new Map<string, ProjectEntry>();
+  let none: ProjectEntry | undefined;
+
+  /** sessions of the active entry, per machine, in machine order. */
+  const hosts: HostGroup[] = [];
+
+  for (const group of groups) {
+    const matched: SessionSummary[] = [];
+    for (const project of group.projects) {
+      let entry: ProjectEntry | undefined;
+      const orgMatch = index
+        ? orgMatchForGroup(index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`))
+        : undefined;
+
+      if (orgMatch !== undefined) {
+        // Another workspace's project: not offered, and not re-offered as a directory either.
+        if (orgMatch === null) continue;
+        entry = orgMatch;
+      } else if (project.projectId !== null) {
+        entry = registered.get(project.projectId);
+        if (!entry) {
+          // A session naming a project the list does not carry: keep it visible under its own name
+          // rather than dropping it into "Not in project".
+          entry = entryFor(project.projectId, project.name, project.sessions[0]?.cwd, "registered");
+          registered.set(project.projectId, entry);
+        }
+      } else if (project.key === NO_DIRECTORY_KEY) {
+        none ??= entryFor(NO_PROJECT_KEY, "Not in project", undefined, "none");
+        entry = none;
+      } else if (byPath.has(project.key.slice(NO_DIRECTORY_KEY.length))) {
+        entry = byPath.get(project.key.slice(NO_DIRECTORY_KEY.length))!;
+      } else {
+        entry = inferred.get(project.key);
+        if (!entry) {
+          entry = entryFor(project.key, project.name, project.sessions[0]?.cwd, "inferred");
+          inferred.set(project.key, entry);
+        }
+      }
+      entry.sessionCount += project.sessions.length;
+      if (entry.key === activeKey) matched.push(...project.sessions);
+    }
+    if (matched.length > 0) {
+      hosts.push({
+        machineId: group.machine.machineId,
+        name: group.machine.name,
+        online: group.machine.online,
+        sessions: matched.sort((a, b) => time(lastActivityAt(b, transcripts)) - time(lastActivityAt(a, transcripts))),
+      });
+    }
+  }
+
+  const entries = [
+    ...(index?.entries ?? []),
+    ...registered.values(),
+    ...inferred.values(),
+    ...(none ? [none] : []),
+  ];
+  const active = entries.find((entry) => entry.key === activeKey) ?? entries[0];
+  // The persisted key named nothing (a project was removed, or this is a first run): the model
+  // falls back to the first entry, so re-run the pass to collect its sessions.
+  if (active && active.key !== activeKey) {
+    return { entries, active, hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts };
+  }
+  return { entries, active, hosts };
+}
