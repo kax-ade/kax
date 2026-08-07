@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
@@ -8,18 +8,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 
 /**
- * What "add a project" means here, which depends entirely on the context.
+ * What "add a project" means here, which depends entirely on the active context.
  *
- * - `local` - no org tree: a project is a directory on a machine, registered with that machine's
- *   daemon (`controller.addProject`).
- * - `org` - a relay org tree: a project is a record in the *active* workspace
- *   (`controller.createOrgProject`), and checkouts are attached to it afterwards.
- * - `none` - an org tree that names no workspace this user may write to. There is nothing to add a
- *   project to, so the affordance is absent rather than disabled-and-lying.
+ * - `local` - a local context: a project is a directory on a machine, registered with that
+ *   machine's daemon (`controller.addProject`).
+ * - `org` - a relay context whose tree names a workspace this user may write to: a project is a
+ *   record in that workspace (`controller.createOrgProject`), and checkouts follow.
+ * - `pending` - a relay context whose tree has not arrived (or failed to). The right operation is
+ *   knowable only from the tree, so the action is offered but inert rather than guessed at.
+ * - `none` - a relay context whose tree names no workspace this user may write to. There is
+ *   nothing to add a project to, so the affordance is absent rather than disabled-and-lying.
  */
 export type AddProjectTarget =
   | { kind: "local" }
   | { kind: "org"; workspace: OrgWorkspaceNode }
+  | { kind: "pending" }
   | { kind: "none" };
 
 function canWrite(role: WorkspaceRole): boolean {
@@ -29,24 +32,48 @@ function canWrite(role: WorkspaceRole): boolean {
 /**
  * Which of the two flows this context wants.
  *
- * The active workspace resolves the way the projects tree resolves it - the pinned one, else the
- * tree's first - so the switcher and the tree can never disagree about which workspace a new
- * project lands in.
+ * Keyed on the active context's `kind`, never on "is there an org tree". The tree is fetched
+ * asynchronously and is cleared on a failed fetch, so presence-of-tree reads a relay context as
+ * local for as long as the fetch is outstanding - and a local verdict there dispatches
+ * `project.add` at a relay machine. `pending` is the honest answer while the tree is unknown.
+ *
+ * The workspace fallback is deliberately tighter than the tree's: `workspaces[0]` stands in only
+ * when *nothing* is selected. A `workspaceId` that is set but absent from the tree means the
+ * selected workspace was removed or is not this user's, and quietly creating the project in an
+ * unrelated workspace is worse than not offering the action. `ExplorerSection` keeps the loose
+ * rule because it only decides what to *display*.
  */
 export function useAddProjectTarget(): AddProjectTarget {
+  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const org = useSessionState((s) => s.org);
   const workspaceId = useSessionState((s) => s.active.workspaceId);
-  if (!org) return { kind: "local" };
-  const workspace = org.workspaces.find((w) => w.workspaceId === workspaceId) ?? org.workspaces[0];
+
+  if (contextKind === "local") return { kind: "local" };
+  // A relay context, or a context the store does not have: in neither case is a local
+  // `project.add` the safe guess.
+  if (!org) return { kind: "pending" };
+  const workspace = workspaceId === undefined
+    ? org.workspaces[0]
+    : org.workspaces.find((w) => w.workspaceId === workspaceId);
   if (!workspace || !canWrite(workspace.role)) return { kind: "none" };
   return { kind: "org", workspace };
 }
 
-/** The dialog `target` calls for. `none` renders nothing; callers should not offer the action. */
+/** The dialog `target` calls for. `pending`/`none` render nothing; callers must not offer those. */
 export function AddProjectDialog({ target, onClose }: { target: AddProjectTarget; onClose: () => void }) {
   if (target.kind === "org") return <NewOrgProjectDialog workspace={target.workspace} onClose={onClose} />;
   if (target.kind === "local") return <NewLocalProjectDialog onClose={onClose} />;
   return null;
+}
+
+/** True until this component unmounts. An in-flight submit must not touch state after that. */
+function useAliveRef() {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  return alive;
 }
 
 /**
@@ -58,6 +85,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const alive = useAliveRef();
 
   async function submit() {
     if (!name.trim()) return;
@@ -65,11 +93,15 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
     setError(undefined);
     try {
       await controller.createOrgProject(workspace.workspaceId, name.trim());
+      // Cancelled and possibly reopened while the create was in flight: settling now would close
+      // whatever dialog is on screen instead of this one.
+      if (!alive.current) return;
       onClose();
     } catch (err) {
+      if (!alive.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   }
 
@@ -86,7 +118,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label="add project error" className="text-[10px] text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
             <Button disabled={busy || !name.trim()} onClick={() => void submit()}>Create</Button>
@@ -100,21 +132,40 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
 /**
  * A project on one machine: pick the machine, name the directory.
  *
- * This is the old sidebar `AddProjectRow`, unchanged in behaviour and moved into a dialog because
- * its new entry point is a dropdown item, which cannot expand into a form in place.
+ * This is the old sidebar `AddProjectRow` moved into a dialog - its entry point is a dropdown item
+ * now, which cannot expand into a form in place - with the row's silent machine fallback removed.
  */
 export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
   const controller = useController();
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const [path, setPath] = useState("");
-  // §4.2.2: derived from the store rather than hard-coded "local". Resolves to the synthesized
-  // local machine in a local context and to the first relay machine in a relay context, where a
-  // hard-coded "local" produced a project.add addressed to a machine the pool has no client for.
-  const [selectedMachineId, setSelectedMachineId] = useState("");
-  const defaultMachineId = machines[0]?.machineId ?? "";
-  const machineId = machines.some((machine) => machine.machineId === selectedMachineId)
-    ? selectedMachineId
-    : defaultMachineId;
+  const [error, setError] = useState<string | undefined>();
+  // §4.2.2: derived from the store rather than hard-coded "local", so it resolves to the
+  // synthesized local machine locally and to a real machine in a relay context.
+  //
+  // Chosen once, at open, and never recomputed. The old row re-derived it every render as
+  // "the selected id if the live map still has it, else machines[0]", so a roster refresh that
+  // dropped the machine the user picked silently re-addressed the submit at an unrelated one. The
+  // name is carried alongside the id so the machine can still be *named* after it disappears.
+  const [selected, setSelected] = useState(() => {
+    const first = machines[0];
+    return first ? { id: first.machineId, name: first.name } : undefined;
+  });
+  const gone = selected !== undefined && !machines.some((machine) => machine.machineId === selected.id);
+  const blocked = !selected || gone || !path.trim();
+
+  function submit() {
+    if (blocked) return;
+    setError(undefined);
+    try {
+      controller.addProject(selected!.id, path.trim());
+    } catch (err) {
+      // Keep the dialog open: closing on a failed dispatch throws the input away and shows nothing.
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    onClose();
+  }
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -122,7 +173,10 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
         <DialogHeader><DialogTitle className="text-sm">Add project</DialogTitle></DialogHeader>
         <div className="flex flex-col gap-2">
           <Label className="text-xs" htmlFor="new-project-machine">Machine</Label>
-          <Select value={machineId} onValueChange={setSelectedMachineId}>
+          <Select
+            value={selected?.id ?? ""}
+            onValueChange={(id) => setSelected({ id, name: machines.find((m) => m.machineId === id)?.name ?? id })}
+          >
             <SelectTrigger id="new-project-machine" aria-label="project machine" className="w-full text-xs">
               <SelectValue placeholder="No machine available" />
             </SelectTrigger>
@@ -143,17 +197,20 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
             value={path}
             onChange={(event) => setPath(event.target.value)}
           />
+          {gone ? (
+            <p aria-label="add project error" className="text-[10px] text-destructive">
+              {selected!.name} is no longer connected. Pick another machine.
+            </p>
+          ) : null}
+          {!selected ? (
+            <p aria-label="add project error" className="text-[10px] text-destructive">
+              No machine is connected, so there is nowhere to add a project.
+            </p>
+          ) : null}
+          {error ? <p aria-label="add project error" className="text-[10px] text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button
-              disabled={machineId === ""}
-              onClick={() => {
-                controller.addProject(machineId, path);
-                onClose();
-              }}
-            >
-              Add
-            </Button>
+            <Button disabled={blocked} onClick={submit}>Add</Button>
           </div>
         </div>
       </DialogContent>

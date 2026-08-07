@@ -56,6 +56,22 @@ test("sidebar sections are hidden one at a time", async ({ page }) => {
   await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
 });
 
+// One entry point for adding a project, plus a pointer to it. An empty sidebar that says nothing
+// leaves a first-run user with no way to guess where projects come from; a second button would
+// undo the correction that moved the action into the menu.
+test("an empty projects list points at the project menu rather than offering a second control", async ({ page }) => {
+  await gotoScenario(page, "connected-empty");
+
+  const projects = page.getByRole("region", { name: "projects" });
+  await expect(projects).toContainText("No projects yet");
+  await expect(projects).toContainText("project menu");
+  await expect(projects.getByRole("button", { name: /add project/i })).toHaveCount(0);
+
+  // The entry point it names is really there.
+  await page.getByLabel("active project").click();
+  await expect(page.getByRole("menuitem", { name: "add project" })).toBeVisible();
+});
+
 test("project switcher offers registered, inferred and pathless projects", async ({ page }) => {
   await gotoScenario(page, "sidebar-project-menu");
 

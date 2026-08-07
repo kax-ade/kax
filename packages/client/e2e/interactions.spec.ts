@@ -165,28 +165,38 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   expect(persisted).toBe("cwd:d:/scratch/api");
 });
 
-// Radix hands focus back to the menu trigger as it closes; opening a dialog in the same tick is
-// the documented way to lose focus behind the modal. Typing straight into the dialog - no explicit
-// click into the field - is what proves the handoff landed where the user expects.
+// Radix restores focus as the dropdown closes, and the item it would restore to is unmounted in
+// the same tick - the documented way to strand focus on <body> behind a modal. Every focus
+// assertion below names the element it expects, and the path is reached by keyboard alone, so
+// nothing here can pass because the test itself clicked into the right place.
 test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
+  const trigger = page.getByLabel("active project");
 
-  await page.getByLabel("active project").click();
+  await trigger.click();
   await page.getByRole("menuitem", { name: "add project" }).click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  // Focus is inside the dialog, not restored to the switcher trigger sitting behind the overlay.
-  const focusInsideDialog = await page.evaluate(() => {
-    const node = document.querySelector('[role="dialog"]');
-    return !!node && !!document.activeElement && node.contains(document.activeElement);
-  });
-  expect(focusInsideDialog).toBe(true);
+  await expect(dialog.getByLabel("project machine")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByLabel("project path")).toBeFocused();
+  await page.keyboard.type("C:/work/new-thing");
+  await expect(dialog.getByLabel("project path")).toHaveValue("C:/work/new-thing");
 
-  await dialog.getByLabel("project path").fill("C:/work/new-thing");
-  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  // Cancelling puts the user back where they came from, not on <body>.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // ... and so does a successful submit.
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "add project" }).click();
+  await page.getByRole("dialog").getByLabel("project path").fill("C:/work/new-thing");
+  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
 
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
   const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([

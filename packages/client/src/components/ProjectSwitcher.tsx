@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Plus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -22,7 +22,30 @@ export function ProjectSwitcher() {
   // arrives from the relay and can change under an open dialog: read live, a tree landing mid-edit
   // would swap the form under the user's hands, re-point a submit at another workspace, or - when
   // the new tree makes the workspace read-only - unmount the dialog while it is still "open".
-  const [pendingTarget, setPendingTarget] = useState<AddProjectTarget | undefined>();
+  //
+  // Each opening carries an id so a late `onClose` from an abandoned dialog cannot close the one
+  // that replaced it, and so reopening always gets fresh form state rather than the last attempt's.
+  const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
+  const openings = useRef(0);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+
+  function openAdd(target: AddProjectTarget) {
+    if (target.kind === "pending" || target.kind === "none") return;
+    openings.current += 1;
+    restoreFocus.current = true;
+    setPending({ id: openings.current, target });
+  }
+
+  // The dialog is opened from a dropdown item that unmounts in the same tick, so Radix's focus
+  // restore has a removed node to aim at and can drop focus on <body>. Put it back on the trigger
+  // the user actually came from, after the dialog has finished tearing down.
+  useEffect(() => {
+    if (pending || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    const handle = requestAnimationFrame(() => triggerRef.current?.focus());
+    return () => cancelAnimationFrame(handle);
+  }, [pending]);
 
   return (
     <div className="border-b border-border p-2">
@@ -31,6 +54,7 @@ export function ProjectSwitcher() {
             "Add project" lives in this menu now, so that would leave a user with nothing registered
             no way to register anything. It closes again only when the menu would be truly empty. */}
         <DropdownMenuTrigger
+          ref={triggerRef}
           aria-label="active project"
           disabled={entries.length === 0 && addTarget.kind === "none"}
           className="flex w-full min-w-0 items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
@@ -67,9 +91,18 @@ export function ProjectSwitcher() {
           {addTarget.kind === "none" ? null : (
             <>
               {entries.length > 0 ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuItem aria-label="add project" onSelect={() => setPendingTarget(addTarget)}>
+              {/* Offered but inert while the workspace tree is outstanding: which operation "add"
+                  means is only knowable from the tree, and guessing dispatches the wrong one. */}
+              <DropdownMenuItem
+                aria-label="add project"
+                disabled={addTarget.kind === "pending"}
+                onSelect={() => openAdd(addTarget)}
+              >
                 <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="text-sm">Add project…</span>
+                {addTarget.kind === "pending" ? (
+                  <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">Loading workspaces…</span>
+                ) : null}
               </DropdownMenuItem>
             </>
           )}
@@ -77,7 +110,13 @@ export function ProjectSwitcher() {
       </DropdownMenu>
       {/* Outside the menu: the menu unmounts its content when an item is selected, which would take
           the dialog with it. */}
-      {pendingTarget ? <AddProjectDialog target={pendingTarget} onClose={() => setPendingTarget(undefined)} /> : null}
+      {pending ? (
+        <AddProjectDialog
+          key={pending.id}
+          target={pending.target}
+          onClose={() => setPending((current) => (current?.id === pending.id ? undefined : current))}
+        />
+      ) : null}
     </div>
   );
 }

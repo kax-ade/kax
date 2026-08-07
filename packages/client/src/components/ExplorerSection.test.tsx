@@ -172,7 +172,24 @@ describe("ExplorerSection", () => {
     store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
     render(<AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
 
-    expect(screen.queryByText(/^Add project/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /add project/i })).toBeNull();
+  });
+
+  // Guidance, not a second control: an empty sidebar that says nothing leaves a first-run user
+  // with no way to guess that the project menu is where projects come from.
+  it("points an empty projects list at the project menu, and stops once there is a project", () => {
+    const store = createSessionStore();
+    const { rerender } = render(
+      <AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>,
+    );
+
+    expect(screen.getByText(/project menu/i).textContent).toMatch(/add project/i);
+    expect(screen.queryByRole("button", { name: /add project/i })).toBeNull();
+
+    seed(store);
+    rerender(<AppProvider value={{ store, controller: noop() }}><ExplorerSection onOpenSession={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByText(/project menu/i)).toBeNull();
   });
 
   it("groups VCS project sessions by worktree sorted by lastActivityAt desc", () => {
