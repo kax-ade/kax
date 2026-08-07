@@ -134,11 +134,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().setOrgTree(undefined);
       return;
     }
+    // Addressed to the account that asked, not to whatever is in front when the fetch lands.
+    // `setOrgTree` defaults to the *current* active context, so a context switch during the
+    // request filed a relay's workspaces under the local context - where the org sidebar would
+    // then render for a daemon that has no org at all, and nothing would correct it.
     try {
       const tree = await fetchOrgTree(account, fetchImpl);
-      store.getState().setOrgTree(tree);
+      store.getState().setOrgTree(tree, account.relayUrl);
     } catch {
-      store.getState().setOrgTree(undefined);
+      store.getState().setOrgTree(undefined, account.relayUrl);
     }
   }
 

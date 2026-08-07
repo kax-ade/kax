@@ -651,4 +651,43 @@ describe("superseded connection attempts", () => {
     expect(store.getState().connection).toBe("disconnected");
     expect(store.getState().machines.size).toBe(0);
   });
+
+  // `setOrgTree` defaults to whichever context is active when it is *called*, and the fetch it
+  // follows is awaited - so a context switch in flight files a relay's workspaces under the local
+  // context, where nothing else can correct them.
+  it("files a refreshed org tree under the account that asked for it, not the context in front", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const account = activateRelayAccount(store);
+    let releaseTree: (() => void) | undefined;
+    const treeRequested = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let deliverTree: (() => void) | undefined;
+    const treeHeld = new Promise<void>((resolve) => { deliverTree = resolve; });
+    const workspace = { workspaceId: "ws-1", name: "Core", role: "owner", createdAt: "2026-08-08T00:00:00.000Z" };
+
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      if (url.endsWith("/workspaces")) return { ok: true, status: 200, json: async () => workspace };
+      if (url.endsWith("/org")) {
+        releaseTree?.();
+        await treeHeld;
+        return { ok: true, status: 200, json: async () => ({ workspaces: [{ ...workspace, projects: [] }] }) };
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as unknown as typeof fetch;
+
+    const controller = createController(store, engine, { fetchImpl });
+    const pending = controller.createWorkspace("Core");
+
+    await treeRequested;
+    store.getState().setActiveScope({ contextId: "local" });
+    deliverTree?.();
+    await pending;
+
+    expect(store.getState().contexts.get(account.relayUrl)?.org?.workspaces.map((w) => w.workspaceId)).toEqual(["ws-1"]);
+    expect(store.getState().contexts.get("local")?.org).toBeUndefined();
+  });
 });
