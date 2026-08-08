@@ -1,0 +1,322 @@
+# Provider switching, PTY mode, and the conversation/binding split
+
+**Status:** design, awaiting review
+**Date:** 2026-08-08
+**Touches:** `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/client`
+**Relates to:** DESIGN.md §4.1, §4.2, §6.2, §8
+
+## 1. Problem
+
+Three limitations, one root cause.
+
+**1a. Vendor is fixed at spawn.** `Vendor` is a closed two-member enum
+(`packages/protocol/src/primitives.ts:3`). `AdapterRegistry.resolve(vendor, adapterId?)`
+runs once at spawn (`packages/daemon/src/manager.ts:303-316`), and `Session` holds
+`private readonly agent: AgentSession` with no setter
+(`packages/daemon/src/session.ts:37-48`). Every resume path — takeover
+(`manager.ts:897-934`), archive fork (`:710-745`), mirror re-materialise (`:463-489`) —
+mints a **new sessionId** and deliberately re-resolves the **same** vendor.
+
+**1b. Mirror sessions are one-way.** For `class === "human-started"` sessions the daemon
+tails a vendor transcript (`claude-tail` / `codex-tail`) and `send()` throws
+`ReadOnlySessionError`. This is not a missing feature: the transcript is append-only
+*output*, so there is no inbound path. The only escape is takeover, which is a one-way
+door, and its safety rule is advisory text (`SessionPanel.tsx:215`) rather than an
+enforced invariant.
+
+**1c. Cross-vendor handover is lossy by construction.** The common industry approach —
+observed in a peer product — is to start a fresh session on the new provider seeded with
+a prose "handover message". Prior tool_use/tool_result pairs collapse into narrative, the
+new agent reads a *claim* that a file was read rather than its contents, prompt cache is
+discarded, and each successive switch summarises a summary.
+
+**Root cause.** `sessionId` is a *binding* masquerading as a *conversation*. It
+simultaneously identifies the durable thread and the specific process executing it, so
+neither can change without destroying the other.
+
+## 2. Layering
+
+Split the session into two layers.
+
+**Conversation** — durable. `conversationId`, cwd, project/worktree, the normalized event
+log (DESIGN.md §8), lineage. Survives every rebind.
+
+**Binding** — ephemeral. `{ vendor, mode, model, endpoint, mcp }`. How the conversation is
+*currently* being executed.
+
+```
+Conversation (durable)
+  └── Binding (at most one live)  ── vendor · mode · model · endpoint · mcp
+        └── Views (unbounded)     ── chat · terminal · diff · cadre attach
+```
+
+This unifies four features that look separate: PTY-vs-SDK, model switching, endpoint
+switching, and provider switching are all **one operation — rebind**.
+
+### 2.1 Invariants
+
+- **I1. At most one live binding per conversation.** Enforced in `cadred`. Two bindings
+  means two processes with the same `--session-id` writing the same transcript in the same
+  cwd — corruption, not a tunable race.
+- **I2. Views are unbounded and are pure projections.** They hold no state the binding
+  does not own. Tabs are therefore never limited.
+- **I3. `cadred` always owns the agent process** — including the PTY master in `pty` mode.
+  This is what makes GUI→CLI input possible and is the fix for 1b.
+- **I4. The normalized log has exactly one writer per mode.** In `sdk` mode, the SDK event
+  stream. In `pty`/`mirror` mode, the transcript tail. PTY bytes are a display channel only
+  and never enter the log.
+
+## 3. Modes
+
+`mode ∈ sdk | pty | mirror | acp`.
+
+| Mode | Process | Structured events | Approvals | Model switch |
+|---|---|---|---|---|
+| `sdk` | Agent SDK subprocess | token-granular | `canUseTool` → `PermissionPrompt` | `Query.setModel()` |
+| `pty` | real vendor CLI under a daemon-owned PTY | turn-granular (tail) | inside the TUI | native `/model` |
+| `mirror` | not owned — human's own CLI | turn-granular (tail) | inside the TUI | native, unobservable |
+| `acp` | ACP agent subprocess | per ACP schema | per ACP schema | agent-owned |
+
+`sdk` remains the **default**. `pty` is opt-in per conversation. `mirror` is a **staging
+state, never a destination** — the daemon's goal on discovering a human-started session is
+to offer takeover into an owned mode.
+
+### 3.1 PTY mode is not a new subsystem
+
+It is the mirror subsystem with ownership added:
+
+- **PTY bytes** → terminal rendering
+- **transcript JSONL tail** → normalized events, reusing the existing `claude-tail` /
+  `codex-tail` normalizers
+
+Because `cadred` launches the CLI itself it passes `claude --session-id <id>` (flag
+verified present) instead of discovering the file, which removes the discovery race in
+`mirror-discovery.ts` / `claimedNativeIds`.
+
+The mirror adapters are therefore promoted from "degraded read-only mode" to "the
+structure channel of PTY mode."
+
+### 3.2 The liveness trade
+
+In `pty` mode structured events are **turn-granular**; in `sdk` mode they are
+**token-granular**. This is inherent and cannot be closed: `claude --help` confirms
+`--output-format stream-json` works only with `--print`, which is mutually exclusive with
+an interactive TUI.
+
+Consequence: flipping a conversation to PTY mode makes every attached chat view *less*
+live. The chat view must show a "turn in progress" affordance driven by PTY activity, or
+side-by-side viewing reads as broken.
+
+## 4. Rebind
+
+### 4.1 Cost tiers
+
+| Tier | Changes | Mechanism | Loss |
+|---|---|---|---|
+| **T0 in-place** | model | `Query.setModel()` (`sdk.d.ts:2222`) | none; no restart |
+| **T1 native resume** | mode, endpoint, MCP set | `claude --resume` / `codex resume` | none — the vendor preserves its own state |
+| **T2 transplant** | vendor | transcode log → target's native transcript, then native resume | tool-call ids, prompt cache; turn structure preserved |
+| **T3 prose handover** | vendor, fallback | narrative summary as first user turn | turn structure; compounds on repeat |
+
+Tiers are **surfaced in the UI**. A single flat destination list is a trap only when the
+tier is invisible; labelling each destination turns the discontinuity into information.
+
+### 4.2 Rules
+
+- **Rebind requires idle.** Mid-turn it is blocked, or explicitly interrupts
+  (`query.interrupt()`, already wired at `adapter.ts:96`) with an explicit confirmation.
+- **Rebind is conversation-scoped, not tab-scoped.** Every open view is affected. One user
+  flipping to PTY silently degrades everyone's chat view to turn-granular — this must be
+  announced in the UI, not discovered.
+- **T2 and T3 are never silent.** They are the only tiers that lose information, and the
+  loss is recorded in the normalized log as a first-class event so it survives archival.
+
+## 5. Provider switching (T2): structural transplant
+
+The improvement over prose handover is to inject history as **real conversation turns**
+rather than as one user message.
+
+### 5.1 Claude target — supported hook
+
+`Options.sessionStore` (`sdk.d.ts:1527`, type at `:4098`, `@alpha`) exposes:
+
+```ts
+load(key: SessionKey): Promise<SessionStoreEntry[] | null>
+```
+
+Documented as: *"Load a full session for resume. Called once, in the SDK parent, before
+subprocess spawn. The result is materialized to a temporary JSONL file; the subprocess
+resumes from that file using its existing resume code."*
+
+So `cadred` can return a **synthesized transcript** and the SDK will resume from it. No
+reverse-engineering of `~/.claude/projects` paths, no writing behind the SDK's back.
+
+`SessionStoreEntry` is an open shape — `{ type: string; uuid?: string; timestamp?: string;
+[k: string]: unknown }` (`sdk.d.ts:4098`).
+
+**Format discovery is self-teaching.** Implement `append()` first against real Claude
+sessions, capture the entries the SDK emits, then synthesize entries of the same shape for
+`load()`. The format is learned from observation rather than guessed, and a golden-file
+test detects drift when the SDK updates.
+
+**Secondary benefit:** `append()` is also a native transcript-mirroring hook into CADRE's
+existing relay archive subsystem.
+
+### 5.2 Codex target — asymmetric
+
+Codex exposes `codex resume` / `codex fork` (verified) reading `~/.codex/sessions/**`, but
+no equivalent pluggable store is known. Claude→Codex transplant therefore requires either
+writing a session file in Codex's native format (reverse-engineering, version-fragile) or
+falling back to T3.
+
+`codex remote-control start` — "[experimental] Manage the app-server daemon with remote
+control enabled" — is an unexplored lead for a structured co-channel. **Unverified**: it is
+not established that it can drive a *running interactive TUI*. Nothing in this design
+depends on it.
+
+**Therefore T2 ships Codex→Claude first**, with Claude→Codex on T3 until the Codex side is
+either reverse-engineered or gains a supported hook. This asymmetry must be visible in the
+UI rather than hidden.
+
+## 6. ACP: what it does and does not solve
+
+The [Agent Client Protocol](https://agentclientprotocol.com) (Zed, Apache-2.0) is the
+existing "unified overlay" the design question asked about. Agents run as subprocesses
+speaking JSON-RPC over stdio; adapters exist as
+[`@zed-industries/claude-code-acp`](https://www.npmjs.com/package/@zed-industries/claude-code-acp)
+(wraps the Claude Agent SDK) and `@zed-industries/codex-acp`. Dozens of agents participate
+— Gemini CLI, OpenCode, Cline, Copilot, Goose, Qwen, Kimi — with an
+[ACP Registry](https://zed.dev/blog/acp-registry) for distribution. Clients include Zed,
+JetBrains, Neovim, Emacs.
+
+**ACP solves breadth, not state.** It normalizes the *control plane* — one interface to
+start and drive any agent. Conversation state remains vendor-private, so ACP does **not**
+enable moving a conversation between providers. §5 is orthogonal to and unaffected by ACP.
+
+**Two frictions.** ACP is a lowest-common-denominator interface that may not express
+CADRE's multi-human presence, share roles, or permission interception. And Zed documents
+that the external agent owns its own runtime, auth, and model selection — directly at odds
+with CADRE binding model and endpoint per session (§2).
+
+**Recommendation: adopt ACP as a fourth mode, not as a replacement.** Native `sdk` mode
+where CADRE needs depth (`canUseTool`, `setModel`, `sessionStore`); `pty` where it needs
+fidelity; `acp` for breadth across the long tail of agents. The `AgentAdapter` interface
+(`packages/adapter/src/types.ts:31-36`) is already a private, weaker ACP, so an `acp`
+adapter is a natural sibling rather than a rewrite.
+
+## 7. Views, tabs, and sync
+
+### 7.1 Tabs
+
+No limit. Key dock panels by `(conversation, viewKind)` — extend the panel id from
+`session:<id>` to `session:<id>:<kind>` (`dock/controller.ts:82-87`, which already focuses
+rather than duplicates). Opening chat twice focuses the existing tab; opening chat +
+terminal yields two tabs side by side.
+
+The view toggle at `SessionPanel.tsx:31` goes from `chat | diff` to
+`chat | terminal | diff`, with `terminal` conditional on `mode === "pty"` exactly as `diff`
+is conditional on worktree + `fileStatus` capability today.
+
+Note that "switch this tab to PTY" is two operations: a **rebind** (T1, restarts the
+process) and a **view switch** (free). The button does both, and because it restarts the
+agent it cannot be a silent toggle.
+
+### 7.2 Side-by-side TUI + chat
+
+Supported, and a direct consequence of I1 + I2. Three requirements:
+
+- **R1. Terminal leads chat.** Per §3.2. Requires a turn-in-progress affordance.
+- **R2. No optimistic rendering in chat during PTY mode.** GUI input becomes bytes to the
+  PTY master; the PTY echoes to the terminal view and the CLI later writes the user turn to
+  the transcript. `clientMsgId` (`controller.ts:346-349`) cannot reconcile these — the
+  transcript does not carry it — so the tail is the sole source of truth (I4).
+- **R3. Every write is lease-gated, server-side.** `turn.acquire` / `turn.release` already
+  exist (`commands.ts:95,101`). Because the terminal human attaches *through* `cadred`
+  rather than owning a local TTY, their keystrokes are gated by the same lease. This closes
+  the unarbitrated-second-writer hole behind `SessionPanel.tsx:215` and is what makes
+  Phase 3R observer roles enforceable when the write channel is raw bytes. Enforcement is
+  in `cadred`, never client-side.
+
+### 7.3 Terminal dimensions
+
+PTY size is a property of the **binding**, fixed when PTY mode is entered; viewers
+letterbox rather than resize. The alternatives (smallest-common, lease-holder-wins) make
+every viewer's screen depend on who else is watching, and cause reflow storms across N
+viewers.
+
+### 7.4 Late joiners
+
+Byte streams are not seq-replayable like `session.attach { fromSeq }`. PTY mode needs a
+server-side headless VT emulator maintaining screen state plus a bounded scrollback ring,
+sending a **snapshot then deltas**. This is the largest genuinely new component in the
+design.
+
+## 8. Costs and risks
+
+1. **`canUseTool` interception is lost in PTY mode.** Approvals render inside the TUI;
+   `PermissionPrompt.tsx` goes inert and GUI users approve via keystrokes. This is why
+   `sdk` stays the default rather than being replaced.
+2. **VT emulator + scrollback** (§7.4) — new work, no existing analogue in the codebase.
+3. **`node-pty` on Windows** — native module over ConPTY inside a Tauri-distributed
+   daemon. Packaging risk on the primary platform.
+4. **Turn-granular regression** (§3.2) — user-visible, conversation-wide.
+5. **`sessionStore` is `@alpha`** — the T2 mechanism may change between SDK versions.
+   Mitigated by golden-file tests over captured `append()` output.
+6. **Transcript formats are internal** — T2 depends on shapes the vendors do not document
+   as stable.
+
+## 9. Testing
+
+- **I1** — property test: concurrent rebind requests on one conversation yield exactly one
+  live binding.
+- **T0/T1** — round-trip a conversation through model change and mode change; assert the
+  normalized log is continuous and `conversationId` is stable.
+- **T2** — golden files captured from real `append()` output; assert a synthesized
+  transcript round-trips through `load()` and that the resumed agent can reference a fact
+  that appeared only in a *tool result* (not in prose) — the discriminating test between T2
+  and T3.
+- **R2** — send from the GUI in PTY mode; assert exactly one user turn in the normalized
+  log.
+- **R3** — non-lease-holder keystrokes are rejected by `cadred`, verified server-side with
+  a hostile client.
+- **§7.4** — a viewer joining mid-turn renders the same screen as one attached from the
+  start.
+- GUI changes verified per CLAUDE.md via `pnpm --filter @cadre/client screenshots` and
+  `test:e2e`.
+
+## 10. Non-goals
+
+- Daemon↔daemon links (deferred with Phase 5).
+- Simultaneous multi-binding "ask both providers" fan-out.
+- Automatic provider selection or routing policy — rebind is always user-initiated.
+- Reverse-engineering Codex's transcript format in the first increment (§5.2).
+
+## 11. Increments
+
+This design is too large for a single implementation plan. It decomposes into three, each
+independently shippable and each leaving the system coherent:
+
+- **P1 — the split.** Conversation/binding layering (§2), T0 and T1 rebind (§4), typed
+  `model` / `env` / `mcpServers` in spawn args, `session.setModel` wired to
+  `Query.setModel`, and `env` support in the codex app-server spawn
+  (`codex-app-server/adapter.ts:114-118`, currently passes none). No PTY, no cross-vendor.
+  Delivers per-conversation model and endpoint — including GPT-behind-Claude via a
+  translating proxy — on `sdk` mode alone.
+- **P2 — PTY mode.** `node-pty`, the VT emulator and snapshot protocol (§7.4), lease
+  enforcement over byte writes (R3), the `chat | terminal | diff` toggle, and PTY-mode
+  rebind as a T1 destination.
+- **P3 — transplant.** `sessionStore` `append()` capture, golden-file format tests,
+  synthesized `load()`, and T2 Codex→Claude. `acp` mode is a separate candidate that can
+  precede or follow P3 (§6).
+
+P1 is a prerequisite for both P2 and P3; P2 and P3 are independent of each other.
+
+## 12. Open questions
+
+- Does `codex remote-control` expose a control channel for a running interactive session?
+  Determines whether Codex ever reaches parity with §5.1.
+- Does query-level `mcpServers` lose to a global `.mcp.json` on name collision? Reported by
+  documentation research, **unverified**; cheap to test with two sessions and one colliding
+  server name. Affects whether per-conversation MCP is genuinely isolated.
+- Should `acp` mode land before or after T2? ACP delivers breadth sooner; T2 delivers the
+  headline capability.
