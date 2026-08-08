@@ -10,6 +10,12 @@ export interface Transport {
   send(message: JsonRpcMessage): void;
   messages: AsyncIterable<JsonRpcMessage>;
   close?(): void;
+  /**
+   * Why the transport ended, when it ended for a reason worth reporting — a child that never
+   * started, say. Pending requests reject with this instead of the generic "transport closed",
+   * which is the only way a spawn failure reaches the caller of `start()` intact.
+   */
+  failure?(): Error | undefined;
 }
 
 export interface ClientHandlers {
@@ -55,7 +61,8 @@ export class JsonRpcClient {
         this.handlers.onNotification?.(message);
       }
     }
-    for (const { reject } of this.pending.values()) reject(new Error("transport closed"));
+    const reason = this.transport.failure?.() ?? new Error("transport closed");
+    for (const { reject } of this.pending.values()) reject(reason);
     this.pending.clear();
   }
 
