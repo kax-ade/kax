@@ -72,6 +72,37 @@ Four consequences:
   `decision × scope` (`allow|deny` × `once|session`, `adapter.ts:83-92`) already mirrors
   the CLI's own options.
 
+### 1.2 Implementation constraint: the daemon is moving to Rust
+
+`cadred` is being rewritten in Rust under a separate effort. **This design is therefore
+language-neutral, and no mechanism here may depend on the Node SDK.** Five consequences:
+
+- **Node SDK APIs are unavailable.** `Options.sessionStore`, `Query.setModel()`,
+  `canUseTool`, `supportedCommands()` are TypeScript entry points into an in-process SDK.
+  A Rust daemon cannot call them.
+- **The CLI exposes the same surface, and the SDK is a wrapper over it.** Verified present:
+  `--print` with `--input-format stream-json` / `--output-format stream-json`,
+  `--include-partial-messages`, `--replay-user-messages` (re-emits user messages for
+  acknowledgement), `--permission-mode` / `--allowed` / `--disallowed` / `--tools`,
+  `--mcp-config` / `--strict-mcp-config`, `--model` / `--fallback-model` / `--effort`,
+  `--session-id` / `--resume` / `--fork-session`, `--settings` / `--setting-sources`. A Rust
+  daemon speaks this directly. `--mcp-config` also resolves the per-session MCP question at
+  CLI level, independently of the query-level `mcpServers` collision caveat (§12).
+- **T2 does not actually depend on `sessionStore`.** `load()` is documented as *"materialized
+  to a temporary JSONL file; the subprocess resumes from that file using its existing resume
+  code"* — so the real primitive is **write a transcript, then resume from it**, which Rust
+  can do natively. This removes the `@alpha` dependency risk (§8.5) and, importantly, it is
+  the *same* primitive as durability layer 3 (§2.2). One mechanism serves both.
+- **PTY gets easier, not harder.** `portable-pty` (wezterm) covers ConPTY on Windows and
+  `vte` / `wezterm-term` provide the VT emulator that §7.4 requires — replacing the
+  `node-pty` packaging risk with mature Rust crates.
+- **ACP becomes more attractive.** It is stdio JSON-RPC, and `codex-acp` already ships as a
+  Rust binary. For a Rust daemon, ACP is a natural adapter transport rather than a
+  lowest-common-denominator compromise (§6).
+
+**Sequencing:** implementation plans written against the TypeScript daemon would be largely
+throwaway. Plans should target the Rust daemon, or wait for the rewrite to land.
+
 ## 2. Layering
 
 Split the session into two layers.
@@ -103,6 +134,68 @@ switching, and provider switching are all **one operation — rebind**.
 - **I4. The normalized log has exactly one writer per mode.** In `sdk` mode, the SDK event
   stream. In `pty`/`mirror` mode, the transcript tail. PTY bytes are a display channel only
   and never enter the log.
+
+### 2.2 Persistence, storage, and durability
+
+**Starting point:** `cadred` persists nothing today. All state lives in the in-memory maps
+in `manager.ts`, so a daemon restart loses session tracking. This layer is greenfield.
+
+**Vendor directories stay authoritative.** Transcripts are never relocated. A user must be
+able to `claude --resume` or `codex resume` a CADRE conversation *without* CADRE — a
+deliberate anti-lock-in property, and one most agentic IDEs do not offer.
+
+**Metadata lives in SQLite** under `~/.cadre/`. In the Rust daemon (§1.2) that is `rusqlite`
+with the `bundled` feature — no system dependency. (`node:sqlite` was verified working in-core
+on this Node, but is moot once the daemon is Rust.)
+
+```sql
+conversation   (id PK, project_id, title, created_at, updated_at)
+artifact       (conversation_id, vendor, native_session_id UNIQUE, project_key,
+                subpath, machine_id, path, seq_from, seq_to, owned)
+binding        (conversation_id, vendor, mode, model, endpoint, started_at, ended_at)
+live_session   (native_session_id PK, pid, cwd, started_at)   -- from the SessionStart hook
+```
+
+`artifact.native_session_id UNIQUE` makes rediscovery idempotent; `owned` prevents CADRE
+from GC'ing a human's files; `binding` rows are the lineage that lets one conversation span
+vendors. SQLite rather than files because: two processes touch this state (`cadre ps` /
+`attach` and `cadred`); a rebind must mutate conversation + artifact + binding atomically;
+discovery needs an indexed lookup rather than a directory scan (a dev machine already holds
+167 transcript files in a single project dir); and Windows pays a measurable per-file cost
+that a repeated discovery pass would amplify. Prisma stays at the relay — it would add
+codegen and client weight to a daemon that currently ships no persistence at all.
+
+The database holds paths and ids, never transcript content. It lives in `~/.cadre/`, never
+in a worktree, and must not accumulate anything token-shaped.
+
+#### Surviving vendor cleanup
+
+Managed conversations must outlive the vendor's own retention — `cleanupPeriodDays` sweeps
+local transcripts under `CLAUDE_CONFIG_DIR`. Three layers, in order of cost:
+
+1. **Prevent.** Read the vendor's cleanup setting and warn — or offer to raise it — when it
+   threatens a managed conversation. Zero duplication. But it is a knob the user can revert,
+   so it cannot be the only defence.
+2. **Copy.** Mirror owned transcripts as JSONL to `~/.cadre/transcripts/<vendor>/<nativeId>.jsonl`,
+   matching the vendors' own convention so the files stay greppable.
+   - In `sdk` mode use `Options.sessionStore.append()` — SDK-fed at ~100 ms batches with
+     `uuid` idempotency, and documented as a *secondary* copy that does not displace the
+     local write, so it composes with vendor-authoritative storage rather than fighting it.
+   - In `pty` and `mirror` mode there is no `query()` to pass options to, so copy while
+     tailing, reusing the existing `FileTailer` byte offsets.
+   - **Exactly one writer per binding.** Never both paths at once.
+3. **Restore.** If a vendor transcript is missing when a conversation is resumed,
+   materialize it back into the vendor directory from CADRE's copy, then invoke native
+   resume unchanged.
+
+Layer 3 is the one worth noticing: it means plain `claude --resume` works on conversations
+**older than the vendor's own retention window** — CADRE can resurrect what the vendor has
+already swept. Durability stops being insurance and becomes a capability, and it strengthens
+rather than compromises the anti-lock-in property.
+
+Scope is `owned` artifacts only. A mirrored human-started session is not CADRE's to
+duplicate until it has been taken over (§3.3). Pushing copies to the encrypted relay archive
+is out of scope here (§10); this is local durability.
 
 ## 3. Modes
 
@@ -310,8 +403,8 @@ sessions, capture the entries the SDK emits, then synthesize entries of the same
 `load()`. The format is learned from observation rather than guessed, and a golden-file
 test detects drift when the SDK updates.
 
-**Secondary benefit:** `append()` is also a native transcript-mirroring hook into CADRE's
-existing relay archive subsystem.
+**Secondary benefit:** `append()` is the same hook that provides durability against vendor
+cleanup in `sdk` mode (§2.2) — the store that captures is the store that synthesizes.
 
 ### 5.2 Codex target — asymmetric
 
@@ -411,11 +504,12 @@ design.
    becomes indistinguishable from typing, so share roles cannot gate "may approve tools"
    separately from "may type". `sdk` stays the default for that reason, not for parity.
 2. **VT emulator + scrollback** (§7.4) — new work, no existing analogue in the codebase.
-3. **`node-pty` on Windows** — native module over ConPTY inside a Tauri-distributed
-   daemon. Packaging risk on the primary platform.
+3. ~~**`node-pty` on Windows**~~ — **retired by §1.2.** In the Rust daemon this is
+   `portable-pty` + `vte`/`wezterm-term`, which cover ConPTY natively.
 4. **Turn-granular regression** (§3.2) — user-visible, conversation-wide.
-5. **`sessionStore` is `@alpha`** — the T2 mechanism may change between SDK versions.
-   Mitigated by golden-file tests over captured `append()` output.
+5. ~~**`sessionStore` is `@alpha`**~~ — **downgraded by §1.2.** The underlying primitive is
+   "write a transcript, then resume from it", which does not depend on the SDK hook. Golden-file
+   tests over the transcript shape still apply.
 6. **Transcript formats are internal** — T2 depends on shapes the vendors do not document
    as stable.
 7. **The tail does not reconstruct the DAG — a live defect, independent of this design.**
@@ -480,6 +574,17 @@ P1 is a prerequisite for both P2 and P3; P2 and P3 are independent of each other
 
 ## 12. Open questions
 
+- **`claude --remote-control [name]` — "Start an interactive session with Remote Control
+  enabled (optionally named)". This is the highest-value unknown in the document and must be
+  investigated before P2 is planned.** If it exposes a control channel into a *live
+  interactive* session, it may obsolete large parts of this design: writing to a session
+  CADRE does not own (§1b), owning the PTY in order to write (§3.1), and ending the human's
+  CLI to take over (§3.3). Codex ships `remote-control start` as well, and both vendors
+  converging on the same concept is a strong signal it is the sanctioned answer. Its
+  transport, auth model, and whether it survives without the SDK are all unknown.
+  Related: `--tmux` (with `--worktree`) shows the vendor already models multiplexed
+  terminals, and `--bg` / `claude agents` is a third session-management surface worth
+  understanding before building a parallel one.
 - Does `codex remote-control` expose a control channel for a running interactive session?
   Determines whether Codex ever reaches parity with §5.1.
 - Does query-level `mcpServers` lose to a global `.mcp.json` on name collision? Reported by
