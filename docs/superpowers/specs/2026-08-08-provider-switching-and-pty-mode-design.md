@@ -72,36 +72,49 @@ Four consequences:
   `decision × scope` (`allow|deny` × `once|session`, `adapter.ts:83-92`) already mirrors
   the CLI's own options.
 
-### 1.2 Implementation constraint: the daemon is moving to Rust
+### 1.2 Implementation constraint: TypeScript now, Rust later
 
-`cadred` is being rewritten in Rust under a separate effort. **This design is therefore
-language-neutral, and no mechanism here may depend on the Node SDK.** Five consequences:
+`cadred` is implemented in TypeScript and stays that way for this work. A Rust rewrite is
+**deferred, not cancelled**, so the design is language-neutral even though the implementation
+is not.
 
-- **Node SDK APIs are unavailable.** `Options.sessionStore`, `Query.setModel()`,
-  `canUseTool`, `supportedCommands()` are TypeScript entry points into an in-process SDK.
-  A Rust daemon cannot call them.
-- **The CLI exposes the same surface, and the SDK is a wrapper over it.** Verified present:
-  `--print` with `--input-format stream-json` / `--output-format stream-json`,
-  `--include-partial-messages`, `--replay-user-messages` (re-emits user messages for
-  acknowledgement), `--permission-mode` / `--allowed` / `--disallowed` / `--tools`,
-  `--mcp-config` / `--strict-mcp-config`, `--model` / `--fallback-model` / `--effort`,
-  `--session-id` / `--resume` / `--fork-session`, `--settings` / `--setting-sources`. A Rust
-  daemon speaks this directly. `--mcp-config` also resolves the per-session MCP question at
-  CLI level, independently of the query-level `mcpServers` collision caveat (§12).
-- **T2 does not actually depend on `sessionStore`.** `load()` is documented as *"materialized
-  to a temporary JSONL file; the subprocess resumes from that file using its existing resume
-  code"* — so the real primitive is **write a transcript, then resume from it**, which Rust
-  can do natively. This removes the `@alpha` dependency risk (§8.5) and, importantly, it is
-  the *same* primitive as durability layer 3 (§2.2). One mechanism serves both.
-- **PTY gets easier, not harder.** `portable-pty` (wezterm) covers ConPTY on Windows and
-  `vte` / `wezterm-term` provide the VT emulator that §7.4 requires — replacing the
-  `node-pty` packaging risk with mature Rust crates.
-- **ACP becomes more attractive.** It is stdio JSON-RPC, and `codex-acp` already ships as a
-  Rust binary. For a Rust daemon, ACP is a natural adapter transport rather than a
-  lowest-common-denominator compromise (§6).
+**The portability rule:** where the CLI and the Node SDK offer the same capability, use the
+**CLI surface** — it is what the SDK wraps, it is documented, and it ports for free. Use
+SDK-only APIs only where they are strictly better than restarting the process, and record each
+as a known port cost.
 
-**Sequencing:** implementation plans written against the TypeScript daemon would be largely
-throwaway. Plans should target the Rust daemon, or wait for the rewrite to land.
+Verified CLI surface: `--print` with `--input-format stream-json` /
+`--output-format stream-json`, `--include-partial-messages`, `--replay-user-messages`,
+`--permission-mode` / `--allowed` / `--disallowed` / `--tools`, `--mcp-config` /
+`--strict-mcp-config`, `--model` / `--fallback-model` / `--effort`, `--session-id` /
+`--resume` / `--fork-session`, `--settings` / `--setting-sources`.
+
+#### Portability ledger
+
+| Capability | TS mechanism | Rust path | Port cost |
+|---|---|---|---|
+| Spawn, resume, fork | CLI flags | identical | none |
+| **T2 transplant + restore** | write JSONL, then `--resume` | identical | **none** — see below |
+| Per-session MCP | `--mcp-config` | identical | none — also avoids the `mcpServers` collision caveat (§12) |
+| Per-session model/endpoint | CLI flags + `env` | identical | none |
+| Metadata store | `node:sqlite` (in-core, verified) | `rusqlite` (bundled) | none — same SQLite file, driver swap only |
+| Mid-session model switch (T0) | `Query.setModel()` | stdin control protocol (undocumented) or restart | **T0 may degrade to T1** |
+| Approval interception | `canUseTool` | permission frames in stream-json — *unverified* | needs a spike before the port |
+| Slash-command palette (§1.1) | `Query.supportedCommands()` | no known CLI equivalent | needs a spike before the port |
+| PTY + VT | `node-pty` + a JS VT emulator | `portable-pty` + `vte` / `wezterm-term` | reimplementation, but better crates |
+| ACP mode (§6) | Node subprocess, stdio JSON-RPC | identical — `codex-acp` is already a Rust binary | none |
+
+**Do not use `sessionStore` for T2, even though it is available in TypeScript.** Its `load()`
+is documented as *"materialized to a temporary JSONL file; the subprocess resumes from that
+file using its existing resume code"* — so the real primitive is **write a transcript, then
+resume from it**. Implementing that primitive directly is portable, avoids the `@alpha`
+dependency, and is *the same mechanism* as durability layer 3 (§2.2). One primitive serves
+the cross-vendor transplant and vendor-cleanup survival both. `sessionStore.append()` remains
+worth using for *capture* in `sdk` mode, where it is fed by the SDK with `uuid` idempotency
+and has no CLI equivalent.
+
+**Sequencing:** P1–P3 (§11) target the TypeScript daemon and are implementable now. The three
+"needs a spike" rows above are the entire scope of the eventual port's unknowns.
 
 ## 2. Layering
 
@@ -144,9 +157,10 @@ in `manager.ts`, so a daemon restart loses session tracking. This layer is green
 able to `claude --resume` or `codex resume` a CADRE conversation *without* CADRE — a
 deliberate anti-lock-in property, and one most agentic IDEs do not offer.
 
-**Metadata lives in SQLite** under `~/.cadre/`. In the Rust daemon (§1.2) that is `rusqlite`
-with the `bundled` feature — no system dependency. (`node:sqlite` was verified working in-core
-on this Node, but is moot once the daemon is Rust.)
+**Metadata lives in SQLite** under `~/.cadre/`, via `node:sqlite` — in-core on Node ≥22 (the
+repo requires ≥22; verified working on v26), so **no native dependency**. SQLite is also the
+portability-friendly choice: a future Rust daemon swaps the driver for `rusqlite` and reads the
+same file, with no data migration (§1.2).
 
 ```sql
 conversation   (id PK, project_id, title, created_at, updated_at)
@@ -395,20 +409,18 @@ opened. This keeps the common case cheap. The caveat is that it makes rebinds im
 opening a tab would restart the agent process — so the transition must obey §4.2 (idle
 required, announced to all views) rather than happening silently.
 
-### 5.1 Claude target — supported hook
+### 5.1 Claude target — write a transcript, then resume
 
-`Options.sessionStore` (`sdk.d.ts:1527`, type at `:4098`, `@alpha`) exposes:
+The mechanism is: **synthesize a transcript in Claude's own format, place it where the vendor
+keeps transcripts, and invoke native `--resume`.** No SDK dependency, so it ports unchanged
+(§1.2), and it is the same primitive as durability layer 3 (§2.2).
 
-```ts
-load(key: SessionKey): Promise<SessionStoreEntry[] | null>
-```
-
-Documented as: *"Load a full session for resume. Called once, in the SDK parent, before
-subprocess spawn. The result is materialized to a temporary JSONL file; the subprocess
-resumes from that file using its existing resume code."*
-
-So `cadred` can return a **synthesized transcript** and the SDK will resume from it. No
-reverse-engineering of `~/.claude/projects` paths, no writing behind the SDK's back.
+That this works is not an inference. `Options.sessionStore.load()` (`sdk.d.ts:1527`, type at
+`:4098`, `@alpha`) is documented as: *"Load a full session for resume. Called once, in the SDK
+parent, before subprocess spawn. The result is materialized to a temporary JSONL file; **the
+subprocess resumes from that file using its existing resume code**."* The SDK hook is
+therefore a thin convenience over exactly this primitive — which is why CADRE implements the
+primitive rather than depending on the hook.
 
 `SessionStoreEntry` is an open shape — `{ type: string; uuid?: string; timestamp?: string;
 [k: string]: unknown }` (`sdk.d.ts:4098`).
@@ -519,12 +531,15 @@ design.
    becomes indistinguishable from typing, so share roles cannot gate "may approve tools"
    separately from "may type". `sdk` stays the default for that reason, not for parity.
 2. **VT emulator + scrollback** (§7.4) — new work, no existing analogue in the codebase.
-3. ~~**`node-pty` on Windows**~~ — **retired by §1.2.** In the Rust daemon this is
-   `portable-pty` + `vte`/`wezterm-term`, which cover ConPTY natively.
+3. **`node-pty` on Windows** — a native module over ConPTY inside a Tauri-distributed daemon,
+   and the one real packaging risk in P2. Prove it builds and ships on Windows before building
+   anything on top of it. (`portable-pty` retires this at the Rust port, but that is deferred —
+   §1.2.)
 4. **Turn-granular regression** (§3.2) — user-visible, conversation-wide.
-5. ~~**`sessionStore` is `@alpha`**~~ — **downgraded by §1.2.** The underlying primitive is
-   "write a transcript, then resume from it", which does not depend on the SDK hook. Golden-file
-   tests over the transcript shape still apply.
+5. **`sessionStore` is `@alpha`** — confined to *capture* in `sdk` mode by the portability rule
+   (§1.2); T2 uses the write-transcript-then-resume primitive instead, so an SDK change cannot
+   break provider switching. Golden-file tests over the transcript shape still apply, since the
+   transcript format is the real dependency.
 6. **Transcript formats are internal** — T2 depends on shapes the vendors do not document
    as stable.
 7. **The tail does not reconstruct the DAG — a live defect, independent of this design.**
@@ -581,8 +596,9 @@ independently shippable and each leaving the system coherent:
 - **P2 — PTY mode.** `node-pty`, the VT emulator and snapshot protocol (§7.4), lease
   enforcement over byte writes (R3), the `chat | terminal | diff` toggle, and PTY-mode
   rebind as a T1 destination.
-- **P3 — transplant.** `sessionStore` `append()` capture, golden-file format tests,
-  synthesized `load()`, and T2 Codex→Claude. `acp` mode is a separate candidate that can
+- **P3 — transplant.** Transcript capture (`sessionStore.append()` in `sdk` mode, tail-and-copy
+  otherwise), golden-file format tests, a synthesized transcript resumed via native `--resume`
+  (§5.1 — not via the SDK hook), and T2 Codex→Claude. `acp` mode is a separate candidate that can
   precede or follow P3 (§6).
 
 P1 is a prerequisite for both P2 and P3; P2 and P3 are independent of each other.
