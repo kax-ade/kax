@@ -104,6 +104,20 @@ export class MultiMachineTransport implements SessionTransport {
       case "worktree.openReview":
         for (const client of this.clients.values()) client.send(command);
         return;
+      case "request.cancel":
+        // A cancel names its machine when the caller knows it. Without one it is broadcast: a
+        // cancel is idempotent and cheap, and a machine with nothing in flight under that
+        // requestId simply answers `outcome: "unknown"`.
+        if (command.machineId !== undefined) this.clients.get(command.machineId)?.send(command);
+        else for (const client of this.clients.values()) client.send(command);
+        return;
+      case "binary.frame": {
+        // Bulk payloads route on the header, which is where a binary frame carries its addressing.
+        const target = command.header.machineId
+          ?? (command.header.sessionId === undefined ? undefined : this.sessionMachine.get(command.header.sessionId));
+        if (target !== undefined) this.clients.get(target)?.send(command);
+        return;
+      }
       case "daemon.info":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for

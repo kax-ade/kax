@@ -1,11 +1,21 @@
+import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type DaemonProtocolMismatchMsg } from "@cadre/protocol";
+import { decodeBinaryFrame, encodeBinaryFrame, toBytes, toBytesAsync } from "./binary-frame.js";
 import { decodeDaemonFrame, encodeFrame } from "./frame.js";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameMessage } from "./host.js";
 import type { TransportInfo } from "./session-transport.js";
 
 type EventHandler = (event: DaemonEventMsg) => void;
+type BinaryHandler = (frame: BinaryFrameMessage) => void;
 
 /** Structural subset of the WebSocket API the client uses (keeps us off the global WebSocket type). */
 export interface ClientSocket {
+  /**
+   * Text frames only, deliberately. Every real WebSocket — `ws` and the browser's — takes bytes on
+   * this same method, but widening the declared type to `string | Uint8Array` would retype the
+   * parameter of every structural fake in the tree, breaking code this change is not allowed to
+   * touch for a signature none of those fakes needs. {@link TransportClient.sendBinary} narrows to
+   * {@link BinaryCapableSocket} at the one call site that sends bytes.
+   */
   send(data: string): void;
   close(): void;
   /**
@@ -16,13 +26,21 @@ export interface ClientSocket {
   terminate?(): void;
   addEventListener(
     type: "open" | "message" | "error" | "close",
-    listener: (ev: { data?: unknown }) => void,
+    listener: (ev: { data?: unknown; code?: number; reason?: string }) => void,
     options?: { once?: boolean },
   ): void;
   readonly readyState?: number;
+  /** Browsers default to `"blob"`; asking for `"arraybuffer"` keeps binary frames synchronous.
+   *  Absent on `ws` in Node, which always delivers a Buffer. */
+  binaryType?: string;
 }
 
 export type SocketFactory = (url: string) => ClientSocket;
+
+/** The same socket, seen through the signature real WebSockets actually have. See {@link ClientSocket.send}. */
+export interface BinaryCapableSocket {
+  send(data: Uint8Array): void;
+}
 
 const globalWebSocket = (globalThis as { WebSocket?: new (url: string) => unknown }).WebSocket;
 
@@ -39,9 +57,18 @@ const OPEN = 1;
 export class TransportClient {
   private socket: ClientSocket | undefined;
   private readonly handlers = new Set<EventHandler>();
+  private readonly binaryHandlers = new Set<BinaryHandler>();
   private readonly socketFactory: SocketFactory;
   /** Set to true when connect() rejects due to an error event. */
   private connectErrored = false;
+  /**
+   * Set when the daemon refused this connection for protocol skew — either because it sent a
+   * `daemon.protocol.mismatch` event, or because the close code was
+   * {@link PROTOCOL_MISMATCH_CLOSE_CODE}. Either signal alone is enough, which is the point: a
+   * refusal stays legible whether the client reads events or only watches the socket, and it is
+   * never confused with a network failure (no dropped connection produces 4426).
+   */
+  private refusal: DaemonProtocolMismatchMsg | undefined;
 
   /**
    * Commands handed over before the socket finished opening.
@@ -76,6 +103,10 @@ export class TransportClient {
     return new Promise((resolve, reject) => {
       const socket = this.socketFactory(this.url);
       this.socket = socket;
+      // Browsers default to delivering binary messages as Blobs, which are async to read. Asking
+      // for ArrayBuffer keeps binary-frame delivery in step with text frames. `ws` in Node ignores
+      // this (it always yields a Buffer), and a test fake may not have the property at all.
+      try { if ("binaryType" in socket) (socket as { binaryType?: string }).binaryType = "arraybuffer"; } catch { /* read-only on some fakes */ }
       // A refused connection fires `error` promptly, but a host that accepts the TCP connection and
       // never completes the upgrade — a firewall DROP, or something squatting the port that is not
       // a daemon — fires nothing at all, and this promise would never settle. Callers then hang
@@ -108,12 +139,54 @@ export class TransportClient {
         },
         { once: true },
       );
+      socket.addEventListener("close", (ev) => {
+        if (ev.code === PROTOCOL_MISMATCH_CLOSE_CODE && this.refusal === undefined) {
+          // The event may have been lost with the close; synthesise what we know so a caller
+          // watching only `protocolMismatch` still gets a legible answer rather than silence.
+          this.refusal = {
+            type: "daemon.protocol.mismatch",
+            daemonVersion: "unknown", clientVersion: "unknown",
+            reason: ev.reason && ev.reason.length > 0 ? ev.reason : "daemon refused this protocol version",
+            hint: PROTOCOL_MISMATCH_HINT,
+          };
+        }
+      });
       socket.addEventListener("message", (ev) => {
-        const raw = typeof ev.data === "string" ? ev.data : String(ev.data);
-        const event = decodeDaemonFrame(raw);
-        if (event) for (const handler of this.handlers) handler(event);
+        if (typeof ev.data === "string") { this.onText(ev.data); return; }
+        this.onBinaryData(ev.data);
       });
     });
+  }
+
+  /** Synchronous for every shape but `Blob`, so frame ordering within a socket is preserved. */
+  private onBinaryData(data: unknown): void {
+    const bytes = toBytes(data);
+    if (bytes) { this.dispatchBytes(bytes); return; }
+    // Browser `WebSocket` with the default `binaryType: "blob"`: readable only asynchronously.
+    void toBytesAsync(data).then((async) => { if (async) this.dispatchBytes(async); });
+  }
+
+  private dispatchBytes(bytes: Uint8Array): void {
+    const frame = decodeBinaryFrame(bytes);
+    if (frame) {
+      for (const handler of this.binaryHandlers) handler(frame);
+      return;
+    }
+    // Not one of ours as a binary frame: `ws` in Node delivers text frames as Buffers too, so fall
+    // back to the text decoder before dropping it.
+    this.onText(new TextDecoder().decode(bytes));
+  }
+
+  private onText(raw: string): void {
+    const event = decodeDaemonFrame(raw);
+    if (!event) return;
+    if (event.type === "daemon.protocol.mismatch") this.refusal = event;
+    for (const handler of this.handlers) handler(event);
+  }
+
+  /** The refusal, if this connection was rejected for protocol skew. See {@link refusal}. */
+  get protocolMismatch(): DaemonProtocolMismatchMsg | undefined {
+    return this.refusal;
   }
 
   private flushPending(socket: ClientSocket): void {
@@ -135,6 +208,27 @@ export class TransportClient {
       return;
     }
     socket.send(encodeFrame(command));
+  }
+
+  /**
+   * Send a bulk payload as a raw binary frame. Unlike {@link send} it is **not** buffered while the
+   * socket is connecting: a bulk payload is large, and holding megabytes for a socket that may
+   * never open trades a dropped request for a memory leak. Returns false when nothing was sent.
+   */
+  sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
+    const socket = this.socket;
+    if (!socket) return false;
+    const state = socket.readyState;
+    if (state !== undefined && state !== OPEN) return false;
+    (socket as unknown as BinaryCapableSocket).send(encodeBinaryFrame(header, payload));
+    return true;
+  }
+
+  onBinary(handler: BinaryHandler): () => void {
+    this.binaryHandlers.add(handler);
+    return () => {
+      this.binaryHandlers.delete(handler);
+    };
   }
 
   transportInfo(): TransportInfo {

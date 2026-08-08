@@ -7,9 +7,10 @@ import { join } from "node:path";
 import { Server } from "socket.io";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
-import type { ReplyContext } from "@cadre/transport";
+import type { BinaryFrameMessage, ReplyContext } from "@cadre/transport";
 import { RelayForwarder, SessionKeyStore } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import { runEnrollMachine } from "./pair.js";
@@ -37,8 +38,15 @@ describe("relay e2e (0b full path)", () => {
     for (const handler of hostEvents) handler(event);
   };
 
+  /** Bulk payloads the daemon side received, for the binary-frame case. */
+  const binaries: BinaryFrameMessage[] = [];
+
   const host = {
     listSessions: () => [...summaries.values()],
+    handleBinary: (frame: BinaryFrameMessage, ctx: ReplyContext) => {
+      binaries.push({ header: frame.header, payload: Uint8Array.from(frame.payload) });
+      ctx.replyBinary?.({ ...frame.header, type: `${frame.header.type}.echo` }, frame.payload);
+    },
     onEvent: (cb: (event: DaemonEventMsg) => void) => {
       hostEvents.add(cb);
       return () => hostEvents.delete(cb);
@@ -125,6 +133,7 @@ describe("relay e2e (0b full path)", () => {
       listSessions: host.listSessions,
       onEvent: host.onEvent,
       handle: host.handle,
+      handleBinary: host.handleBinary,
       sessionKeyStore: new SessionKeyStore(),
       // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
       // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
@@ -187,4 +196,55 @@ describe("relay e2e (0b full path)", () => {
       unsubscribe();
     }
   });
+
+  it("round-trips a binary frame through the relay, byte-exact and still opaque to it", async () => {
+    const echoes: BinaryFrameMessage[] = [];
+    const unsubscribe = client.onBinary((frame) => echoes.push({ header: frame.header, payload: Uint8Array.from(frame.payload) }));
+    const before = wireTraffic.length;
+    try {
+      // Every byte value, including the ones a text frame could not carry intact.
+      const payload = Uint8Array.from({ length: 4096 }, (_, i) => i % 256);
+      expect(client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-bin", final: true }, payload)).toBe(true);
+
+      await vi.waitFor(() => expect(echoes).toHaveLength(1), { timeout: 10_000 });
+      expect(binaries.at(-1)?.header.requestId).toBe("r-bin");
+      expect([...(binaries.at(-1)?.payload ?? [])]).toEqual([...payload]);
+      expect(echoes[0]!.header.type).toBe("fs.readFile.chunk.echo");
+      expect([...echoes[0]!.payload]).toEqual([...payload]);
+
+      // The relay forwards it without ever seeing the header or the bytes.
+      const seen = wireTraffic.slice(before);
+      expect(seen.length).toBeGreaterThan(0);
+      for (const payloadSeen of seen) expect(payloadSeen).not.toContain("fs.readFile.chunk");
+    } finally {
+      unsubscribe();
+    }
+  }, 20_000);
+
+  it("refuses an incompatible client over the relay, where there is no socket to close", async () => {
+    const refused = new RelayTransportClient({
+      relayUrl, machineId,
+      identity: { userId: "u-admin", publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+    });
+    const events: DaemonEventMsg[] = [];
+    await refused.connect();
+    refused.onEvent((event) => events.push(event));
+    try {
+      const bumped = PROTOCOL_VERSION.replace(/^(\d+)\.(\d+)/, (_, major: string, minor: string) => `${major}.${Number(minor) + 1}`);
+      refused.send({ type: "client.hello", userId: "u-admin", name: "Admin", protocolVersion: bumped });
+      await vi.waitFor(() => expect(events.some((e) => e.type === "daemon.protocol.mismatch")).toBe(true), { timeout: 10_000 });
+      const mismatch = events.find((e) => e.type === "daemon.protocol.mismatch");
+      if (mismatch?.type !== "daemon.protocol.mismatch") throw new Error("unreachable");
+      expect(mismatch.daemonVersion).toBe(PROTOCOL_VERSION);
+      expect(mismatch.clientVersion).toBe(bumped);
+
+      // And the refusal sticks: further commands from that sender are not dispatched.
+      const listed = summaries.size;
+      refused.send({ type: "session.spawn", machineId, vendor: "claude", cwd: "C:/refused", args: {} });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(summaries.size).toBe(listed);
+    } finally {
+      await refused.close();
+    }
+  }, 20_000);
 });

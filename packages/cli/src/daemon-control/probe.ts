@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createConnection } from "node:net";
 import { promisify } from "node:util";
-import { PROTOCOL_VERSION, type DaemonInfoResultMsg } from "@cadre/protocol";
+import { PROTOCOL_VERSION, isProtocolCompatible, type DaemonInfoResultMsg } from "@cadre/protocol";
 import { TransportClient } from "@cadre/transport";
 import { hintFor, type PortConflict } from "./errors.js";
 
@@ -41,6 +41,13 @@ export function tcpAccepting(host: string, port: number, timeoutMs = TCP_PROBE_T
  * P2: ask the daemon to identify itself. Answered before authentication by design (§12.3), so the
  * `token` is optional here too — it is passed when known so the connection is not dropped by a
  * daemon that requires one for anything further.
+ *
+ * **The probe deliberately does not declare `protocolVersion` in its hello.** A versioned hello is
+ * gated, and a gated hello against an incompatible daemon is closed before `daemon.info` can
+ * answer — which would turn the one case the probe exists to diagnose ("running, but speaking a
+ * version you cannot use") into the least useful classification it has ("not a CADRE daemon").
+ * The probe is a diagnostic, not a session client: it reports skew, and the gate on the connections
+ * that carry real commands does the refusing.
  *
  * The timeout covers the **whole** exchange including the WebSocket upgrade, because the case this
  * has to survive is a listener that accepts the TCP connection and then never speaks: `connect()`
@@ -111,8 +118,13 @@ export type ProbeResult =
       info: DaemonInfoResultMsg;
       /** P3: `false` when a local `daemon.lock` exists and records a different boot (§7.2). */
       nonceMatchesLock: boolean;
-      /** P3: present when the daemon speaks a different protocol version. Not a refusal (§7.2). */
-      skew?: { expected: string; actual: string };
+      /**
+       * P3: present when the daemon speaks a different protocol version. The *probe* never refuses
+       * (§7.2) — it reports. `compatible` says what a real client connection would do about it:
+       * false means a versioned `client.hello` to this daemon is refused with
+       * `daemon.protocol.mismatch`, true means the difference is patch-level and harmless.
+       */
+      skew?: { expected: string; actual: string; compatible: boolean };
     }
   | {
       state: "failed";
@@ -170,7 +182,9 @@ export async function probeDaemon(options: ProbeOptions = {}): Promise<ProbeResu
     url,
     info,
     nonceMatchesLock: options.expectedNonce === undefined ? true : options.expectedNonce === info.nonce,
-    ...(info.protocolVersion === expected ? {} : { skew: { expected, actual: info.protocolVersion } }),
+    ...(info.protocolVersion === expected
+      ? {}
+      : { skew: { expected, actual: info.protocolVersion, compatible: isProtocolCompatible(expected, info.protocolVersion) } }),
   };
 }
 

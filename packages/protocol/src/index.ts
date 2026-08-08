@@ -1,4 +1,15 @@
-export { PROTOCOL_VERSION } from "./version.js";
+export {
+  PROTOCOL_VERSION,
+  PROTOCOL_MISMATCH_CLOSE_CODE,
+  PROTOCOL_MISMATCH_HINT,
+  describeProtocolMismatch,
+  isProtocolCompatible,
+  parseProtocolVersion,
+  protocolCompatibility,
+  type ParsedProtocolVersion,
+  type ProtocolCompatibility,
+} from "./version.js";
+export * from "./binary.js";
 export * from "./primitives.js";
 export * from "./commands.js";
 export * from "./events.js";

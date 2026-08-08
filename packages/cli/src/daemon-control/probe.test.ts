@@ -128,7 +128,23 @@ describe("probeDaemon — the §7.2 state machine", () => {
 
     expect(result.state).toBe("running");
     if (result.state !== "running") return;
-    expect(result.skew).toEqual({ expected: "9.9.9", actual: PROTOCOL_VERSION });
+    // Reported, with the verdict a real (versioned) client connection would get — 9.9.9 against
+    // 0.1.0 differs in major, so `compatible: false` — but the probe itself still connected.
+    expect(result.skew).toEqual({ expected: "9.9.9", actual: PROTOCOL_VERSION, compatible: false });
+  });
+
+  it("P3 reports a patch-only skew as compatible", async () => {
+    const { handle } = await startReal();
+    const patchAhead = PROTOCOL_VERSION.replace(/\.(\d+)$/, (_, patch: string) => `.${Number(patch) + 1}`);
+
+    const result = await probeDaemon({
+      url: `ws://127.0.0.1:${handle.port}`,
+      expectedProtocolVersion: patchAhead,
+    });
+
+    expect(result.state).toBe("running");
+    if (result.state !== "running") return;
+    expect(result.skew).toEqual({ expected: patchAhead, actual: PROTOCOL_VERSION, compatible: true });
   });
 
   it("P3 nonce mismatch is reported, and still does not refuse the connection", async () => {

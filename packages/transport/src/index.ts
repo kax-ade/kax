@@ -1,7 +1,13 @@
-export type { SessionHost, ReplyContext, CallerIdentity } from "./host.js";
+export type { SessionHost, ReplyContext, CallerIdentity, BinaryFrameMessage } from "./host.js";
 export { encodeFrame, decodeClientFrame, decodeDaemonFrame } from "./frame.js";
+export {
+  BINARY_FRAME_MAGIC, BINARY_FRAME_PREFIX_BYTES, MAX_HEADER_BYTES,
+  base64Decode, base64Encode, decodeBinaryFrame, encodeBinaryFrame, fromBinaryEnvelope,
+  isBinaryFrame, toBinaryEnvelope, toBytes, toBytesAsync,
+  type BinaryFrame,
+} from "./binary-frame.js";
 export { TransportServer, type TransportServerOptions } from "./server.js";
-export { TransportClient, type ClientSocket, type SocketFactory } from "./client.js";
+export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
 export type { SessionTransport, TransportInfo } from "./session-transport.js";
 export { RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
 export { MultiMachineTransport, type MultiMachineTransportOptions } from "./multi-machine.js";

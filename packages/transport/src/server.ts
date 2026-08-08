@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import {
+  PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
+  describeProtocolMismatch, isProtocolCompatible,
+  type BinaryFrameHeaderMsg, type DaemonEventMsg,
+} from "@cadre/protocol";
+import { decodeBinaryFrame, encodeBinaryFrame, toBytes } from "./binary-frame.js";
 import { decodeClientFrame, encodeFrame } from "./frame.js";
 import type { SessionHost, ReplyContext } from "./host.js";
-import type { DaemonEventMsg } from "@cadre/protocol";
 
 export interface TransportServerOptions {
   port?: number;
@@ -21,6 +26,21 @@ export interface TransportServerOptions {
    * than in the protocol.
    */
   requireToken?: string;
+  /**
+   * The protocol version this daemon speaks. Defaults to `PROTOCOL_VERSION`; injectable so the
+   * gate is testable without shipping two builds.
+   */
+  protocolVersion?: string;
+  /**
+   * Refuse a `client.hello` that carries no `protocolVersion` at all.
+   *
+   * **Off by default, and that default is the compatibility promise.** Every client built before
+   * `client.hello.protocolVersion` existed omits it; turning this on would lock them out on
+   * upgrade, which is exactly the breaking change the gate exists to prevent. It is the lever for
+   * a future release that has given clients time to adopt the field — flipping it is itself a
+   * breaking change and gets a minor bump under §8.
+   */
+  requireProtocolVersion?: boolean;
 }
 
 /** How long a connection may stay unauthenticated before the server drops it. */
@@ -60,6 +80,7 @@ export class TransportServer {
 
   private onConnection(socket: WebSocket): void {
     const connectionId = randomUUID();
+    const daemonVersion = this.options.protocolVersion ?? PROTOCOL_VERSION;
     const sendToSocket = (event: DaemonEventMsg) => {
       try {
         socket.send(encodeFrame(event));
@@ -67,21 +88,72 @@ export class TransportServer {
         this.options.onError?.(err as Error);
       }
     };
+    const sendBinaryToSocket = (header: BinaryFrameHeaderMsg, payload: Uint8Array) => {
+      try {
+        socket.send(encodeBinaryFrame(header, payload), { binary: true });
+      } catch (err) {
+        this.options.onError?.(err as Error);
+      }
+    };
     const unsubscribe = this.host.onEvent(sendToSocket);
-    const ctx: ReplyContext = { connectionId, reply: sendToSocket };
+    const ctx: ReplyContext = { connectionId, reply: sendToSocket, replyBinary: sendBinaryToSocket };
     const required = this.options.requireToken;
-    let authenticated = required === undefined;
+    // `requireProtocolVersion` also makes the hello mandatory. Without this, turning the flag on
+    // would refuse a client that declares the wrong version while letting through one that declares
+    // none by never saying hello at all — a gate you can walk around is not a gate. It has no
+    // effect while the flag is off, which is the default and the compatibility promise.
+    let authenticated = required === undefined && this.options.requireProtocolVersion !== true;
     const authTimer = authenticated
       ? undefined
       : setTimeout(() => { if (!authenticated) socket.close(); }, AUTH_DEADLINE_MS);
+    // Set once the version gate has refused: everything after is ignored while the close lands.
+    let refused = false;
 
-    socket.on("message", (data: { toString(): string }) => {
-      const command = decodeClientFrame(data.toString());
+    /** Say both versions and the remedy, then close with a code no network failure produces. */
+    const refuse = (clientVersion: string): void => {
+      refused = true;
+      const reason = describeProtocolMismatch(daemonVersion, clientVersion);
+      sendToSocket({
+        type: "daemon.protocol.mismatch",
+        daemonVersion, clientVersion, reason, hint: PROTOCOL_MISMATCH_HINT,
+      });
+      // RFC 6455 caps the close reason at 123 *bytes*, and `clientVersion` is peer-supplied — a
+      // multibyte version string would sail past the limit under a `.slice()` on characters and
+      // make `ws.close()` throw out of this message handler. The event above carries the full text
+      // regardless, so truncating hard here costs nothing.
+      try {
+        socket.close(PROTOCOL_MISMATCH_CLOSE_CODE, truncateUtf8(reason, 123));
+      } catch (err) {
+        this.options.onError?.(err as Error);
+        socket.close(PROTOCOL_MISMATCH_CLOSE_CODE);
+      }
+      if (authTimer) clearTimeout(authTimer);
+    };
+
+    socket.on("message", (data: RawData, isBinary: boolean) => {
+      if (refused) return;
+      if (isBinary) {
+        // Bulk payloads are for an established connection; an unauthenticated one is dropped in
+        // silence, exactly as its text commands are.
+        if (authenticated) this.onBinaryMessage(data, ctx);
+        return;
+      }
+      const command = decodeClientFrame(String(data));
       if (!command) return;
       if (command.type === "client.hello") {
         if (required !== undefined && command.token !== required) {
           // Say nothing about why: a caller guessing tokens learns only that it was dropped.
           socket.close();
+          return;
+        }
+        // The version gate runs after the token check so a caller without the capability learns
+        // nothing at all, not even which versions we speak.
+        const clientVersion = command.protocolVersion;
+        if (clientVersion === undefined) {
+          // Grandfathered: pre-gate clients send no version. See requireProtocolVersion.
+          if (this.options.requireProtocolVersion === true) { refuse("(none declared)"); return; }
+        } else if (!isProtocolCompatible(daemonVersion, clientVersion)) {
+          refuse(clientVersion);
           return;
         }
         authenticated = true;
@@ -101,6 +173,16 @@ export class TransportServer {
     socket.on("error", (err) => this.options.onError?.(err));
   }
 
+  private onBinaryMessage(data: RawData, ctx: ReplyContext): void {
+    const handleBinary = this.host.handleBinary;
+    if (!handleBinary) return;
+    const bytes = toBytes(data);
+    if (!bytes) return;
+    const frame = decodeBinaryFrame(bytes);
+    if (!frame) return;
+    handleBinary.call(this.host, frame, ctx);
+  }
+
   stop(): Promise<void> {
     return new Promise((resolve) => {
       const wss = this.wss;
@@ -112,4 +194,21 @@ export class TransportServer {
       wss.close(() => resolve());
     });
   }
+}
+
+const utf8 = new TextEncoder();
+
+/** Cut a string to at most `maxBytes` of UTF-8, never splitting a code point. */
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (utf8.encode(value).byteLength <= maxBytes) return value;
+  let out = "";
+  let used = 0;
+  // Iterating the string yields whole code points, so a surrogate pair is never halved.
+  for (const char of value) {
+    const size = utf8.encode(char).byteLength;
+    if (used + size > maxBytes) break;
+    out += char;
+    used += size;
+  }
+  return out;
 }
