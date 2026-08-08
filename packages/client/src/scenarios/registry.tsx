@@ -16,7 +16,7 @@ import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
 import { setWorkbenchPlatform } from "../workbench/services.js";
 import type { Platform } from "../platform/types.js";
-import type { RoutableSession } from "../workbench/routing.js";
+import type { RoutableSession } from "../workbench/services.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";

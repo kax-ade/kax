@@ -30,7 +30,6 @@ import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/co
 import type { FileSystem } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import { platform as defaultPlatform, type Platform } from "../platform/index.js";
-import type { RoutableSession } from "./routing.js";
 import { CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
 import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
 import { initSessionPanes } from "./panes.js";
@@ -51,6 +50,13 @@ const GRAMMARS = [
   () => import("@codingame/monaco-vscode-shellscript-default-extension"),
   () => import("@codingame/monaco-vscode-yaml-default-extension"),
 ];
+
+/** The bit of a session this module needs: which machine it is on, and where it is rooted. */
+export interface RoutableSession {
+  sessionId: string;
+  cwd: string;
+  machineId: string;
+}
 
 /** Session snapshot supplier, injected so this module never imports the store. */
 export type SessionSource = () => { sessions: RoutableSession[]; localMachineId: string };
