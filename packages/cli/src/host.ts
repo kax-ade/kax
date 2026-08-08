@@ -7,7 +7,10 @@ import {
   AdapterRegistry,
   GitProvider,
   JsonProjectStore,
+  FsAuthorizer,
   FsManager,
+  fsRootsFrom,
+  localOwnerRoleResolver,
   MirrorDiscovery,
   NoneProvider,
   PerforceProvider,
@@ -139,7 +142,26 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const vcs = createVcsRegistry();
   const store = new JsonProjectStore(statePath);
   const projectManager = new ProjectManager({ vcs, store, worktreeRoot });
-  const fsManager = new FsManager();
+  // An FsManager with no authorizer denies every root-scoped operation - stat, read, write, mkdir,
+  // delete, rename - to *everyone*, including this machine's own user, because deny-by-default is
+  // the daemon's policy and a missing policy grants nothing. Only browsing survives, so the
+  // symptom is an Explorer that lists a tree and then cannot open a single file in it. The policy
+  // therefore has to be stated here, in the one place that knows both the projects and the shares.
+  //
+  // `localOwnerRoleResolver` says: a direct connection is this machine's user, so `owner`; a relay
+  // connection gets whatever share the relay stamped, and nothing if it has none. Roots are re-read
+  // per request, so a project added mid-session is usable immediately and one removed stops being
+  // usable immediately. `manager` is referenced before its declaration on purpose - these are
+  // callbacks, invoked per request, long after it exists.
+  const fsManager = new FsManager({
+    authorizer: new FsAuthorizer({
+      roots: fsRootsFrom({
+        projects: () => projectManager.listProjects().map((p) => ({ projectId: p.projectId, path: p.path, name: p.name })),
+        sessions: () => manager.listSessionSummaries().map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, name: s.name })),
+      }),
+      roleFor: localOwnerRoleResolver((userId) => manager.machineRoleFor(userId)),
+    }),
+  });
   const registry = options.adapterRegistry ?? createAdapterRegistry();
   const mirrorConfig = options.mirrorConfig ?? readMirrorConfig(stateDir);
   const managerDeps: ConstructorParameters<typeof SessionManager>[0] = {

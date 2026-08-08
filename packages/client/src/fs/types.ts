@@ -1,7 +1,16 @@
+import type { FsErrorMsg } from "@cadre/protocol";
+
 export interface DirEntry {
   name: string;
   path: string;
   isDir: boolean;
+  /**
+   * The entry's stat, **folded into the listing** rather than fetched per entry (decisions doc
+   * §2.2, condition 2). Optional: a per-entry stat may fail without failing the listing, and a
+   * caller that only needs names can ask the daemon to skip it.
+   */
+  size?: number;
+  mtime?: number;
 }
 
 /**
@@ -9,7 +18,7 @@ export interface DirEntry {
  * them, and 0 is a legitimate timestamp, so "unknown" has to stay distinguishable
  * from "the epoch". VS Code derives a file's etag from `mtime + size`, so a seam
  * that omits them makes an external edit preserving size undetectable as a
- * conflict - which is why `local.ts` supplies both.
+ * conflict - which is why the daemon supplies both.
  */
 export interface FileStat {
   size: number;
@@ -42,9 +51,65 @@ export interface FileSystem {
   rename(from: string, to: string, opts: { overwrite: boolean }): Promise<void>;
 }
 
-export class RemoteUnsupportedError extends Error {
-  constructor(machineId: string) {
-    super(`remote file access not supported yet (session on machine "${machineId}")`);
-    this.name = "RemoteUnsupportedError";
+/**
+ * A filesystem failure that came back from the daemon, with its errno intact.
+ *
+ * `code` is the symbolic errno (`"ENOENT"`, `"EACCES"`, …) that
+ * `workbench/fsProvider.ts` maps to a `FileSystemProviderError`. It is carried, never re-derived:
+ * the daemon knows what the syscall said and the client does not.
+ *
+ * `denied` is set only for a **CADRE refusal** - a path outside every granted root, a read-only
+ * role, a payload over the ceiling. Its `code` is `EACCES`, deliberately, and the daemon touched no
+ * filesystem to decide it: a denied path answers identically whether or not it exists, and a
+ * refusal must never surface as "missing".
+ */
+export class FsRequestError extends Error {
+  readonly code: string;
+  readonly denied?: string;
+  readonly path?: string;
+  readonly errno?: number;
+  readonly syscall?: string;
+
+  constructor(
+    message: string,
+    detail: { code: string; denied?: string; path?: string; errno?: number; syscall?: string },
+  ) {
+    super(message);
+    this.name = "FsRequestError";
+    this.code = detail.code;
+    if (detail.denied !== undefined) this.denied = detail.denied;
+    if (detail.path !== undefined) this.path = detail.path;
+    if (detail.errno !== undefined) this.errno = detail.errno;
+    if (detail.syscall !== undefined) this.syscall = detail.syscall;
+  }
+
+  static fromDetail(detail: FsErrorMsg, fallbackPath?: string): FsRequestError {
+    const path = detail.path ?? fallbackPath;
+    return new FsRequestError(detail.message || `${detail.code}: ${path ?? "filesystem error"}`, {
+      code: detail.code,
+      ...(detail.denied === undefined ? {} : { denied: detail.denied }),
+      ...(path === undefined ? {} : { path }),
+      ...(detail.errno === undefined ? {} : { errno: detail.errno }),
+      ...(detail.syscall === undefined ? {} : { syscall: detail.syscall }),
+    });
+  }
+
+  /** True when CADRE refused, rather than the operating system. */
+  get isDenial(): boolean {
+    return this.denied !== undefined;
+  }
+}
+
+/**
+ * There is no daemon to ask.
+ *
+ * Distinct from every errno: no daemon means no files, exactly as it means no sessions, and the
+ * user has to read "not connected" rather than "no such file". The provider maps it to
+ * `Unavailable`, which is what the Explorer renders as an unreachable root.
+ */
+export class DaemonUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonUnavailableError";
   }
 }

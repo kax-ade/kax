@@ -9,7 +9,7 @@ import {
   type IFileChange,
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
-import { RemoteUnsupportedError, type DirEntry, type FileSystem } from "../fs/types.js";
+import { DaemonUnavailableError, FsRequestError, type DirEntry, type FileSystem } from "../fs/types.js";
 import {
   CADRE_SCHEME,
   CadreFileSystemProvider,
@@ -580,10 +580,10 @@ describe("CadreFileSystemProvider - routing failures", () => {
     );
   });
 
-  it("maps a remote session (RemoteUnsupportedError) to Unavailable", async () => {
+  it("maps an unreachable daemon (DaemonUnavailableError) to Unavailable", async () => {
     const provider = new CadreFileSystemProvider({
       resolve: () => {
-        throw new RemoteUnsupportedError("m-remote");
+        throw new DaemonUnavailableError('not connected to machine "m-remote"');
       },
       windows: false,
     });
@@ -670,7 +670,11 @@ describe("toProviderError", () => {
     ["windows access wording", new Error("Access is denied. (os error 5)"), FileSystemProviderErrorCode.NoPermissions],
     ["node ENOTDIR", Object.assign(new Error("ENOTDIR"), { code: "ENOTDIR" }), FileSystemProviderErrorCode.FileNotADirectory],
     ["node EISDIR", Object.assign(new Error("EISDIR"), { code: "EISDIR" }), FileSystemProviderErrorCode.FileIsADirectory],
-    ["remote", new RemoteUnsupportedError("m-2"), FileSystemProviderErrorCode.Unavailable],
+    ["no daemon", new DaemonUnavailableError("not connected"), FileSystemProviderErrorCode.Unavailable],
+    // The daemon's own errno, carried on `code`, is what the mapping keys on - never re-guessed
+    // from the sentence. A refusal is EACCES and must not read as "missing".
+    ["daemon ENOENT", new FsRequestError("ENOENT: no such file or directory, stat '/x'", { code: "ENOENT", path: "/x" }), FileSystemProviderErrorCode.FileNotFound],
+    ["daemon denial", new FsRequestError("path is outside every granted root", { code: "EACCES", denied: "outside-roots", path: "/x" }), FileSystemProviderErrorCode.NoPermissions],
     ["unrecognized", new Error("the daemon exploded"), FileSystemProviderErrorCode.Unknown],
     ["not an Error", "a string", FileSystemProviderErrorCode.Unknown],
   ];

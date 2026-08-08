@@ -14,7 +14,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
-import { setWorkbenchPlatform } from "../workbench/services.js";
+import { resetWorkbenchFileSystems, setWorkbenchFileSystems } from "../workbench/services.js";
 import type { Platform } from "../platform/types.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -228,9 +228,8 @@ export function scenarioSessionSource(): { sessions: RoutableSession[]; localMac
   return { sessions, localMachineId: active?.machineId ?? "local" };
 }
 
-/** A Platform whose local filesystem is an in-memory fixture. */
-function scenarioPlatform(files: Record<string, string>): Platform {
-  const fs = memoryFileSystem(files);
+/** A Platform with no daemon and no disk: the workbench filesystem is injected separately. */
+function scenarioPlatform(): Platform {
   return {
     kind: "web",
     hasLocalDaemon: false,
@@ -238,9 +237,22 @@ function scenarioPlatform(files: Record<string, string>): Platform {
     async getAppVersion() { return "scenario"; },
     themeReader() { return null; },
     async exportTheme() {},
-    async createLocalFileSystem() { return fs; },
     openExternal() {},
   };
+}
+
+/**
+ * Point the workbench at an in-memory fixture instead of a daemon.
+ *
+ * This is the seam D1 leaves for the scenarios: the app injects the daemon seam here, the
+ * scenarios inject a `Record<path, contents>`, and nothing in between knows the difference. The
+ * registry is reset first because one page renders one scenario and a machine registered by a
+ * previous render would otherwise keep serving the previous fixture.
+ */
+function installMemoryFileSystem(files: Record<string, string>): void {
+  const fs = memoryFileSystem(files);
+  resetWorkbenchFileSystems();
+  setWorkbenchFileSystems(() => fs);
 }
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
@@ -526,13 +538,13 @@ function workbenchScenario(
       { kind: "assistant_text", data: { text: "Working in the sidecar checkout." } },
     ]);
   }
-  const platform = scenarioPlatform({
+  const platform = scenarioPlatform();
+  // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
+  // so the initial workspace root resolves to the fixture rather than to nothing.
+  installMemoryFileSystem({
     [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
     ...(options.secondRoot ? { [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE } : {}),
   });
-  // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
-  // so the initial workspace root resolves to the fixture rather than to nothing.
-  setWorkbenchPlatform(platform);
   return (
     <PlatformProvider value={platform}>
       {withDaemon(

@@ -17,10 +17,6 @@ export const tauriPlatform: Platform = {
   async exportTheme(_name, json) {
     await exportTauriTheme(JSON.parse(json) as Theme);
   },
-  async createLocalFileSystem(root) {
-    const { createLocalFileSystem } = await import("../fs/local.js");
-    return createLocalFileSystem(root);
-  },
   openExternal(url) {
     if (typeof window !== "undefined") window.open(url, "_blank");
   },

@@ -21,9 +21,6 @@ export const webPlatform: Platform = {
     anchor.click();
     URL.revokeObjectURL(url);
   },
-  async createLocalFileSystem() {
-    return null;
-  },
   openExternal(url) {
     if (typeof window !== "undefined") window.open(url, "_blank");
   },

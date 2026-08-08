@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { useController } from "../react/context.js";
@@ -23,30 +23,57 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
 
+  /**
+   * The browse in flight, so a superseded one can be cancelled.
+   *
+   * Listing a directory is real work on the other machine - a `readdir` plus a stat per entry -
+   * and a user clicking through a tree abandons most of what they ask for. `request.cancel` tells
+   * the daemon to stop rather than finishing into a promise nobody awaits. Closing the picker
+   * cancels the last one for the same reason.
+   */
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  const cancelInFlight = useCallback(() => {
+    inFlight.current?.abort();
+    inFlight.current = undefined;
+  }, []);
+  const aborted = (err: unknown) => err instanceof Error && err.name === "AbortError";
+
   const navigate = useCallback(async (path: string) => {
+    cancelInFlight();
+    const attempt = new AbortController();
+    inFlight.current = attempt;
     setBusy(true);
     setError(undefined);
     try {
-      const r = await controller.browseDir(machineId, path);
+      const r = await controller.browseDir(machineId, path, { signal: attempt.signal });
       setDir({ path: r.path, parent: r.parent, entries: r.entries, truncated: r.truncated });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // A cancelled browse is not a failure to report: the user asked for something else.
+      if (!aborted(err)) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (inFlight.current === attempt) inFlight.current = undefined;
+      if (!attempt.signal.aborted) setBusy(false);
     }
-  }, [controller, machineId]);
+  }, [cancelInFlight, controller, machineId]);
 
   useEffect(() => {
+    const boot = new AbortController();
+    inFlight.current = boot;
     void (async () => {
       try {
-        const r = await controller.browseRoots(machineId);
+        const r = await controller.browseRoots(machineId, { signal: boot.signal });
         setRoots(r);
+        // `navigate` supersedes `boot`, which has already settled; aborting a settled request is a
+        // no-op, so the handover needs no special case.
         await navigate(initialPath ?? r.home);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (!aborted(err)) setError(err instanceof Error ? err.message : String(err));
       }
     })();
   }, [controller, machineId, initialPath, navigate]);
+
+  // Unmount is a cancellation: a closed panel must stop a listing it will never render.
+  useEffect(() => cancelInFlight, [cancelInFlight]);
 
   const filtered = useMemo(() => {
     if (!dir) return [];

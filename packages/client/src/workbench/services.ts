@@ -29,8 +29,7 @@ import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/co
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
 import type { FileSystem } from "../fs/types.js";
-import { isUnderRoot, normalize } from "../fs/sandbox.js";
-import { platform as defaultPlatform, type Platform } from "../platform/index.js";
+import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, detectWindows, toCadreUri } from "./fsProvider.js";
 import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
 import { initSessionPanes } from "./panes.js";
@@ -66,98 +65,74 @@ export function setSessionSource(source: SessionSource): void {
   readSessions = source;
 }
 
-let hostPlatform: Platform = defaultPlatform;
-/** Test/scenario seam: which platform supplies local filesystems. */
-export function setWorkbenchPlatform(next: Platform): void {
-  hostPlatform = next;
-}
-
 // ---------------------------------------------------------------------------
 // Machine filesystems
 // ---------------------------------------------------------------------------
 
 /**
- * `createLocalFileSystem(root)` is sandboxed to one root, but a machine may host
- * sessions in several checkouts. This dispatches by path to the root-scoped seam
- * that contains it, so one `cadre://<machine>/...` authority can serve them all.
- * A path under no known root throws, which the provider maps to `NoPermissions` -
- * the same answer its own root check would have given.
+ * Where a machine's filesystem comes from.
+ *
+ * In the app this is the daemon seam (`src/fs/daemon.ts`) - one per machine, and the *only*
+ * implementation, including for the machine the GUI runs on (D1). It is injected rather than
+ * imported so the scenarios can hand in an in-memory fixture, which is what lets the workbench
+ * render with no daemon and no Tauri host at all.
+ *
+ * Returning `undefined` means "this machine has no filesystem here": the root is not registered
+ * and the Explorer never shows it, rather than showing a tree whose every node fails.
  */
-class MachineFileSystems implements FileSystem {
-  private readonly seams = new Map<string, FileSystem>();
+export type MachineFileSystemFactory = (machineId: string) => FileSystem | undefined;
 
-  get roots(): string[] {
-    return [...this.seams.keys()];
-  }
+let fileSystemFor: MachineFileSystemFactory = () => undefined;
 
-  async ensureRoot(root: string): Promise<boolean> {
-    const key = normalize(root);
-    if (!key) return false;
-    if (this.seams.has(key)) return true;
-    const fs = await hostPlatform.createLocalFileSystem(key);
-    if (!fs) return false;
-    this.seams.set(key, fs);
-    return true;
-  }
-
-  private seamFor(path: string): FileSystem {
-    const probe = normalize(path);
-    let best: { fs: FileSystem; length: number } | undefined;
-    for (const [root, fs] of this.seams) {
-      if (!isUnderRoot(root, probe)) continue;
-      if (!best || root.length > best.length) best = { fs, length: root.length };
-    }
-    if (!best) throw new Error(`EACCES: permission denied, path is outside every known root: ${path}`);
-    return best.fs;
-  }
-
-  readDir(path: string) {
-    return this.seamFor(path).readDir(path);
-  }
-  readFile(path: string) {
-    return this.seamFor(path).readFile(path);
-  }
-  writeFile(path: string, contents: string) {
-    return this.seamFor(path).writeFile(path, contents);
-  }
-  stat(path: string) {
-    return this.seamFor(path).stat(path);
-  }
-  mkdir(path: string) {
-    return this.seamFor(path).mkdir(path);
-  }
-  delete(path: string, opts: { recursive: boolean }) {
-    return this.seamFor(path).delete(path, opts);
-  }
-  rename(from: string, to: string, opts: { overwrite: boolean }) {
-    // Both ends are validated against the same machine by the provider; the
-    // *seam* still has to be the one that owns the source root.
-    return this.seamFor(from).rename(from, to, opts);
-  }
+/** Install the factory. Called once at boot by `main.tsx`, and per scenario by the registry. */
+export function setWorkbenchFileSystems(factory: MachineFileSystemFactory): void {
+  fileSystemFor = factory;
 }
 
-const machines = new Map<string, MachineFileSystems>();
+/**
+ * One machine's filesystem plus the roots the Explorer may address on it.
+ *
+ * The roots are *not* a sandbox - the daemon's are, and they are the ones that decide (§2.3).
+ * These exist so the provider can answer immediately for a path nobody granted, and so the
+ * Explorer shows the checkouts we opened rather than the whole disk.
+ */
+class MachineEntry {
+  readonly roots = new Set<string>();
 
-function machineFor(machineId: string): MachineFileSystems {
+  constructor(readonly fs: FileSystem) {}
+}
+
+const machines = new Map<string, MachineEntry>();
+
+function machineFor(machineId: string): MachineEntry | undefined {
   const key = machineId.toLowerCase();
-  let existing = machines.get(key);
-  if (!existing) {
-    existing = new MachineFileSystems();
-    machines.set(key, existing);
-  }
-  return existing;
+  const existing = machines.get(key);
+  if (existing) return existing;
+  const fs = fileSystemFor(machineId);
+  if (!fs) return undefined;
+  const entry = new MachineEntry(fs);
+  machines.set(key, entry);
+  return entry;
 }
 
 /**
  * Register a session root so the Explorer (and any editor opened from it) can
- * read it. Returns the `cadre://` URI of the root, or undefined when the platform
- * has no local filesystem (the web build, or a remote machine).
+ * read it. Returns the `cadre://` URI of the root, or undefined when no filesystem
+ * is available for that machine.
  */
 export async function registerWorkspaceRoot(machineId: string, root: string): Promise<string | undefined> {
   if (!machineId || !root) return undefined;
+  const key = normalize(root);
+  if (!key) return undefined;
   const machine = machineFor(machineId);
-  if (!(await machine.ensureRoot(root))) return undefined;
+  if (!machine) return undefined;
+  machine.roots.add(key);
   return toCadreUri(machineId, root).toString();
+}
+
+/** Test seam: forget every registered machine and root, as a fresh page would. */
+export function resetWorkbenchFileSystems(): void {
+  machines.clear();
 }
 
 /** The roots currently registered, as `cadre://` URI strings. */
@@ -167,6 +142,12 @@ export function registeredRoots(): string[] {
     for (const root of machine.roots) out.push(toCadreUri(machineId, root).toString());
   }
   return out;
+}
+
+/** The provider's view of a machine: its filesystem and the roots it may address. */
+function resolveMachine(machineId: string): { fs: FileSystem; roots: string[] } | undefined {
+  const machine = machines.get(machineId.toLowerCase());
+  return machine ? { fs: machine.fs, roots: [...machine.roots] } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -212,9 +193,14 @@ export const WORKSPACE_CONFIG_URI = URI.from({
  * Every distinct local session root, registered with the `cadre://` provider.
  *
  * "Distinct" is by `(machine, normalized cwd)`: several sessions in one checkout
- * are one Explorer root, not one root per session. Remote sessions are skipped -
- * there is no filesystem seam to read them through, so a root would resolve to
- * `Unavailable` for every file under it.
+ * are one Explorer root, not one root per session.
+ *
+ * **Remote sessions are still skipped**, which D1 makes a choice rather than a
+ * limitation: the seam is now the same for every machine, so a remote root would
+ * resolve. It is left out because the relay fan-out transport cannot yet deliver
+ * inbound binary frames (`Engine.canReceiveBinary`), so the tree would browse and
+ * every file in it would fail to open. Closing that gap in `@cadre/transport` is
+ * what makes this one line, not a rewrite.
  */
 async function localSessionRoots(): Promise<URI[]> {
   const { sessions, localMachineId } = readSessions();
@@ -398,12 +384,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // Before initialize(): registerCustomProvider calls
     // checkServicesNotInitialized() and throws afterwards.
     await registerCadreFileSystemProvider(
-      new CadreFileSystemProvider({
-        resolve: (machineId) => {
-          const machine = machines.get(machineId.toLowerCase());
-          return machine ? { fs: machine, roots: machine.roots } : undefined;
-        },
-      }),
+      new CadreFileSystemProvider({ resolve: resolveMachine }),
     );
 
     /**

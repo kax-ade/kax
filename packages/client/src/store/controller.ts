@@ -13,6 +13,7 @@ import type {
 } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
+import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import type { SessionState } from "./store.js";
 import { selectActiveRelayAccount, type ActiveScope } from "./context.js";
 import {
@@ -52,8 +53,8 @@ export interface Controller {
   removeWorktree(worktreeId: string, deleteRef?: boolean): void;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
-  browseRoots(machineId: string): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string }>;
-  browseDir(machineId: string, path: string): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
+  browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
+  browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
@@ -62,7 +63,16 @@ export interface Controller {
   deleteCheckout(checkoutId: string): Promise<void>;
 }
 
-export interface ControllerOptions { fsTimeoutMs?: number; fetchImpl?: typeof fetch; }
+export interface ControllerOptions {
+  fsTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  /**
+   * The filesystem correlator. Defaults to one built on this controller's engine - the *same*
+   * implementation the Explorer uses, which is the drift D1 set out to remove: the picker used to
+   * browse over the protocol while the file tree browsed over Tauri.
+   */
+  fsClient?: DaemonFsClient;
+}
 
 /**
  * The one machine a local context has (§4.2.1). `machineId: "local"` is the daemon's own
@@ -84,6 +94,7 @@ const EMPTY_TRANSPORT_ERROR = "websocket connection error";
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
+  const fsClient = options.fsClient ?? createDaemonFsClient(engine, { timeoutMs: fsTimeoutMs, idPrefix: "cli-fs" });
   const fetchImpl = options.fetchImpl ?? fetch;
   let msgCounter = 0;
   let selectOnNextCreate = false;
@@ -154,19 +165,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
-  const pendingFs = new Map<string, Pending<any>>();
   const pendingAdd = new Map<string, Pending<any>>();
   let reqCounter = 0;
   const nextRequestId = () => `cli-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
 
-  function settleFs(requestId: string, payload: any) {
-    const entry = pendingFs.get(requestId);
-    if (!entry) return;
-    pendingFs.delete(requestId);
-    clearTimeout(entry.timer);
-    if (payload && typeof payload.error === "string") entry.reject(new Error(payload.error));
-    else entry.resolve(payload);
-  }
   function settleAdd(requestId: string, payload: any) {
     const entry = pendingAdd.get(requestId);
     if (!entry) return;
@@ -182,9 +184,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (maybeOrgEvent.type === "org") {
       store.getState().applyOrgEvent(maybeOrgEvent);
       void refreshOrgTree();
-    }
-    if (event.type === "fs.listDir.result" || event.type === "fs.roots.result") {
-      settleFs(event.requestId, event);
     }
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
@@ -398,21 +397,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     openReview(worktreeId) {
       engine.send({ type: "worktree.openReview", worktreeId });
     },
-    browseRoots(machineId) {
-      return new Promise((resolve, reject) => {
-        const requestId = nextRequestId();
-        const timer = setTimeout(() => { pendingFs.delete(requestId); reject(new Error(`fs.roots timeout: ${machineId}`)); }, fsTimeoutMs);
-        pendingFs.set(requestId, { resolve, reject, timer });
-        engine.send({ type: "fs.roots", machineId, requestId });
-      });
+    browseRoots(machineId, opts = {}) {
+      return fsClient.roots(machineId, opts);
     },
-    browseDir(machineId, path) {
-      return new Promise((resolve, reject) => {
-        const requestId = nextRequestId();
-        const timer = setTimeout(() => { pendingFs.delete(requestId); reject(new Error(`fs.listDir timeout: ${path}`)); }, fsTimeoutMs);
-        pendingFs.set(requestId, { resolve, reject, timer });
-        engine.send({ type: "fs.listDir", machineId, path, requestId });
-      });
+    browseDir(machineId, path, opts = {}) {
+      // `stat: false`: a directory picker shows names, and asking the daemon to stat every entry of
+      // a directory nobody will read is the N+1 in reverse - paid for nothing.
+      return fsClient.listDir(machineId, path, { ...opts, stat: false });
     },
     addDaemonProject(machineId, path) {
       return new Promise((resolve, reject) => {

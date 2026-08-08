@@ -9,7 +9,6 @@ describe("webPlatform", () => {
     expect(webPlatform.hasLocalDaemon).toBe(false);
     await expect(webPlatform.getAppVersion()).resolves.toBeTruthy();
     expect(webPlatform.themeReader()).toBeNull();
-    await expect(webPlatform.createLocalFileSystem("/tmp")).resolves.toBeNull();
     expect(typeof webPlatform.openExternal).toBe("function");
 
     webPlatform.openExternal("https://relay.test");
