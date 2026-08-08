@@ -205,7 +205,9 @@ describe("the packaged engine bundle (§6)", () => {
    * `@anthropic-ai/claude-agent-sdk` reaches its CLI through an exactly-pinned optional dependency
    * whose `claude.exe` is 272 MiB — three times the bundled `node.exe`. CADRE resolves `claude`
    * itself instead (`@cadre/adapter`'s `claude/executable.ts`), so nothing may ever copy that
-   * package in "to make the SDK work". The same holds for `@openai/codex-sdk`'s vendored `codex`.
+   * package in "to make the SDK work". `@openai/codex-sdk`'s vendored `codex` is the same story
+   * with the same fix (`codex-sdk/executable.ts`), and it drags a sidecar `rg` along with it —
+   * `vendor/<triple>/codex-path/rg[.exe]`, which the SDK prepends to the CLI's `PATH`.
    */
   it.skipIf(!present)("ships no agent binary, and nothing else beside the addon", () => {
     const modules = readdirSync(join(ENGINE_DIR, "node_modules"));
@@ -213,10 +215,12 @@ describe("the packaged engine bundle (§6)", () => {
 
     const files = walkFiles(ENGINE_DIR, () => true);
     // `.node` is the addon itself; a `.exe`/`.dll`/`.dylib`/`.so` in here is a vendored agent.
-    // The macOS and Linux payloads are *extensionless* (`claude`, `codex`), so they are named too —
-    // an extension filter alone would wave them through.
+    // The macOS and Linux payloads are *extensionless* (`claude`, `codex`, `rg`), so they are named
+    // too — an extension filter alone would wave them through. The optional `-<suffix>` covers the
+    // target-triple naming both vendors ship outside npm (`codex-x86_64-pc-windows-msvc.exe`).
     const binaries = files.filter(
-      (file) => /\.(exe|dll|dylib|so)$/i.test(file) || /[\\/](claude|codex)(\.exe)?$/i.test(file),
+      (file) =>
+        /\.(exe|dll|dylib|so)$/i.test(file) || /[\\/](claude|codex|rg)(-\w+)*(\.exe)?$/i.test(file),
     );
     expect(binaries.map((file) => file.slice(ENGINE_DIR.length + 1))).toEqual([]);
 

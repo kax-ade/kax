@@ -1,4 +1,10 @@
 import { AsyncEventQueue } from "../internal/queue.js";
+import {
+  codexSdkOptions,
+  defaultCodexExecutableDeps,
+  resolveCodexExecutable,
+  sdkCanResolveOwnBinary,
+} from "./executable.js";
 import { normalizeCodexSdk } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 
@@ -11,10 +17,20 @@ export interface CodexSdkDeps {
 /**
  * Loaded on first spawn rather than at module load, so a daemon with no Codex
  * session does not pay for the SDK's dependency graph.
+ *
+ * `new Codex()` resolves the CLI **in its constructor**, and the SDK's resolution has no `PATH`
+ * fallback — in the engine bundle it throws `Unable to locate Codex CLI binaries …` before a
+ * thread exists. So the path is resolved here instead (see `./executable.ts`), with one exception
+ * that is the whole subtlety of this fix: when the SDK *can* resolve, we pass nothing and let it,
+ * because `codexPathOverride` makes it discard the sidecar directories it would have prepended to
+ * the child's `PATH`. When we do override, those directories come back through `env`.
  */
 async function createDefaultCodex(): Promise<unknown> {
   const { Codex } = await import("@openai/codex-sdk");
-  return new Codex();
+  const resolved = resolveCodexExecutable(
+    defaultCodexExecutableDeps(() => sdkCanResolveOwnBinary(Codex)),
+  );
+  return new Codex(codexSdkOptions(resolved, process.env, process.platform));
 }
 
 export class CodexSdkAdapter implements AgentAdapter {
