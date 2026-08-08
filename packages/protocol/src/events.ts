@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId } from "./primitives.js";
 import { BinaryEnvelope } from "./binary.js";
-import { FsListDirResult, FsRootsResult } from "./fs.js";
+import {
+  FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
+  FsStatResult, FsWriteFileResult,
+} from "./fs.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
 export const EventKind = z.enum([
@@ -224,6 +227,12 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   WorktreeStatusEvent,
   FsListDirResult,
   FsRootsResult,
+  FsStatResult,
+  FsReadFileResult,
+  FsWriteFileResult,
+  FsMkdirResult,
+  FsDeleteResult,
+  FsRenameResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.

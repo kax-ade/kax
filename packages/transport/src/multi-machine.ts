@@ -92,6 +92,14 @@ export class MultiMachineTransport implements SessionTransport {
       case "project.add":
       case "fs.listDir":
       case "fs.roots":
+      // D1's root-scoped operations address a machine, never a session: the daemon serves its own
+      // filesystem, and a remote session has none. Same routing as the two that predate them.
+      case "fs.stat":
+      case "fs.readFile":
+      case "fs.writeFile":
+      case "fs.mkdir":
+      case "fs.delete":
+      case "fs.rename":
         this.clients.get(command.machineId)?.send(command);
         return;
       case "project.list":

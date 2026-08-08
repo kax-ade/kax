@@ -10,6 +10,10 @@ import {
   ArchiveClient,
   RelayForwarder,
   SessionKeyStore,
+  // Imported rather than re-declared here: this file used to keep its own two-entry copy of the
+  // filesystem command list, so every operation added to the daemon after `fs.listDir` fell
+  // through to the session host and was answered by nobody.
+  isFsCommand,
   type AdapterRegistry,
   type FsManager,
   type MirrorDiscovery,
@@ -112,7 +116,6 @@ const VCS_COMMAND_TYPES = new Set<string>([
   "worktree.openReview",
 ]);
 
-const FS_COMMAND_TYPES = new Set<string>(["fs.listDir", "fs.roots"]);
 
 export async function startDaemon(
   options: {
@@ -339,6 +342,10 @@ function compositeHost(host: SessionHost, projectManager: ProjectManager, fsMana
       fsManager.onDisconnect(connectionId);
     },
     handleBinary(frame, ctx) {
+      // File content arrives here, not in `handle`: `fs.readFile` replies in binary frames and
+      // `fs.writeFile` receives its bytes in them. Without this the commands parse, authorize and
+      // then wait for a payload that never arrives - the routing, not the feature, being missing.
+      fsManager.handleBinary(frame, ctx);
       host.handleBinary?.(frame, ctx);
     },
   };
@@ -348,6 +355,3 @@ function isVcsCommand(command: ClientCommandMsg): command is VcsCommand {
   return VCS_COMMAND_TYPES.has(command.type);
 }
 
-function isFsCommand(command: ClientCommandMsg): command is Extract<ClientCommandMsg, { type: "fs.listDir" | "fs.roots" }> {
-  return FS_COMMAND_TYPES.has(command.type);
-}
