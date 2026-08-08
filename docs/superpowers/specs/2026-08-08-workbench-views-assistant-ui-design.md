@@ -196,7 +196,11 @@ Scope: **`TranscriptView` and the composer only.** The sidebar chat list stays o
 
 Seam is `useExternalStoreRuntime` with `messages`, `convertMessage`, `onNew` (required → `controller.sendInput`), `isRunning` and `isSendDisabled`. Every *omitted* optional field (`onEdit`, `onReload`, `onCancel`, `onDelete`, `setMessages`) turns off the corresponding affordance — omission is the configuration mechanism.
 
-`useExternalMessageConverter` is the better entry point for a flat event stream: its callback may return `{role:"tool", toolCallId, result, isError}` entries that fold into the preceding assistant message by id, with `joinStrategy: "concat-content"`.
+**Conversion is whole-array, not per-message.** `useExternalMessageConverter`'s callback sees one event at a time, which makes orphan-result detection, duplicate-id uniquification and cross-run pairing impossible inside it. The converter takes the whole `SessionEventMsg[]` and returns finished messages; the mount passes those through with an identity `convertMessage`, memoized on the event array. The runtime export is **`unstable_convertExternalMessages`** — the `.d.ts` advertises an unprefixed alias that does not exist at runtime.
+
+**Tool results attach to their call part, not as a separate `{role:"tool"}` message.** `joinExternalMessages` folds a `{role:"tool"}` entry only into a call in the *same contiguous assistant run*, and **silently discards it otherwise** — so a `user_message` arriving between a call and its result (routine in a multi-human session) loses the result entirely. Attaching the result to the call part sidesteps the chunk boundary.
+
+**Duplicate `toolCallId`s silently merge**, dropping one output. That is data loss, not cosmetics: every emitted id must be unique, with the first use keeping the wire id verbatim (it doubles as Claude's approval `requestId`) and repeats suffixed.
 
 **Approvals do not route through the runtime at all.** The first draft listed `onRespondToToolApproval` among the adapter fields while §8.2 said approvals stay in `PermissionPrompt` — a contradiction that would leave two approval channels and an inline affordance we do not want. The approval adapter and approval parts are **omitted entirely**.
 
@@ -204,7 +208,11 @@ Seam is `useExternalStoreRuntime` with `messages`, `convertMessage`, `onNew` (re
 
 ### 8.1 Mapping
 
-`assistant_text`, `tool_call`, `tool_result` and `error` are first-class. `status` and `transcript_line` have no concept and become `data-*` parts. `user_message` author and `approval_resolved` attribution have no concept — multi-human attribution goes in `metadata.custom` with custom components.
+`assistant_text`, `tool_call` and `tool_result` are first-class. `status` and `transcript_line` have no concept and become `data-*` parts. `user_message` author and `approval_resolved` attribution have no concept — multi-human attribution goes in `metadata.custom` with custom components.
+
+**`error` is *not* first-class, contrary to the first draft.** A `MessageStatus` is read only from the **first** output of an assistant run, so an error arriving mid-run is discarded and renders nothing at all. Ours are inline lines, not terminal message states, so `error` is a `data-*` part like the others.
+
+Every `data-*` part is invisible without a renderer, as is `metadata.custom` attribution. The mount must supply a component for each one it emits, or those transcript lines silently render as nothing.
 
 Note the adapters emit `tool_result.data.output` (fixed in `cbc67fd`); any converter must read `output`, and accept both `toolCallId` and `id` on `tool_call`.
 
@@ -214,7 +222,7 @@ assistant-ui models approvals first-class, and `requestId` *is* the tool-use id 
 
 ### 8.3 Costs
 
-Headless only — ships no CSS, requires no Tailwind; the pretty `Thread` component is a shadcn-registry copy written against Tailwind **v4** `--color-*` tokens our 3.4 setup does not use, so we write our own components against our tokens. No Radix conflicts. Pulls a **second zustand** (`^5` vs our `^4.5`), ~6 KiB. CSP clean. jsdom gap: `ResizeObserver` in three modules and `matchMedia` in one, and `packages/client` has **no vitest setup file today**.
+Headless only — ships no CSS, requires no Tailwind; the pretty `Thread` component is a shadcn-registry copy written against Tailwind **v4** `--color-*` tokens our 3.4 setup does not use, so we write our own components against our tokens. No Radix conflicts. Pulls a **second zustand** (`^5` vs our `^4.5`), ~6 KiB. CSP clean. jsdom gap: `ResizeObserver` in three modules and `matchMedia` in one — but `packages/client/vitest.setup.ts` **already exists and already stubs `ResizeObserver`** (the first draft claimed there was no setup file; that was wrong). Only `matchMedia` may still need adding.
 
 **Testing regression:** `TranscriptView` is a pure `(events) => JSX` rendered bare in tests; every transcript test gains a runtime provider and a stable-callback requirement.
 
@@ -267,6 +275,7 @@ P3 is the highest-risk phase and must be a single reviewable commit so it can be
 The first draft leaned on "reviewed as images", which is a manual practice, not a gate. Screenshots are necessary (the CSS contracts fail silently) but they are not sufficient, and they cannot run in CI as a *judgement*.
 
 - **Automated layout assertions**, not just pixels: non-zero bounding boxes for every part, computed styles proving `.monaco-workbench` scoping resolved, both sidebar panes visible at once, sash drag resizing both.
+- **Pin the e2e port per checkout.** `reuseExistingServer` adopts whatever already listens on the port and cannot tell one checkout from another, so a vite server left running by a *worktree* serves its app to this checkout's tests — which then pass or fail against code nobody is editing. This has produced false results here more than once. `playwright.config.ts` reads `CADRE_E2E_PORT`; give each checkout its own.
 - **A packaged Tauri smoke test** for CSP, codicons, fonts and worker loading — a dev-server run cannot catch those.
 - **Behaviour parity tests before deletion.** The `DockTab`/`labels`/`controller` tests die with P3 by design; their behaviours (dirty indication, close-confirm, disambiguation, history) need equivalent assertions against the VS Code services **first**, or the migration silently drops them. The §7 list becomes that matrix.
 - **Restart/persistence tests** per §7.1.
