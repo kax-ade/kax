@@ -42,10 +42,6 @@ export function SessionPanel({
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
   const leaseSuffix = holder && turn?.expiresAt ? ` - lease until ${formatLease(turn.expiresAt)}` : "";
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
-  // The kind is the tab's identity now, so it is a prop rather than local state.
-  // A diff tab whose session lost its worktree falls back to the transcript
-  // instead of rendering an empty pane.
-  const mode: "chat" | "diff" = kind === "diff" && canDiff ? "diff" : "chat";
 
   const resolvedIds = new Set(
     events
@@ -108,10 +104,51 @@ export function SessionPanel({
     );
   }
 
+  /**
+   * A diff tab renders only the diff.
+   *
+   * Deliberately no composer and no approval prompt: those belong to the
+   * transcript tab. A composer here would attribute its draft - and its dirty
+   * flag, which `setSessionDirty` routes to the chat input - to a different
+   * editor, so closing this tab could discard a draft with no warning.
+   *
+   * It also never falls back to the transcript. Rendering one under a tab
+   * labelled "(diff)" is the kind of silent mismatch this codebase keeps paying
+   * for; it says so instead, and offers the way back.
+   */
+  if (kind === "diff") {
+    return (
+      <div className="flex h-full min-w-0 flex-col bg-background">
+        {session ? <SessionHeader session={session} /> : null}
+        {onOpenView ? (
+          <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
+            <button type="button" className="rounded px-2 hover:bg-accent" onClick={() => onOpenView("chat")}>
+              Open transcript
+            </button>
+          </div>
+        ) : null}
+        {canDiff && session?.worktreeId ? (
+          <DiffSummary worktreeId={session.worktreeId} />
+        ) : (
+          <div
+            aria-label="diff unavailable"
+            className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+          >
+            <p className="text-sm text-foreground">No diff for this session.</p>
+            <p className="max-w-md text-xs text-muted-foreground">
+              A diff needs a worktree and a version control system that reports file status. Open the
+              transcript instead.
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
       {session ? <SessionHeader session={session} /> : null}
-      {canDiff && kind === "chat" && onOpenView ? (
+      {canDiff && onOpenView ? (
         <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
           {/* Its own tab rather than a toggle, so the diff can sit beside the transcript. */}
           <button type="button" className="rounded px-2 hover:bg-accent" onClick={() => onOpenView("diff")}>
@@ -183,7 +220,7 @@ export function SessionPanel({
           )}
         </div>
       ) : null}
-      {mode === "diff" && session?.worktreeId ? <DiffSummary worktreeId={session.worktreeId} /> : <TranscriptView events={events} />}
+      <TranscriptView events={events} />
       {pending?.event.kind === "permission_request" ? (
         resolution ? (
           <PermissionPrompt

@@ -89,12 +89,17 @@ export function serializeSessionEditor(ref: SessionEditorRef): string | undefine
  * editor part drop that one tab rather than restore a broken pane.
  */
 export function deserializeSessionEditor(raw: string): SessionEditorRef | undefined {
-  let payload: { v?: unknown; sessionId?: unknown; kind?: unknown };
+  let parsed: unknown;
   try {
-    payload = JSON.parse(raw) as typeof payload;
+    parsed = JSON.parse(raw);
   } catch {
     return undefined;
   }
+  // `null`, a bare string, a number and an array all parse successfully, so the
+  // shape has to be checked before any property access. Throwing here would
+  // abort the editor part's entire layout restore instead of dropping one tab.
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const payload = parsed as { v?: unknown; sessionId?: unknown; kind?: unknown };
   if (typeof payload.sessionId !== "string" || !payload.sessionId) return undefined;
 
   // v1 predates kinds; every such tab was a transcript. Rejecting it would
