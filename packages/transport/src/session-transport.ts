@@ -21,4 +21,15 @@ export interface SessionTransport {
    */
   sendBinary?(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean;
   onBinary?(handler: (frame: BinaryFrameMessage) => void): () => void;
+  /**
+   * Whether an inbound binary frame can arrive *right now*, for a transport whose shape does not
+   * settle the question. Absent means "read it off the shape": a transport with `onBinary` can
+   * receive, one without cannot — true of the direct WebSocket and of a single relay client, whose
+   * binary path exists for as long as they do.
+   *
+   * `MultiMachineTransport` implements it because a pool's answer depends on its members rather
+   * than on its own type: it always exposes `onBinary`, but has nothing behind it until machines
+   * whose clients can deliver have joined.
+   */
+  canReceiveBinary?(): boolean;
 }
