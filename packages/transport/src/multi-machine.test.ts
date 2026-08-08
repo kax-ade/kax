@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import type { BinaryFrameMessage } from "./host.js";
 import { MultiMachineTransport } from "./multi-machine.js";
 import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
 class FakeRelayClient implements SessionTransport {
   readonly sent: ClientCommandMsg[] = [];
+  readonly sentBinary: BinaryFrameMessage[] = [];
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+  private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   connectCalls = 0;
   closeCalls = 0;
 
@@ -24,9 +27,31 @@ class FakeRelayClient implements SessionTransport {
     this.sent.push(command);
   }
 
+  sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
+    this.sentBinary.push({ header, payload });
+    return true;
+  }
+
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
+  }
+
+  /**
+   * When set, unsubscribing does nothing — the shape of a transport that still delivers a callback
+   * queued before release. Without it a superseded client has no handler left, so a test asserting
+   * "the pool ignores it" passes whether or not the pool checks anything.
+   */
+  lazyUnsubscribe = false;
+
+  onBinary(handler: (frame: BinaryFrameMessage) => void): () => void {
+    this.binaryHandlers.add(handler);
+    return () => { if (!this.lazyUnsubscribe) this.binaryHandlers.delete(handler); };
+  }
+
+  /** How many pool subscriptions are live on this client, for leak assertions. */
+  get subscriptionCount(): number {
+    return this.handlers.size + this.binaryHandlers.size;
   }
 
   async close(): Promise<void> {
@@ -40,6 +65,26 @@ class FakeRelayClient implements SessionTransport {
   emit(event: DaemonEventMsg): void {
     for (const handler of this.handlers) handler(event);
   }
+
+  emitBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): void {
+    for (const handler of this.binaryHandlers) handler({ header, payload });
+  }
+}
+
+/** A pooled client with no binary path at all — the capability the pool must not over-report. */
+class TextOnlyClient implements SessionTransport {
+  readonly sent: ClientCommandMsg[] = [];
+  private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+
+  async connect(): Promise<void> {}
+  send(command: ClientCommandMsg): void {
+    this.sent.push(command);
+  }
+  onEvent(handler: (event: DaemonEventMsg) => void): () => void {
+    this.handlers.add(handler);
+    return () => this.handlers.delete(handler);
+  }
+  async close(): Promise<void> {}
 }
 
 const summary = (sessionId: string, machineId: string): SessionSummary => ({
@@ -230,6 +275,202 @@ describe("MultiMachineTransport", () => {
     await transport.addMachine("m-a");
 
     expect(transport.transportInfo()).toEqual({ mode: "p2p", relayOnly: true });
+  });
+
+  it("routes a binary frame to the addressed machine and tags inbound frames with their source", async () => {
+    const { transport, clients } = makeTransport();
+    const frames: BinaryFrameMessage[] = [];
+    transport.onBinary((frame) => frames.push(frame));
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+
+    const payload = Uint8Array.from([1, 2, 3, 4]);
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-1", machineId: "m-b" }, payload)).toBe(true);
+
+    expect(clients.get("m-a")!.sentBinary).toEqual([]);
+    expect(clients.get("m-b")!.sentBinary).toEqual([
+      { header: { type: "fs.readFile.chunk", requestId: "r-1", machineId: "m-b" }, payload },
+    ]);
+
+    const back = Uint8Array.from([9, 9]);
+    clients.get("m-b")!.emitBinary({ type: "fs.readFile.chunk", requestId: "r-1", final: true }, back);
+
+    expect(frames).toEqual([
+      { header: { type: "fs.readFile.chunk", requestId: "r-1", final: true, machineId: "m-b" }, payload: back },
+    ]);
+    // Passed through by reference: the pool routes, it does not reassemble or copy.
+    expect(frames[0]!.payload).toBe(back);
+  });
+
+  it("attributes an inbound frame to the machine it arrived from, not to the header's claim", async () => {
+    const { transport, clients } = makeTransport();
+    const frames: BinaryFrameMessage[] = [];
+    transport.onBinary((frame) => frames.push(frame));
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+
+    const header = { type: "fs.readFile.chunk", requestId: "r-1", machineId: "m-b" };
+    clients.get("m-a")!.emitBinary(header, Uint8Array.from([1]));
+
+    expect(frames[0]!.header.machineId).toBe("m-a");
+    expect(header.machineId).toBe("m-b"); // the sender's header object is not mutated
+  });
+
+  it("routes a session-scoped binary frame by the machine that owns the session", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    clients.get("m-b")!.emit({ type: "session.list.result", sessions: [summary("s-b", "m-b")] });
+
+    const payload = Uint8Array.from([7]);
+    expect(transport.sendBinary({ type: "fs.writeFile.chunk", requestId: "r-2", sessionId: "s-b" }, payload)).toBe(true);
+    transport.send({ type: "binary.frame", header: { type: "fs.writeFile.chunk", requestId: "r-3", sessionId: "s-b" }, payloadB64: "" });
+
+    expect(clients.get("m-b")!.sentBinary).toHaveLength(1);
+    expect(clients.get("m-b")!.sent.some((c) => c.type === "binary.frame")).toBe(true);
+    expect(clients.get("m-a")!.sentBinary).toEqual([]);
+    expect(clients.get("m-a")!.sent.some((c) => c.type === "binary.frame")).toBe(false);
+  });
+
+  it("refuses a binary frame for an unknown, unaddressed, or just-removed machine", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    const payload = Uint8Array.from([1]);
+
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-1", machineId: "gone" }, payload)).toBe(false);
+    // No machineId and no session route: nothing to address, so nothing is sent anywhere.
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-2" }, payload)).toBe(false);
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-3", sessionId: "nope" }, payload)).toBe(false);
+
+    transport.removeMachine("m-a");
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-4", machineId: "m-a" }, payload)).toBe(false);
+    expect(clients.get("m-a")!.sentBinary).toEqual([]);
+    // The removed machine's text route is gone too - one rule, both paths.
+    transport.send({ type: "binary.frame", header: { type: "fs.readFile.chunk", requestId: "r-5", machineId: "m-a" }, payloadB64: "" });
+    expect(clients.get("m-a")!.sent.some((c) => c.type === "binary.frame")).toBe(false);
+  });
+
+  it("releases binary subscriptions on removeMachine and on close", async () => {
+    const { transport, clients } = makeTransport();
+    const frames: BinaryFrameMessage[] = [];
+    transport.onBinary((frame) => frames.push(frame));
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    expect(clients.get("m-a")!.subscriptionCount).toBe(2); // one event, one binary
+
+    transport.removeMachine("m-a");
+    expect(clients.get("m-a")!.subscriptionCount).toBe(0);
+    clients.get("m-a")!.emitBinary({ type: "fs.readFile.chunk", requestId: "r-1" }, Uint8Array.from([1]));
+    expect(frames).toEqual([]);
+
+    // Re-adding and removing repeatedly must not accumulate listeners on a fresh client.
+    await transport.addMachine("m-a");
+    transport.removeMachine("m-a");
+    await transport.addMachine("m-a");
+    expect(clients.get("m-a")!.subscriptionCount).toBe(2);
+
+    await transport.close();
+    expect(clients.get("m-a")!.subscriptionCount).toBe(0);
+    expect(clients.get("m-b")!.subscriptionCount).toBe(0);
+    clients.get("m-b")!.emitBinary({ type: "fs.readFile.chunk", requestId: "r-2" }, Uint8Array.from([2]));
+    expect(frames).toEqual([]);
+  });
+
+  it("ignores a frame from a client that has since been replaced", async () => {
+    // Unsubscribing does not retract a callback already in flight. Without an identity check the
+    // superseded client's frame arrives stamped with the machine's own id, indistinguishable from
+    // the replacement's - satisfying the wrong read, or corrupting one in progress.
+    const { transport, clients } = makeTransport();
+    const frames: BinaryFrameMessage[] = [];
+    transport.onBinary((frame) => frames.push(frame));
+    await transport.addMachine("m-a");
+    const superseded = clients.get("m-a")!;
+    // Keep its handler registered through the release, or this test proves nothing.
+    superseded.lazyUnsubscribe = true;
+
+    transport.removeMachine("m-a");
+    await transport.addMachine("m-a");
+    expect(clients.get("m-a")).not.toBe(superseded);
+
+    // The old client emits anyway - a queued callback, or a transport whose unsubscribe is lazy.
+    superseded.emitBinary({ type: "fs.readFile.chunk", requestId: "r-1", final: true }, Uint8Array.from([9]));
+    expect(frames).toEqual([]);
+
+    // The current client still delivers, so this is an identity check and not a dead route.
+    clients.get("m-a")!.emitBinary({ type: "fs.readFile.chunk", requestId: "r-2", final: true }, Uint8Array.from([7]));
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.header.machineId).toBe("m-a");
+  });
+
+  it("asks a pooled client whether it can receive, rather than reading its shape", async () => {
+    // A transport can expose `onBinary` and still be unable to deliver - a nested pool with mixed
+    // membership is exactly that. Answering from the shape reports a capability nobody has.
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    expect(transport.canReceiveBinary()).toBe(true);
+
+    (clients.get("m-a") as unknown as { canReceiveBinary(): boolean }).canReceiveBinary = () => false;
+    expect(transport.canReceiveBinary()).toBe(false);
+  });
+
+  it("drops the binary subscription when a machine fails to connect", async () => {
+    const { transport, clients } = makeTransport(new Set(["denied"]));
+    const frames: BinaryFrameMessage[] = [];
+    transport.onBinary((frame) => frames.push(frame));
+
+    await transport.addMachine("denied");
+
+    const client = clients.get("denied")!;
+    expect(client.subscriptionCount).toBe(0);
+    client.emitBinary({ type: "fs.readFile.chunk", requestId: "r-1" }, Uint8Array.from([1]));
+    expect(frames).toEqual([]);
+    expect(transport.canReceiveBinary()).toBe(false);
+  });
+
+  it("reports the binary capability from the pooled clients, not from its own shape", async () => {
+    const textOnly = new Map<string, TextOnlyClient>();
+    const transport = new MultiMachineTransport({
+      relayUrl: "http://relay.test",
+      identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+      clientFactory: (machineId) => {
+        if (machineId !== "text-only") return new FakeRelayClient(machineId);
+        const client = new TextOnlyClient();
+        textOnly.set(machineId, client);
+        return client;
+      },
+    });
+
+    // Empty pool: `onBinary` exists, but nothing is behind it yet.
+    expect(transport.canReceiveBinary()).toBe(false);
+
+    await transport.addMachine("m-a");
+    expect(transport.canReceiveBinary()).toBe(true);
+
+    await transport.addMachine("text-only");
+    expect(transport.canReceiveBinary()).toBe(false);
+    // A binary send to that machine reports failure rather than pretending, so the caller can fall
+    // back to the `binary.frame` text command - which still routes.
+    expect(transport.sendBinary({ type: "fs.readFile.chunk", requestId: "r-1", machineId: "text-only" }, Uint8Array.from([1]))).toBe(false);
+    transport.send({ type: "binary.frame", header: { type: "fs.readFile.chunk", requestId: "r-1", machineId: "text-only" }, payloadB64: "" });
+    expect(textOnly.get("text-only")!.sent.some((c) => c.type === "binary.frame")).toBe(true);
+
+    transport.removeMachine("text-only");
+    expect(transport.canReceiveBinary()).toBe(true);
+  });
+
+  it("unsubscribing one binary handler leaves the others delivering", async () => {
+    const { transport, clients } = makeTransport();
+    const first: BinaryFrameMessage[] = [];
+    const second: BinaryFrameMessage[] = [];
+    const off = transport.onBinary((frame) => first.push(frame));
+    transport.onBinary((frame) => second.push(frame));
+    await transport.addMachine("m-a");
+
+    off();
+    clients.get("m-a")!.emitBinary({ type: "fs.readFile.chunk", requestId: "r-1" }, Uint8Array.from([1]));
+
+    expect(first).toEqual([]);
+    expect(second).toHaveLength(1);
   });
 
   // Local-daemon control has no meaning across a pool, and broadcasting daemon.shutdown would ask

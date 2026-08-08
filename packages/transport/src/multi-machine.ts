@@ -1,4 +1,5 @@
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameMessage } from "./host.js";
 import { RelayTransportClient, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
 import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
@@ -20,6 +21,7 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly unsubscribers = new Map<string, () => void>();
   private readonly sessionMachine = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+  private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
 
   constructor(private readonly options: MultiMachineTransportOptions) {}
 
@@ -30,7 +32,7 @@ export class MultiMachineTransport implements SessionTransport {
   async addMachine(machineId: string): Promise<void> {
     if (this.clients.has(machineId)) return;
     const client = this.createClient(machineId);
-    const unsubscribe = client.onEvent((event) => this.forward(machineId, event));
+    const unsubscribe = this.subscribe(machineId, client);
     this.clients.set(machineId, client);
     this.unsubscribers.set(machineId, unsubscribe);
     try {
@@ -119,13 +121,11 @@ export class MultiMachineTransport implements SessionTransport {
         if (command.machineId !== undefined) this.clients.get(command.machineId)?.send(command);
         else for (const client of this.clients.values()) client.send(command);
         return;
-      case "binary.frame": {
+      case "binary.frame":
         // Bulk payloads route on the header, which is where a binary frame carries its addressing.
-        const target = command.header.machineId
-          ?? (command.header.sessionId === undefined ? undefined : this.sessionMachine.get(command.header.sessionId));
-        if (target !== undefined) this.clients.get(target)?.send(command);
+        // Same rule as `sendBinary`, read from the same place — see {@link binaryTarget}.
+        this.binaryTarget(command.header)?.send(command);
         return;
-      }
       case "daemon.info":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for
@@ -139,6 +139,52 @@ export class MultiMachineTransport implements SessionTransport {
         this.clients.get(machineId)?.send(command);
       }
     }
+  }
+
+  /**
+   * Bulk payload out over the pool. Routed exactly as the `binary.frame` text command is — one
+   * rule, {@link binaryTarget}, applied to the same header — so the two paths cannot disagree
+   * about which machine owns a payload.
+   *
+   * False when there is no route (an unknown or just-removed machine, a session whose owner is not
+   * known) or when the pooled client has no binary path of its own. False is not a dead end: the
+   * caller falls back to the `binary.frame` text command, which this pool routes identically.
+   */
+  sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
+    return this.binaryTarget(header)?.sendBinary?.(header, payload) ?? false;
+  }
+
+  /**
+   * Inbound bulk payloads from every pooled machine, tagged with the machine they came from.
+   *
+   * Frames are forwarded as they arrive: they are already chunked by the sender (`seq`/`final`)
+   * and the pool adds no reassembly, which matters over the relay, where a sealed 10 MiB payload
+   * costs ~883 ms (decisions doc §3.2). The payload bytes are passed through by reference, never
+   * copied.
+   */
+  onBinary(handler: (frame: BinaryFrameMessage) => void): () => void {
+    this.binaryHandlers.add(handler);
+    return () => this.binaryHandlers.delete(handler);
+  }
+
+  /**
+   * Whether an inbound binary frame can actually arrive. A pooled client is free to have no binary
+   * path, and this pool exposes `onBinary` unconditionally, so shape alone would over-promise and a
+   * caller would wait for content that can never come.
+   *
+   * Conservative on purpose, the way {@link transportInfo} aggregates `mode`: true only when the
+   * pool holds at least one machine and *every* one of them can deliver. A mixed pool answers false
+   * because this is a transport-wide question — the caller asks before it knows which machine it
+   * will read from, and a false refuses the read immediately instead of hanging it.
+   */
+  canReceiveBinary(): boolean {
+    const clients = [...this.clients.values()];
+    // Ask each client rather than inspecting its shape. A transport can expose `onBinary` and still
+    // be unable to deliver right now - a nested pool with a mixed membership is exactly that - and
+    // answering from the shape alone reports a capability nobody has, which hangs the read this
+    // method exists to fail fast.
+    return clients.length > 0
+      && clients.every((client) => client.canReceiveBinary?.() ?? typeof client.onBinary === "function");
   }
 
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {
@@ -169,6 +215,56 @@ export class MultiMachineTransport implements SessionTransport {
     });
   }
 
+  /**
+   * One subscription per machine, covering both directions of inbound traffic, released by one
+   * disposer. Binary rides the same lifecycle as text so a machine that joins or leaves mid-flight
+   * cannot end up half-subscribed: `addMachine`'s connect race and `removeMachine` already call
+   * this disposer, and a pooled client with no binary path simply contributes nothing to release.
+   */
+  private subscribe(machineId: string, client: SessionTransport): () => void {
+    // Both callbacks carry `client`, and delivery checks it is still the machine's current one.
+    // Unsubscribing does not retract a callback already in flight, so after remove-then-re-add an
+    // old client's frame would arrive stamped with the machine's id and be indistinguishable from
+    // the replacement's - satisfying the wrong read, or corrupting one in progress.
+    let released = false;
+    const offEvent = client.onEvent((event) => {
+      if (!released && this.clients.get(machineId) === client) this.forward(machineId, event);
+    });
+    let offBinary: (() => void) | undefined;
+    try {
+      offBinary = client.onBinary?.((frame) => {
+        if (!released && this.clients.get(machineId) === client) this.forwardBinary(machineId, frame);
+      });
+    } catch (err) {
+      // Subscribing to binary threw, so the event subscription above would leak with no disposer
+      // to release it - the caller only ever gets one.
+      offEvent();
+      throw err;
+    }
+    // Idempotent: `removeMachine` and the lost-add race in `addMachine` can both reach the same
+    // disposer, and an underlying transport is not obliged to tolerate a double release.
+    return () => {
+      if (released) return;
+      released = true;
+      try {
+        offEvent();
+      } finally {
+        offBinary?.();
+      }
+    };
+  }
+
+  /**
+   * The one place a binary frame's machine is decided: the header's own `machineId`, or the machine
+   * that owns its session. A header with neither has no route and is dropped, exactly as an
+   * unroutable text command is.
+   */
+  private binaryTarget(header: BinaryFrameHeaderMsg): SessionTransport | undefined {
+    const machineId = header.machineId
+      ?? (header.sessionId === undefined ? undefined : this.sessionMachine.get(header.sessionId));
+    return machineId === undefined ? undefined : this.clients.get(machineId);
+  }
+
   private forward(machineId: string, event: DaemonEventMsg): void {
     if (event.type === "session.list.result") {
       for (const session of event.sessions) this.sessionMachine.set(session.sessionId, machineId);
@@ -176,6 +272,23 @@ export class MultiMachineTransport implements SessionTransport {
       this.sessionMachine.set(event.sessionId, machineId);
     }
     for (const handler of this.handlers) handler(event);
+  }
+
+  /**
+   * Stamp the source machine on the way in, so a caller holding one subscription for the whole pool
+   * can tell whose bytes these are.
+   *
+   * The id is the pool's own — the subscription this frame arrived on is bound to exactly one
+   * machine — and it overrides whatever the header carried. Attribution is something the pool
+   * knows; taking the sender's word for it would let a machine label its bytes as another's, and
+   * the header is not authenticated (the relay authenticates the *frame*, not this field). The
+   * header is copied only when the value actually changes; the payload is never copied.
+   */
+  private forwardBinary(machineId: string, frame: BinaryFrameMessage): void {
+    const tagged: BinaryFrameMessage = frame.header.machineId === machineId
+      ? frame
+      : { header: { ...frame.header, machineId }, payload: frame.payload };
+    for (const handler of this.binaryHandlers) handler(tagged);
   }
 
   private pruneMachineSessions(machineId: string): void {
