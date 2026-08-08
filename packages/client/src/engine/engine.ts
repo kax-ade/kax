@@ -31,9 +31,11 @@ export interface Engine {
    * Whether inbound binary frames can arrive at all on the current transport.
    *
    * False for `MultiMachineTransport` (the relay fan-out): it forwards a `binary.frame` *out* on
-   * the header's machine id, but its per-machine `RelayTransportClient` delivers inbound frames to
-   * `onBinary`, which the pool does not subscribe to. Until that is closed in `@cadre/transport`,
-   * a read over fan-out has to fail fast rather than hang.
+   * The fan-out pool carries binary in both directions and reports its own capability, so this
+   * defers to the transport and only reads its shape when it has no opinion. It still answers
+   * false for a pool that is empty or holds a member with no binary path, because the caller asks
+   * transport-wide before it knows which machine it will read from - and a false fails the read
+   * immediately instead of leaving it waiting for chunks that cannot arrive.
    */
   canReceiveBinary(): boolean;
   status(): EngineStatus;
@@ -159,7 +161,10 @@ export function createEngine(options: EngineOptions = {}): Engine {
       return () => binaryHandlers.delete(handler);
     },
     canReceiveBinary() {
-      return typeof client?.onBinary === "function";
+      // Ask the transport, and fall back to its shape only when it has no answer. The pool exposes
+      // `onBinary` unconditionally now, so the shape check alone reports true even for an empty
+      // pool or one whose members cannot deliver - which is the hang this check exists to prevent.
+      return client?.canReceiveBinary?.() ?? typeof client?.onBinary === "function";
     },
     onEvent(handler) {
       handlers.add(handler);

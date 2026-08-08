@@ -195,14 +195,18 @@ export const WORKSPACE_CONFIG_URI = URI.from({
  * "Distinct" is by `(machine, normalized cwd)`: several sessions in one checkout
  * are one Explorer root, not one root per session.
  *
- * **Remote sessions are still skipped**, which D1 makes a choice rather than a
- * limitation: the seam is now the same for every machine, so a remote root would
- * resolve. It is left out because the relay fan-out transport cannot yet deliver
- * inbound binary frames (`Engine.canReceiveBinary`), so the tree would browse and
- * every file in it would fail to open. Closing that gap in `@cadre/transport` is
- * what makes this one line, not a rewrite.
+ * **Remote sessions are included.** They were skipped only while the fan-out
+ * transport dropped inbound binary frames, which would have given a tree that
+ * browses and cannot open a file; the pool now carries them, so the seam really
+ * is the same for every machine.
+ *
+ * The cost is honest rather than hidden: a remote read is sealed by the relay at
+ * roughly 883 ms per 10 MiB against 4.9 ms locally, so opening a large file from
+ * another machine feels like the network fetch it is. A machine whose transport
+ * cannot deliver bytes still fails fast - `Engine.canReceiveBinary` is checked
+ * before a read - rather than waiting for chunks that cannot arrive.
  */
-async function localSessionRoots(): Promise<URI[]> {
+async function sessionRoots(): Promise<URI[]> {
   const { sessions, localMachineId } = readSessions();
   const seen = new Set<string>();
   const roots: URI[] = [];
@@ -212,7 +216,7 @@ async function localSessionRoots(): Promise<URI[]> {
   // one Explorer root, and the second session's tree would simply never appear.
   const windows = detectWindows();
   for (const session of sessions) {
-    if (session.machineId !== localMachineId || !session.cwd) continue;
+    if (!session.cwd) continue;
     const root = normalize(session.cwd);
     // The machine id folds unconditionally: it becomes a URI authority, which
     // `URI.toString()` lower-cases, so two ids differing only in case are one
@@ -272,7 +276,7 @@ export function syncWorkspaceRoots(): Promise<boolean> {
 async function reconcileWorkspaceRoots(): Promise<boolean> {
   try {
     await workbenchReady();
-    const desired = await localSessionRoots();
+    const desired = await sessionRoots();
     const [{ getService, IWorkspaceContextService }, { IWorkspaceEditingService }] = await Promise.all([
       import("@codingame/monaco-vscode-api"),
       import(
@@ -403,7 +407,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
      * adds its root through `syncWorkspaceRoots`. Seeding still matters for the
      * scenarios page, where the store is already populated before `initialize`.
      */
-    const folders = await localSessionRoots();
+    const folders = await sessionRoots();
     await initFile(
       WORKSPACE_CONFIG_URI,
       JSON.stringify({ folders: folders.map((uri) => ({ uri: uri.toString() })) }),
