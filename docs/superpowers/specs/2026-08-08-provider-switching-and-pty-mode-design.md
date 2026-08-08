@@ -479,14 +479,44 @@ adapter is a natural sibling rather than a rewrite.
 
 ### 7.1 Tabs
 
-No limit. Key dock panels by `(conversation, viewKind)` — extend the panel id from
-`session:<id>` to `session:<id>:<kind>` (`dock/controller.ts:82-87`, which already focuses
-rather than duplicates). Opening chat twice focuses the existing tab; opening chat +
-terminal yields two tabs side by side.
+No limit — but the mechanism is the **VS Code editor part**, not dockview. The dockview
+cutover has landed: `packages/client/src/dock/` no longer exists and the dependency is gone.
+Sessions are now editors (`packages/client/src/workbench/panes.tsx`).
 
-The view toggle at `SessionPanel.tsx:31` goes from `chat | diff` to
-`chat | terminal | diff`, with `terminal` conditional on `mode === "pty"` exactly as `diff`
-is conditional on worktree + `fileStatus` capability today.
+Today `SessionEditorInput` carries **only** a `sessionId`, and identity is `sessionId` alone:
+
+```ts
+override matches(other: unknown): boolean {
+  if (other === this) return true;
+  return other instanceof SessionEditorInput && other.sessionId === this.sessionId;
+}
+```
+
+`openSession` reuses any existing input for that session (`findInput` → `openEditor`), so a
+second open focuses the first tab. **That is correct for two chat tabs and fatal for
+chat-plus-terminal**: both would collapse into one editor.
+
+So the change is to make the *view kind* part of editor identity — `SessionEditorInput` gains
+a `kind`, and `matches()` compares `(sessionId, kind)`. Consequences to honour, all of which
+the current file makes explicit:
+
+- **`typeId` stays `cadre.sessionEditor`.** It is documented as "stable across releases: it is
+  persisted inside the editor-part layout", and a per-kind typeId would need a pane and
+  serializer registration each. One input type carrying a discriminant is the smaller change.
+- **The serializer must migrate, not reject.** `deserialize` currently does
+  `if (payload.v !== SERIALIZED_VERSION) return undefined`, so bumping to `v: 2` would
+  silently drop every restored tab from an existing layout. `v: 1` must be accepted and read
+  as `kind: "chat"`.
+- **The pane registry is already correct.** It is keyed by pane instance, not `sessionId`,
+  precisely because "the same session can legitimately be open in two groups" — so it needs no
+  change to host two kinds at once.
+- **Labels must disambiguate.** `getName()` falls back to the raw session id deliberately; two
+  tabs for one session must not render identically.
+
+Within `SessionPanel`, the toggle goes from `chat | diff` to `chat | terminal | diff`, with
+`terminal` conditional on `mode === "pty"` exactly as `diff` is conditional on worktree +
+`fileStatus` today. The toggle switches the *view*; opening a second tab of a different kind
+is what puts them side by side.
 
 Note that "switch this tab to PTY" is two operations: a **rebind** (T1, restarts the
 process) and a **view switch** (free). The button does both, and because it restarts the
