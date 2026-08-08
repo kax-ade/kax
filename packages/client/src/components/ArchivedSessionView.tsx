@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { TranscriptView } from "./TranscriptView.js";
+import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
 import { ArchiveReadError, readArchive } from "../crypto/archive-reader.js";
@@ -90,7 +90,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
       </div>
     );
   }
-  return <TranscriptView events={state.events} />;
+  // No controller behind an archive: `ReadOnlyTranscript` supplies the rejecting `onNew` the
+  // adapter demands and renders no composer, so the transcript is genuinely read-only.
+  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} />;
 }
 
 export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[]): SessionEventMsg[] {
