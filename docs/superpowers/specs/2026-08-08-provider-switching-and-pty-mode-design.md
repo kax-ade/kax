@@ -34,6 +34,44 @@ discarded, and each successive switch summarises a summary.
 simultaneously identifies the durable thread and the specific process executing it, so
 neither can change without destroying the other.
 
+### 1.1 Design principle: CLI-first
+
+**CLI support is a first-class concern, co-equal with the chat UI — not a fallback and not
+a later phase. The chat UI reproduces what the CLI can do, and CADRE does not invent
+session affordances the CLI lacks.**
+
+This is a statement about *capability parity and priority*, not about defaults: `sdk`
+remains the default mode (§3), and CLI-first does not mean PTY-first. Both surfaces are
+supported at the same level of quality, and a feature is not done when it works in only
+one of them.
+
+This governs the **session interaction surface** — what a user can do to or with a running
+agent. It does not govern CADRE's **orchestration layer** (multi-machine, multi-human,
+presence, share roles, archival), none of which any CLI provides and all of which are the
+reason CADRE exists.
+
+Four consequences:
+
+- **The chat UI's feature set is derived, not debated.** Any proposed chat affordance must
+  name its CLI counterpart. Absent one, it is out of scope.
+- **Capability parity is testable.** Whatever the CLI can do in `pty` mode is the
+  specification for what the chat view must be able to reproduce: run the same conversation
+  in both modes and diff the surfaces. This is a conformance check between two co-equal
+  surfaces, not a claim that either is primary.
+- **Slash commands must pass through.** Today `MessageInput` has no slash handling and
+  `session.input` forwards text verbatim (`session.ts:108-110`), so `/model` reaches the
+  agent as prose. `sdk` mode can satisfy the principle: `Query.supportedCommands()`
+  (`sdk.d.ts:2273`) enumerates them, and a push notification carries mid-session changes
+  (`:2687-2692`) — noting that `supportedCommands()` is captured at initialize and never
+  reflects later changes, so clients must **replace** their cached list on that push rather
+  than re-fetching. The chat composer therefore *derives* its command palette from the
+  agent instead of hardcoding one.
+- **Losing `canUseTool` in `pty` mode is not a regression** (§8.1). The CLI's own approval
+  prompt is the reference behaviour; the structured `PermissionPrompt` in `sdk` mode is
+  valuable only because it reproduces that prompt remotely. `respondPermission`'s
+  `decision × scope` (`allow|deny` × `once|session`, `adapter.ts:83-92`) already mirrors
+  the CLI's own options.
+
 ## 2. Layering
 
 Split the session into two layers.
@@ -135,6 +173,17 @@ tier is invisible; labelling each destination turns the discontinuity into infor
 
 The improvement over prose handover is to inject history as **real conversation turns**
 rather than as one user message.
+
+**T2 is in scope under §1.1.** Vendor change is an orchestration operation, not a session
+affordance — a sibling of fork and archive, which are equally non-CLI. It is initiated from
+the chat GUI: the daemon kills the current binding's CLI and launches the new vendor with
+the transformed session.
+
+**Mode may follow view demand.** A conversation with no terminal view open does not need a
+PTY; it can be bound in `sdk` mode and rebound to `pty` when a terminal view is first
+opened. This keeps the common case cheap. The caveat is that it makes rebinds implicit —
+opening a tab would restart the agent process — so the transition must obey §4.2 (idle
+required, announced to all views) rather than happening silently.
 
 ### 5.1 Claude target — supported hook
 
@@ -254,8 +303,11 @@ design.
 ## 8. Costs and risks
 
 1. **`canUseTool` interception is lost in PTY mode.** Approvals render inside the TUI;
-   `PermissionPrompt.tsx` goes inert and GUI users approve via keystrokes. This is why
-   `sdk` stays the default rather than being replaced.
+   `PermissionPrompt.tsx` goes inert and GUI users approve via keystrokes. Under CLI-first
+   (§1.1) this is *not* a feature regression — the CLI's own prompt is the reference. What
+   is genuinely lost is **attribution**: approval stops being a distinct, recorded act and
+   becomes indistinguishable from typing, so share roles cannot gate "may approve tools"
+   separately from "may type". `sdk` stays the default for that reason, not for parity.
 2. **VT emulator + scrollback** (§7.4) — new work, no existing analogue in the codebase.
 3. **`node-pty` on Windows** — native module over ConPTY inside a Tauri-distributed
    daemon. Packaging risk on the primary platform.
@@ -302,6 +354,11 @@ independently shippable and each leaving the system coherent:
   (`codex-app-server/adapter.ts:114-118`, currently passes none). No PTY, no cross-vendor.
   Delivers per-conversation model and endpoint — including GPT-behind-Claude via a
   translating proxy — on `sdk` mode alone.
+  Also closes the CLI-first parity gap (§1.1): route `/`-prefixed composer input as
+  commands rather than prose, and derive the palette from `Query.supportedCommands()`,
+  replacing the cached list on the mid-session push. This is the highest-leverage item in
+  P1 — it brings chat to parity across the whole command surface at once, rather than one
+  affordance at a time.
 - **P2 — PTY mode.** `node-pty`, the VT emulator and snapshot protocol (§7.4), lease
   enforcement over byte writes (R3), the `chat | terminal | diff` toggle, and PTY-mode
   rebind as a T1 destination.
