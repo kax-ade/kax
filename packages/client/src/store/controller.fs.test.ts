@@ -3,16 +3,21 @@ import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 
 function makeEngine() {
-  let cb: ((e: any) => void) | undefined;
+  // A *set* of handlers, not one slot: the controller and the filesystem client each subscribe,
+  // and a single-slot fake would silently let the later one evict the earlier.
+  const handlers = new Set<(e: any) => void>();
   return {
     send: vi.fn(),
-    onEvent(fn: any) { cb = fn; return () => { cb = undefined; }; },
+    onEvent(fn: any) { handlers.add(fn); return () => handlers.delete(fn); },
+    sendBinary: vi.fn(() => false),
+    onBinary: vi.fn(() => () => {}),
+    canReceiveBinary: () => true,
     connect: vi.fn(),
     connectWith: vi.fn(),
     disconnect: vi.fn(),
     transportInfo: () => undefined,
     status: () => "connected" as const,
-    emit(e: any) { cb?.(e); },
+    emit(e: any) { for (const fn of [...handlers]) fn(e); },
   };
 }
 
@@ -68,7 +73,7 @@ describe("controller fs.* correlator", () => {
       const c = createController(store, engine as any, { fsTimeoutMs: 50 });
       const p = c.browseDir("m1", "/tmp");
       vi.advanceTimersByTime(100);
-      await expect(p).rejects.toThrow(/timeout/i);
+      await expect(p).rejects.toThrow(/timed out/i);
     } finally { vi.useRealTimers(); }
   });
 });

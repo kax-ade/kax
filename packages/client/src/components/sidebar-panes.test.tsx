@@ -60,7 +60,6 @@ const webPlatform: Platform = {
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},
-  async createLocalFileSystem() { throw new Error("no fs"); },
   openExternal() {},
 };
 

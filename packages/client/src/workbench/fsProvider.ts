@@ -40,22 +40,22 @@
  *
  * ## Known limitations (stated, not overlooked)
  *
- * - `watch()` is a no-op. `@tauri-apps/plugin-fs` ships no watcher in our
- *   dependencies, so the tree does not live-update on **external** writes.
- *   Events for *our own* writes are synthesized and are not optional.
+ * - `watch()` is a no-op. The protocol carries no watch operation, so the tree
+ *   does not live-update on **external** writes. Events for *our own* writes are
+ *   synthesized and are not optional.
  * - Text only, UTF-8. The seam is string-based, so binary files cannot be
  *   represented. Reads of non-UTF-8 files fail at the seam; writes of non-UTF-8
  *   bytes are refused rather than silently mangled.
- * - `mtime`/`ctime` are 0 unless the seam supplies them. `src/fs/local.ts` does
- *   (Tauri's `stat` reports `mtime` and `birthtime`), so the etag VS Code derives
- *   from mtime+size is real for local machines; a seam that omits them degrades
- *   to size-only conflict detection rather than failing.
- * - **Symlink policy: none, and the root check is lexical.** The seam exposes no
- *   `lstat`/`realpath`, so links are followed transparently and never reported as
- *   `FileType.SymbolicLink`; a symlink or junction *inside* a root that points
- *   outside it is therefore traversable. This matches what `src/fs/local.ts`
- *   already does today - the provider adds no new exposure - but it does mean the
- *   root check contains path syntax, not the filesystem.
+ * - `mtime`/`ctime` are 0 unless the seam supplies them. The daemon seam does
+ *   (`fs.stat` reports both, and `fs.listDir` folds `mtime` into every entry), so
+ *   the etag VS Code derives from mtime+size is real; a seam that omits them
+ *   degrades to size-only conflict detection rather than failing.
+ * - **Symlink policy: the daemon's, and this provider's root check is lexical.**
+ *   The seam exposes no `lstat`/`realpath`, so links are followed transparently
+ *   and never reported as `FileType.SymbolicLink`. The real boundary is the
+ *   daemon's, which resolves both sides before comparing and so cannot be walked
+ *   through by a link; the check *here* contains path syntax, not the filesystem,
+ *   and is advisory fast feedback (decisions doc §2.3).
  * - `create`/`overwrite` are checked and then acted on, not enforced atomically:
  *   the seam has no exclusive-create, so a concurrent writer can win the race.
  * - **UNC paths are refused.** See `toUriPath`.
@@ -84,7 +84,7 @@ import {
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
 import type { FileStat, FileSystem } from "../fs/types.js";
-import { RemoteUnsupportedError } from "../fs/types.js";
+import { DaemonUnavailableError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 
 export const CADRE_SCHEME = "cadre";
@@ -226,7 +226,7 @@ export interface MachineFileSystem {
 
 /**
  * Resolves an authority to a filesystem. May return `undefined` for an unknown
- * machine and may throw `RemoteUnsupportedError` for a machine we cannot reach;
+ * machine and may throw `DaemonUnavailableError` for a machine we cannot reach;
  * both surface as `Unavailable`.
  */
 export type MachineResolver = (
@@ -378,7 +378,9 @@ function codeOfProviderError(err: unknown): FileSystemProviderErrorCode {
  * '/x/enoent/y'` to `FileNotFound`.
  */
 export function toProviderError(err: unknown, opts: PathOptions = {}): Error {
-  if (err instanceof RemoteUnsupportedError) {
+  // "There is no daemon" is not an errno. It has to read as unreachable, never as missing: a file
+  // that cannot be asked about is not a file that is not there.
+  if (err instanceof DaemonUnavailableError) {
     return createFileSystemProviderError(err, FileSystemProviderErrorCode.Unavailable);
   }
   if (isProviderError(err)) return err; // already translated; keep the code
@@ -482,10 +484,11 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
   }
 
   /**
-   * No watcher exists. `@tauri-apps/plugin-fs` ships none in our dependencies, so
-   * this returns an inert disposable and the tree does not refresh on external
-   * writes. Deliberate and scoped: a real watcher is follow-up work, and every
-   * change *we* make is reported through `onDidChangeFile` below.
+   * No watcher exists. The protocol carries no watch operation, so this returns an
+   * inert disposable and the tree does not refresh on external writes. Deliberate
+   * and scoped: a real watcher is follow-up work (and would have to be a daemon
+   * event, now that the daemon owns the filesystem), and every change *we* make is
+   * reported through `onDidChangeFile` below.
    */
   watch(): IDisposable {
     return { dispose: () => {} };

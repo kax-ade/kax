@@ -11,7 +11,13 @@ import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { createWorkbenchHost } from "./workbench/host.js";
-import { initWorkbench, setSessionSource, syncWorkspaceRoots } from "./workbench/services.js";
+import {
+  initWorkbench,
+  setSessionSource,
+  setWorkbenchFileSystems,
+  syncWorkspaceRoots,
+} from "./workbench/services.js";
+import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -26,9 +32,9 @@ bootstrapPlatformThemes(store, platform);
  * The machine this GUI runs on. There is no such field in the store, so derive
  * it: the "local" context is the direct daemon connection, i.e. this machine by
  * construction, and cadred names its machine "local" unless started with an
- * explicit id (packages/cli/src/host.ts:118) - the same default the fs layer
- * already assumes (src/fs/index.ts). Prefer the id the daemon actually
- * advertises when it advertises exactly one.
+ * explicit id (packages/cli/src/host.ts:118). Prefer the id the daemon actually
+ * advertises when it advertises exactly one - that is the id every `fs.*` command
+ * has to address.
  */
 function localMachineId(state: SessionState): string {
   const advertised = [...(state.contexts.get("local")?.machines.keys() ?? [])];
@@ -50,6 +56,26 @@ function sessionSnapshot() {
 // Module-level, not an effect: StrictMode double-invokes effects and Vite HMR
 // re-runs them, and VS Code can only be initialized once per page.
 setSessionSource(sessionSnapshot);
+
+/**
+ * Every file the workbench shows comes down the daemon connection (D1) - including this machine's.
+ *
+ * One client for the page, subscribed to the engine once, so it survives a transport swap
+ * (local -> relay) without re-registering; one seam per machine on top of it, cached by
+ * `services.ts`. There is no Tauri filesystem left to fall back to, which is the point: the
+ * capability in `src-tauri/capabilities/default.json` no longer grants the webview the disk.
+ */
+const fsClient = createDaemonFsClient(engine);
+const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
+setWorkbenchFileSystems((machineId) => {
+  const key = machineId.toLowerCase();
+  let fs = machineFileSystems.get(key);
+  if (!fs) {
+    fs = createDaemonFileSystem(fsClient, machineId);
+    machineFileSystems.set(key, fs);
+  }
+  return fs;
+});
 
 /**
  * The `.monaco-workbench` host, built **imperatively before React**.
