@@ -137,6 +137,18 @@ export class ProjectManager {
     }
   }
 
+  /**
+   * The projects known right now, synchronously.
+   *
+   * D2's grants are roots, and a project is one. `FsAuthorizer` re-reads its root list per request
+   * so a project added mid-session becomes reachable immediately — which rules out an async
+   * accessor, and rules out a snapshot taken at wiring time. Empty until the registry has
+   * hydrated, which fails closed: no roots means no access.
+   */
+  listProjects(): ProjectInfo[] {
+    return this.registry.list();
+  }
+
   async resolveSpawnTarget(target: SpawnTargetMsg): Promise<{ cwd: string; projectId: string; worktreeId?: string; ref?: string }> {
     await this.ensureHydrated();
     if (target.kind === "project") {

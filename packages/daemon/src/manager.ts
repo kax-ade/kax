@@ -780,6 +780,19 @@ export class SessionManager {
     this.defaultRoles.set(userId, role);
   }
 
+  /**
+   * 3R: the machine-level role a user holds, or `undefined` when this machine has never been
+   * shared with them.
+   *
+   * The session-scoped `effectiveRole` cannot answer for a filesystem request, which names no
+   * session — and its `?? "collaborator"` fallback would be exactly the wrong default there, since
+   * D2 denies by default. This returns the share verbatim so the caller decides what absence
+   * means. It is the accessor `FsAuthorizer`'s role resolver reads.
+   */
+  machineRoleFor(userId: string): Role | undefined {
+    return this.defaultRoles.get(userId);
+  }
+
   private effectiveRole(sessionId: string, userId: string): Role {
     return this.roles.get(sessionId)?.get(userId) ?? this.defaultRoles.get(userId) ?? "collaborator";
   }

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { BinaryEnvelope } from "./binary.js";
-import { FsListDirCmd, FsRootsCmd } from "./fs.js";
+import {
+  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
+  FsWriteFileCmd,
+} from "./fs.js";
 import {
   Vendor,
   SessionId,
@@ -201,6 +204,14 @@ export const ClientCommand = z.discriminatedUnion("type", [
   WorktreeOpenReviewCmd,
   FsListDirCmd,
   FsRootsCmd,
+  // D1: root-scoped filesystem operations. Additive — an older daemon drops what it cannot parse,
+  // and a client that receives no reply learns the operation is unsupported there.
+  FsStatCmd,
+  FsReadFileCmd,
+  FsWriteFileCmd,
+  FsMkdirCmd,
+  FsDeleteCmd,
+  FsRenameCmd,
   RequestCancel,
   // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
   // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.

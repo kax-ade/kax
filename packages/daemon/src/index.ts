@@ -19,6 +19,13 @@ export { ProjectRegistry } from "./projects/project-registry.js";
 export { WorktreeManager } from "./projects/worktree-manager.js";
 export { WorktreeWatcher } from "./projects/worktree-watcher.js";
 export { ProjectManager } from "./projects/project-manager.js";
-export { FsManager } from "./fs/fs-manager.js";
+export { FsManager, FS_COMMAND_TYPES, isFsCommand, fsErrorFrom } from "./fs/fs-manager.js";
+export type { FsCommand, FsManagerDeps } from "./fs/fs-manager.js";
+export {
+  FsAuthorizer, canWrite, fsDenial, fsRootsFrom, isRelayConnection, localOwnerRoleResolver,
+} from "./fs/authorizer.js";
+export type {
+  FsAccess, FsAuthorizerDeps, FsDecision, FsRequester, FsRoleResolver, FsRootGrant, FsRootKind,
+} from "./fs/authorizer.js";
 export { RequestRegistry, type RequestHandle } from "./requests.js";
 export * from "./archive/index.js";
