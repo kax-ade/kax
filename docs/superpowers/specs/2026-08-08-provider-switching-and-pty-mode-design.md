@@ -289,14 +289,29 @@ therefore **branch**; they do not corrupt. The SDK anticipates this explicitly: 
 concurrent processes, order is by storage commit time, not call time."* The cost of
 misjudging liveness is an incoherent merged view and an orphaned branch, not data loss.
 
-Two consequences:
+**The registry already exists — no hook needed.** Continued spiking found
+`~/.claude/sessions/<pid>.json`, one file per live session:
 
-- **Prefer registration over detection.** A `SessionStart` hook records
-  `{ nativeSessionId, pid, cwd, startedAt }` in a CADRE-owned registry, after which liveness
-  is simply "is that pid alive" — exact, cheap, no heuristics. *Unverified:* that a hook can
-  obtain the CLI's pid; it runs as a child of the CLI, so the parent pid should serve.
-- **mtime recency is the fallback** for sessions predating the hook, failing toward "assume
-  live", with the ambiguous case resolved by confirmation rather than a silent resume.
+```json
+{ "pid": 105744, "sessionId": "8bb82d88-…", "cwd": "E:\\arkive-games\\arkive",
+  "startedAt": 1786178934083, "procStart": "639218045301252010",
+  "version": "2.1.217", "peerProtocol": 1, "kind": "interactive",
+  "entrypoint": "sdk-cli", "name": "arkive-b8", "nameSource": "derived" }
+```
+
+Measured on a dev machine: 21 entries, **21 of 21 pids alive** — an accurate live registry,
+not stale residue. It supplies everything liveness detection needs: `pid` to test, `procStart`
+to defeat pid reuse, `sessionId` to join to the transcript, `cwd` to associate a project, and
+`kind` / `entrypoint` to tell an interactive session from a headless one.
+
+So liveness is **read a directory and check two fields**. The `SessionStart` hook is
+unnecessary for this purpose; mtime heuristics are unnecessary; and the earlier "detection is
+unsolvable" conclusion was wrong — the file-lock probe was simply looking in the wrong place.
+
+Residual risk: this is undocumented internal layout. It is plain JSON with stable-looking
+fields, so reading it is low-risk, but CADRE must degrade to confirmation-on-ambiguity if the
+directory is absent or unparseable, and a version check is warranted (`2.1.217` and `2.1.218`
+were observed coexisting).
 
 I1 therefore stands, but justified by **view coherence**, not data safety.
 
@@ -574,17 +589,25 @@ P1 is a prerequisite for both P2 and P3; P2 and P3 are independent of each other
 
 ## 12. Open questions
 
-- **`claude --remote-control [name]` — "Start an interactive session with Remote Control
-  enabled (optionally named)". This is the highest-value unknown in the document and must be
-  investigated before P2 is planned.** If it exposes a control channel into a *live
-  interactive* session, it may obsolete large parts of this design: writing to a session
-  CADRE does not own (§1b), owning the PTY in order to write (§3.1), and ending the human's
-  CLI to take over (§3.3). Codex ships `remote-control start` as well, and both vendors
-  converging on the same concept is a strong signal it is the sanctioned answer. Its
-  transport, auth model, and whether it survives without the SDK are all unknown.
-  Related: `--tmux` (with `--worktree`) shows the vendor already models multiplexed
-  terminals, and `--bg` / `claude agents` is a third session-management surface worth
-  understanding before building a parallel one.
+- ~~`claude --remote-control`~~ — **investigated and rejected; P2 stands.** It is not a local
+  control channel. The local process makes outbound HTTPS only and polls the Anthropic API,
+  which routes messages to a phone or browser client; auth is OAuth against a claude.ai
+  account. Four disqualifiers: traffic is relayed through Anthropic (incompatible with CADRE's
+  E2E data path), it permits **one controller at a time** with no handoff model (CADRE is
+  multi-human), the protocol is reverse-engineered rather than an integration surface, and —
+  most concretely — **it is disabled when `ANTHROPIC_BASE_URL` points anywhere other than
+  `api.anthropic.com`** (v2.1.196+), so it is mutually exclusive with P1's per-session endpoint
+  switching. Codex's `remote-control` is also documented as Unix-only daemonization, which
+  rules it out on the primary platform.
+- **Claude Code's local supervisor is prior art worth studying, not depending on.**
+  `~/.claude/daemon/roster.json` describes worker sessions with `pid`, `procStart`, `sessionId`,
+  `cwd`, and — notably — `rendezvousSock` and `ptySock` named pipes
+  (`\\.\pipe\cc-daemon-<id>-pty-<sessionId>`), alongside `control.key` (32 B), `pipe.key` (16 B)
+  and a `pty-pids/` directory. This is the `--bg` / `claude agents` background-agent supervisor,
+  and it is essentially the architecture §3.1 proposes: a daemon owning PTYs and exposing each
+  over local IPC. Reading it is undocumented internals, so CADRE should not speak that protocol,
+  but it validates the approach and its overlap with CADRE's purpose should be understood before
+  building a parallel supervisor. `--tmux` (with `--worktree`) is a third such surface.
 - Does `codex remote-control` expose a control channel for a running interactive session?
   Determines whether Codex ever reaches parity with §5.1.
 - Does query-level `mcpServers` lose to a global `.mcp.json` on name collision? Reported by
