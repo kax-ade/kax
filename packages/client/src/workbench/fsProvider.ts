@@ -1,0 +1,765 @@
+/**
+ * A VS Code filesystem provider for the `cadre://` scheme, backed by our own
+ * `src/fs` seam (design doc 2026-08-08-workbench-views-assistant-ui, section 6).
+ *
+ * ## Why a custom scheme
+ *
+ * A `file:` provider is global to the page and keyed only by absolute path, so
+ * two machines that both have `C:\repo` collapse onto the same URI: reads route
+ * to whichever machine registered last, workspace roots collide, and a remote
+ * session can display unrelated local files. Resources are therefore addressed
+ * as `cadre://<machineId>/<path>` and the provider routes by **authority**.
+ *
+ * ## URI encoding (chosen deliberately; see fsProvider.test.ts for the proofs)
+ *
+ * - **authority = the machine id, lower-cased.** `URI.toString()` lower-cases the
+ *   authority, so an id containing upper-case letters does not survive a
+ *   `toString()` -> `parse()` round trip and the same file would end up with two
+ *   identities. Lower-casing at construction makes the round trip exact. The
+ *   consequence is a documented product constraint: **machine ids must be unique
+ *   case-insensitively**. `MachineFileSystemRegistry` enforces it at registration.
+ *   Everything else (spaces, `@`, non-ASCII) percent-encodes and round-trips, so
+ *   no further escaping is applied.
+ * - **path = the POSIX-normalized absolute path, with a leading `/`.** On Windows
+ *   the drive letter stays as the first segment and is **lower-cased**
+ *   (`C:\work\cadre` -> `cadre://m-1/c:/work/cadre`, `uri.path === "/c:/work/cadre"`),
+ *   because `URI.toString()` lower-cases a drive letter too, and because that is
+ *   exactly what `URI.file()` produces for the `file:` scheme.
+ * - Converting **back** to a filesystem path re-upper-cases the drive letter, to
+ *   match the casing the daemon reports for session roots - `isUnderRoot` is a
+ *   string comparison, so handing `c:/work/cadre/a.ts` to a filesystem rooted at
+ *   `C:/work/cadre` would be refused as an escape. The round trip is therefore
+ *   **canonicalizing, not byte-identical**: `c:/x` and `C:/x` both map to
+ *   `cadre://m/c:/x` and both come back as `C:/x`.
+ * - A leading `/<letter>:` is only treated as a drive **on Windows**. Elsewhere it
+ *   is an ordinary directory named `c:`. One consequence is unavoidable: on a
+ *   case-sensitive machine a top-level directory literally named `C:` loses its
+ *   case in the *string* form of the URI, because `URI.toString()` folds a
+ *   leading drive letter for every scheme. `URI` objects are unaffected; only a
+ *   `toString()` -> `parse()` trip through such a path is lossy.
+ *
+ * ## Known limitations (stated, not overlooked)
+ *
+ * - `watch()` is a no-op. `@tauri-apps/plugin-fs` ships no watcher in our
+ *   dependencies, so the tree does not live-update on **external** writes.
+ *   Events for *our own* writes are synthesized and are not optional.
+ * - Text only, UTF-8. The seam is string-based, so binary files cannot be
+ *   represented. Reads of non-UTF-8 files fail at the seam; writes of non-UTF-8
+ *   bytes are refused rather than silently mangled.
+ * - `mtime`/`ctime` are 0 unless the seam supplies them. VS Code derives its etag
+ *   from mtime+size, so an external edit that preserves size may not be detected
+ *   as a conflict.
+ * - **Symlink policy: none, and the root check is lexical.** The seam exposes no
+ *   `lstat`/`realpath`, so links are followed transparently and never reported as
+ *   `FileType.SymbolicLink`; a symlink or junction *inside* a root that points
+ *   outside it is therefore traversable. This matches what `src/fs/local.ts`
+ *   already does today - the provider adds no new exposure - but it does mean the
+ *   root check contains path syntax, not the filesystem.
+ * - `create`/`overwrite` are checked and then acted on, not enforced atomically:
+ *   the seam has no exclusive-create, so a concurrent writer can win the race.
+ * - **UNC paths are refused.** See `toUriPath`.
+ * - The provider folds path case on Windows, but `src/fs/sandbox.ts` does not:
+ *   a differently-cased path this provider admits can still be refused by the
+ *   local seam's own root check. In practice every URI descends from the session
+ *   root's own casing, so the two agree.
+ */
+
+import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
+import { Emitter, type Event } from "@codingame/monaco-vscode-api/vscode/vs/base/common/event";
+import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/common/lifecycle";
+import {
+  FileChangeType,
+  FileSystemProviderCapabilities,
+  FileSystemProviderErrorCode,
+  FileType,
+  createFileSystemProviderError,
+  type IFileChange,
+  type IFileDeleteOptions,
+  type IFileOverwriteOptions,
+  type IFileSystemProviderWithFileReadWriteCapability,
+  type IFileWriteOptions,
+  toFileSystemProviderErrorCode,
+  type IStat,
+} from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
+
+import type { FileSystem } from "../fs/types.js";
+import { RemoteUnsupportedError } from "../fs/types.js";
+import { isUnderRoot, normalize } from "../fs/sandbox.js";
+
+export const CADRE_SCHEME = "cadre";
+
+// ---------------------------------------------------------------------------
+// Platform
+// ---------------------------------------------------------------------------
+
+/**
+ * Windows changes three things: `/c:/...` means a drive, path comparison folds
+ * case, and the OS error numbers in seam messages are the Win32 ones.
+ *
+ * `navigator.platform` is deprecated but is the only synchronous signal here and
+ * is already what `services.ts` uses. Note the deliberate difference from that
+ * file: it folds case on macOS too (matching VS Code's `file:` behaviour on a
+ * default APFS volume); here only Windows folds, so a case-sensitive macOS
+ * volume behaves correctly and a case-insensitive one only risks two URIs for
+ * one file, which is the safer failure.
+ */
+export function detectWindows(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const platform = navigator.platform || "";
+  if (platform) return /^win/i.test(platform);
+  return /windows/i.test(navigator.userAgent || "");
+}
+
+export interface PathOptions {
+  /** Force Windows path semantics. Defaults to `detectWindows()`. */
+  windows?: boolean;
+}
+
+const DRIVE = /^[a-zA-Z]:/;
+
+// ---------------------------------------------------------------------------
+// URI <-> path
+// ---------------------------------------------------------------------------
+
+/** Build the `cadre://<machineId>/<path>` URI for a filesystem path. */
+export function toCadreUri(machineId: string, path: string, opts: PathOptions = {}): URI {
+  const authority = toAuthority(machineId);
+  return URI.from({ scheme: CADRE_SCHEME, authority, path: toUriPath(path, opts) });
+}
+
+/** Parse a `cadre://` URI back into its machine id and filesystem path. */
+export function fromCadreUri(resource: URI, opts: PathOptions = {}): { machineId: string; path: string } {
+  if (resource.scheme !== CADRE_SCHEME) {
+    throw new Error(`not a ${CADRE_SCHEME}: URI: ${resource.toString()}`);
+  }
+  if (!resource.authority) {
+    throw new Error(`${CADRE_SCHEME}: URI carries no machine id: ${resource.toString()}`);
+  }
+  return { machineId: resource.authority, path: fromUriPath(resource.path, opts) };
+}
+
+/**
+ * The authority form of a machine id. Lower-case because `URI.toString()`
+ * lower-cases the authority and we need the round trip to be exact.
+ */
+export function toAuthority(machineId: string): string {
+  const id = machineId.trim();
+  if (!id) throw new Error("machine id must not be empty");
+  if (/[/?#]/.test(id)) throw new Error(`machine id must not contain "/", "?" or "#": ${machineId}`);
+  return id.toLowerCase();
+}
+
+/** Filesystem path -> `URI.path` (always absolute, always forward slashes). */
+export function toUriPath(path: string, opts: PathOptions = {}): string {
+  const windows = opts.windows ?? detectWindows();
+  // UNC is refused, not mishandled: `normalize()` in src/fs/sandbox.ts collapses
+  // the leading "\\\\" of "\\\\server\\share\\x" to a single "/", silently turning
+  // the share host into a top-level directory. Supporting UNC means teaching the
+  // shared normalizer about it, which is out of scope here; failing loudly beats
+  // routing writes to a path that does not exist.
+  if (windows && /^[\\/]{2}/.test(path)) {
+    throw new Error(`UNC paths are not supported by the cadre:// provider: ${path}`);
+  }
+  let p = normalize(path);
+  if (windows && DRIVE.test(p)) {
+    // "C:work" is drive-*relative*; silently promoting it to "C:/work" would
+    // address a different file.
+    if (p.length > 2 && p[2] !== "/") throw new Error(`path must be absolute: ${path}`);
+    // "/c:/work" is what URI.file() produces and what URI.toString() survives.
+    p = p[0].toLowerCase() + p.slice(1);
+    return "/" + p.replace(/^([a-z]:)\/?/, "$1/");
+  }
+  if (!p.startsWith("/")) throw new Error(`path must be absolute: ${path}`);
+  return p;
+}
+
+/** `URI.path` -> filesystem path, in the casing the seam expects. */
+export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
+  const windows = opts.windows ?? detectWindows();
+  let p = uriPath;
+  if (windows && /^\/[a-zA-Z]:/.test(p)) {
+    // Upper-case the drive: VS Code emits "c:", the daemon reports "C:", and
+    // isUnderRoot compares strings.
+    p = p.slice(1);
+    p = p[0].toUpperCase() + p.slice(1);
+  }
+  return normalize(p);
+}
+
+// ---------------------------------------------------------------------------
+// Machine routing
+// ---------------------------------------------------------------------------
+
+/** What a `cadre://` authority resolves to. */
+export interface MachineFileSystem {
+  /** The seam every operation on this machine goes through. */
+  fs: FileSystem;
+  /**
+   * The absolute roots this machine exposes. A resource that is not under one of
+   * them is refused with `NoPermissions` - this is where `..` escapes die, since
+   * `toUriPath`/`fromUriPath` normalize `..` away first.
+   *
+   * An empty list exposes nothing. (`isUnderRoot("", p)` is true for every
+   * absolute path, so an empty *root string* is skipped rather than trusted.)
+   */
+  roots: readonly string[];
+  /**
+   * Whether **this machine** uses Windows path semantics - drive letters and
+   * case-folded comparison. Defaults to the provider's own setting, which sniffs
+   * the machine the UI runs on. Getting this from the machine matters as soon as
+   * a Windows client drives a Linux host: folding case there would let
+   * `/srv/root/secret` pass a check against a root of `/srv/Root`.
+   *
+   * Caveat that cannot be fixed here: `FileSystemProviderCapabilities` is
+   * per-scheme, not per-authority, so the *capability* VS Code sees is still the
+   * provider-wide one. Mixed fleets will have VS Code comparing some URIs with
+   * the wrong case sensitivity even though our own boundary check is right.
+   */
+  windows?: boolean;
+}
+
+/**
+ * Resolves an authority to a filesystem. May return `undefined` for an unknown
+ * machine and may throw `RemoteUnsupportedError` for a machine we cannot reach;
+ * both surface as `Unavailable`.
+ */
+export type MachineResolver = (
+  machineId: string,
+) => MachineFileSystem | undefined | Promise<MachineFileSystem | undefined>;
+
+/**
+ * A resolver backed by a mutable map, for callers that would otherwise write one.
+ * Registration is the only place that can catch the case-insensitive machine-id
+ * collision the authority encoding implies, so it is checked here.
+ */
+export class MachineFileSystemRegistry {
+  private readonly machines = new Map<string, MachineFileSystem>();
+  private readonly ids = new Map<string, string>();
+
+  register(machineId: string, machine: MachineFileSystem): IDisposable {
+    const authority = toAuthority(machineId);
+    const existing = this.ids.get(authority);
+    if (existing !== undefined && existing !== machineId) {
+      throw new Error(
+        `machine ids "${existing}" and "${machineId}" collide as the same cadre:// authority ` +
+          `"${authority}"; machine ids must be unique case-insensitively`,
+      );
+    }
+    this.ids.set(authority, machineId);
+    this.machines.set(authority, machine);
+    return {
+      dispose: () => {
+        if (this.machines.get(authority) === machine) {
+          this.machines.delete(authority);
+          this.ids.delete(authority);
+        }
+      },
+    };
+  }
+
+  /** Usable directly as a {@link MachineResolver}. */
+  readonly resolve: MachineResolver = (machineId) => this.machines.get(machineId.toLowerCase());
+}
+
+// ---------------------------------------------------------------------------
+// Error translation
+// ---------------------------------------------------------------------------
+
+interface ErrnoRule {
+  code: FileSystemProviderErrorCode;
+  /** Symbolic errno names, matched exactly against `err.code` or a message prefix. */
+  errnos: string[];
+  /** Human-readable phrasings, POSIX and Win32, matched as a last resort. */
+  phrases?: string[];
+  /** `os error N` numbers, which only mean this on the matching platform. */
+  posix?: number[];
+  win32?: number[];
+}
+
+/**
+ * The seam throws whatever its backend threw. Under Tauri that is a Rust
+ * `std::io::Error` rendered as text ("... (os error 2)") with no `code`
+ * property; under Node it is an `Error` with `code: "ENOENT"` and a message that
+ * starts with the same token. The resulting mapping mirrors VS Code's own
+ * `diskFileSystemProvider`, extended with the quota/size/lock codes the provider
+ * API defines.
+ */
+const ERRNO_RULES: readonly ErrnoRule[] = [
+  {
+    code: FileSystemProviderErrorCode.FileNotFound,
+    errnos: ["ENOENT"],
+    phrases: ["no such file or directory", "cannot find the file", "cannot find the path"],
+    posix: [2],
+    win32: [2, 3],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileExists,
+    errnos: ["EEXIST"],
+    phrases: ["file exists", "already exists"],
+    posix: [17],
+    win32: [80, 183],
+  },
+  {
+    code: FileSystemProviderErrorCode.NoPermissions,
+    errnos: ["EACCES", "EPERM", "EROFS"],
+    phrases: ["permission denied", "access is denied", "read-only file system"],
+    posix: [1, 13, 30],
+    win32: [5, 19],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileNotADirectory,
+    errnos: ["ENOTDIR"],
+    phrases: ["not a directory"],
+    posix: [20],
+    win32: [267],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileIsADirectory,
+    errnos: ["EISDIR"],
+    phrases: ["is a directory"],
+    posix: [21],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileExceedsStorageQuota,
+    errnos: ["ENOSPC", "EDQUOT"],
+    phrases: ["no space left on device", "disk quota exceeded", "not enough space on the disk"],
+    posix: [28, 122],
+    win32: [39, 112],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileTooLarge,
+    errnos: ["EFBIG"],
+    phrases: ["file too large"],
+    posix: [27],
+  },
+  {
+    code: FileSystemProviderErrorCode.FileWriteLocked,
+    errnos: ["EBUSY", "ETXTBSY"],
+    phrases: ["being used by another process", "sharing violation", "text file busy"],
+    posix: [16, 26],
+    win32: [32, 33],
+  },
+];
+
+/**
+ * Whether VS Code itself would recognize this error's code - which is the only
+ * test that matters, since VS Code reads it back with `toFileSystemProviderErrorCode`.
+ * Deliberately *not* "has a string `code`": a Node error carries `code: "ENOENT"`,
+ * and treating that as already-translated would hand the Explorer a code it does
+ * not understand instead of `FileNotFound`.
+ */
+function isProviderError(err: unknown): err is Error {
+  return (
+    err instanceof Error &&
+    toFileSystemProviderErrorCode(err) !== FileSystemProviderErrorCode.Unknown
+  );
+}
+
+/** The code of an error we produced, for our own branching. */
+function codeOfProviderError(err: unknown): FileSystemProviderErrorCode {
+  return toFileSystemProviderErrorCode(err instanceof Error ? err : undefined);
+}
+
+/**
+ * Translate anything the seam threw into a `FileSystemProviderError`. Without
+ * this the Explorer reports every failure identically and "file not found"
+ * becomes indistinguishable from "the machine is offline".
+ *
+ * Signals are consulted strongest-first - `err.code`, then the `ENOENT: ...`
+ * message prefix, then the platform's `os error N`, and only then loose phrase
+ * matching. Order matters: a phrase search over the whole message would let a
+ * *path* decide the code, mapping `EACCES: permission denied, open
+ * '/x/enoent/y'` to `FileNotFound`.
+ */
+export function toProviderError(err: unknown, opts: PathOptions = {}): Error {
+  if (err instanceof RemoteUnsupportedError) {
+    return createFileSystemProviderError(err, FileSystemProviderErrorCode.Unavailable);
+  }
+  if (isProviderError(err)) return err; // already translated; keep the code
+  const windows = opts.windows ?? detectWindows();
+  const error = err instanceof Error ? err : new Error(String(err));
+
+  const rawCode = (err as { code?: unknown } | undefined)?.code;
+  const nodeCode = typeof rawCode === "string" ? rawCode.toUpperCase() : "";
+  const prefix = /^\s*([A-Z]{4,8})\b/.exec(error.message)?.[1] ?? "";
+  const errno = Number(/os error (\d+)/i.exec(error.message)?.[1] ?? NaN);
+  const phrases = error.message.toLowerCase();
+
+  const match =
+    ERRNO_RULES.find((r) => nodeCode !== "" && r.errnos.includes(nodeCode)) ??
+    ERRNO_RULES.find((r) => prefix !== "" && r.errnos.includes(prefix)) ??
+    (Number.isNaN(errno)
+      ? undefined
+      : ERRNO_RULES.find((r) => (windows ? r.win32 : r.posix)?.includes(errno))) ??
+    ERRNO_RULES.find((r) => r.phrases?.some((p) => phrases.includes(p)));
+
+  return createFileSystemProviderError(error, match?.code ?? FileSystemProviderErrorCode.Unknown);
+}
+
+function providerError(message: string, code: FileSystemProviderErrorCode): Error {
+  return createFileSystemProviderError(new Error(message), code);
+}
+
+// ---------------------------------------------------------------------------
+// Optional seam extensions
+// ---------------------------------------------------------------------------
+
+/**
+ * `FileSystem` (src/fs/types.ts) has no mkdir/delete/rename, but
+ * `IFileSystemProvider` requires all three. A seam that implements this
+ * interface gets working mutation; one that does not fails those operations with
+ * `Unavailable` rather than pretending to succeed.
+ */
+export interface MutatingFileSystem extends FileSystem {
+  mkdir(path: string): Promise<void>;
+  delete(path: string, opts: { recursive: boolean }): Promise<void>;
+  rename(from: string, to: string, opts: { overwrite: boolean }): Promise<void>;
+}
+
+/** `stat` may carry timestamps; the base seam does not, and 0 means "unknown". */
+interface SeamStat {
+  size: number;
+  isDir: boolean;
+  mtime?: number;
+  ctime?: number;
+}
+
+function mutating(fs: FileSystem, op: keyof MutatingFileSystem): MutatingFileSystem {
+  if (typeof (fs as Partial<MutatingFileSystem>)[op] !== "function") {
+    throw providerError(
+      `this filesystem does not support ${op}()`,
+      FileSystemProviderErrorCode.Unavailable,
+    );
+  }
+  return fs as MutatingFileSystem;
+}
+
+// ---------------------------------------------------------------------------
+// Provider
+// ---------------------------------------------------------------------------
+
+export interface CadreFileSystemProviderOptions extends PathOptions {
+  /** Routes an authority to a filesystem. */
+  resolve: MachineResolver;
+}
+
+interface Located {
+  machineId: string;
+  machine: MachineFileSystem;
+  fs: FileSystem;
+  path: string;
+  /** This machine's path semantics, not necessarily the UI host's. */
+  windows: boolean;
+  /** The canonical URI, re-emitted in change events so identities cannot fork. */
+  uri: URI;
+}
+
+export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadWriteCapability {
+  private readonly resolveMachine: MachineResolver;
+  private readonly windows: boolean;
+
+  private readonly _onDidChangeFile = new Emitter<readonly IFileChange[]>();
+  readonly onDidChangeFile: Event<readonly IFileChange[]> = this._onDidChangeFile.event;
+
+  // Capabilities never change for this provider, but the member is required.
+  private readonly _onDidChangeCapabilities = new Emitter<void>();
+  readonly onDidChangeCapabilities: Event<void> = this._onDidChangeCapabilities.event;
+
+  readonly capabilities: FileSystemProviderCapabilities;
+
+  constructor(options: CadreFileSystemProviderOptions) {
+    this.resolveMachine = options.resolve;
+    this.windows = options.windows ?? detectWindows();
+    this.capabilities =
+      FileSystemProviderCapabilities.FileReadWrite |
+      (this.windows ? 0 : FileSystemProviderCapabilities.PathCaseSensitive);
+  }
+
+  dispose(): void {
+    this._onDidChangeFile.dispose();
+    this._onDidChangeCapabilities.dispose();
+  }
+
+  /**
+   * No watcher exists. `@tauri-apps/plugin-fs` ships none in our dependencies, so
+   * this returns an inert disposable and the tree does not refresh on external
+   * writes. Deliberate and scoped: a real watcher is follow-up work, and every
+   * change *we* make is reported through `onDidChangeFile` below.
+   */
+  watch(): IDisposable {
+    return { dispose: () => {} };
+  }
+
+  // -- routing ---------------------------------------------------------------
+
+  private async locate(resource: URI): Promise<Located> {
+    if (resource.scheme !== CADRE_SCHEME || !resource.authority) {
+      throw providerError(
+        `not a routable ${CADRE_SCHEME}:// resource: ${resource.toString()}`,
+        FileSystemProviderErrorCode.Unavailable,
+      );
+    }
+    const machineId = resource.authority;
+
+    let machine: MachineFileSystem | undefined;
+    try {
+      machine = await this.resolveMachine(machineId);
+    } catch (err) {
+      throw toProviderError(err, { windows: this.windows });
+    }
+    if (!machine) {
+      throw providerError(
+        `no filesystem is registered for machine "${machineId}"`,
+        FileSystemProviderErrorCode.Unavailable,
+      );
+    }
+    return this.locateOn(machine, machineId, resource);
+  }
+
+  /**
+   * The half of `locate` that does not consult the resolver, so a two-resource
+   * operation can validate both ends against the *same* `MachineFileSystem`.
+   * Resolving twice would let a registration change between the awaits hand one
+   * filesystem a path that was only ever checked against another's roots.
+   */
+  private locateOn(machine: MachineFileSystem, machineId: string, resource: URI): Located {
+    // Path semantics come from the addressed machine, not the UI host.
+    const windows = machine.windows ?? this.windows;
+    const fold = (p: string) => (windows ? p.toLowerCase() : p);
+
+    let path: string;
+    let uri: URI;
+    try {
+      path = fromUriPath(resource.path, { windows });
+      uri = toCadreUri(machineId, path, { windows });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw providerError(message, FileSystemProviderErrorCode.Unavailable);
+    }
+
+    const probe = fold(path);
+    const allowed = machine.roots.some((root) => {
+      const r = fold(normalize(root));
+      return r !== "" && isUnderRoot(r, probe);
+    });
+    if (!allowed) {
+      throw providerError(
+        `path is outside every root of machine "${machineId}": ${path}`,
+        FileSystemProviderErrorCode.NoPermissions,
+      );
+    }
+
+    return { machineId, machine, fs: machine.fs, path, windows, uri };
+  }
+
+  private async run<T>(fn: () => Promise<T>, windows = this.windows): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      throw toProviderError(err, { windows });
+    }
+  }
+
+  private fire(...changes: IFileChange[]): void {
+    this._onDidChangeFile.fire(changes);
+  }
+
+  // -- reads -----------------------------------------------------------------
+
+  async stat(resource: URI): Promise<IStat> {
+    const { fs, path, windows } = await this.locate(resource);
+    const s: SeamStat = await this.run(() => fs.stat(path), windows);
+    return {
+      type: s.isDir ? FileType.Directory : FileType.File,
+      size: s.size,
+      mtime: s.mtime ?? 0,
+      ctime: s.ctime ?? 0,
+    };
+  }
+
+  async readdir(resource: URI): Promise<[string, FileType][]> {
+    const { fs, path, windows } = await this.locate(resource);
+    const entries = await this.run(() => fs.readDir(path), windows);
+    return entries.map((e) => [e.name, e.isDir ? FileType.Directory : FileType.File]);
+  }
+
+  async readFile(resource: URI): Promise<Uint8Array> {
+    const { fs, path, windows } = await this.locate(resource);
+    let text: string;
+    try {
+      text = await fs.readFile(path);
+    } catch (err) {
+      throw await this.explainReadFailure(err, fs, path, windows);
+    }
+    return new TextEncoder().encode(text);
+  }
+
+  /**
+   * Reading a *directory* fails with the OS's generic access error - EISDIR on
+   * POSIX but plain "access is denied" on Windows - so the raw translation would
+   * tell the Explorer "no permissions" for something it can see is a folder. One
+   * extra stat, on the failure path only, turns that into `FileIsADirectory`.
+   */
+  private async explainReadFailure(
+    err: unknown,
+    fs: FileSystem,
+    path: string,
+    windows: boolean,
+  ): Promise<Error> {
+    const translated = toProviderError(err, { windows });
+    const code = codeOfProviderError(translated);
+    if (code === FileSystemProviderErrorCode.NoPermissions || code === FileSystemProviderErrorCode.Unknown) {
+      try {
+        if ((await fs.stat(path)).isDir) {
+          return providerError(`path is a directory: ${path}`, FileSystemProviderErrorCode.FileIsADirectory);
+        }
+      } catch {
+        // The stat failed too; the original error is the more informative one.
+      }
+    }
+    return translated;
+  }
+
+  // -- writes ----------------------------------------------------------------
+
+  async writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> {
+    const { fs, path, uri, windows } = await this.locate(resource);
+
+    // `create`/`overwrite` are enforced by checking first and writing after: the
+    // seam has no exclusive-create, so a file appearing between the two loses the
+    // race. Unavoidable without a new seam operation; noted rather than hidden.
+    const existing = await this.statOrUndefined(fs, path, windows);
+    if (!existing && !opts.create) {
+      throw providerError(`file does not exist: ${path}`, FileSystemProviderErrorCode.FileNotFound);
+    }
+    if (existing && !opts.overwrite) {
+      throw providerError(`file already exists: ${path}`, FileSystemProviderErrorCode.FileExists);
+    }
+    if (existing?.isDir) {
+      throw providerError(`path is a directory: ${path}`, FileSystemProviderErrorCode.FileIsADirectory);
+    }
+
+    // Strict UTF-8: the seam is string-based, so bytes that are not UTF-8 cannot
+    // be represented. Refusing beats writing mojibake into the user's file.
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(content);
+    } catch {
+      throw providerError(
+        `refusing to write ${path}: contents are not valid UTF-8 and this provider is text-only`,
+        FileSystemProviderErrorCode.Unknown,
+      );
+    }
+
+    await this.run(() => fs.writeFile(path, text), windows);
+    this.fire({ type: existing ? FileChangeType.UPDATED : FileChangeType.ADDED, resource: uri });
+  }
+
+  async mkdir(resource: URI): Promise<void> {
+    const { fs, path, uri, windows } = await this.locate(resource);
+    await this.run(() => mutating(fs, "mkdir").mkdir(path), windows);
+    this.fire({ type: FileChangeType.ADDED, resource: uri });
+  }
+
+  async delete(resource: URI, opts: IFileDeleteOptions): Promise<void> {
+    const { fs, path, uri, windows } = await this.locate(resource);
+    const target = await this.statOrUndefined(fs, path, windows);
+    if (!target) {
+      throw providerError(`file does not exist: ${path}`, FileSystemProviderErrorCode.FileNotFound);
+    }
+    if (target.isDir && !opts.recursive) {
+      const children = await this.run(() => fs.readDir(path), windows);
+      if (children.length > 0) {
+        // There is no ENOTEMPTY in FileSystemProviderErrorCode; VS Code's own
+        // disk provider also falls through to Unknown for it.
+        throw providerError(
+          `directory is not empty: ${path}`,
+          FileSystemProviderErrorCode.Unknown,
+        );
+      }
+    }
+    // `useTrash` is ignored: we do not advertise the Trash capability, so VS Code
+    // does not ask for it.
+    await this.run(() => mutating(fs, "delete").delete(path, { recursive: opts.recursive }), windows);
+    this.fire({ type: FileChangeType.DELETED, resource: uri });
+  }
+
+  async rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> {
+    if (from.authority.toLowerCase() !== to.authority.toLowerCase()) {
+      throw providerError(
+        `cannot rename across machines: ${from.toString()} -> ${to.toString()}`,
+        FileSystemProviderErrorCode.Unavailable,
+      );
+    }
+    // One resolve, two validations: see locateOn.
+    const source = await this.locate(from);
+    const target = this.locateOn(source.machine, source.machineId, to);
+    const { fs, windows } = source;
+
+    if (!(await this.statOrUndefined(fs, source.path, windows))) {
+      throw providerError(`file does not exist: ${source.path}`, FileSystemProviderErrorCode.FileNotFound);
+    }
+    const existingTarget = await this.statOrUndefined(fs, target.path, windows);
+    // A case-only rename on a case-insensitive filesystem stats the *source*, so
+    // treating that as a conflict would make "foo.ts" -> "Foo.ts" impossible.
+    // VS Code's file service deliberately lets this reach the provider - it sets
+    // `isSameResourceWithDifferentPathCase` and skips its own exists check - so
+    // the provider has to allow it too.
+    const caseOnly =
+      windows && source.path !== target.path && source.path.toLowerCase() === target.path.toLowerCase();
+    if (existingTarget && !opts.overwrite && !caseOnly) {
+      throw providerError(`file already exists: ${target.path}`, FileSystemProviderErrorCode.FileExists);
+    }
+
+    await this.run(
+      () => mutating(fs, "rename").rename(source.path, target.path, { overwrite: opts.overwrite }),
+      windows,
+    );
+    this.fire(
+      { type: FileChangeType.DELETED, resource: source.uri },
+      {
+        type: existingTarget && !caseOnly ? FileChangeType.UPDATED : FileChangeType.ADDED,
+        resource: target.uri,
+      },
+    );
+  }
+
+  /** `stat` that answers "missing" instead of throwing; anything else propagates. */
+  private async statOrUndefined(
+    fs: FileSystem,
+    path: string,
+    windows = this.windows,
+  ): Promise<SeamStat | undefined> {
+    try {
+      return await fs.stat(path);
+    } catch (err) {
+      const translated = toProviderError(err, { windows });
+      if (codeOfProviderError(translated) === FileSystemProviderErrorCode.FileNotFound) {
+        return undefined;
+      }
+      throw translated;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Registration
+// ---------------------------------------------------------------------------
+
+/**
+ * Install the provider for the `cadre://` scheme.
+ *
+ * The import is lazy for the same reason every VS Code import in
+ * `services.ts` is: those packages ship CSS that only Vite's `?inline` plugin
+ * can load, and a static import would reach any jsdom test that transitively
+ * imports this module.
+ *
+ * Must be called **before** `initialize()` - `registerCustomProvider` calls
+ * `checkServicesNotInitialized()` and throws afterwards.
+ */
+export async function registerCadreFileSystemProvider(
+  provider: CadreFileSystemProvider,
+): Promise<void> {
+  const { registerCustomProvider } = await import("@codingame/monaco-vscode-files-service-override");
+  registerCustomProvider(CADRE_SCHEME, provider);
+}
