@@ -54,7 +54,12 @@ Division of labor for development work in this repo:
 
   Use the MCP server or `codex exec` for reviews that aren't diff-shaped, such as
   critiquing a spec or a measurement.
-- Two quirks of Codex on this machine:
+- Three quirks of Codex on this machine:
+  - **`codex` is not reliably on `PATH`.** The working binary is
+    `C:\Users\ADMIN\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe` (`codex-cli 0.147.0`).
+    A WinGet shim of the same name exists and a subagent may find neither, so **invoke the
+    absolute path** rather than concluding Codex is unavailable and skipping the review.
+    The MCP server has also returned `401 INVALID_API_KEY`; the CLI is the dependable route.
   - Its sandbox frequently fails to read files (Windows error 1312), so **paste the
     relevant excerpts into the prompt** instead of relying on it to open them.
   - It will confidently assert things that are wrong. Push back with evidence; verify
