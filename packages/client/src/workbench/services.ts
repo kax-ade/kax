@@ -26,11 +26,12 @@
  */
 
 import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/common/lifecycle";
+import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
 import type { FileSystem } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import { platform as defaultPlatform, type Platform } from "../platform/index.js";
-import { CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
+import { CADRE_SCHEME, CadreFileSystemProvider, detectWindows, toCadreUri } from "./fsProvider.js";
 import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
 import { initSessionPanes } from "./panes.js";
 import { registerCadreThemes } from "./theme.js";
@@ -168,12 +169,168 @@ export function registeredRoots(): string[] {
   return out;
 }
 
-/** The first local session root, which becomes the initial workspace folder. */
-function initialRoot(): { machineId: string; root: string } | undefined {
+// ---------------------------------------------------------------------------
+// Workspace roots (the Explorer's roots)
+// ---------------------------------------------------------------------------
+
+/**
+ * The workspace file, and therefore **the storage identity of this app**.
+ *
+ * `IStorageService` scopes WORKSPACE storage to an IndexedDB database named after
+ * `getWorkspaceIdentifier().id`, which for a `workspaceUri` is
+ * `hash(workspaceUri.toString())` and for a `folderUri` is `hash(folderUri)`
+ * (`platform/workspaces/common/workspaceIdentifier.js`). That is the storage the
+ * editor part restores tabs from, so this constant must never change: change it
+ * and every user's tab layout is orphaned, silently, in the shape of "the app
+ * opened with no tabs".
+ *
+ * It is a constant **because** it has to be. The cutover keyed the workspace on
+ * the first local session's cwd, which made the storage scope depend on which
+ * session happened to arrive first - open a different project first and the
+ * layout appears to have been lost. A fixed identity is what lets roots come and
+ * go without touching storage at all.
+ *
+ * `vscode-userdata:` is served by an in-memory provider in our override set
+ * (`files-service-override` only swaps it for IndexedDB if `createIndexedDBProviders()`
+ * is called, and we do not call it), so the file itself is rebuilt from live
+ * sessions on every boot. That is the behaviour we want: the *identity* persists,
+ * the *folder list* does not, and a root belonging to a session that no longer
+ * exists cannot come back from disk.
+ *
+ * The **file name is user-visible**: `ExplorerView.name` is
+ * `ILabelService.getWorkspaceLabel()`, which for a multi-root workspace is the
+ * config file's basename plus " (Workspace)". So the file explorer pane is
+ * titled "Files (Workspace)" rather than being named after whichever checkout
+ * happened to be first.
+ */
+export const WORKSPACE_CONFIG_URI = URI.from({
+  scheme: "vscode-userdata",
+  path: "/User/Files.code-workspace",
+});
+
+/**
+ * Every distinct local session root, registered with the `cadre://` provider.
+ *
+ * "Distinct" is by `(machine, normalized cwd)`: several sessions in one checkout
+ * are one Explorer root, not one root per session. Remote sessions are skipped -
+ * there is no filesystem seam to read them through, so a root would resolve to
+ * `Unavailable` for every file under it.
+ */
+async function localSessionRoots(): Promise<URI[]> {
   const { sessions, localMachineId } = readSessions();
-  const local = sessions.find((s) => s.machineId === localMachineId && s.cwd);
-  if (!local) return undefined;
-  return { machineId: local.machineId, root: normalize(local.cwd) };
+  const seen = new Set<string>();
+  const roots: URI[] = [];
+  // Path case is folded only on Windows, matching `fsProvider`'s single
+  // case-folding policy. Folding everywhere would silently merge `/work/Foo` and
+  // `/work/foo` - two different checkouts on a case-sensitive filesystem - into
+  // one Explorer root, and the second session's tree would simply never appear.
+  const windows = detectWindows();
+  for (const session of sessions) {
+    if (session.machineId !== localMachineId || !session.cwd) continue;
+    const root = normalize(session.cwd);
+    // The machine id folds unconditionally: it becomes a URI authority, which
+    // `URI.toString()` lower-cases, so two ids differing only in case are one
+    // machine by construction (see `fsProvider.toAuthority`).
+    const key = `${session.machineId.toLowerCase()}|${windows ? root.toLowerCase() : root}`;
+    if (!root || seen.has(key)) continue;
+    seen.add(key);
+    if (!(await registerWorkspaceRoot(session.machineId, root))) continue;
+    roots.push(toCadreUri(session.machineId, root));
+  }
+  return roots;
+}
+
+/**
+ * Reconcile the Explorer's roots with the open local sessions.
+ *
+ * Multi-root works here only because the workspace is bootstrapped in
+ * `WorkbenchState.WORKSPACE` (a `workspaceUri`, not a `folderUri`). In
+ * `WorkbenchState.FOLDER` this is not merely awkward, it is impossible:
+ * `AbstractWorkspaceEditingService.doAddFolders` routes a single-folder workspace
+ * through `createAndEnterWorkspace` -> `enterWorkspace`, and monaco-vscode-api's
+ * `MonacoWorkspaceEditingService` marks `enterWorkspace` `unsupported`, so the
+ * call throws `Error: unsupported` and nothing is added. Going the other way and
+ * calling `IWorkspaceContextService.updateFolders` directly is worse: it returns
+ * early with no error at all when the state is not `WORKSPACE`.
+ *
+ * Serialized, because two overlapping reconciliations would each diff against the
+ * pre-change folder list and add the same root twice.
+ *
+ * **Resolves `false` rather than rejecting**, and the caller has to care.
+ * `addFolders` and `removeFolders` are two calls, so a failure can leave the
+ * workspace half-reconciled - a removed root still showing, or a new one absent.
+ * Reporting that lets `main.tsx` decline to remember the session set as applied,
+ * so the next store change recomputes the diff from what the workspace *actually*
+ * holds and finishes the job. Rejecting instead would make every caller's
+ * `void sync()` an unhandled rejection, and swallowing it would make a
+ * half-applied workspace permanent.
+ *
+ * **What this deliberately does not undo:** removing a folder does **not**
+ * unregister that root from the `cadre://` provider. A file from that checkout
+ * may still be open in a tab, and revoking read access underneath it would break
+ * a buffer the user can see, to no benefit - the root was legitimately granted by
+ * a session that existed. The consequence is stated rather than hidden: provider
+ * roots are per-page and only ever grow, so a page that has seen a checkout can
+ * still resolve URIs under it after the Explorer stops showing it.
+ */
+let syncing: Promise<unknown> = Promise.resolve();
+
+export function syncWorkspaceRoots(): Promise<boolean> {
+  const run = syncing.then(reconcileWorkspaceRoots, reconcileWorkspaceRoots);
+  // The queue chains on a settled promise: a rejected `syncing` would make every
+  // later call take the rejection path forever.
+  syncing = run.catch(() => false);
+  return run;
+}
+
+async function reconcileWorkspaceRoots(): Promise<boolean> {
+  try {
+    await workbenchReady();
+    const desired = await localSessionRoots();
+    const [{ getService, IWorkspaceContextService }, { IWorkspaceEditingService }] = await Promise.all([
+      import("@codingame/monaco-vscode-api"),
+      import(
+        "@codingame/monaco-vscode-api/vscode/vs/workbench/services/workspaces/common/workspaceEditing.service"
+      ),
+    ]);
+    const contextService = await getService(IWorkspaceContextService);
+    // Only our own roots are reconciled. Anything else in the folder list was put
+    // there by something that is not this function, and removing it would be a
+    // surprise rather than a cleanup.
+    const current = contextService
+      .getWorkspace()
+      .folders.map((folder) => folder.uri)
+      .filter((uri) => uri.scheme === CADRE_SCHEME);
+
+    const wanted = new Set(desired.map((uri) => uri.toString()));
+    const held = new Set(current.map((uri) => uri.toString()));
+    const toAdd = desired.filter((uri) => !held.has(uri.toString()));
+    const toRemove = current.filter((uri) => !wanted.has(uri.toString()));
+    if (toAdd.length === 0 && toRemove.length === 0) return true;
+
+    const editingService = (await getService(IWorkspaceEditingService)) as unknown as {
+      addFolders(folders: { uri: URI }[], donotNotifyError?: boolean): Promise<void>;
+      removeFolders(folders: URI[], donotNotifyError?: boolean): Promise<void>;
+    };
+    // Add before remove: removing the last folder leaves a workspace with none,
+    // which collapses the Explorer to an empty tree for the frame in between.
+    if (toAdd.length > 0) await editingService.addFolders(toAdd.map((uri) => ({ uri })), true);
+    if (toRemove.length > 0) await editingService.removeFolders(toRemove, true);
+    return true;
+  } catch (err) {
+    // Logged, not thrown: the Explorer showing the wrong roots is a degradation,
+    // not a reason to break whatever store update triggered this.
+    console.error("[cadre] could not reconcile the Explorer roots", err);
+    return false;
+  }
+}
+
+/** Test/inspection seam: the Explorer roots, as `cadre://` URI strings. */
+export async function workspaceRoots(): Promise<string[]> {
+  await workbenchReady();
+  const { getService, IWorkspaceContextService } = await import("@codingame/monaco-vscode-api");
+  const contextService = await getService(IWorkspaceContextService);
+  return contextService.getWorkspace().folders.map((folder) => folder.uri.toString());
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +357,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
       { initialize },
       { default: getConfigurationServiceOverride },
       { default: getExplorerServiceOverride },
-      { default: getFilesServiceOverride },
+      { default: getFilesServiceOverride, initFile },
       { default: getKeybindingsServiceOverride },
       { default: getLanguagesServiceOverride },
       { default: getModelServiceOverride },
@@ -249,14 +406,28 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
       }),
     );
 
-    // The initial workspace folder. VS Code has one workspace per page and the
-    // identity must stay stable across runs, because it scopes the WORKSPACE
-    // storage that restores the editor layout - so this is read once, here, and
-    // later sessions add roots through `registerWorkspaceRoot` rather than
-    // re-opening a different workspace.
-    const first = initialRoot();
-    const registered = first ? await registerWorkspaceRoot(first.machineId, first.root) : undefined;
-    const folderUri = registered && first ? toCadreUri(first.machineId, first.root) : undefined;
+    /**
+     * The workspace: **multi-root from the first frame**, whether or not there is
+     * more than one root yet.
+     *
+     * This is not a cosmetic choice of shape. VS Code has one workspace per page
+     * and only a `WorkbenchState.WORKSPACE` one accepts folders afterwards (see
+     * `syncWorkspaceRoots`), so a page that boots single-folder can never grow a
+     * second root - and the transition that would fix that is the one thing this
+     * migration cannot afford, because it re-keys the storage the editor layout
+     * restores from.
+     *
+     * The config file is seeded with whatever roots exist right now, which in the
+     * real app is usually none: sessions arrive after `bootConnect`, and each one
+     * adds its root through `syncWorkspaceRoots`. Seeding still matters for the
+     * scenarios page, where the store is already populated before `initialize`.
+     */
+    const folders = await localSessionRoots();
+    await initFile(
+      WORKSPACE_CONFIG_URI,
+      JSON.stringify({ folders: folders.map((uri) => ({ uri: uri.toString() })) }),
+      { overwrite: true },
+    );
 
     await initialize(
       {
@@ -306,7 +477,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
           "workbench.tips.enabled": false,
         },
         workspaceProvider: {
-          workspace: folderUri ? { folderUri } : undefined,
+          workspace: { workspaceUri: WORKSPACE_CONFIG_URI },
           trusted: true,
           // Nothing may re-open a different workspace: that would change the
           // storage scope and lose the persisted editor layout.
@@ -327,6 +498,16 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
   })();
   return started;
 }
+
+/**
+ * Write the workbench's own state to durable storage now, and resolve when it is
+ * there. Inert before `initWorkbench` has installed the storage service.
+ *
+ * The rollback tests (`e2e/rollback.spec.ts`) need this: they edit the persisted
+ * memento from another page, and "the memento is not there yet" and "the memento
+ * was never written" look identical from outside.
+ */
+export let flushWorkbenchState: () => Promise<void> = async () => {};
 
 /**
  * Persist the workbench's own state before the page goes away.
@@ -353,7 +534,12 @@ async function persistWorkbenchStateOnHide(): Promise<void> {
   // 1 === WillSaveStateReason.SHUTDOWN. Passed as a literal because the enum is
   // not re-exported from the api entrypoint, and the value is part of a
   // persisted protocol rather than an implementation detail.
-  const flush = () => void storageService.flush(1);
+  //
+  // Assigned to the module-level binding so a test can *await* what the
+  // listeners below fire and forget - they cannot await, because `pagehide` is
+  // not a place to hold up a navigation.
+  flushWorkbenchState = () => storageService.flush(1);
+  const flush = () => void flushWorkbenchState();
   window.addEventListener("pagehide", flush);
   window.addEventListener("beforeunload", flush);
   document.addEventListener("visibilitychange", () => {

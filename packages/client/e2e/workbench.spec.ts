@@ -15,7 +15,7 @@
  * the real services rather than against a fake dock.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { gotoScenario } from "./_ready";
+import { gotoScenario, reloadWorkbench } from "./_ready";
 
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 
@@ -29,8 +29,13 @@ const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
  */
 const CHAT_PANE = "Chats";
 const PROJECTS_PANE = "Projects";
-/** The file explorer pane is titled after the workspace folder. */
-const FILE_PANE = "cadre";
+/**
+ * The file explorer pane is titled `ILabelService.getWorkspaceLabel()`, which for
+ * the multi-root workspace this app always boots is the config file's basename
+ * plus " (Workspace)" - see `WORKSPACE_CONFIG_URI`. It is deliberately *not* a
+ * checkout name: the tree holds every open session's root, not one project's.
+ */
+const FILE_PANE = "Files (Workspace)";
 const PANES = [CHAT_PANE, PROJECTS_PANE, FILE_PANE];
 
 test.describe("layout contracts", () => {
@@ -149,6 +154,148 @@ test.describe("layout contracts", () => {
     expect(box!.height).toBeGreaterThan(200);
     // Real React content, rendered through the portal, not an empty div.
     await expect(page.getByPlaceholder("Type a message...")).toBeVisible();
+  });
+});
+
+/**
+ * Multi-root, and the constraint that makes it possible.
+ *
+ * VS Code has one workspace per page and only a `WorkbenchState.WORKSPACE` one
+ * accepts folders afterwards: on a single-folder workspace `addFolders` routes
+ * through `createAndEnterWorkspace` -> `enterWorkspace`, which monaco-vscode-api
+ * marks `unsupported` and which would re-key the storage the editor layout
+ * restores from even if it worked. So the app boots multi-root from the first
+ * frame, against a **constant** workspace file, and roots are added and removed
+ * inside it. The last test here is the one that matters: roots moving must not
+ * cost the tab restore.
+ */
+test.describe("multi-root explorer", () => {
+  const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
+  const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
+
+  test("every distinct local session root is an Explorer root", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
+      CADRE_ROOT,
+      SIDECAR_ROOT,
+    ]);
+    // Both trees, in one pane, at the same time - which is what the single-root
+    // Explorer could not do however many sessions were open.
+    const roots = page.locator(".explorer-folders-view .monaco-list-row .label-name");
+    await expect(roots.filter({ hasText: "cadre" }).first()).toBeVisible();
+    await expect(roots.filter({ hasText: "sidecar" }).first()).toBeVisible();
+  });
+
+  /**
+   * "Added and removed as sessions come and go." Removal is the half that is easy
+   * to skip and easy to get wrong: a root left behind after its last session ends
+   * is a tree the user cannot explain and whose files may no longer be readable.
+   */
+  test("a root leaves when its last session does", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSessions([
+        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
+      ]),
+    );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT]);
+
+    // And comes back, so this is a reconciliation rather than a one-way drop.
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSessions([
+        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
+        { sessionId: "session-sidecar", cwd: "C:/work/sidecar", machineId: "machine-studio" },
+      ]),
+    );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
+      CADRE_ROOT,
+      SIDECAR_ROOT,
+    ]);
+  });
+
+  /**
+   * The transition the real app actually makes on every cold start.
+   *
+   * `initialize()` runs before `bootConnect`, so the workspace is created with
+   * **zero** folders and gains its first one later. A workbench that could only
+   * show roots it was born with would show an empty Explorer for the whole
+   * session - and would look completely fine in every fixture that seeds the
+   * store first, which is all of them.
+   */
+  test("the file tree appears when the first root arrives, and goes when the last leaves", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    const fileTree = page.locator(".explorer-folders-view");
+    await expect(fileTree).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.setSessions([]));
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([]);
+    // No roots, no file tree - and no "Open Folder" button either, which is the
+    // affordance `views.tsx` deregistered because this app cannot honour it.
+    await expect(fileTree).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
+    // The CADRE panes are untouched by the workspace being empty.
+    await expect(page.locator(".pane-header .title", { hasText: "Chats" })).toBeVisible();
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSessions([
+        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
+      ]),
+    );
+    await expect(fileTree).toHaveCount(1);
+    await expect(
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre" }).first(),
+    ).toBeVisible();
+  });
+
+  /** Several sessions in one checkout are one root, not one root each. */
+  test("sessions sharing a checkout share its root", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSessions([
+        { sessionId: "a", cwd: "C:/work/cadre", machineId: "machine-studio" },
+        { sessionId: "b", cwd: "C:/work/cadre", machineId: "machine-studio" },
+        { sessionId: "c", cwd: "C:/work/sidecar", machineId: "machine-studio" },
+      ]),
+    );
+
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
+      CADRE_ROOT,
+      SIDECAR_ROOT,
+    ]);
+  });
+
+  /**
+   * The trade this migration was told not to make: a second root must not cost
+   * the tab restore. Roots are edited *inside* a workspace whose identity is a
+   * constant, so the storage scope the editor part restores from never moves -
+   * this reloads after adding and removing roots and expects both tabs back.
+   */
+  test("tabs still restore after roots have been added and removed", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSessions([
+        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
+      ]),
+    );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT]);
+
+    await reloadWorkbench(page);
+
+    const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
+    expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
+    // And the roots are back, rebuilt from the sessions rather than from a stale
+    // workspace file: the config lives in an in-memory provider on purpose.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
+      CADRE_ROOT,
+      SIDECAR_ROOT,
+    ]);
   });
 });
 
@@ -271,6 +418,56 @@ test.describe("behaviour parity with the deleted dock", () => {
 });
 
 /**
+ * Ctrl+Shift+T, which was inert on session tabs until they had a resource.
+ *
+ * `IHistoryService` only records a close when `EditorInput.toUntyped()` returns
+ * something, and `SimpleEditorInput.toUntyped()` returns `undefined` without a
+ * `resource` - so the failure was silent in both directions: nothing recorded,
+ * nothing reopened, no error. The fix is an identity-only `cadre-session:` URI
+ * plus an editor resolver confined to that scheme, and the thing to prove is that
+ * the resolver stays confined: a reopened **file** must still come back as a file.
+ */
+test.describe("reopen closed editor", () => {
+  test("a closed session tab comes back as a session", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-editor"));
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(0);
+
+    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+
+    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    expect(active?.typeId).toBe("cadre.sessionEditor");
+    expect(active?.resource).toBe("cadre-session:/session-editor");
+  });
+
+  /**
+   * The scheme confinement. `globMatchesResource` matches the **basename** unless
+   * the pattern contains a `/`; a pattern without one would have claimed every
+   * resource in the app and opened `sample.ts` as a session pane.
+   */
+  test("a closed file tab still comes back as a file", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+
+    await expect
+      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .toContain("sample.ts");
+    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).not.toBe(
+      "cadre.sessionEditor",
+    );
+  });
+});
+
+/**
  * The regression `storage-service-override` alone does **not** fix.
  *
  * Durable storage only preserves what the editor part can *serialize*. Without a
@@ -284,8 +481,7 @@ test.describe("restart persistence", () => {
     await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
-    await page.reload();
-    await page.waitForSelector("html[data-scenario-ready=true]");
+    await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
@@ -310,8 +506,7 @@ test.describe("restart persistence", () => {
     await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-that-vanished"));
     await expect(page.locator("[data-session-id='session-that-vanished']")).toHaveCount(1);
 
-    await page.reload();
-    await page.waitForSelector("html[data-scenario-ready=true]");
+    await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("session-that-vanished"))).toBe(true);

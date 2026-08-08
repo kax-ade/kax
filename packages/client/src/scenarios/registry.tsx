@@ -77,9 +77,24 @@ declare global {
         isSessionDirty(sessionId: string): boolean;
       };
       mounted(): string[];
+      /** The Explorer's roots, as `cadre://` URI strings. */
+      roots(): Promise<string[]>;
+      /**
+       * Replace the session snapshot the workbench reconciles roots against, then
+       * reconcile. `setSessionSource` is the production seam - `src/main.tsx`
+       * feeds it from the store - so driving it here tests the real function
+       * rather than a parallel one.
+       */
+      setSessions(sessions: { sessionId: string; cwd: string; machineId: string }[]): Promise<void>;
       openFile(path: string): Promise<void>;
       back(): Promise<void>;
       forward(): Promise<void>;
+      reopenClosed(): Promise<void>;
+      closeActiveEditor(): Promise<void>;
+      /** Await what `pagehide` fires and forgets; see `flushWorkbenchState`. */
+      flush(): Promise<void>;
+      /** The editor part's persisted memento, or undefined if it has not written one. */
+      editorMemento(): Promise<string | undefined>;
       activeEditor(): Promise<{ typeId?: string; dirty: boolean; resource?: string } | undefined>;
     };
   }
@@ -411,9 +426,31 @@ function WorkbenchBoot({
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
+        roots: () => workbench.workspaceRoots(),
+        async setSessions(sessions) {
+          workbench.setSessionSource(() => ({ sessions, localMachineId: machineId }));
+          await workbench.syncWorkspaceRoots();
+        },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
         back: () => history.navigateBack(),
         forward: () => history.navigateForward(),
+        reopenClosed: () => history.reopenLastClosedEditor(),
+        flush: () => workbench.flushWorkbenchState(),
+        async editorMemento() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const storage = (await api.getService(api.IStorageService)) as unknown as {
+            get(key: string, scope: number): string | undefined;
+          };
+          // 1 === StorageScope.WORKSPACE, the scope the editor part's memento
+          // lives in and the one keyed on the workspace identity.
+          return storage.get("memento/workbench.parts.editor", 1);
+        },
+        async closeActiveEditor() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const groups = await api.getService(api.IEditorGroupsService);
+          const group = groups.activeGroup;
+          if (group.activeEditor) await group.closeEditor(group.activeEditor);
+        },
         async activeEditor() {
           const api = await import("@codingame/monaco-vscode-api");
           const editorService = await api.getService(api.IEditorService);
@@ -455,12 +492,19 @@ async function typeIntoActiveEditor(text: string): Promise<void> {
   for (let attempts = 0; attempts < 100 && !document.querySelector(".tab.dirty"); attempts += 1) await sleep(25);
 }
 
+/** A second checkout on the same machine, for the multi-root Explorer. */
+const SIDECAR_CWD = "C:/work/sidecar";
+const SIDECAR_FILE_PATH = `${SIDECAR_CWD}/notes.md`;
+const SIDECAR_FILE_SOURCE = "# Sidecar\n\nA second checkout, open in its own session.\n";
+
 /**
  * A workbench scenario: the real `AppShell` over a seeded store, with the
  * in-memory fixture filesystem installed as the machine's seam so the Explorer
  * and the editor have something to read.
  */
-function workbenchScenario(options: ScenarioOptions & { openFile?: boolean; dirty?: boolean }): ReactElement {
+function workbenchScenario(
+  options: ScenarioOptions & { openFile?: boolean; dirty?: boolean; secondRoot?: boolean },
+): ReactElement {
   const { store, controller } = createScenarioContext(options);
   seedMachines(store, [MACHINES[0]]);
   seedSession(
@@ -469,7 +513,22 @@ function workbenchScenario(options: ScenarioOptions & { openFile?: boolean; dirt
     { active: true },
   );
   seedTranscript(store, "session-editor", transcriptSample());
-  const platform = scenarioPlatform({ [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE });
+  if (options.secondRoot) {
+    // A second session in a *different checkout on the same machine*: the case
+    // the Explorer used to collapse to one root. Not made active, so the shell
+    // still opens `session-editor` and the difference is the tree, not the tab.
+    seedSession(
+      store,
+      claudeSession("session-sidecar", SIDECAR_CWD, { machineId: "machine-studio", lastSeq: 2 }),
+    );
+    seedTranscript(store, "session-sidecar", [
+      { kind: "assistant_text", data: { text: "Working in the sidecar checkout." } },
+    ]);
+  }
+  const platform = scenarioPlatform({
+    [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
+    ...(options.secondRoot ? { [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE } : {}),
+  });
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
   setWorkbenchPlatform(platform);
@@ -1842,6 +1901,14 @@ export const SCENARIOS: Scenario[] = [
     description: "The same shell under the dark theme, so unstyled parts and missing tokens are visible.",
     render() {
       return workbenchScenario({ themeMode: "dark" });
+    },
+  },
+  {
+    id: "workbench-multi-root",
+    title: "Workbench - two project roots",
+    description: "Two sessions in different checkouts on one machine, each an Explorer root.",
+    render() {
+      return workbenchScenario({ themeMode: "light", secondRoot: true });
     },
   },
   {
