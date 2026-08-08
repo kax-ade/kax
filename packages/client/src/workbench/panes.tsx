@@ -47,6 +47,7 @@
  * the session reappears in the chat list. Nothing here calls any end/kill path.
  */
 
+import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { isWorkbenchStarted } from "./host.js";
@@ -55,12 +56,77 @@ import { addPortal, type PortalHandle } from "./portals.js";
 /** Stable across releases: it is persisted inside the editor-part layout. */
 export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
 
+/**
+ * The scheme a session tab is addressed by. **Identity only, never storage.**
+ *
+ * A session is not a file and nothing may try to read one: there is no
+ * filesystem provider for this scheme and there will not be. It exists because
+ * two pieces of the workbench address editors by resource rather than by input:
+ *
+ * - `IHistoryService.reopenLastClosedEditor` (Ctrl+Shift+T) records a closed
+ *   editor only if `EditorInput.toUntyped()` returns something, and
+ *   `SimpleEditorInput.toUntyped()` returns `undefined` when `resource` is unset.
+ *   Without a resource the shortcut is silently inert on session tabs.
+ * - `IEditorResolverService` turns that untyped form back into a typed input, by
+ *   matching a glob against `<scheme>:<path>`.
+ *
+ * Kept distinct from `cadre://` (files) on purpose: that scheme *does* have a
+ * provider, and a session id colliding with a machine authority would route file
+ * reads at a session.
+ */
+export const SESSION_SCHEME = "cadre-session";
+
+/**
+ * Scheme-scoped, and that is load-bearing.
+ *
+ * `globMatchesResource` matches against the **basename** unless the pattern
+ * contains a `/`, in which case it matches `${scheme}:${path}`. A bare `*` would
+ * therefore claim every resource in the app - including `cadre://` files - and
+ * open them as session panes. The `/` in this pattern is what confines it.
+ */
+const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
+
 /** Serializer payload version, so an old layout can be rejected rather than misread. */
-const SERIALIZED_VERSION = 1;
+export const SERIALIZED_VERSION = 1;
 
 interface SerializedSessionEditor {
   v: number;
   sessionId: string;
+}
+
+/** The serializer's write half, exported so its round trip can be tested. */
+export function serializeSessionPayload(sessionId: string): string | undefined {
+  if (!sessionId) return undefined;
+  const payload: SerializedSessionEditor = { v: SERIALIZED_VERSION, sessionId };
+  return JSON.stringify(payload);
+}
+
+/**
+ * The serializer's read half. **The rollback contract lives here** (design doc
+ * section 13): a build that reads a payload it does not understand must decline
+ * it, not guess.
+ *
+ * The case that motivates it is a downgrade. VS Code's editor-part memento
+ * outlives a `git revert` - reverting code does not revert IndexedDB - so an
+ * older build will be handed payloads a newer one wrote. Returning `undefined`
+ * makes the editor part drop that one editor and restore the rest, which is the
+ * only failure mode here that is neither data loss nor a broken window: a
+ * *thrown* deserializer takes the whole restore with it, and a *guessed* one
+ * reopens a tab whose meaning has changed.
+ *
+ * Every rejection is silent by design. There is no user-actionable difference
+ * between "this tab was written by a version I do not know" and "this tab's
+ * payload is corrupt", and a notification at startup for either would be noise.
+ */
+export function parseSessionPayload(raw: string): string | undefined {
+  try {
+    const payload = JSON.parse(raw) as Partial<SerializedSessionEditor>;
+    if (payload.v !== SERIALIZED_VERSION) return undefined;
+    if (typeof payload.sessionId !== "string" || !payload.sessionId) return undefined;
+    return payload.sessionId;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +186,43 @@ function body(sessionId: string): ReactNode {
   return <SessionPanel sessionId={sessionId} />;
 }
 
+/**
+ * `cadre-session:/<sessionId>`.
+ *
+ * The id goes in the **path**, not the authority: `URI.toString()` lower-cases an
+ * authority, so a session id with upper-case characters would not survive the
+ * round trip through the untyped form, and the reopened tab would address a
+ * session that does not exist. A path segment is preserved verbatim (and
+ * percent-encoded where it has to be).
+ */
+export function sessionResource(sessionId: string): URI {
+  return URI.from({ scheme: SESSION_SCHEME, path: `/${sessionId}` });
+}
+
+/**
+ * The session a `cadre-session:` resource names, or undefined for anything else.
+ *
+ * Strict about the *shape*, not just the scheme, and that is the point.
+ * `globMatchesResource` matches on `${scheme}:${path}` alone - authority, query
+ * and fragment are not part of the comparison - so `cadre-session://host/s-1`
+ * and `cadre-session:/s-1?v=2` would both reach this resolver and, on a laxer
+ * reading, both alias session `s-1`. Two resources that are not equal must not
+ * name one editor: the editor part de-duplicates by input, so aliases produce
+ * two tabs for one session. Only the canonical form {@link sessionResource}
+ * emits is accepted; everything else is somebody else's problem, or nobody's.
+ */
+export function sessionIdFromResource(resource: URI): string | undefined {
+  if (resource.scheme !== SESSION_SCHEME) return undefined;
+  if (resource.authority || resource.query || resource.fragment) return undefined;
+  // The leading slash is required, not stripped opportunistically: `URI.parse`
+  // reads `cadre-session:s-1` as an opaque path with no slash, which is a
+  // *different* resource string for the same id.
+  if (!resource.path.startsWith("/")) return undefined;
+  const id = resource.path.slice(1);
+  if (!id || id.includes("/")) return undefined;
+  return id;
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -163,7 +266,16 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
   api ??= (async () => {
     const [
-      { EditorPane, SimpleEditorInput, registerEditorPane, registerEditorSerializer, ConfirmResult, isEditorPartVisible },
+      {
+        EditorPane,
+        SimpleEditorInput,
+        RegisteredEditorPriority,
+        registerEditor,
+        registerEditorPane,
+        registerEditorSerializer,
+        ConfirmResult,
+        isEditorPartVisible,
+      },
       { getService, IEditorService, IEditorGroupsService },
     ] = await Promise.all([
       import("@codingame/monaco-vscode-views-service-override"),
@@ -171,17 +283,16 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     ]);
 
     /**
-     * Carries only a `sessionId`. No `resource`: a session is not a file, and a
-     * made-up URI would invite the file/working-copy services to resolve it.
-     * `matches()` and `typeId` are what let the editor part de-duplicate tabs and
-     * restore them - without a stable `typeId` the restored tab comes back as an
-     * unknown editor.
+     * Carries a `sessionId` and a `cadre-session:` resource that is **identity,
+     * not storage** (see {@link SESSION_SCHEME}). `matches()` and `typeId` are
+     * what let the editor part de-duplicate tabs and restore them - without a
+     * stable `typeId` the restored tab comes back as an unknown editor.
      */
     class SessionEditorInput extends SimpleEditorInput implements SessionInputLike {
       static readonly ID = SESSION_EDITOR_TYPE_ID;
 
       constructor(readonly sessionId: string) {
-        super(undefined);
+        super(sessionResource(sessionId));
         this.closeHandler = {
           // Closing a session tab is not destructive (the agent keeps running),
           // so there is nothing to confirm unless the input was marked dirty.
@@ -217,6 +328,20 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       override matches(other: unknown): boolean {
         if (other === this) return true;
         return other instanceof SessionEditorInput && other.sessionId === this.sessionId;
+      }
+
+      /**
+       * What `IHistoryService` records when the tab closes, and hands back to
+       * `IEditorService.openEditor` on Ctrl+Shift+T.
+       *
+       * `SimpleEditorInput` supplies `{ resource }`; the `override` is added so
+       * the reopen resolves to *this* editor by id rather than by whichever
+       * registration happens to claim the glob. Belt and braces - the
+       * registration below is `exclusive` - but the failure it prevents is a
+       * session reopening as an unreadable text editor.
+       */
+      override toUntyped() {
+        return { resource: this.resource!, options: { override: SESSION_EDITOR_TYPE_ID } };
       }
     }
 
@@ -305,6 +430,50 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
     const registrations = [
       registerEditorPane(SESSION_EDITOR_TYPE_ID, "Session", SessionEditorPane, [SessionEditorInput]),
+      /**
+       * The untyped -> typed direction, which is what makes reopen-closed-editor
+       * work at all: `reopenLastClosedEditor` calls `openEditor` with the stored
+       * *untyped* form, and without a resolver for the scheme that request has
+       * nowhere to go but the text editor, which cannot read it.
+       *
+       * `exclusive`, so a user editor association cannot point this scheme at
+       * something else, and glob-confined to `cadre-session:` so it cannot claim
+       * anything it does not own.
+       */
+      registerEditor(
+        SESSION_RESOURCE_GLOB,
+        {
+          id: SESSION_EDITOR_TYPE_ID,
+          label: "Session",
+          // The type wants all three arms. Only `editor` does anything: the
+          // resolver filters registrations out of the diff and merge paths when
+          // they supply no `createDiffEditorInput`/`createMergeEditorInput`, and
+          // we supply neither because a session has no text to compare. So these
+          // are a declaration of intent, not a guarantee - the guarantee that a
+          // `cadre-session:` resource cannot be opened as something else is
+          // `canSupportResource` plus the glob, below.
+          priority: {
+            editor: RegisteredEditorPriority.exclusive,
+            diff: RegisteredEditorPriority.exclusive,
+            merge: RegisteredEditorPriority.exclusive,
+          },
+        },
+        // The glob decides the scheme; this decides the *shape*. Without it a
+        // request for `cadre-session:/` - which matches the glob - would reach a
+        // factory with no session to build, and a throw inside `resolveEditor`
+        // would surface as a broken `openEditor` rather than as "no editor for
+        // this resource".
+        { canSupportResource: (resource: URI) => sessionIdFromResource(resource) !== undefined },
+        {
+          createEditorInput: ({ resource }: { resource: URI }) => {
+            const sessionId = sessionIdFromResource(resource);
+            if (!sessionId) throw new Error(`not a session resource: ${resource.toString()}`);
+            // Reuse the live input when the session is already open somewhere:
+            // a second instance would be a second tab for one session.
+            return { editor: findInput(sessionId) ?? track(new SessionEditorInput(sessionId)) };
+          },
+        } as unknown as Parameters<typeof registerEditor>[3],
+      ),
       registerEditorSerializer(
         SESSION_EDITOR_TYPE_ID,
         // Cast: the serializer's `deserialize` is declared to return `EditorInput`,
@@ -315,10 +484,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             return true;
           }
           serialize(editor: unknown): string | undefined {
-            const input = editor as SessionEditorInput;
-            if (!input.sessionId) return undefined;
-            const payload: SerializedSessionEditor = { v: SERIALIZED_VERSION, sessionId: input.sessionId };
-            return JSON.stringify(payload);
+            return serializeSessionPayload((editor as SessionEditorInput).sessionId);
           }
           /**
            * A session that no longer exists still restores: at restore time the
@@ -327,17 +493,13 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
            * "this session is no longer available" state once the connection
            * proves it is gone - which is strictly better than dropping the tab,
            * because a dropped tab looks like data loss and cannot be reopened.
-           * A payload from a future version is rejected instead of guessed at.
+           *
+           * A payload this build does not understand is a different case and gets
+           * the opposite answer - see {@link parseSessionPayload}.
            */
           deserialize(_instantiationService: unknown, raw: string) {
-            try {
-              const payload = JSON.parse(raw) as Partial<SerializedSessionEditor>;
-              if (payload.v !== SERIALIZED_VERSION) return undefined;
-              if (typeof payload.sessionId !== "string" || !payload.sessionId) return undefined;
-              return track(new SessionEditorInput(payload.sessionId));
-            } catch {
-              return undefined;
-            }
+            const sessionId = parseSessionPayload(raw);
+            return sessionId ? track(new SessionEditorInput(sessionId)) : undefined;
           }
         } as unknown as Parameters<typeof registerEditorSerializer>[1],
       ),

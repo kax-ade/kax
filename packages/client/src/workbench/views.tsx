@@ -110,19 +110,34 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   ];
 
   /**
-   * Drop VS Code's "No Folder Opened" view.
+   * Drop VS Code's "No Folder Opened" view, and **keep** dropping it.
    *
    * It renders whenever the workspace has no folder - which for CADRE is simply
-   * "no session is open yet" - and its only affordance is an **Open Folder**
-   * button wired to a command this app does not implement. A dead button on the
-   * first screen a user sees is worse than an empty pane, and the pane is not
-   * empty anyway: Chats and Projects are right above it.
+   * "no session is open yet" - and its only affordances are **Open Folder** and
+   * **Open Recent**, wired to commands this app does not implement. A pair of
+   * dead buttons is worse than an empty pane, and the pane is not empty anyway:
+   * Chats and Projects are right above it.
+   *
+   * A one-shot deregistration is not enough, and the gap is invisible until the
+   * *last* session closes. `ExplorerViewletViewsContribution` re-registers the
+   * view from `onDidChangeWorkspaceFolders` whenever the folder count reaches
+   * zero, so with roots now coming and going (`syncWorkspaceRoots`) the button
+   * pair reappears the moment a user closes their last project - a screen nobody
+   * looks at during development, because fixtures seed a session first.
    */
-  const emptyView = viewRegistry.getViews(container).find((view) => view.id === EMPTY_EXPLORER_VIEW_ID);
-  if (emptyView) viewRegistry.deregisterViews([emptyView], container);
+  let emptyView = viewRegistry.getViews(container).find((view) => view.id === EMPTY_EXPLORER_VIEW_ID);
+  const dropEmptyView = () => {
+    const found = viewRegistry.getViews(container).find((view) => view.id === EMPTY_EXPLORER_VIEW_ID);
+    if (!found) return;
+    emptyView = found;
+    viewRegistry.deregisterViews([found], container);
+  };
+  dropEmptyView();
+  const emptyViewGuard = viewRegistry.onViewsRegistered(() => dropEmptyView());
 
   registered = {
     dispose() {
+      emptyViewGuard.dispose();
       for (const disposable of disposables) disposable.dispose();
       if (emptyView) viewRegistry.registerViews([emptyView], container);
       registered = undefined;

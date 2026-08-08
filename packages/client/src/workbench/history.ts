@@ -36,12 +36,15 @@ export async function navigateForward(): Promise<void> {
 }
 
 /**
- * Reopen the most recently closed editor. Supplied by `IHistoryService`; the dock
- * had no equivalent. For a **session** tab this reconstructs the input from the
- * editor's untyped form - and `SessionEditorInput` has no resource, so a closed
- * session tab is not reopenable this way. Listed as a gap rather than hidden:
- * the session is still one click away in the chat list, which is where a user
- * would look for it.
+ * Reopen the most recently closed editor (Ctrl+Shift+T). Supplied by
+ * `IHistoryService`; the dock had no equivalent.
+ *
+ * It reconstructs an editor from its **untyped** form, which is why session tabs
+ * needed a resource before this worked on them at all: `SimpleEditorInput.toUntyped()`
+ * returns `undefined` without one, so the history service never even records the
+ * close. `panes.tsx` gives them a `cadre-session:` identity URI and registers an
+ * exclusive editor resolver for that scheme, so a closed session tab comes back
+ * as a session rather than as an unreadable text editor.
  */
 export async function reopenLastClosedEditor(): Promise<void> {
   await (await historyService())?.reopenLastClosedEditor();

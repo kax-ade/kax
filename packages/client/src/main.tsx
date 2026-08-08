@@ -11,7 +11,7 @@ import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { createWorkbenchHost } from "./workbench/host.js";
-import { initWorkbench, registerWorkspaceRoot, setSessionSource } from "./workbench/services.js";
+import { initWorkbench, setSessionSource, syncWorkspaceRoots } from "./workbench/services.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -65,20 +65,53 @@ const host = createWorkbenchHost();
 void initWorkbench(host);
 
 /**
- * Register each local session root with the `cadre://` provider as it appears.
+ * Keep the Explorer's roots in step with the open local sessions.
  *
- * VS Code has one workspace per page, so the *workspace folder* is fixed at
- * initialize time (changing it would change the storage scope that restores the
- * editor layout). Registering the roots is still worth doing: it is what makes a
- * file under a second checkout readable at all, rather than 404 from the
- * provider's own root check.
+ * Each distinct local session root becomes a workspace folder, so a user driving
+ * two checkouts sees both trees rather than whichever session happened to start
+ * first. The workspace *identity* is a constant (see `WORKSPACE_CONFIG_URI`), so
+ * this never touches the storage scope the editor layout restores from.
  */
-store.subscribe(() => {
+function localRootSignature(): string {
   const { sessions, localMachineId: local } = sessionSnapshot();
-  for (const session of sessions) {
-    if (session.machineId !== local || !session.cwd) continue;
-    void registerWorkspaceRoot(session.machineId, session.cwd);
-  }
+  return [
+    ...new Set(
+      sessions
+        .filter((session) => session.machineId === local && session.cwd)
+        .map((session) => `${session.machineId}|${session.cwd}`),
+    ),
+  ]
+    .sort()
+    .join("\n");
+}
+
+/**
+ * The session set the workspace is known to reflect, and whether a
+ * reconciliation is in flight.
+ *
+ * Two guards, for two different reasons. The **signature** keeps this off the hot
+ * path: `store.subscribe` fires for every transcript line, and reconciling reads
+ * the filesystem seam and rewrites the workspace configuration. The **in-flight**
+ * flag stops a burst of notifications during one reconciliation from queueing a
+ * sync each.
+ *
+ * The signature is recorded only when the sync reports success. A failed one
+ * leaves the workspace half-reconciled - `addFolders` and `removeFolders` are two
+ * calls - and remembering it as applied would make that state permanent; leaving
+ * it unrecorded means the next store change recomputes the diff against what the
+ * workspace actually holds and finishes the job.
+ */
+let syncedRoots: string | undefined;
+let syncingRoots = false;
+store.subscribe(() => {
+  if (syncingRoots) return;
+  const signature = localRootSignature();
+  if (signature === syncedRoots) return;
+  syncingRoots = true;
+  void syncWorkspaceRoots().then((ok) => {
+    syncingRoots = false;
+    if (ok) syncedRoots = signature;
+  });
 });
 
 // D9: outside React on purpose. StrictMode double-invokes effects, and switchContext starts with
