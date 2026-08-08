@@ -440,7 +440,38 @@ test.describe("reopen closed editor", () => {
     await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
     const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
     expect(active?.typeId).toBe("cadre.sessionEditor");
-    expect(active?.resource).toBe("cadre-session:/session-editor");
+    // The view kind is part of the resource, so the reopen lands on the tab that
+    // was closed rather than on whichever kind of that session it happens to find.
+    expect(active?.resource).toBe("cadre-session:/chat/session-editor");
+  });
+
+  /**
+   * The half that only exists because tabs are keyed by (session, kind).
+   *
+   * Both tabs share a `typeId` and a session, so a resolver that read the kind
+   * off anything but the resource would reopen the transcript here - a silent
+   * substitution, since the pane looks plausible either way.
+   */
+  test("a closed diff tab comes back as a diff, not as the transcript", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "diff"));
+    await expect(
+      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='diff']"),
+    ).toHaveCount(1);
+    // Two tabs for one session: the transcript AppShell opened, and this diff.
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+
+    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    expect(active?.typeId).toBe("cadre.sessionEditor");
+    expect(active?.resource).toBe("cadre-session:/diff/session-editor");
+    await expect(
+      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='diff']"),
+    ).toHaveCount(1);
   });
 
   /**
