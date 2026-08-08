@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { LogIn, Monitor, Plus, Settings } from "lucide-react";
+import { FolderTree, LogIn, MessagesSquare, Monitor, Plus, Settings, type LucideIcon } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -7,7 +7,16 @@ import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext 
 import { AccountMenu } from "./AccountMenu.js";
 import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
 import { LoginDialog } from "./LoginDialog.js";
-import { SIDEBAR_SECTIONS, type SidebarSectionDef } from "./sidebar-sections.js";
+import { setViewVisible, TOGGLEABLE_VIEWS, type ToggleableView } from "../workbench/sidebarViews.js";
+
+/**
+ * Icons stay here rather than in `sidebarViews.ts`: that module is imported by
+ * the workbench bridge and must not pull a React icon set in behind it.
+ */
+const SECTION_ICONS: Record<string, LucideIcon> = {
+  chat: MessagesSquare,
+  explorer: FolderTree,
+};
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -33,7 +42,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
       {/* Sidebar sections first: what the column beside the rail shows is the thing a person
           reaches for most, and it is not tied to which account or context is active. */}
       <div className="flex w-full flex-col items-center gap-1">
-        {SIDEBAR_SECTIONS.map((section) => <SectionToggle key={section.id} section={section} />)}
+        {TOGGLEABLE_VIEWS.map((view) => <SectionToggle key={view.id} view={view} />)}
       </div>
       <div className="my-2 h-px w-8 bg-border" />
 
@@ -108,24 +117,33 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
 }
 
 /**
- * Show/hide one sidebar section. Driven off `SIDEBAR_SECTIONS`, so a new section appears here
- * without touching this component.
+ * Show/hide one sidebar view.
+ *
+ * The sections are now VS Code views in the sidebar part, so the truth is
+ * `IViewsService`, not component state - the click calls `openView`/`closeView`.
+ * The store write stays because it is what **persists** the preference
+ * (`cadre.settings` -> `sidebarSections`), and `AppShell` subscribes to
+ * `onDidChangeViewVisibility` to write it back when a pane is collapsed from VS
+ * Code's own menu. So the store mirrors the service; it does not drive it.
  */
-function SectionToggle({ section }: { section: SidebarSectionDef }) {
-  const visible = useSessionState((s) => s.sidebarSections[section.id]);
+function SectionToggle({ view }: { view: ToggleableView }) {
+  const visible = useSessionState((s) => s.sidebarSections[view.id]);
   const setSidebarSection = useSessionState((s) => s.setSidebarSection);
-  const Icon = section.icon;
+  const Icon = SECTION_ICONS[view.id] ?? FolderTree;
   return (
     <button
       type="button"
-      aria-label={`toggle ${section.label.toLowerCase()}`}
+      aria-label={`toggle ${view.label.toLowerCase()}`}
       aria-pressed={visible}
-      title={section.label}
+      title={view.label}
       className={cn(
         "flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground",
         visible && "bg-accent text-foreground",
       )}
-      onClick={() => setSidebarSection(section.id, !visible)}
+      onClick={() => {
+        setSidebarSection(view.id, !visible);
+        void setViewVisible(view.viewId, !visible);
+      }}
     >
       <Icon className="h-4 w-4" aria-hidden />
     </button>

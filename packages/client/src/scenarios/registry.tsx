@@ -1,4 +1,4 @@
-import { Suspense, lazy, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   b64,
   b64decode,
@@ -13,9 +13,8 @@ import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
-import type { DockController } from "../dock/controller.js";
-import { filePanelId } from "../dock/controller.js";
 import { PlatformProvider } from "../platform/context.js";
+import { setWorkbenchPlatform } from "../workbench/services.js";
 import type { Platform } from "../platform/types.js";
 import type { RoutableSession } from "../workbench/routing.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -30,8 +29,10 @@ import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
-import { WorkspaceSidebar } from "../components/WorkspaceSidebar.js";
-import { AppProvider } from "../react/context.js";
+import { ChatList } from "../components/ChatList.js";
+import { ExplorerSection } from "../components/ExplorerSection.js";
+import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
+import { AppProvider, useSessionState } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
 import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
@@ -66,6 +67,21 @@ declare global {
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
     __cadreDaemonCalls?: string[];
+    /** Workbench handle for e2e/workbench.spec.ts; see `WorkbenchBoot`. */
+    __cadreWorkbench?: {
+      panes: {
+        openSession(sessionId: string): Promise<void>;
+        closeSession(sessionId: string): Promise<void>;
+        activeSessionId(): string | undefined;
+        setSessionDirty(sessionId: string, dirty: boolean): void;
+        isSessionDirty(sessionId: string): boolean;
+      };
+      mounted(): string[];
+      openFile(path: string): Promise<void>;
+      back(): Promise<void>;
+      forward(): Promise<void>;
+      activeEditor(): Promise<{ typeId?: string; dirty: boolean; resource?: string } | undefined>;
+    };
   }
 }
 
@@ -111,13 +127,6 @@ const App = lazy(async () => {
   return { default: module.App };
 });
 
-// Lazy for the same reason App is: e2e/screenshots.spec.ts imports this file in
-// Node to enumerate SCENARIO_IDS, and DockArea statically reaches MonacoEditor,
-// whose "monaco-editor" and "?worker" imports only resolve inside Vite.
-const DockArea = lazy(async () => {
-  const module = await import("../components/DockArea.js");
-  return { default: module.DockArea };
-});
 
 const MACHINES = [
   machine("machine-studio", "Studio Workstation", true, ["claude", "codex"]),
@@ -352,70 +361,133 @@ function paintedTokenClasses(): number {
 }
 
 /**
- * A real dock with one file panel open. Everything below this point is the
- * production path: DockArea builds the dockview, DockTab draws the tab and its
- * dirty dot, and EditorPanel mounts the VS Code editor.
+ * The workbench, booted and settled.
  *
- * `dirty` is produced by editing the model rather than by writing params.dirty
- * directly, so the dot in the screenshot is evidence that the whole
- * change -> onDirtyChange -> updateParameters chain works.
+ * Everything below this point is the production path: `initWorkbench` builds the
+ * real service graph, `AppShell` attaches the sidebar and editor parts, the file
+ * explorer reads through the `cadre://` provider, and a session tab is a real
+ * `SessionEditorInput` in a real editor group.
+ *
+ * The component's whole job is to hold `data-scenario-loading` until the thing
+ * being screenshotted actually exists, so a shot is never taken mid-boot.
  */
-function DockedFile({ sessionId, path, dirty }: { sessionId: string; path: string; dirty?: boolean }) {
+function WorkbenchBoot({
+  machineId,
+  openPath,
+  dirty,
+}: {
+  machineId: string;
+  openPath?: string;
+  dirty?: boolean;
+}) {
   const [ready, setReady] = useState(false);
 
-  async function open(dock: DockController): Promise<void> {
-    dock.openFile(sessionId, path);
-    const { awaitEditor } = await import("../workbench/registry.js");
-    // The registry settles on removal or a terminal panel state, but a service
-    // that never boots would leave it pending; the scenario must still settle.
-    const editor = await Promise.race([
-      awaitEditor(filePanelId(path)),
-      sleep(20_000).then(() => undefined),
-    ]);
-    if (editor && dirty) {
-      const model = editor.getModel();
-      model?.applyEdits([{
-        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 },
-        text: "// unsaved scenario edit\n",
-      }]);
-    }
-    // Bounded, so broken tokenization still settles the scenario and fails its
-    // assertions instead of hanging the whole screenshot run. The threshold
-    // matches what e2e/scenarios.spec.ts asserts, so the shot is never taken
-    // part-way through incremental token painting.
-    for (let attempts = 0; attempts < 200 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
-    // Two frames, not a bare timer: the dirty edit reaches the tab through
-    // onDirtyChange -> updateParameters -> a React render, and a macrotask alone
-    // is not ordered against React 18's scheduler.
-    await nextFrame();
-    await nextFrame();
-    setReady(true);
-  }
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const workbench = await import("../workbench/services.js");
+      await workbench.workbenchReady();
+      if (openPath) {
+        await workbench.openFileEditor(machineId, openPath);
+        // Re-activate, and do it *before* waiting for tokens. `AppShell` opens
+        // the active session's tab from its own effect, and that lands after this
+        // one (it waits for the editor part to become visible first), so the file
+        // is pushed into the background mid-wait - and a hidden editor does not
+        // finish tokenizing. Waiting first therefore times out and the scenario
+        // settles on an unhighlighted buffer.
+        await workbench.openFileEditor(machineId, openPath);
+        // Bounded, so broken tokenization still settles the scenario and fails
+        // its assertions instead of hanging the whole screenshot run.
+        for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
+        if (dirty) await typeIntoActiveEditor("// unsaved scenario edit\n");
+      }
+      // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
+      // only, exactly like `window.__cadreScenario`: the behaviours it exposes
+      // (open, close, dirty, history) are all reachable from the UI, but driving
+      // them through the DOM would make the test about the chrome rather than
+      // about the service it is meant to gate.
+      const panes = await import("../workbench/panes.js");
+      const history = await import("../workbench/history.js");
+      window.__cadreWorkbench = {
+        panes: await panes.initSessionPanes(),
+        mounted: () => panes.mountedSessionPanes(),
+        openFile: (path: string) => workbench.openFileEditor(machineId, path),
+        back: () => history.navigateBack(),
+        forward: () => history.navigateForward(),
+        async activeEditor() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const editorService = await api.getService(api.IEditorService);
+          const active = editorService.activeEditor as unknown as {
+            typeId?: string;
+            isDirty?(): boolean;
+            resource?: { toString(): string };
+          } | undefined;
+          return active
+            ? { typeId: active.typeId, dirty: active.isDirty?.() ?? false, resource: active.resource?.toString() }
+            : undefined;
+        },
+      };
+      // Two frames, not a bare timer: the tab's unsaved marker reaches the DOM
+      // through VS Code's own layout pass, which is not ordered against a task.
+      await nextFrame();
+      await nextFrame();
+      if (!cancelled) setReady(true);
+    })();
+    return () => { cancelled = true; };
+  }, [machineId, openPath, dirty]);
 
-  return (
-    <>
-      {!ready ? <div data-scenario-loading className="sr-only" /> : null}
-      <Suspense fallback={<div data-scenario-loading className="h-full bg-background" />}>
-        <DockArea onReady={(dock) => { void open(dock); }} />
-      </Suspense>
-    </>
-  );
+  return ready ? null : <div data-scenario-loading className="sr-only" />;
 }
 
-function editorScenario(options: ScenarioOptions & { dirty?: boolean }): ReactElement {
+/**
+ * Dirty state produced by editing the model, not by setting a flag: the marker in
+ * the screenshot is then evidence that the whole edit -> working copy -> tab
+ * chain works, which is what the DockTab dot used to prove.
+ */
+async function typeIntoActiveEditor(text: string): Promise<void> {
+  const monaco = await import("monaco-editor");
+  const editor = monaco.editor.getEditors().find((candidate) => candidate.getModel() !== null);
+  const model = editor?.getModel();
+  if (!model) return;
+  model.applyEdits([
+    { range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text },
+  ]);
+  for (let attempts = 0; attempts < 100 && !document.querySelector(".tab.dirty"); attempts += 1) await sleep(25);
+}
+
+/**
+ * A workbench scenario: the real `AppShell` over a seeded store, with the
+ * in-memory fixture filesystem installed as the machine's seam so the Explorer
+ * and the editor have something to read.
+ */
+function workbenchScenario(options: ScenarioOptions & { openFile?: boolean; dirty?: boolean }): ReactElement {
   const { store, controller } = createScenarioContext(options);
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession("session-editor", EDITOR_CWD, { machineId: "machine-studio", lastSeq: 1 }),
+    claudeSession("session-editor", EDITOR_CWD, { machineId: "machine-studio", lastSeq: 5 }),
     { active: true },
   );
+  seedTranscript(store, "session-editor", transcriptSample());
+  const platform = scenarioPlatform({ [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE });
+  // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
+  // so the initial workspace root resolves to the fixture rather than to nothing.
+  setWorkbenchPlatform(platform);
   return (
-    <PlatformProvider value={scenarioPlatform({ [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE })}>
-      {renderComponent(
-        store,
-        controller,
-        <DockedFile sessionId="session-editor" path={EDITOR_FILE_PATH} dirty={options.dirty} />,
+    <PlatformProvider value={platform}>
+      {withDaemon(
+        { store, controller },
+        null,
+        <>
+          <WorkbenchBoot
+            machineId="machine-studio"
+            openPath={options.openFile ? EDITOR_FILE_PATH : undefined}
+            dirty={options.dirty}
+          />
+          <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
+            <App />
+          </Suspense>
+        </>,
       )}
     </PlatformProvider>
   );
@@ -688,12 +760,36 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   }));
 }
 
-/** The rail beside the sidebar, which is where the section toggles live. */
+/**
+ * The rail beside the sidebar's *contents*.
+ *
+ * After the views cutover the real sidebar is VS Code's sidebar part, and its
+ * panes are the same `ChatList` / `ExplorerSection` components rendered through a
+ * portal. These scenarios exist to shoot those components and the switcher above
+ * them, so they compose them directly rather than booting the whole workbench -
+ * which keeps them fast and deterministic. The *composition* (both panes visible
+ * at once, resizable, in one container) is covered by `workbench-shell` and by
+ * the layout assertions in `e2e/workbench.spec.ts`, which is where a claim about
+ * the sidebar part belongs.
+ */
 function sidebarFrame(): ReactNode {
   return (
     <div className="flex h-full">
       <WorkspaceRail onOpenSettings={() => {}} />
-      <WorkspaceSidebar onOpenSession={() => {}} />
+      <SidebarPanes />
+    </div>
+  );
+}
+
+function SidebarPanes() {
+  const sections = useSessionState((s) => s.sidebarSections);
+  return (
+    <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+      <ProjectSwitcher />
+      <div className="flex min-h-0 flex-1 flex-col divide-y divide-border">
+        {sections.chat ? <ChatList onOpenSession={() => {}} /> : null}
+        {sections.explorer ? <ExplorerSection onOpenSession={() => {}} /> : null}
+      </div>
     </div>
   );
 }
@@ -1336,7 +1432,7 @@ export const SCENARIOS: Scenario[] = [
           { worktreeId: "w-2", projectId: "p-1", ref: "feat/x", path: "/wt/feat-x", isPrimary: false, status: { state: "dirty", changedFiles: 3 }, lastActivityAt: "2026-06-24T10:00:00Z" },
         ],
       });
-      return renderComponent(store, controller, <WorkspaceSidebar onOpenSession={() => {}} />);
+      return renderApp(store, controller);
     },
   },
   {
@@ -1733,19 +1829,35 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "workbench-shell",
+    title: "Workbench - shell",
+    description: "The real workbench: rail, project switcher, sidebar part with both CADRE panes and the file explorer, and a session tab in the editor part.",
+    render() {
+      return workbenchScenario({ themeMode: "light" });
+    },
+  },
+  {
+    id: "workbench-shell-dark",
+    title: "Workbench - shell (dark)",
+    description: "The same shell under the dark theme, so unstyled parts and missing tokens are visible.",
+    render() {
+      return workbenchScenario({ themeMode: "dark" });
+    },
+  },
+  {
     id: "editor-file",
     title: "Editor - file open",
-    description: "A file panel with TextMate highlighting and the CADRE theme applied.",
+    description: "A file open in the editor part, with TextMate highlighting and the CADRE theme.",
     render() {
-      return editorScenario({ themeMode: "light" });
+      return workbenchScenario({ themeMode: "light", openFile: true });
     },
   },
   {
     id: "editor-dirty-tab",
     title: "Editor - unsaved changes",
-    description: "An edited buffer showing the DockTab dirty dot.",
+    description: "An edited buffer showing VS Code's unsaved marker on the tab.",
     render() {
-      return editorScenario({ themeMode: "light", dirty: true });
+      return workbenchScenario({ themeMode: "light", openFile: true, dirty: true });
     },
   },
   {
@@ -1753,7 +1865,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Editor - dark theme",
     description: "The same file under the dark theme tokens, proving editor colours follow CADRE.",
     render() {
-      return editorScenario({ themeMode: "dark" });
+      return workbenchScenario({ themeMode: "dark", openFile: true });
     },
   },
   {

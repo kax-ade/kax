@@ -1,8 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 
-vi.mock("./components/DockArea.js", () => ({ DockArea: () => <div data-testid="dock" /> }));
-
 import { App } from "./App.js";
 import { AppProvider } from "./react/context.js";
 import { createSessionStore } from "./store/store.js";
@@ -49,13 +47,26 @@ function noopController(): Controller {
 }
 
 describe("App mount", () => {
-  it("renders the shell with the connection bar and dock", () => {
-    render(<AppProvider value={{ store: createSessionStore(), controller: noopController() }}><App /></AppProvider>);
+  /**
+   * The shell's own chrome, and the two boxes the workbench parts attach into.
+   *
+   * The dock assertion is gone with the dock. Its replacement is deliberately a
+   * *box* assertion rather than a content one: in jsdom there is no workbench -
+   * `isWorkbenchStarted()` is false, so `WorkbenchPart` renders an empty wrapper
+   * and never imports the service graph. Whether those boxes are non-zero and
+   * actually filled is asserted in `e2e/workbench.spec.ts`, which is the only
+   * place that can see pixels.
+   */
+  it("renders the shell with the connection bar and both workbench part slots", () => {
+    const { container } = render(
+      <AppProvider value={{ store: createSessionStore(), controller: noopController() }}><App /></AppProvider>,
+    );
     expect(screen.getByText("Connect")).toBeDefined();
-    expect(screen.getByTestId("dock")).toBeDefined();
+    expect(container.querySelector("[data-workbench-part='sidebar']")).not.toBeNull();
+    expect(container.querySelector("[data-workbench-part='editor']")).not.toBeNull();
   });
 
-  it("shows the cwd file-tree region for an active local session", () => {
+  it("shows the active session's project in the switcher above the sidebar", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "m-1", change: "created",
@@ -63,8 +74,8 @@ describe("App mount", () => {
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    // The cwd is now shown twice by design: once as the file-tree root, once as the project title
-    // in the sidebar's switcher (the one place a path belongs).
+    // The switcher stays ours and stays above the sidebar part - the one place a
+    // path belongs. The file tree that used to repeat it is VS Code's now.
     expect(screen.getAllByText("/proj").length).toBeGreaterThan(0);
   });
 });

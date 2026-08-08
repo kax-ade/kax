@@ -1,32 +1,49 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
-import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
+import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { SettingsModal } from "./SettingsModal.js";
-import { Explorer } from "./Explorer.js";
-import { DockArea } from "./DockArea.js";
+import { WorkbenchPart } from "./WorkbenchPart.js";
 import { LoginPanel } from "./LoginPanel.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { usePlatform } from "../platform/context.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
-import type { DockController } from "../dock/controller.js";
 import { selectActiveRelayAccount, selectRequiresRelayAuth } from "../store/context.js";
+import { PortalOutlet } from "../workbench/portals.js";
+import { initSessionPanes, openSessionEditor, setSessionLabelSource } from "../workbench/panes.js";
+import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
+import { watchWorkbenchTheme } from "../workbench/theme.js";
+import { sessionTitle } from "./session-list.js";
+import { useState } from "react";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
 }
 
+/**
+ * The shell around the workbench.
+ *
+ * What changed at the cutover: the centre is VS Code's **editor part** instead of
+ * dockview, and the left column is VS Code's **sidebar part** instead of
+ * `WorkspaceSidebar`. What stayed ours: the connection bar, the rail, and the
+ * project switcher - all of them CADRE concerns (relay identity, daemon state,
+ * presence) that no VS Code contribution models. VS Code's activity bar is
+ * deliberately not mounted.
+ *
+ * React owns the boxes; VS Code owns everything inside them. `PortalOutlet` is
+ * rendered here, inside the providers, which is what gives a session pane living
+ * in the editor part the same context as a component rendered normally.
+ */
 export function AppShell() {
   const controller = useController();
   const platform = usePlatform();
-  const [dock, setDock] = useState<DockController | null>(null);
+  const store = useStoreApi();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const activeId = useSessionState((s) => s.activeSessionId);
-  const session = useSessionState((s) => (activeId ? s.sessions.get(activeId) : undefined));
   const keybindings = useSessionState((s) => s.keybindings);
   // `account` stays for the (correctly relay-scoped) registry effect below.
   const account = useSessionState(selectActiveRelayAccount);
@@ -37,23 +54,71 @@ export function AppShell() {
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const activeContextId = useSessionState((s) => s.active.contextId);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
+  const sidebarSections = useSessionState((s) => s.sidebarSections);
+  const setSidebarSection = useSessionState((s) => s.setSidebarSection);
   // D1: gate on "does this context need a login", never on "is there an active relay account" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
   const showLoginPanel = requiresRelayAuth && !isScenarioPage();
-  // §4.6.2: only on a hard error, and only for the local context. Never on "disconnected" (the
-  // user pressed Disconnect, or boot declined to connect - an error panel would be a lie), nor
-  // on "connecting"/"reconnecting" (the ConnectionBar dot already says so).
+  // §4.6.2: only on a hard error, and only for the local context.
   const showDaemonUnavailable = !showLoginPanel && activeContextKind === "local" && connection === "error";
-  // Inert unless the app entry mounted `LocalDaemonProvider`, so the web build and every unit test
-  // keep today's behaviour. Retry re-probes as well as re-dialling (bundled-daemon 7.2).
   const localDaemon = useLocalDaemonControls();
-  useKeybindings(dock, keybindings);
+  useKeybindings(keybindings);
 
-  // Open or focus the active session's dock tab whenever the active session changes.
+  // Tab titles. The pane module must not import the store, so the store is
+  // pushed to it instead - and re-pushed whenever a rename or a first user
+  // message would change what `sessionTitle` returns.
   useEffect(() => {
-    if (dock && activeId) dock.openSession(activeId);
-  }, [dock, activeId]);
+    const publish = () => {
+      const state = store.getState();
+      setSessionLabelSource((sessionId) => {
+        const session = state.sessions.get(sessionId);
+        return session ? sessionTitle(session, state.transcripts) : undefined;
+      });
+    };
+    publish();
+    return store.subscribe(publish);
+  }, [store]);
+
+  // Open or focus the active session's editor tab whenever the active session
+  // changes, and mirror the other direction: clicking a session tab makes that
+  // session active, so the composer and the turn lock follow the visible tab.
+  // No loop - `openSessionEditor` on an already-active session is a no-op and
+  // `setActiveSession` with the same id does not notify.
+  useEffect(() => {
+    if (activeId) void openSessionEditor(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    let disposable: { dispose(): void } | undefined;
+    let cancelled = false;
+    void initSessionPanes().then((api) => {
+      if (cancelled) return;
+      disposable = api.onDidChangeActiveSession((sessionId) => {
+        if (sessionId) controller.openSession(sessionId);
+      });
+    });
+    return () => {
+      cancelled = true;
+      disposable?.dispose();
+    };
+  }, [controller]);
+
+  // The workbench chrome - sidebar, tabs, trees, menus - follows the CADRE
+  // palette. Without this the parts render in the stock `vs` palette and a dark
+  // app has a white sidebar, which is the loudest possible "views mode is not
+  // themed" signal and the one a screenshot catches immediately.
+  useEffect(() => watchWorkbenchTheme(), []);
+
+  // A pane collapsed or reopened from VS Code's own view menu writes back into
+  // the persisted section preference, so the rail's pressed state cannot drift
+  // from what is on screen.
+  useEffect(() => {
+    return onViewVisibilityChange(({ id, visible }) => {
+      const section = TOGGLEABLE_VIEWS.find((view) => view.viewId === id);
+      if (section) setSidebarSection(section.id, visible);
+    });
+  }, [setSidebarSection]);
 
   useEffect(() => {
     if (!account) return;
@@ -67,15 +132,27 @@ export function AppShell() {
     return () => registry.stop();
   }, [account, setMachines, applyRegistryEvent]);
 
+  const everySectionHidden = TOGGLEABLE_VIEWS.every((view) => !sidebarSections[view.id]);
+
   return (
-    <div className="flex h-screen flex-col bg-background text-foreground">
+    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
       <ConnectionBar />
       <div className="flex min-h-0 flex-1">
         <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
-        <WorkspaceSidebar onOpenSession={(id) => controller.openSession(id)} />
-        {session ? <Explorer session={session} dock={dock} /> : null}
+        {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
+        <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+          <ProjectSwitcher />
+          <div className="relative min-h-0 flex-1">
+            <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
+            {everySectionHidden ? (
+              <p className="pointer-events-none absolute inset-x-0 top-0 p-3 text-xs text-muted-foreground">
+                Every section is hidden. Use the icons at the top of the rail to bring one back.
+              </p>
+            ) : null}
+          </div>
+        </div>
         <div className="relative min-w-0 flex-1">
-          <DockArea onReady={setDock} />
+          <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {showLoginPanel ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <LoginPanel defaultRelayUrl={activeContextKind === "relay" ? activeContextId : undefined} />
@@ -93,11 +170,8 @@ export function AppShell() {
                 }}
                 // The daemon layer knows things the connection state cannot: a port held by another
                 // process reads as "nothing answered", and inviting `cadre up` there is advice that
-                // fails the same way. When it has a diagnosis it renders it through `actions`, so
-                // the panel drops the invitation and lets the specific reason stand.
+                // fails the same way.
                 diagnosed={localDaemon.status?.error !== undefined}
-                // The bundled-daemon spec's only UI, in the seam local-mode-ux 4.6.3 reserved for
-                // it. `DaemonUnavailable` stays unchanged; capability is the caller's to supply.
                 actions={<DaemonActions onOpenSettings={() => setSettingsOpen(true)} />}
               />
             </div>
@@ -105,6 +179,13 @@ export function AppShell() {
         </div>
       </div>
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {/*
+        Every React subtree that lives inside a VS Code-owned node - the sidebar
+        views and every session pane - renders from here. Placement inside the
+        providers is the whole point: context crosses a portal, so those subtrees
+        get the same store, platform and daemon context as anything else.
+      */}
+      <PortalOutlet />
     </div>
   );
 }

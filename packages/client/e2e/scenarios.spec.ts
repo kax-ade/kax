@@ -156,10 +156,10 @@ test("multi-human presence shows viewer and turn state", async ({ page }) => {
 test("local boot is usable with no relay account and no login gate", async ({ page }) => {
   await gotoScenario(page, "local-boot");
 
-  // The gate is open: no login overlay, the dock is reachable.
+  // The gate is open: no login overlay, and the editor part is mounted.
   await expect(page.getByLabel("relay login")).toHaveCount(0);
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
-  await expect(page.locator(".dv-dockview")).toBeVisible();
+  await expect(page.locator("[data-workbench-part='editor'] .part")).toBeVisible();
 
   // One synthesized host, the local session grouped under it, no "Unknown machine".
   const chats = page.getByLabel("chats", { exact: true });
@@ -352,8 +352,6 @@ async function editorVsAppBackground(page: import("@playwright/test").Page): Pro
   });
 }
 
-const EDITOR_TAB_TITLE = "C:/work/cadre/packages/client/src/sample.ts";
-
 test("editor scenario highlights with TextMate grammars under the CADRE theme", async ({ page }) => {
   await gotoScenario(page, "editor-file");
   await expect(page.locator(".monaco-editor")).toBeVisible();
@@ -388,12 +386,14 @@ test("editor scenario follows the dark CADRE background, not Monaco's default", 
 });
 
 test("editor dirty tab marks the file tab unsaved", async ({ page }) => {
-  // DockTab always renders the dot and only fills it when dirty, so the filled
-  // variant is the signal - and a clean buffer must not show it.
+  // VS Code's own unsaved marker replaces DockTab's dot: the tab gains `.dirty`,
+  // and a clean buffer must not have it. See e2e/workbench.spec.ts for why
+  // `files.autoSave` has to be `off` for this to be visible at all.
   await gotoScenario(page, "editor-file");
-  await expect(page.getByTitle(EDITOR_TAB_TITLE).locator("svg.fill-current")).toHaveCount(0);
+  await expect(page.locator(".tab.dirty")).toHaveCount(0);
 
   await gotoScenario(page, "editor-dirty-tab");
   await expect(page.getByText("unsaved scenario edit")).toBeVisible();
-  await expect(page.getByTitle(EDITOR_TAB_TITLE).locator("svg.fill-current")).toBeVisible();
+  await expect(page.locator(".tab.dirty")).toHaveCount(1);
+  await expect(page.locator(".tab.dirty")).toContainText("sample.ts");
 });
