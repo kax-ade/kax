@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
 import { AsyncEventQueue } from "../internal/queue.js";
 import { JsonRpcClient, type Transport } from "./client.js";
+import {
+  codexAppServerEnv,
+  codexSpawnError,
+  resolveCodexAppServerCommand,
+  type CodexAppServerCommand,
+} from "./executable.js";
 import { isApprovalMethod, type JsonRpcMessage } from "./protocol.js";
 import { normalizeAppServerNotification } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
@@ -111,14 +117,42 @@ class CodexAppServerSession implements AgentSession {
   }
 }
 
+/**
+ * The `codex` this spawns is resolved rather than left to the OS (see `./executable.ts`): the
+ * `CADRE_CODEX_PATH` override exists precisely for machines where `codex` is not on `PATH`, and
+ * until now it moved only the `codex-sdk` driver — not this one, which is what `codex` maps to.
+ * A bare `codex` remains the last resort, so an install the OS can find and this walk cannot is
+ * spawned exactly as it is today.
+ */
 function defaultConnect(opts: SpawnOptions): JsonRpcClient {
-  const child = spawn("codex", ["app-server"], { cwd: opts.cwd, stdio: ["pipe", "pipe", "inherit"] });
-  const transport = stdioTransport(child);
+  const resolved = resolveCodexAppServerCommand();
+  const env = codexAppServerEnv(resolved.pathDirs, process.env, process.platform);
+  const child = spawn(resolved.command, ["app-server"], {
+    cwd: opts.cwd,
+    stdio: ["pipe", "pipe", "inherit"],
+    // Omitted unless there are sidecars to prepend, so the child keeps inheriting this process's
+    // environment as it always has rather than receiving a snapshot of it.
+    ...(env === undefined ? {} : { env }),
+  });
+  const transport = stdioTransport(child, resolved);
   return new JsonRpcClient(transport);
 }
 
-function stdioTransport(child: ReturnType<typeof spawn>): Transport {
+function stdioTransport(
+  child: ReturnType<typeof spawn>,
+  resolved: CodexAppServerCommand,
+): Transport {
   const incoming = new AsyncEventQueue<JsonRpcMessage>();
+  let failure: Error | undefined;
+  // A child that never started still has pipes, so the spawn failure and the doomed writes to them
+  // both arrive as `error` events — unhandled, they are an uncaught exception that takes the daemon
+  // down with `ENOENT` and no hint of what to do about it.
+  child.on("error", (err) => {
+    failure = codexSpawnError(err, resolved);
+    incoming.close();
+  });
+  child.stdin?.on("error", () => {});
+  child.stdout?.on("error", () => {});
   let buffer = "";
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => {
@@ -141,5 +175,6 @@ function stdioTransport(child: ReturnType<typeof spawn>): Transport {
     send: (m) => child.stdin!.write(JSON.stringify(m) + "\n"),
     messages: incoming,
     close: () => { child.kill(); },
+    failure: () => failure,
   };
 }

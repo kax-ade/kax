@@ -43,15 +43,23 @@ const TARGET_TRIPLES = new Set([
   "aarch64-pc-windows-msvc",
 ]);
 
-export interface CodexExecutableDeps extends PathSearchDeps {
+/**
+ * What locating *the Codex CLI* needs, with nothing SDK-specific in it: the `codex-app-server`
+ * driver spawns the same binary and reuses {@link checkCodexOverride} and {@link sidecarPathDirs}
+ * through this narrower type.
+ */
+export interface CodexPathDeps extends PathSearchDeps {
+  /** True when `path` names an existing directory. Only sidecar discovery needs it. */
+  isDirectory: (path: string) => boolean;
+}
+
+export interface CodexExecutableDeps extends CodexPathDeps {
   /**
    * Step 3: whether the SDK's *own* resolution would succeed here. A boolean rather than a path,
    * because when it would we deliberately hand the SDK nothing and let it resolve — see
    * {@link CodexExecutable.executablePath}.
    */
   sdkCanResolve: () => boolean;
-  /** True when `path` names an existing directory. Only sidecar discovery needs it. */
-  isDirectory: (path: string) => boolean;
 }
 
 export interface CodexExecutable {
@@ -93,7 +101,10 @@ export interface CodexExecutable {
 export function resolveCodexExecutable(deps: CodexExecutableDeps): CodexExecutable {
   const override = deps.env[CODEX_PATH_ENV]?.trim();
   if (override !== undefined && override.length > 0) {
-    return { executablePath: checkOverride(override, deps), pathDirs: sidecarPathDirs(override, deps) };
+    return {
+      executablePath: checkCodexOverride(override, deps),
+      pathDirs: sidecarPathDirs(override, deps),
+    };
   }
 
   const onPath = findExecutableOnPath("codex", deps, { exclude: BATCH_SHIM_EXTENSIONS });
@@ -120,8 +131,12 @@ export function resolveCodexExecutable(deps: CodexExecutableDeps): CodexExecutab
   );
 }
 
-/** Same two rules the search enforces, because the result reaches the same `spawn`. */
-function checkOverride(override: string, deps: CodexExecutableDeps): string {
+/**
+ * Same two rules the search enforces, because the result reaches the same `spawn` — whichever
+ * driver spawns it. Exported so `codex-app-server` validates the override identically instead of
+ * growing a second, drifting copy.
+ */
+export function checkCodexOverride(override: string, deps: CodexPathDeps): string {
   const path = deps.platform === "win32" ? win32 : posix;
   if (!path.isAbsolute(override)) {
     throw new Error(
@@ -154,7 +169,7 @@ function checkOverride(override: string, deps: CodexExecutableDeps): string {
  * the child's `PATH`. A system install (WinGet, Homebrew, a distro package) needs nothing from
  * here anyway — its sidecars sit *in* the directory we just found on `PATH`.
  */
-export function sidecarPathDirs(executablePath: string, deps: CodexExecutableDeps): string[] {
+export function sidecarPathDirs(executablePath: string, deps: CodexPathDeps): string[] {
   const path = deps.platform === "win32" ? win32 : posix;
   const binDir = path.dirname(executablePath);
   const root = path.dirname(binDir);
@@ -269,7 +284,12 @@ function isDirectoryPath(path: string): boolean {
   }
 }
 
+/** {@link CodexPathDeps} for the process we are actually running in. */
+export function defaultCodexPathDeps(): CodexPathDeps {
+  return { ...defaultPathSearchDeps(), isDirectory: isDirectoryPath };
+}
+
 /** {@link CodexExecutableDeps} for the process we are actually running in. */
 export function defaultCodexExecutableDeps(sdkCanResolve: () => boolean): CodexExecutableDeps {
-  return { ...defaultPathSearchDeps(), sdkCanResolve, isDirectory: isDirectoryPath };
+  return { ...defaultCodexPathDeps(), sdkCanResolve };
 }
