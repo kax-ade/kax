@@ -1,13 +1,15 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Crown, Eye, Key } from "lucide-react";
-import { TranscriptView } from "./TranscriptView.js";
+import type { SessionEventMsg } from "@cadre/protocol";
+import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
-import { MessageInput } from "./MessageInput.js";
 import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { useController, useSessionState } from "../react/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
+
+const NO_EVENTS: SessionEventMsg[] = [];
 
 /**
  * `onOpenView` is injected rather than imported: `panes.tsx` imports this
@@ -26,7 +28,9 @@ export function SessionPanel({
   const controller = useController();
   const session = useSessionState((s) => s.sessions.get(sessionId));
   const project = useSessionState((s) => (session?.projectId ? s.projects.get(session.projectId) : undefined));
-  const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? [];
+  // `?? NO_EVENTS`, not `?? []`: the transcript runtime memoizes conversion on this array's
+  // identity, and a fresh literal per render would rebuild the runtime adapter every render.
+  const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? NO_EVENTS;
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
@@ -80,6 +84,9 @@ export function SessionPanel({
    * list arrives over the socket, so by the time there is a session to attach to, the socket is open.
    */
   const known = session !== undefined;
+  // Stable across renders so the runtime adapter (and with it assistant-ui's conversion cache)
+  // is not rebuilt on every store update.
+  const sendInput = useCallback((text: string) => controller.sendInput(sessionId, text), [controller, sessionId]);
   useEffect(() => {
     if (!known) return;
     controller.attach(sessionId);
@@ -220,55 +227,64 @@ export function SessionPanel({
           )}
         </div>
       ) : null}
-      <TranscriptView events={events} />
-      {pending?.event.kind === "permission_request" ? (
-        resolution ? (
-          <PermissionPrompt
-            requestId={requestId}
-            tool={String(pendingData.tool ?? "tool")}
-            onDecide={() => {}}
-            resolution={resolution}
-          />
-        ) : status !== "running" ? (
-          <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Session ended - decision no longer applicable.
-          </div>
-        ) : readOnly ? (
-          <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Read-only mirror - permission decisions are made where this session was started.
-          </div>
-        ) : isObserver ? (
-          <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-            Observer role - approvals are made by collaborators or the owner.
+      {/*
+        The runtime provider wraps transcript *and* composer because assistant-ui's composer state
+        lives in the same runtime as the messages. It renders no DOM of its own, so the flex column
+        above is unaffected. `PermissionPrompt` sits inside it only for layout order - approvals
+        never touch the runtime (spec §8.2).
+      */}
+      <TranscriptRuntimeProvider
+        events={events}
+        sessionId={sessionId}
+        onSend={sendInput}
+        disabled={status !== "running" || isObserver}
+      >
+        <TranscriptThread />
+        {pending?.event.kind === "permission_request" ? (
+          resolution ? (
+            <PermissionPrompt
+              requestId={requestId}
+              tool={String(pendingData.tool ?? "tool")}
+              onDecide={() => {}}
+              resolution={resolution}
+            />
+          ) : status !== "running" ? (
+            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+              Session ended - decision no longer applicable.
+            </div>
+          ) : readOnly ? (
+            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+              Read-only mirror - permission decisions are made where this session was started.
+            </div>
+          ) : isObserver ? (
+            <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
+              Observer role - approvals are made by collaborators or the owner.
+            </div>
+          ) : (
+            <PermissionPrompt
+              requestId={requestId}
+              tool={String(pendingData.tool ?? "tool")}
+              onDecide={(rid, decision) => controller.decide(sessionId, rid, decision)}
+            />
+          )
+        ) : null}
+        {readOnly && status === "running" ? (
+          <div className="m-2 rounded-md border border-border px-3 py-2">
+            <button
+              type="button"
+              className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
+              onClick={() => controller.takeover(sessionId)}
+            >
+              Take over (resume as writable session)
+            </button>
+            <p className="px-1 pt-1 text-xs text-muted-foreground">
+              Only take over if the terminal session is idle or closed.
+            </p>
           </div>
         ) : (
-          <PermissionPrompt
-            requestId={requestId}
-            tool={String(pendingData.tool ?? "tool")}
-            onDecide={(rid, decision) => controller.decide(sessionId, rid, decision)}
-          />
-        )
-      ) : null}
-      {readOnly && status === "running" ? (
-        <div className="m-2 rounded-md border border-border px-3 py-2">
-          <button
-            type="button"
-            className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
-            onClick={() => controller.takeover(sessionId)}
-          >
-            Take over (resume as writable session)
-          </button>
-          <p className="px-1 pt-1 text-xs text-muted-foreground">
-            Only take over if the terminal session is idle or closed.
-          </p>
-        </div>
-      ) : (
-        <MessageInput
-          disabled={status !== "running" || isObserver}
-          readOnly={readOnly && status === "running"}
-          onSend={(text) => controller.sendInput(sessionId, text)}
-        />
-      )}
+          <TranscriptComposer />
+        )}
+      </TranscriptRuntimeProvider>
     </div>
   );
 }
