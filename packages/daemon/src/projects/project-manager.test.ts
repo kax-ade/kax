@@ -97,6 +97,29 @@ describe("ProjectManager", () => {
     expect(stops).toEqual([created.worktreeId]);
   });
 
+  /**
+   * `knownWorktrees` is the daemon's filesystem grant list for worktrees (see `cli/src/host.ts`),
+   * so what it holds is what a caller may read. A worktree that is gone must stop being one.
+   */
+  it("knows the worktrees it has seen, and forgets one that disappeared outside CADRE", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });
+    const events: any[] = []; pm.onEvent((e) => events.push(e));
+    const ctx = { connectionId: "c1", reply: (_e: any) => {} };
+    await pm.handle({ type: "project.add", machineId: "m1", path: repo }, ctx);
+    const projectId = events.find(e => e.type === "project.lifecycle" && e.change === "added").project.projectId;
+    expect(pm.knownWorktrees()).toEqual([]); // nothing asked yet, so nothing granted
+
+    await pm.handle({ type: "worktree.create", projectId, ref: "feat/x", base: "main" }, ctx);
+    const created = events.find(e => e.type === "worktree.lifecycle" && e.change === "created").worktree;
+    expect(pm.knownWorktrees().map((w) => w.worktreeId)).toContain(created.worktreeId);
+
+    // Removed by git itself, with nothing routed through the manager.
+    await git(repo, "worktree", "remove", "--force", created.path);
+    await pm.handle({ type: "worktree.list", projectId }, ctx);
+    expect(pm.knownWorktrees().map((w) => w.worktreeId)).not.toContain(created.worktreeId);
+  }, 60_000);
+
   it("threads project.add requestId into project.lifecycle (added)", async () => {
     const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
     const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });

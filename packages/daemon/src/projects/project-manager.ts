@@ -45,6 +45,8 @@ export class ProjectManager {
   private readonly handlers = new Set<ProjectEventHandler>();
   private readonly worktreeManagers = new Map<string, WorktreeManager>();
   private readonly projectByWorktreeId = new Map<string, string>();
+  /** Every worktree this daemon has seen, by id. See {@link ProjectManager.knownWorktrees}. */
+  private readonly worktreesById = new Map<string, WorktreeInfo>();
   private readonly watchers = new Map<string, ProjectWorktreeWatcher>();
   private readonly createWatcher: CreateWorktreeWatcher;
   private hydratePromise?: Promise<void>;
@@ -98,8 +100,8 @@ export class ProjectManager {
         case "worktree.list": {
           const project = this.requireProject(command.projectId);
           const worktrees = await this.managerFor(project).list(project);
+          this.reconcile(project, worktrees);
           for (const worktree of worktrees) {
-            this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
             await this.startWatcher(project, worktree);
           }
           ctx.reply({ type: "worktree.list.result", projectId: command.projectId, worktrees });
@@ -108,7 +110,7 @@ export class ProjectManager {
         case "worktree.create": {
           const project = this.requireProject(command.projectId);
           const worktree = await this.managerFor(project).create(project, command.ref, command.base);
-          this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+          this.record(project, worktree);
           await this.startWatcher(project, worktree);
           this.emit({ type: "worktree.lifecycle", change: "created", worktree });
           return;
@@ -118,6 +120,7 @@ export class ProjectManager {
           const worktree = await manager.remove(project, command.worktreeId, command.deleteRef);
           await this.stopWatcher(command.worktreeId);
           this.projectByWorktreeId.delete(command.worktreeId);
+          this.worktreesById.delete(command.worktreeId);
           this.emit({ type: "worktree.lifecycle", change: "removed", worktree });
           return;
         }
@@ -149,12 +152,56 @@ export class ProjectManager {
     return this.registry.list();
   }
 
+  /**
+   * Every worktree this daemon has seen, synchronously.
+   *
+   * The companion to {@link listProjects}, and it exists for the same consumer: D2 grants a
+   * *worktree* as a root in its own right, and a sidecar worktree lives outside its project
+   * directory (`worktreeRoot`, `~/.cadre/worktrees` by default), so a grant list built from
+   * projects alone does not contain it. Without this, opening a file in a worktree is refused until
+   * a session happens to be running there and refused again the moment it ends.
+   *
+   * Synchronous, therefore a cache rather than a query: `FsAuthorizer` re-reads its roots on every
+   * request, and enumerating worktrees means running the VCS - a subprocess per `stat` would undo
+   * the pipelining the whole seam is built around. It is filled by the ordinary lifecycle
+   * (`worktree.list`, `worktree.create`, and spawning into one), which is also what the client does
+   * on connect, and emptied when a worktree or its project goes away. Empty means no grants, which
+   * fails closed.
+   */
+  knownWorktrees(): WorktreeInfo[] {
+    return [...this.worktreesById.values()];
+  }
+
+  private record(project: ProjectInfo, worktree: WorktreeInfo): void {
+    this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+    this.worktreesById.set(worktree.worktreeId, worktree);
+  }
+
+  /**
+   * Replace what is known about one project's worktrees with what the VCS just reported.
+   *
+   * Recording without forgetting would leave a worktree removed *outside* CADRE - `git worktree
+   * remove`, a deleted directory - granted as a filesystem root for the life of the daemon, and a
+   * path that is granted because of something that no longer exists is a grant nobody can reason
+   * about. A full listing is the one moment the truth is in hand, so it is also the moment to drop
+   * what the listing does not contain.
+   */
+  private reconcile(project: ProjectInfo, worktrees: WorktreeInfo[]): void {
+    const present = new Set(worktrees.map((worktree) => worktree.worktreeId));
+    for (const [worktreeId, known] of this.worktreesById) {
+      if (known.projectId !== project.projectId || present.has(worktreeId)) continue;
+      this.worktreesById.delete(worktreeId);
+      this.projectByWorktreeId.delete(worktreeId);
+    }
+    for (const worktree of worktrees) this.record(project, worktree);
+  }
+
   async resolveSpawnTarget(target: SpawnTargetMsg): Promise<{ cwd: string; projectId: string; worktreeId?: string; ref?: string }> {
     await this.ensureHydrated();
     if (target.kind === "project") {
       const project = this.requireProject(target.projectId);
       const worktrees = await this.managerFor(project).list(project);
-      for (const worktree of worktrees) this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+      this.reconcile(project, worktrees);
       const primary = worktrees.find((worktree) => worktree.isPrimary);
       return {
         cwd: project.path,
@@ -168,14 +215,14 @@ export class ProjectManager {
       const { project, manager } = await this.findWorktree(target.worktreeId);
       const worktree = (await manager.list(project)).find((candidate) => candidate.worktreeId === target.worktreeId);
       if (!worktree) throw new Error(`unknown worktree ${target.worktreeId}`);
-      this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+      this.record(project, worktree);
       return { cwd: worktree.path, projectId: project.projectId, worktreeId: worktree.worktreeId, ref: worktree.ref };
     }
 
     const project = this.requireProject(target.projectId);
     const ref = target.ref ?? this.autoRef();
     const worktree = await this.managerFor(project).create(project, ref, target.base);
-    this.projectByWorktreeId.set(worktree.worktreeId, project.projectId);
+    this.record(project, worktree);
     await this.startWatcher(project, worktree);
     this.emit({ type: "worktree.lifecycle", change: "created", worktree });
     return { cwd: worktree.path, projectId: project.projectId, worktreeId: worktree.worktreeId, ref: worktree.ref };
@@ -243,7 +290,7 @@ export class ProjectManager {
       const worktrees = await manager.list(project);
       const found = worktrees.find((worktree) => worktree.worktreeId === worktreeId);
       if (found) {
-        this.projectByWorktreeId.set(worktreeId, project.projectId);
+        this.record(project, found);
         return { project, manager };
       }
     }
@@ -279,7 +326,10 @@ export class ProjectManager {
       .filter(([, candidateProjectId]) => candidateProjectId === projectId)
       .map(([worktreeId]) => worktreeId);
     await Promise.all(worktreeIds.map((worktreeId) => this.stopWatcher(worktreeId)));
-    for (const worktreeId of worktreeIds) this.projectByWorktreeId.delete(worktreeId);
+    for (const worktreeId of worktreeIds) {
+      this.projectByWorktreeId.delete(worktreeId);
+      this.worktreesById.delete(worktreeId);
+    }
   }
 
   private autoRef(): string {

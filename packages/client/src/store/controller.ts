@@ -61,6 +61,15 @@ export interface Controller {
   createOrgProject(workspaceId: string, name: string): Promise<OrgProjectNode>;
   createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
   deleteCheckout(checkoutId: string): Promise<void>;
+  /**
+   * Release what this controller owns: the filesystem correlator it created, and with it that
+   * correlator's subscription to the engine.
+   *
+   * Optional because a hand-written `Controller` in a test is not obliged to have anything to
+   * release. Call it before building a second controller on the same engine - two live correlators
+   * on one wire both see every event, and only their ids keep them apart.
+   */
+  dispose?(): void;
 }
 
 export interface ControllerOptions {
@@ -94,7 +103,11 @@ const EMPTY_TRANSPORT_ERROR = "websocket connection error";
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
-  const fsClient = options.fsClient ?? createDaemonFsClient(engine, { timeoutMs: fsTimeoutMs, idPrefix: "cli-fs" });
+  // `idPrefix` is a *label*; the client appends its own random component, so two controllers on one
+  // engine cannot mint the same correlation id. A supplied client belongs to its supplier and is
+  // not disposed here.
+  const ownedFsClient = options.fsClient ? undefined : createDaemonFsClient(engine, { timeoutMs: fsTimeoutMs, idPrefix: "cli-fs" });
+  const fsClient = options.fsClient ?? ownedFsClient!;
   const fetchImpl = options.fetchImpl ?? fetch;
   let msgCounter = 0;
   let selectOnNextCreate = false;
@@ -440,6 +453,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const account = requireActiveRelayAccount();
       await deleteRelayCheckout(account, checkoutId, fetchImpl);
       await refreshOrgTree();
+    },
+    dispose() {
+      disposeFanoutReconciler();
+      ownedFsClient?.dispose();
     },
   };
 }
