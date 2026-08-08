@@ -199,6 +199,32 @@ describe("the packaged engine bundle (§6)", () => {
     expect(existsSync(join(ENGINE_DIR, "webrtc-node.js"))).toBe(true);
   });
 
+  /**
+   * §6: the engine ships the *control plane*, never the agents it controls.
+   *
+   * `@anthropic-ai/claude-agent-sdk` reaches its CLI through an exactly-pinned optional dependency
+   * whose `claude.exe` is 272 MiB — three times the bundled `node.exe`. CADRE resolves `claude`
+   * itself instead (`@cadre/adapter`'s `claude/executable.ts`), so nothing may ever copy that
+   * package in "to make the SDK work". The same holds for `@openai/codex-sdk`'s vendored `codex`.
+   */
+  it.skipIf(!present)("ships no agent binary, and nothing else beside the addon", () => {
+    const modules = readdirSync(join(ENGINE_DIR, "node_modules"));
+    expect(modules).toEqual(["node-datachannel"]);
+
+    const files = walkFiles(ENGINE_DIR, () => true);
+    // `.node` is the addon itself; a `.exe`/`.dll`/`.dylib`/`.so` in here is a vendored agent.
+    // The macOS and Linux payloads are *extensionless* (`claude`, `codex`), so they are named too —
+    // an extension filter alone would wave them through.
+    const binaries = files.filter(
+      (file) => /\.(exe|dll|dylib|so)$/i.test(file) || /[\\/](claude|codex)(\.exe)?$/i.test(file),
+    );
+    expect(binaries.map((file) => file.slice(ENGINE_DIR.length + 1))).toEqual([]);
+
+    // A ceiling, not a measurement: the tree is ~13 MiB, and either agent binary blows past this.
+    const bytes = files.reduce((total, file) => total + statSync(file).size, 0);
+    expect(bytes / 1024 / 1024).toBeLessThan(40);
+  });
+
   it.skipIf(!present)("ships the addon and a version record beside the bundle", () => {
     const version = JSON.parse(readFileSync(join(ENGINE_DIR, "version.json"), "utf8")) as {
       cadreVersion: string;

@@ -1,20 +1,32 @@
 import { AsyncEventQueue } from "../internal/queue.js";
+import { defaultClaudeExecutableDeps, resolveClaudeExecutable } from "./executable.js";
 import { normalizeClaude } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 
 type QueryFn = (args: { prompt: unknown; options: Record<string, unknown> }) => any;
 
+/**
+ * The test seam. Production builds a {@link ClaudeAdapter} with no deps (`packages/cli/src/host.ts`)
+ * and gets {@link loadDefaultDeps}: the real SDK *and* the real executable resolver, together.
+ * Passing a fake `query` therefore also opts out of resolution, which is what a unit test wants —
+ * there is no CLI to find — but it does mean the two must be substituted as a pair.
+ */
 export interface ClaudeDeps {
   query: QueryFn;
+  /** Where the `claude` executable lives (see `./executable.ts`). Omitted means "do not pass one". */
+  resolveExecutable?: () => string;
 }
 
 /**
  * Loaded on first spawn rather than at module load. The SDK pulls in a large
  * dependency graph, and a daemon with no Claude session should not pay for it.
  */
-async function loadDefaultQuery(): Promise<QueryFn> {
+async function loadDefaultDeps(): Promise<Required<ClaudeDeps>> {
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
-  return query as unknown as QueryFn;
+  return {
+    query: query as unknown as QueryFn,
+    resolveExecutable: () => resolveClaudeExecutable(defaultClaudeExecutableDeps()),
+  };
 }
 
 export class ClaudeAdapter implements AgentAdapter {
@@ -25,8 +37,13 @@ export class ClaudeAdapter implements AgentAdapter {
   constructor(private readonly deps?: ClaudeDeps) {}
 
   async start(opts: SpawnOptions): Promise<AgentSession> {
-    const query = this.deps?.query ?? (await loadDefaultQuery());
-    return new ClaudeSession(query, opts);
+    const deps = this.deps ?? (await loadDefaultDeps());
+    // A caller who already knows the path outranks the search — and must not be denied a session
+    // because the search would have failed, so it does not run at all in that case.
+    const fromArgs = opts.args?.pathToClaudeCodeExecutable;
+    const executable =
+      typeof fromArgs === "string" && fromArgs.length > 0 ? fromArgs : deps.resolveExecutable?.();
+    return new ClaudeSession(deps.query, opts, executable);
   }
 }
 
@@ -40,7 +57,7 @@ class ClaudeSession implements AgentSession {
   private readonly pending = new Map<string, (r: PermissionResult) => void>();
   private readonly query: any;
 
-  constructor(queryFn: QueryFn, opts: SpawnOptions) {
+  constructor(queryFn: QueryFn, opts: SpawnOptions, pathToClaudeCodeExecutable?: string) {
     const self = this;
     async function* inputStream() {
       for await (const m of self.input) yield m;
@@ -59,6 +76,10 @@ class ClaudeSession implements AgentSession {
             });
           }),
         ...(opts.args ?? {}),
+        // After the spread, because `start` already gave `args` precedence when it named a path:
+        // an `args` key present but `undefined` must not clobber the resolved one and hand the SDK
+        // back its own broken lookup.
+        ...(pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable }),
       },
     });
     void this.pump();
