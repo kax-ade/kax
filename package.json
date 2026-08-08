@@ -24,5 +24,14 @@
   },
   "devDependencies": {
     "tsx": "^4.22.4"
+  },
+  "pnpm": {
+    "overrides": {
+      "@assistant-ui/core": "0.3.7",
+      "@assistant-ui/store": "0.3.6",
+      "@assistant-ui/tap": "0.9.10",
+      "assistant-stream": "0.3.34",
+      "assistant-cloud": "0.1.38"
+    }
   }
 }
