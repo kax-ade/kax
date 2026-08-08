@@ -1,0 +1,471 @@
+import { describe, expect, it } from "vitest";
+// `unstable_convertExternalMessages` is the non-hook form of the conversion
+// `useExternalStoreRuntime` runs internally; it is exercised here so the folding claims below are
+// checked against the library rather than assumed. Test-only: `convert.ts` imports types alone.
+import { unstable_convertExternalMessages as convertExternalMessages } from "@assistant-ui/react";
+import type { SessionEventMsg } from "@cadre/protocol";
+import {
+  DATA_PART,
+  UNKNOWN_TOOL_NAME,
+  eventsToMessages,
+  type ConverterMessage,
+  type ToolResultMessage,
+} from "./convert.js";
+
+const SESSION = "s-1";
+
+function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
+  return { type: "session.event", sessionId: SESSION, seq, ts: "2026-08-08T10:00:00Z", event: { kind, data } };
+}
+
+/** Mirrors the store's `insertBySeq`: append, then a stable sort by `seq`. */
+function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
+  return [...list, event].sort((a, b) => a.seq - b.seq);
+}
+
+type AnyMessage = Record<string, any>;
+type AnyPart = Record<string, any>;
+
+function parts(message: ConverterMessage): AnyPart[] {
+  const content = (message as AnyMessage).content;
+  return Array.isArray(content) ? content : [];
+}
+
+function firstPart(message: ConverterMessage): AnyPart {
+  return parts(message)[0] as AnyPart;
+}
+
+function idOf(message: ConverterMessage): string | undefined {
+  return (message as AnyMessage).id;
+}
+
+/** Runs the library's own conversion over our output, so the folding claims are not assumed. */
+function toThreadMessages(messages: ConverterMessage[]) {
+  return convertExternalMessages<ConverterMessage>(messages, (m) => m, false, {}) as unknown as AnyMessage[];
+}
+
+describe("eventsToMessages - event kinds", () => {
+  it("returns nothing for an empty transcript", () => {
+    expect(eventsToMessages([], SESSION)).toEqual([]);
+  });
+
+  it("maps assistant_text to a text part", () => {
+    const [message] = eventsToMessages([evt(0, "assistant_text", { text: "hello there" })], SESSION);
+    expect(message).toMatchObject({ role: "assistant", id: "s-1:0:0" });
+    expect(firstPart(message)).toEqual({ type: "text", text: "hello there" });
+  });
+
+  it("maps tool_call to a tool-call part carrying name and input", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } })],
+      SESSION,
+    );
+    expect(firstPart(message)).toMatchObject({
+      type: "tool-call",
+      toolCallId: "t-1",
+      toolName: "Read",
+      argsText: JSON.stringify({ file_path: "a.ts" }),
+    });
+  });
+
+  it("accepts the legacy `id` field on tool_call as well as `toolCallId`", () => {
+    const [legacy] = eventsToMessages([evt(0, "tool_call", { id: "t-legacy", name: "Read" })], SESSION);
+    expect(firstPart(legacy)).toMatchObject({ toolCallId: "t-legacy", toolName: "Read" });
+
+    // ...and it still pairs with a result, which is the point of accepting it.
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { id: "t-legacy", name: "Read" }), evt(1, "tool_result", { toolCallId: "t-legacy", output: "ok" })],
+      SESSION,
+    );
+    expect(messages[1]).toEqual({ role: "tool", toolCallId: "t-legacy", result: "ok", isError: false });
+  });
+
+  it("reads tool_result payloads from `output`, never `content`", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "the real body", content: "the wrong field" }),
+      ],
+      SESSION,
+    );
+    expect((messages[1] as ToolResultMessage).result).toBe("the real body");
+  });
+
+  it("carries a non-string tool_result output through untouched", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Grep" }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: { ok: true, files: ["a.ts"] }, isError: false }),
+      ],
+      SESSION,
+    );
+    expect((messages[1] as ToolResultMessage).result).toEqual({ ok: true, files: ["a.ts"] });
+  });
+
+  it("substitutes an empty result for a missing output so the call does not look pending", () => {
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }), evt(1, "tool_result", { toolCallId: "t-1" })],
+      SESSION,
+    );
+    expect((messages[1] as ToolResultMessage).result).toBe("");
+  });
+
+  it("passes an explicit null output through instead of flattening it to an empty string", () => {
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }), evt(1, "tool_result", { toolCallId: "t-1", output: null })],
+      SESSION,
+    );
+    // null is a value the tool returned; undefined is the library's "still running".
+    expect((messages[1] as ToolResultMessage).result).toBeNull();
+  });
+
+  it("propagates isError on a failed tool result", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "boom", isError: true }),
+      ],
+      SESSION,
+    );
+    expect(messages[1]).toMatchObject({ isError: true });
+  });
+
+  it("maps status to an inert data part", () => {
+    const [message] = eventsToMessages([evt(0, "status", { phase: "init", detail: { model: "x" } })], SESSION);
+    expect(firstPart(message)).toEqual({ type: DATA_PART.status, data: { phase: "init", detail: { model: "x" } } });
+  });
+
+  it("maps transcript_line from either `text` or `raw`, keeping any parsed payload", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "transcript_line", { raw: "raw line" }),
+        evt(1, "transcript_line", { text: "text line" }),
+        evt(2, "transcript_line", { raw: "{}", parsed: { type: "unknown" } }),
+      ],
+      SESSION,
+    );
+    expect(firstPart(messages[0])).toEqual({ type: DATA_PART.transcriptLine, data: { text: "raw line" } });
+    expect(firstPart(messages[1])).toEqual({ type: DATA_PART.transcriptLine, data: { text: "text line" } });
+    expect(firstPart(messages[2])).toEqual({
+      type: DATA_PART.transcriptLine,
+      data: { text: "{}", parsed: { type: "unknown" } },
+    });
+  });
+
+  it("keeps a whitespace-only assistant_text, which the library then drops", () => {
+    const messages = eventsToMessages([evt(0, "assistant_text", { text: "   " })], SESSION);
+    expect(firstPart(messages[0])).toEqual({ type: "text", text: "   " });
+
+    // `fromThreadMessageLike` removes assistant text parts that do not `trim()`. Nothing this
+    // function does can prevent that; the id is still taken, because the run is joined first.
+    const [thread] = toThreadMessages(messages);
+    expect(thread.content).toHaveLength(0);
+    expect(thread.id).toBe("s-1:0:0");
+  });
+
+  it("maps error to an inline data part rather than a terminal message status", () => {
+    const messages = eventsToMessages(
+      [evt(0, "assistant_text", { text: "before" }), evt(1, "error", { message: "spawn failed" })],
+      SESSION,
+    );
+    expect(firstPart(messages[1])).toEqual({ type: DATA_PART.error, data: { message: "spawn failed" } });
+    // A message-level status would be dropped: only the first output of a run supplies one.
+    expect((messages[1] as AnyMessage).status).toBeUndefined();
+  });
+
+  it("maps user_message to a user message with author attribution in metadata.custom", () => {
+    const [message] = eventsToMessages([evt(0, "user_message", { userId: "u-1", name: "Ada", text: "go on" })], SESSION);
+    expect(message).toMatchObject({
+      role: "user",
+      id: "s-1:0:0",
+      metadata: { custom: { author: { userId: "u-1", name: "Ada" } } },
+    });
+    expect(firstPart(message)).toEqual({ type: "text", text: "go on" });
+  });
+
+  it("maps approval_resolved to an informational data part, keeping who decided", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "approval_resolved", { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.approvalResolved,
+      data: { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once" },
+    });
+  });
+
+  it("maps permission_request to an inert part with no interactive approval affordance", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "permission_request", { requestId: "r-1", tool: "Bash", input: { command: "ls" } })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.permissionRequest,
+      data: { requestId: "r-1", tool: "Bash", input: { command: "ls" } },
+    });
+    // §8.2: approvals stay in the pinned PermissionPrompt bar. No approval/interrupt part, ever.
+    const serialized = JSON.stringify(message);
+    expect(serialized).not.toContain('"approval"');
+    expect(serialized).not.toContain('"interrupt"');
+  });
+
+  it("degrades an unknown event kind to an inert part instead of dropping it", () => {
+    // A kind this build of `@cadre/protocol` does not know - a newer daemon on the other end.
+    const rogue = {
+      ...evt(0, "assistant_text", { x: 1 }),
+      event: { kind: "future_kind", data: { x: 1 } },
+    } as unknown as SessionEventMsg;
+    const [message] = eventsToMessages([rogue], SESSION);
+    expect(firstPart(message)).toEqual({ type: DATA_PART.unknown, data: { kind: "future_kind", data: { x: 1 } } });
+  });
+});
+
+describe("eventsToMessages - tool call/result pairing", () => {
+  it("emits a tool message that folds onto its call", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "file body" }),
+      ],
+      SESSION,
+    );
+    expect(messages[1]).toEqual({ role: "tool", toolCallId: "t-1", result: "file body", isError: false });
+
+    const [thread] = toThreadMessages(messages);
+    expect(thread.content).toHaveLength(1);
+    expect(thread.content[0]).toMatchObject({ type: "tool-call", toolCallId: "t-1", toolName: "Read", result: "file body" });
+  });
+
+  it("never sets toolName on a tool message, which the library would throw on if it mismatched", () => {
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { toolCallId: "t-1", name: "Read" }), evt(1, "tool_result", { toolCallId: "t-1", output: "x" })],
+      SESSION,
+    );
+    expect(messages[1]).not.toHaveProperty("toolName");
+  });
+
+  it("renders a result whose call never arrived as a standalone, marked call part", () => {
+    const messages = eventsToMessages([evt(0, "tool_result", { toolCallId: "ghost", output: "orphaned body" })], SESSION);
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0])).toMatchObject({
+      type: "tool-call",
+      toolCallId: "ghost",
+      toolName: UNKNOWN_TOOL_NAME,
+      result: "orphaned body",
+      providerMetadata: { cadre: { orphanResult: true } },
+    });
+
+    // The library drops a `{role:"tool"}` message with no matching call, so the synthesized part
+    // is what keeps the output on screen at all.
+    const [thread] = toThreadMessages(messages);
+    expect(thread.content[0]).toMatchObject({ result: "orphaned body" });
+    expect(toThreadMessages([{ role: "tool", toolCallId: "ghost", result: "orphaned body" }])[0].content).toHaveLength(0);
+  });
+
+  it("keeps duplicate toolCallIds distinct and pairs their results FIFO", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "dup", name: "Bash", input: { command: "one" } }),
+        evt(1, "tool_call", { toolCallId: "dup", name: "Bash", input: { command: "two" } }),
+        evt(2, "tool_result", { toolCallId: "dup", output: "first output" }),
+        evt(3, "tool_result", { toolCallId: "dup", output: "second output" }),
+      ],
+      SESSION,
+    );
+
+    expect(firstPart(messages[0]).toolCallId).toBe("dup");
+    expect(firstPart(messages[1]).toolCallId).toBe("dup#1");
+    expect(messages[2]).toMatchObject({ role: "tool", toolCallId: "dup", result: "first output" });
+    expect(messages[3]).toMatchObject({ role: "tool", toolCallId: "dup#1", result: "second output" });
+
+    // Without uniquification the library would merge both calls into one part and lose an output.
+    const [thread] = toThreadMessages(messages);
+    expect(thread.content).toHaveLength(2);
+    expect(thread.content.map((p: AnyPart) => p.result)).toEqual(["first output", "second output"]);
+    // `argsText` round-trips into `args` through the library's own partial-JSON parser.
+    expect(thread.content.map((p: AnyPart) => p.args.command)).toEqual(["one", "two"]);
+  });
+
+  it("treats a second result for an already-paired call as an orphan rather than overwriting", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+        evt(1, "tool_result", { toolCallId: "t-1", output: "first" }),
+        evt(2, "tool_result", { toolCallId: "t-1", output: "duplicate" }),
+      ],
+      SESSION,
+    );
+    expect(messages[1]).toMatchObject({ role: "tool", toolCallId: "t-1", result: "first" });
+    expect(firstPart(messages[2])).toMatchObject({ toolCallId: "t-1#2", result: "duplicate", toolName: UNKNOWN_TOOL_NAME });
+
+    const [thread] = toThreadMessages(messages);
+    expect(thread.content.map((p: AnyPart) => p.result)).toEqual(["first", "duplicate"]);
+  });
+
+  it("attaches a result to its call when a user message separates them", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+        evt(1, "user_message", { userId: "u-1", name: "Ada", text: "interrupting" }),
+        evt(2, "tool_result", { toolCallId: "t-1", output: "late body" }),
+      ],
+      SESSION,
+    );
+    // Three events, two messages: the result folded into the call rather than becoming a tool
+    // message the library would have dropped across the user-message chunk boundary.
+    expect(messages).toHaveLength(2);
+    expect(firstPart(messages[0])).toMatchObject({ toolCallId: "t-1", result: "late body" });
+
+    const threads = toThreadMessages(messages);
+    expect(threads.map((m) => m.role)).toEqual(["assistant", "user"]);
+    expect(threads[0].content[0]).toMatchObject({ result: "late body" });
+  });
+
+  it("prefers a call from the current run over an abandoned one that reused the same id", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "dup", name: "Bash", input: { command: "abandoned" } }),
+        evt(1, "user_message", { userId: "u-1", name: "Ada", text: "never mind, try again" }),
+        evt(2, "tool_call", { toolCallId: "dup", name: "Bash", input: { command: "retry" } }),
+        evt(3, "tool_result", { toolCallId: "dup", output: "retry output" }),
+      ],
+      SESSION,
+    );
+    // The result belongs to the retry, not to the call the user interrupted two turns ago.
+    expect(messages[3]).toMatchObject({ role: "tool", toolCallId: "dup#2", result: "retry output" });
+    expect(firstPart(messages[0]).result).toBeUndefined();
+
+    const threads = toThreadMessages(messages);
+    expect(threads.map((m) => m.role)).toEqual(["assistant", "user", "assistant"]);
+    expect(threads[0].content[0].result).toBeUndefined();
+    expect(threads[2].content[0]).toMatchObject({ result: "retry output" });
+  });
+
+  it("attaches a result that arrived before its call", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_result", { toolCallId: "t-1", output: "early body", isError: true }),
+        evt(1, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0])).toMatchObject({ toolCallId: "t-1", toolName: "Bash", result: "early body", isError: true });
+  });
+
+  it("never pairs an id-less result with an id-less call", () => {
+    const messages = eventsToMessages(
+      [evt(0, "tool_call", { name: "Bash" }), evt(1, "tool_result", { output: "unrelated" })],
+      SESSION,
+    );
+    expect(messages).toHaveLength(2);
+    expect(firstPart(messages[0])).toMatchObject({ toolName: "Bash" });
+    expect(firstPart(messages[1])).toMatchObject({ toolName: UNKNOWN_TOOL_NAME, result: "unrelated" });
+    expect(firstPart(messages[0]).toolCallId).not.toBe(firstPart(messages[1]).toolCallId);
+  });
+});
+
+describe("eventsToMessages - message ids", () => {
+  it("ids messages as ${sessionId}:${seq}:${partIndex}", () => {
+    const messages = eventsToMessages(
+      [evt(0, "assistant_text", { text: "a" }), evt(7, "assistant_text", { text: "b" })],
+      SESSION,
+    );
+    expect(messages.map(idOf)).toEqual(["s-1:0:0", "s-1:7:0"]);
+  });
+
+  it("scopes ids by session so two transcripts never collide", () => {
+    const events = [evt(0, "assistant_text", { text: "a" })];
+    expect(idOf(eventsToMessages(events, "s-1")[0])).toBe("s-1:0:0");
+    expect(idOf(eventsToMessages(events, "s-2")[0])).toBe("s-2:0:0");
+  });
+
+  it("keeps every existing id when a late, lower-seq event is inserted", () => {
+    let events: SessionEventMsg[] = [];
+    for (const seq of [0, 1, 3]) events = insertBySeq(events, evt(seq, "assistant_text", { text: `#${seq}` }));
+
+    const before = eventsToMessages(events, SESSION);
+    const beforeIds = new Map(before.map((m, i) => [(firstPart(m) as AnyPart).text as string, idOf(m) ?? String(i)]));
+    expect([...beforeIds.values()]).toEqual(["s-1:0:0", "s-1:1:0", "s-1:3:0"]);
+
+    const after = eventsToMessages(insertBySeq(events, evt(2, "assistant_text", { text: "#2" })), SESSION);
+    const afterIds = new Map(after.map((m, i) => [(firstPart(m) as AnyPart).text as string, idOf(m) ?? String(i)]));
+
+    // The array index of "#3" moved from 2 to 3 - the library's fallback id would have churned.
+    expect(before.findIndex((m) => firstPart(m).text === "#3")).toBe(2);
+    expect(after.findIndex((m) => firstPart(m).text === "#3")).toBe(3);
+    for (const [text, id] of beforeIds) expect(afterIds.get(text)).toBe(id);
+    expect(afterIds.get("#2")).toBe("s-1:2:0");
+  });
+
+  it("keeps tool call ids stable when a late, lower-seq event is inserted", () => {
+    const toolEvents = [
+      evt(1, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+      evt(2, "tool_result", { toolCallId: "t-1", output: "done" }),
+    ];
+    const before = eventsToMessages(toolEvents, SESSION);
+    const after = eventsToMessages(insertBySeq(toolEvents, evt(0, "status", { phase: "init" })), SESSION);
+    expect(firstPart(after[1]).toolCallId).toBe(firstPart(before[0]).toolCallId);
+    expect((after[2] as ToolResultMessage).toolCallId).toBe((before[1] as ToolResultMessage).toolCallId);
+    expect(idOf(after[1])).toBe(idOf(before[0]));
+  });
+
+  it("pins which ids survive the library's run chunking", () => {
+    const events = [evt(1, "assistant_text", { text: "a" }), evt(2, "assistant_text", { text: "b" })];
+    const threads = toThreadMessages(eventsToMessages(events, SESSION));
+    // A contiguous assistant run becomes one message that keeps only the first output's id.
+    expect(threads).toHaveLength(1);
+    expect(threads[0].id).toBe("s-1:1:0");
+
+    // Appending leaves it alone - the case the array-index fallback would have broken.
+    const appended = toThreadMessages(eventsToMessages(insertBySeq(events, evt(3, "assistant_text", { text: "c" })), SESSION));
+    expect(appended[0].id).toBe("s-1:1:0");
+
+    // Inserting at the *head of a run* still moves the surviving id: the run's first message is a
+    // different event now. This is the library's chunking, not the id scheme, and is documented.
+    const prepended = toThreadMessages(eventsToMessages(insertBySeq(events, evt(0, "assistant_text", { text: "z" })), SESSION));
+    expect(prepended[0].id).toBe("s-1:0:0");
+  });
+
+  it("disambiguates ids when seq restarts after a reconnect", () => {
+    // The store dedupes by (seq, kind), so a replay that restarts seq can legitimately produce two
+    // events sharing a seq. Later-in-array yields, so the first message keeps the id it had.
+    const events = [
+      evt(0, "status", { phase: "init" }),
+      evt(0, "assistant_text", { text: "after reconnect" }),
+      evt(1, "assistant_text", { text: "next" }),
+    ];
+    const messages = eventsToMessages(events, SESSION);
+    expect(messages.map(idOf)).toEqual(["s-1:0:0", "s-1:0:1", "s-1:1:0"]);
+    expect(new Set(messages.map(idOf)).size).toBe(3);
+  });
+});
+
+describe("eventsToMessages - whole transcript", () => {
+  it("preserves every kind TranscriptView renders today, in order", () => {
+    const events = [
+      evt(0, "status", { phase: "init" }),
+      evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
+      evt(2, "assistant_text", { text: "on it" }),
+      evt(3, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(4, "permission_request", { requestId: "t-1", tool: "Read" }),
+      evt(5, "approval_resolved", { requestId: "t-1", userId: "u-1", name: "Ada", decision: "allow", scope: "once" }),
+      evt(6, "tool_result", { toolCallId: "t-1", output: "file body" }),
+      evt(7, "transcript_line", { raw: "raw tail line" }),
+      evt(8, "error", { message: "it broke" }),
+    ];
+
+    const messages = eventsToMessages(events, SESSION);
+    expect(messages).toHaveLength(events.length);
+
+    const rendered = JSON.stringify(messages);
+    for (const fragment of ["init", "read the file", "on it", "Read", "file body", "raw tail line", "it broke", "Ada"]) {
+      expect(rendered).toContain(fragment);
+    }
+
+    // The library keeps the same information: one user message, and the assistant runs around it.
+    const threads = toThreadMessages(messages);
+    expect(threads.map((m) => m.role)).toEqual(["assistant", "user", "assistant"]);
+    expect(JSON.stringify(threads)).toContain("file body");
+  });
+});
