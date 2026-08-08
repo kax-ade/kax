@@ -4,6 +4,13 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@assistant-ui/core': 0.3.7
+  '@assistant-ui/store': 0.3.6
+  '@assistant-ui/tap': 0.9.10
+  assistant-stream: 0.3.34
+  assistant-cloud: 0.1.38
+
 importers:
 
   .:
@@ -597,10 +604,10 @@ packages:
   '@assistant-ui/core@0.3.7':
     resolution: {integrity: sha512-qI9b2iS/5mIjr03yA/t0w2hinyUdJM6dTpf7EPJ0SmYU+1L0bSs1aktYw9xAKG7fJ7tyHJY6Mo9dJlpoi9+hEw==}
     peerDependencies:
-      '@assistant-ui/store': ^0.3.0
-      '@assistant-ui/tap': ^0.9.0
+      '@assistant-ui/store': 0.3.6
+      '@assistant-ui/tap': 0.9.10
       '@types/react': '*'
-      assistant-cloud: ^0.1.31
+      assistant-cloud: 0.1.38
       react: ^18 || ^19
       zustand: ^5.0.11
     peerDependenciesMeta:
@@ -629,7 +636,7 @@ packages:
   '@assistant-ui/store@0.3.6':
     resolution: {integrity: sha512-TLL0AkP0Nn6YD+ytDOm0ILi0k/nz5aW9rKT+li48WybN5bBD6slYRUu/i3hVyQoAU7TIM6go72Xos7zLjw6d0Q==}
     peerDependencies:
-      '@assistant-ui/tap': ^0.9.0
+      '@assistant-ui/tap': 0.9.10
       '@types/react': '*'
       react: ^18 || ^19
     peerDependenciesMeta:
