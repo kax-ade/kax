@@ -20,8 +20,15 @@ function fakeClient(overrides: Partial<DaemonFsClient> = {}) {
         ],
       };
     }),
+    /**
+     * A stat that **agrees with the listing** for the paths the listing covered. A real daemon
+     * answers both from the same file, so a fake whose two answers disagree would make every write
+     * look like an external edit (see the conflict check in `daemon.ts`).
+     */
     stat: vi.fn(async (_m: string, path: string) => {
       calls.push(`stat ${path}`);
+      if (path === "/work/repo/a.ts") return { size: 10, isDir: false, mtime: 1000, ctime: 4 };
+      if (path === "/work/repo/src") return { size: 0, isDir: true, mtime: 900, ctime: 4 };
       return { size: 99, isDir: false, mtime: 5, ctime: 4 };
     }),
     readFile: vi.fn(async (_m: string, path: string) => {
@@ -87,11 +94,14 @@ describe("the daemon filesystem seam", () => {
 
     // The write is to one file; the sibling, the parent and a differently-cased spelling all have
     // to be re-asked, because a targeted drop would have kept a stale answer for each of them.
+    // The `stat` before the write is the conflict check: the cache spoke for this path, so the
+    // write verifies that what it is overwriting is still what was described.
     await fs.writeFile("/work/repo/a.ts", "next");
     await fs.stat("/work/repo/a.ts");
     await fs.stat("/work/repo/src");
     expect(client.calls).toEqual([
       "listDir /work/repo stat=true",
+      "stat /work/repo/a.ts",
       "writeFile /work/repo/a.ts",
       "stat /work/repo/a.ts",
       "stat /work/repo/src",
@@ -100,7 +110,8 @@ describe("the daemon filesystem seam", () => {
     await fs.readDir("/work/repo");
     await fs.delete("/work/repo/src", { recursive: true });
     await fs.stat("/work/repo/a.ts");
-    expect(client.calls.filter((c) => c === "stat /work/repo/a.ts")).toHaveLength(2);
+    // Three: the write's conflict check, the stat after the write, and this one after the delete.
+    expect(client.calls.filter((c) => c === "stat /work/repo/a.ts")).toHaveLength(3);
   });
 
   it("refreshes the cached stat of a file it just read, so the etag is the read's own", async () => {
@@ -142,6 +153,117 @@ describe("the daemon filesystem seam", () => {
     const signal = new AbortController().signal;
     await fs.readDir("/work/repo", { signal });
     expect(client.listDir).toHaveBeenCalledWith("m-1", "/work/repo", { signal, stat: true });
+  });
+
+  it("refuses to overwrite a file that changed under a stat this cache answered", async () => {
+    // The hole this closes: VS Code's etag is `mtime + size` and it re-stats before writing, so a
+    // cached stat inside the TTL makes an external edit invisible and the save clobbers it.
+    let mtime = 1000;
+    const client = fakeClient({
+      stat: vi.fn(async (_m: string, path: string) => {
+        (client as unknown as { calls: string[] }).calls.push(`stat ${path}`);
+        return { size: 10, isDir: false, mtime, ctime: 4 };
+      }),
+    } as Partial<DaemonFsClient>);
+    const fs = createDaemonFileSystem(client, "m-1");
+
+    await fs.readDir("/work/repo"); // a.ts: size 10, mtime 1000, now cached
+    mtime = 2000;                   // and then somebody else edits it
+
+    await expect(fs.writeFile("/work/repo/a.ts", "mine")).rejects.toThrow(/changed on disk/);
+    expect(client.writeFile).not.toHaveBeenCalled();
+    // The refusal still invalidates: the next read must not be answered from the stale entry.
+    await fs.stat("/work/repo/a.ts");
+    expect(client.calls.filter((c) => c === "stat /work/repo/a.ts")).toHaveLength(2);
+  });
+
+  it("lets an unchanged file through, at the cost of one stat", async () => {
+    const client = fakeClient();
+    const fs = createDaemonFileSystem(client, "m-1");
+    await fs.readDir("/work/repo");
+    await expect(fs.writeFile("/work/repo/a.ts", "next")).resolves.toBeUndefined();
+    expect(client.writeFile).toHaveBeenCalledWith("m-1", "/work/repo/a.ts", expect.anything());
+  });
+
+  it("does not stat a path the cache never spoke for", async () => {
+    const client = fakeClient();
+    const fs = createDaemonFileSystem(client, "m-1");
+    await fs.writeFile("/work/repo/brand-new.ts", "hello");
+    expect(client.calls).toEqual(["writeFile /work/repo/brand-new.ts"]);
+  });
+
+  it("does not let a listing that started before a mutation refill the cache after it", async () => {
+    // The race: `finally { forget() }` clears what exists *now*; a request already in flight lands
+    // afterwards carrying pre-mutation metadata, and storing it makes the invalidation a no-op.
+    let release: (() => void) | undefined;
+    const client = fakeClient({
+      listDir: vi.fn(async (_m: string, path: string) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return {
+          type: "fs.listDir.result" as const,
+          requestId: "r", machineId: "m-1", path, parent: null,
+          entries: [{ name: "a.ts", path: `${path}/a.ts`, isDir: false, size: 10, mtime: 1000 }],
+        };
+      }),
+    } as Partial<DaemonFsClient>);
+    const fs = createDaemonFileSystem(client, "m-1");
+
+    const listing = fs.readDir("/work/repo");
+    await fs.delete("/work/repo/a.ts", { recursive: false }); // lands first, and empties the cache
+    release?.();
+    await listing;
+
+    // The listing still answers *its own* caller; it just does not write down what it saw.
+    await fs.stat("/work/repo/a.ts");
+    expect(client.stat).toHaveBeenCalledTimes(1);
+  });
+
+  it("empties the cache when the daemon refuses, so metadata cannot outlive the access", async () => {
+    const denial = new FsRequestError("path is not inside any root granted to this caller", {
+      code: "EACCES", denied: "outside-roots", path: "/work/repo",
+    });
+    let allowed = true;
+    const client = fakeClient({
+      listDir: vi.fn(async (_m: string, path: string) => {
+        if (!allowed) throw denial;
+        return {
+          type: "fs.listDir.result" as const,
+          requestId: "r", machineId: "m-1", path, parent: null,
+          entries: [{ name: "a.ts", path: `${path}/a.ts`, isDir: false, size: 10, mtime: 1000 }],
+        };
+      }),
+    } as Partial<DaemonFsClient>);
+    const fs = createDaemonFileSystem(client, "m-1");
+
+    await fs.readDir("/work/repo");
+    allowed = false; // the share is revoked
+    await expect(fs.readDir("/work/repo")).rejects.toBe(denial);
+
+    // A cache hit makes no request, so nothing else would ever notice the revocation.
+    await fs.stat("/work/repo/a.ts");
+    expect(client.stat).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds the cache, rather than growing one entry per file browsed", async () => {
+    const client = fakeClient({
+      listDir: vi.fn(async (_m: string, path: string) => ({
+        type: "fs.listDir.result" as const,
+        requestId: "r", machineId: "m-1", path, parent: null,
+        entries: Array.from({ length: 1500 }, (_, i) => ({
+          name: `f${i}.ts`, path: `${path}/f${i}.ts`, isDir: false, size: 1, mtime: 1,
+        })),
+      })),
+    } as Partial<DaemonFsClient>);
+    const fs = createDaemonFileSystem(client, "m-1");
+
+    await fs.readDir("/work/a");
+    await fs.readDir("/work/b"); // 3000 entries seen, and the TTL has expired for none of them
+    // The newest listing is intact...
+    await fs.stat("/work/b/f1499.ts");
+    expect(client.stat).not.toHaveBeenCalled();
+    // ...and the oldest was evicted rather than kept for the page's lifetime.
+    await fs.stat("/work/a/f0.ts");
+    expect(client.stat).toHaveBeenCalledTimes(1);
   });
 
   it("mutations are addressed to this machine with the options the seam promises", async () => {

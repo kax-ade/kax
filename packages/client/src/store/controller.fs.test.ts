@@ -65,6 +65,33 @@ describe("controller fs.* correlator", () => {
     await expect(p).resolves.toMatchObject({ projectId: "pid" });
   });
 
+  it("two controllers on one engine cannot settle each other's requests", async () => {
+    // The correlator's ids used to restart at `cli-fs-1` per controller, and nothing disposed the
+    // old one, so the *first* request of a second controller carried an id the first was still
+    // waiting on - and whichever reply came back settled both.
+    const store = createSessionStore();
+    const shared = makeEngine();
+    const first = createController(store, shared as any);
+    const second = createController(createSessionStore(), shared as any);
+
+    const a = first.browseDir("m1", "/a");
+    const b = second.browseDir("m1", "/b");
+    const idA = shared.send.mock.calls[0][0].requestId;
+    const idB = shared.send.mock.calls[1][0].requestId;
+    expect(idA).not.toBe(idB);
+
+    shared.emit({ type: "fs.listDir.result", requestId: idB, machineId: "m1", path: "/b", parent: null, entries: [] });
+    await expect(b).resolves.toMatchObject({ path: "/b" });
+    shared.emit({ type: "fs.listDir.result", requestId: idA, machineId: "m1", path: "/a", parent: null, entries: [] });
+    await expect(a).resolves.toMatchObject({ path: "/a" });
+
+    // And a disposed controller lets go of the engine: its correlator stops listening.
+    first.dispose?.();
+    expect(() =>
+      shared.emit({ type: "fs.listDir.result", requestId: idA, machineId: "m1", path: "/a", parent: null, entries: [] }),
+    ).not.toThrow();
+  });
+
   it("times out after the configured window", async () => {
     vi.useFakeTimers();
     try {

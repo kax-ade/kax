@@ -153,10 +153,24 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   // per request, so a project added mid-session is usable immediately and one removed stops being
   // usable immediately. `manager` is referenced before its declaration on purpose - these are
   // callbacks, invoked per request, long after it exists.
+  //
+  // **Worktrees are their own grant**, not a corollary of their project: a sidecar worktree lives
+  // under `worktreeRoot` (`~/.cadre/worktrees`), which is outside every project directory, so
+  // without this a file in one is refused before a session starts there and again after it ends -
+  // the session cwd below covers only the window in between. The grant is per worktree, from the
+  // records the daemon holds; granting `worktreeRoot` itself would be one grant covering every
+  // worktree of every project, which is precisely the "no way to grant `**`" the model forbids.
+  //
+  // There is no `checkouts` source because this daemon has no checkout records: a checkout is a
+  // relay/org object (`OrgCheckoutInfo`), and every client path that creates one registers its path
+  // as a daemon project first and files the resulting `daemonProjectId` on the checkout
+  // (`client/src/components/{SpawnFlow,ExplorerSection}.tsx`). A checkout therefore reaches this
+  // list as a project, already granted.
   const fsManager = new FsManager({
     authorizer: new FsAuthorizer({
       roots: fsRootsFrom({
         projects: () => projectManager.listProjects().map((p) => ({ projectId: p.projectId, path: p.path, name: p.name })),
+        worktrees: () => projectManager.knownWorktrees().map((w) => ({ worktreeId: w.worktreeId, path: w.path, ref: w.ref })),
         sessions: () => manager.listSessionSummaries().map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, name: s.name })),
       }),
       roleFor: localOwnerRoleResolver((userId) => manager.machineRoleFor(userId)),
