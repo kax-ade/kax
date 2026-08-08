@@ -145,6 +145,108 @@ Consequence: flipping a conversation to PTY mode makes every attached chat view 
 live. The chat view must show a "turn in progress" affordance driven by PTY activity, or
 side-by-side viewing reads as broken.
 
+### 3.3 Entering an owned mode: open, take over, fork
+
+**Most discovered sessions are dead** — the CLI exited, often early. Only a few are live.
+CADRE currently treats them uniformly and forks all of them
+(`forkSession: true`, `manager.ts:897-934`), which carries a documented cost:
+
+> *"Forked sessions start without undo history (file-history snapshots are not copied)."*
+> — `sdk.d.ts:670`
+
+So **every takeover today silently discards the session's undo history**. Omitting
+`forkSession` continues the session in place instead (`sdk.d.ts:1452-1455`).
+
+Splitting on liveness yields three operations where there was one overloaded one:
+
+| Operation | When | Mechanism | Forks? |
+|---|---|---|---|
+| **Open** | session is dead — the common case | `resume` in place, same native id | no |
+| **Take over** | session is live — rare | end that CLI, then `resume` in place | no |
+| **Fork** | user explicitly wants a branch | `forkSession` / `codex fork` | yes, by request |
+
+Neither entry path forks. **Fork stops being a safety mechanism and becomes a feature.**
+Both vendors already model it this way — `codex resume` and `codex fork` are separate
+subcommands.
+
+Opening a dead session is not "taking over" anything and must not be presented as such.
+
+**Liveness detection — measured.** A spike tested whether file locking can identify the
+process that owns a session. Findings:
+
+- Windows Restart Manager (`rstrtmgr.dll`: `RmStartSession` / `RmRegisterResources` /
+  `RmGetList`) reliably reports which processes hold a given file open, **unprivileged** —
+  validated against a deliberate holder, returning its PID and application name.
+- **Claude Code does not hold the transcript open.** Two live sessions were probed with
+  transcripts modified less than a second earlier; both returned *no holders*. It appends
+  and closes.
+- **No per-session pidfile exists.** `~/.claude/ide/<port>.lock` files are *IDE*
+  registrations — `pid` is the editor's process and `workspaceFolders` is the editor's
+  workspace, with one editor appearing under several ports — and `daemon.lock` is a single
+  global entry, not per-session.
+
+**So file-lock detection is not viable.** The technique works; the target does not
+cooperate. Independent user testing also confirmed that a second `claude --resume` against a
+live session does **not** evict the first.
+
+**Being wrong is nevertheless recoverable.** Transcript entries carry `uuid` and
+`parentUuid`, so a transcript is an append-only DAG rather than a flat log — measured: 10
+branch points across 2743 parents in a real 3942-entry transcript. Two concurrent writers
+therefore **branch**; they do not corrupt. The SDK anticipates this explicitly: *"across
+concurrent processes, order is by storage commit time, not call time."* The cost of
+misjudging liveness is an incoherent merged view and an orphaned branch, not data loss.
+
+Two consequences:
+
+- **Prefer registration over detection.** A `SessionStart` hook records
+  `{ nativeSessionId, pid, cwd, startedAt }` in a CADRE-owned registry, after which liveness
+  is simply "is that pid alive" — exact, cheap, no heuristics. *Unverified:* that a hook can
+  obtain the CLI's pid; it runs as a child of the CLI, so the parent pid should serve.
+- **mtime recency is the fallback** for sessions predating the hook, failing toward "assume
+  live", with the ambiguous case resolved by confirmation rather than a silent resume.
+
+I1 therefore stands, but justified by **view coherence**, not data safety.
+
+**Termination policy: ask, escalate.** Take-over posts a request and the human at that
+terminal exits; `cadred` force-terminates only after a timeout or an explicit override.
+Take-over is therefore not instant. The rationale is that killing a process CADRE did not
+spawn, while a human sits at its terminal — possibly from a GUI on another machine — is a
+hostile act, and abrupt termination can also lose the final unflushed turn.
+
+**Identity.** Resuming in place keeps the native session id stable, so it anchors the
+conversation. Discovery becomes idempotent — rescanning cannot create duplicate
+conversations for one underlying session — and the native id is the dedup key for vendor
+artifacts.
+
+### 3.4 Wrapper launch makes takeover a legacy path
+
+CADRE cannot drive a session it did not spawn: the human's CLI owns a real TTY, and a
+process's stdin cannot be written by a process that does not control its terminal. This is
+physical, not architectural, and it is why `send()` throws `ReadOnlySessionError`. Even if
+injection worked, there would be no arbiter — the lease cannot gate a writer it does not
+mediate.
+
+But takeover exists for exactly one reason: **the human launched the CLI outside CADRE.**
+A wrapper — `cadre run claude` — spawns the real CLI under a daemon-owned PTY (§3.1) and
+attaches the human to it. The session is then **born writable and shared**: the human still
+gets the real CLI and TUI in their own terminal, the lease works because every writer goes
+through `cadred`, and there is no takeover, no new id, and no lossy transition.
+
+This is a second, stronger justification for PTY mode: it is not only about display
+fidelity, it is what makes human-initiated sessions first-class, which is what §1.1
+requires.
+
+Mirror + takeover therefore **downgrade to a legacy import path** for un-wrapped launches.
+They cannot be deleted — plain `claude` still produces an unmanaged session — but they stop
+being the primary workflow.
+
+**The `SessionStart` hook is load-bearing, not a nice-to-have.** Because file-lock detection
+is measurably unavailable (§3.3), a user-level hook in Claude Code's `settings.json` is the
+only exact source of liveness for un-wrapped sessions, and it also replaces the heuristics in
+`mirror-discovery.ts` / `claimedNativeIds`. It improves *discovery and liveness* only — the
+stdin constraint above still denies write access, so it does not remove the need for the
+wrapper.
+
 ## 4. Rebind
 
 ### 4.1 Cost tiers
@@ -316,6 +418,14 @@ design.
    Mitigated by golden-file tests over captured `append()` output.
 6. **Transcript formats are internal** — T2 depends on shapes the vendors do not document
    as stable.
+7. **The tail does not reconstruct the DAG — a live defect, independent of this design.**
+   `claude-tail` reuses `normalizeClaude` and contains no `uuid` / `parentUuid` handling at
+   all, so it emits entries in *file* order. On a branched transcript that interleaves two
+   branches into one apparent conversation. This is not hypothetical: branch points were
+   measured in a real transcript (§3.3). Real entries also carry `isSidechain`, and
+   `SessionKey.subpath` exists for subagent transcripts, so subagent turns are likely folded
+   into the main thread the same way. The tail must walk `parentUuid` and select a leaf
+   rather than trusting line order.
 
 ## 9. Testing
 
