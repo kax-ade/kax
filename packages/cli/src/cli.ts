@@ -617,7 +617,10 @@ function formatDaemonStatus(status: DaemonStatus): string[] {
     `  bindings   ${info.bindings.length > 0 ? info.bindings.map((b) => `${b.machineId}@${b.relayUrl}`).join(", ") : "(none)"}`,
     ...(status.skew === undefined
       ? []
-      : [`  warning    this daemon speaks protocol ${status.skew.actual}; this build expects ${status.skew.expected} — restart it to match`]),
+      : [
+          `  ${(status.skew.compatible ? "warning" : "refusing").padEnd(11)}this daemon speaks protocol ${status.skew.actual}; this build expects ${status.skew.expected} — restart it to match`
+            + (status.skew.compatible ? "" : " (versioned clients are refused until you do)"),
+        ]),
     ...(status.nonceMatchesLock ? [] : ["  warning    daemon.lock records a different boot; the lock may be stale"]),
   ];
 }

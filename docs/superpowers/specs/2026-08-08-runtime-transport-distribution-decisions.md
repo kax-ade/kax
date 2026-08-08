@@ -76,6 +76,54 @@ Today: `packages/transport/src/server.ts` is a `ws` server; `frame.ts`'s `encode
 
 **What gRPC would have given us, to build directly instead:** binary frames for bulk, backpressure via `bufferedAmount`, explicit cancellation on the existing `requestId`, and a structured error taxonomy — P2 built a full errno→`FileSystemProviderError` mapping that currently has nowhere structured to travel.
 
+### 3.1 Built (2026-08-08)
+
+Three of those four now exist, additively; nothing about an existing message changed. §8 is the discipline that keeps it that way.
+
+**Version gate.** `client.hello` gained an optional `protocolVersion`; the daemon refuses an incompatible one at the *handshake*, on the direct WebSocket (`daemon.protocol.mismatch`, then close code **4426**) and over the relay (the same event, targeted at the sender, plus a standing refusal to dispatch from them — a relay uplink has no per-client socket to close). The rule, in `protocolCompatibility`: **while 0.x, a differing minor is incompatible; only patch may differ**, then same-major from 1.0.0. A hello with **no** version is accepted, because every client shipped so far omits it; `TransportServerOptions.requireProtocolVersion` is the off-by-default lever for the release that stops grandfathering. `probe.ts` deliberately sends no version — a gated probe against an incompatible daemon would be closed before `daemon.info` answered, turning the one case it exists to diagnose into "not a CADRE daemon" — and its `skew` now carries `compatible`.
+
+**Binary frames.** Layout v1, one WebSocket binary message:
+
+```text
+ byte:  0    1    2    3   4        7   8            8+H-1   8+H          N-1
+       +----+----+----+----+---------+---+--------------+---+---------------+
+       | 'C'| 'D'| 'R'| '1'|  headerLen  |  header JSON     |    payload    |
+       | 43 | 44 | 52 | 31 |  uint32 BE  |  UTF-8, H bytes  |  opaque bytes |
+       +----+----+----+----+---------+---+--------------+---+---------------+
+```
+
+`CDR1` versions the *framing*, not the protocol. `headerLen` is big-endian, capped at 64 KiB. The header is `BinaryFrameHeader` (`type`, `requestId`, optional `machineId`/`sessionId`/`seq`/`final`/`contentType`/`error`) — `requestId` is the correlation with the text command that asked. The payload's length is implied by the message; a second length field would only be something to disagree with.
+
+**Which transports carry it, measured not assumed:**
+
+| path | carriage | cost |
+|---|---|---|
+| direct WebSocket | **raw binary message** | 12.8 ms / 10 MiB (below) |
+| relay socket.io | `binary.frame` text envelope, base64 payload, inside the existing sealed `RelayFrame` | base64 + seal |
+| WebRTC data channel | the same envelope | same, and **capped**: SCTP refuses a message over ~256 KiB, so ≳150 KiB must be chunked via `seq`/`final` |
+
+The two relay paths cannot take raw bytes without touching packages this change was scoped out of: `RelayFrame.ciphertext` is `z.string()` and the relay re-validates every frame it forwards (`packages/relay/src/live.ts`), and `@cadre/crypto`'s `secretboxSeal` seals a UTF-8 string. Both carry the payload byte-exactly; only the saving is lost.
+
+**Cancellation.** `request.cancel` / `request.cancelled` on the existing `requestId`, with a daemon-side `RequestRegistry` holding an `AbortSignal` per in-flight request. Always acknowledged — `outcome: "unknown"` when the work had already finished — so no caller waits on a cancel that raced its own result. A closed connection cancels everything it was waiting for. `readdir` takes no signal, so its reply is *suppressed* rather than its work stopped; that is the half the caller needs, and anything with a signal-aware syscall reads `handle.signal`.
+
+The fourth item, the structured error taxonomy, is not built: `BinaryFrameHeader.error` is where it will travel.
+
+### 3.2 Re-measured, 10 MiB, this machine, node v26.2.0
+
+Medians of 12 rounds after 3 warmups, against the shipped code rather than a spike:
+
+| operation | §2.1 | re-measured |
+|---|---|---|
+| direct `readFile` | 4.9 ms | **3.0 ms** |
+| over WS, base64-in-JSON | 28.8 ms | **31.7 ms** |
+| over WS, raw binary frame | 11.1 ms | **12.8 ms** |
+| speedup | 2.6× | **2.47×** |
+
+§2.1 is confirmed. Two numbers it did not have:
+
+- **Encode/decode alone**, no socket: binary frame **1.0 ms**, base64 envelope **12.1 ms**. The 2.5× is almost entirely base64, not the socket.
+- **The relay envelope costs 883 ms** for the same 10 MiB — `secretboxSeal` 713 ms and `secretboxOpen` 108 ms of it, because tweetnacl is pure JS. That is 28× the local base64-in-JSON path and 69× the direct binary path. **Bulk filesystem traffic over the relay is not a slower version of the local path; it is a different order of magnitude**, and D1's "mandatory condition 1: binary frames for content" buys nothing remotely until either the seal is native or bytes bypass it. Chunking is required there regardless, by the SCTP cap.
+
 ---
 
 ## 4. Distribution
@@ -143,10 +191,54 @@ Ranked. Everything here is TypeScript; none of it needs Rust.
 1. **Fix the bundled engine's Claude resolution** (§6.3). It is broken today *and* the fix avoids ever shipping 271.8 MB: resolve the user's installed `claude`, pass it as `pathToClaudeCodeExecutable`, and fail with a message naming the fix. Days. **In flight.**
 2. **Build and measure a packaged Tauri installer.** Never done. It is the missing number under every distribution decision. Hours.
 3. **Retire `@openai/codex-sdk`** — days, removes the second Node-only vendor SDK, and its adapter mode is not the default.
-4. **Decide what protocol-version skew *does*.** `daemon.info` carries `protocolVersion` and `probe.ts:173` reports a `skew` object, but nothing refuses the connection: a mismatched client connects and may send commands the daemon cannot parse. Detection exists; the policy does not.
-5. **Binary frames for bulk payloads** — measured 2.6× on a 10 MiB read, and the prerequisite for D1.
+4. ~~**Decide what protocol-version skew *does*.**~~ **Done** (§3.1): `client.hello.protocolVersion` + a handshake gate on both transports, 0.x minor = incompatible, unversioned clients grandfathered.
+5. ~~**Binary frames for bulk payloads**~~ **Done** (§3.1–3.2), re-measured at 2.47× on the direct path. Not yet *used*: no filesystem traffic is rewired. Note §3.2's 883 ms relay-envelope figure before assuming this helps remotely.
 6. **Fold stat into `fs.listDir`** so the Explorer does not issue N+1 round trips (§2.2).
 7. **Add root-scoped filesystem operations to the protocol** with daemon-side authorization per D2, then point the local seam at the daemon and **narrow the Tauri capability** from `$HOME/**`.
-8. **Write down an additive-only protocol change policy.** This is protobuf's real gift, available without the toolchain — and the Claude SDK just demonstrated it works across 58 releases.
+8. ~~**Write down an additive-only protocol change policy.**~~ **Done** — §8.
 9. **A packaged-Tauri smoke test** for CSP, codicons, fonts and workers. The dev-server CSP specs do not cover the custom protocol, and the workbench raised the stakes.
 10. **Revisit the client bundle.** At 14.6 MB it is the largest payload after Node, 9.65 MB of it the VS Code graph. Lazy-loading or splitting is the lever if the installer needs to shrink before any Rust exists.
+
+Raised by the §3 work, not previously listed:
+
+11. **Chunk bulk payloads.** SCTP refuses a data-channel message over ~256 KiB, so anything over roughly 150 KiB cannot cross the P2P path in one frame. `seq`/`final` are in the header for it; the sender and reassembler are not written.
+12. **Make the relay seal affordable, or bypass it for bytes.** 883 ms per 10 MiB (§3.2), almost all of it pure-JS tweetnacl. Either a native/WebCrypto AEAD, or a `RelayFrame` variant whose ciphertext is bytes — which also removes the base64 inflation. Both touch `packages/crypto` and `packages/relay`.
+
+---
+
+## 8. Protocol compatibility policy
+
+Prescriptive, and short on purpose. This is the discipline protobuf would have imposed on us; the Claude SDK demonstrated across 58 releases that it works without the toolchain (§5).
+
+**The rule.** Every protocol change is **additive**, and every peer **ignores what it does not recognise**. `decodeClientFrame`/`decodeDaemonFrame` return `null` for a frame that fails zod and the frame is dropped; a `switch` on `type` with no `default` skips an unknown message. Those two behaviours are the compatibility mechanism — do not "fix" either into a throw.
+
+**Allowed without a version bump:**
+
+- A **new message type** in `ClientCommand` / `DaemonEvent`. An old peer drops it.
+- A **new optional field** on an existing message. An old peer ignores it; zod strips it.
+- A **new enum member** — only where the reader already treats unknown members as "some other kind", never where it drives a `switch` that must be exhaustive.
+- A **widened** accepted range (a stricter server accepting more).
+
+**Never, at any version:**
+
+- **Reusing a field name for a different meaning or type.** This is the one that cannot be detected: both sides parse, both sides are wrong. If the meaning changes, the *name* changes — add `pathV2`, deprecate `path`, delete it a release later. Field names are permanent identifiers, exactly as protobuf tag numbers are.
+- Making an existing optional field **required**, or narrowing what a field accepts.
+- Removing a field, a message type, or an enum member that a shipped peer may still send.
+- Changing the **meaning** of a `requestId`, `sessionId` or `machineId` correlation.
+
+**Introducing a breaking change** — when none of the additive routes work:
+
+1. **Bump `PROTOCOL_VERSION`'s minor** (`0.1.0` → `0.2.0`). While 0.x, minor *is* the breaking field; from 1.0.0 it is major.
+2. **Ship the new shape alongside the old for one release.** The daemon accepts both; the client sends the old one. This is what makes step 4 safe.
+3. **Turn on `requireProtocolVersion`** only once a release with the field has been out long enough that an unversioned client is a bug, not a normal state. Flipping it is itself breaking and gets its own bump.
+4. **Remove the old shape in the release after that.** The gate from §3.1 now refuses the peers that would have broken, with a message naming both versions instead of a silent drop.
+
+**How the gate relates.** The gate is the *backstop*, not the mechanism. It converts the failure mode that additive-only is meant to prevent — a command the peer silently cannot parse, surfacing later as a hung request — into one legible refusal at the handshake. If the gate ever fires in normal operation, the additive rule was broken somewhere upstream.
+
+**Reviewer's checklist** for any diff touching `packages/protocol`:
+
+- [ ] Is every new field optional, and every new message additive to a union?
+- [ ] Does any existing field name change meaning or type? (If yes, stop — rename instead.)
+- [ ] Does an old peer that drops the new message still behave correctly, or does it hang?
+- [ ] If the change is breaking: is `PROTOCOL_VERSION`'s minor bumped, and is there a release where both shapes are accepted?
+- [ ] Do the archive/persistence formats change? Those are epoch-fenced and versioned separately — a wire change that alters stored bytes is two changes.

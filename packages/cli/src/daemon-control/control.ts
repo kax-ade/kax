@@ -129,7 +129,8 @@ export type DaemonStatus =
       /** From `daemon.lock`, when this machine holds it — the credential for stop/session commands. */
       token?: string;
       nonceMatchesLock: boolean;
-      skew?: { expected: string; actual: string };
+      /** `compatible: false` means a versioned client connection to this daemon is refused. */
+      skew?: { expected: string; actual: string; compatible: boolean };
     }
   | { state: "starting"; url: string; pid?: number }
   | { state: "stopped"; url: string; canStart: boolean }

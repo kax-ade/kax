@@ -4,9 +4,11 @@ import {
 } from "@cadre/crypto";
 import {
   KeyGrant, OrgEvent, Presence, RelayFrame, SignalMessage,
-  type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
+  type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
+import { fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
+import type { BinaryFrameMessage } from "./host.js";
 import type { SessionTransport, TransportInfo } from "./session-transport.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
@@ -60,6 +62,7 @@ export class RelayTransportClient implements SessionTransport {
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
+  private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly joinedSessions = new Set<string>();
   private refetching = false;
   private dataPath?: WebRTCDataPath;
@@ -155,6 +158,25 @@ export class RelayTransportClient implements SessionTransport {
     }
   }
 
+  /**
+   * Bulk payload over the relay. The bytes ride base64 inside the existing sealed `RelayFrame`,
+   * *not* as a raw binary frame, because two things in the path are string-typed and neither is
+   * this package's to change: `RelayFrame.ciphertext` is `z.string()` and the relay re-validates
+   * every frame it forwards (`packages/relay/src/live.ts`), and `@cadre/crypto`'s `secretboxSeal`
+   * seals a UTF-8 string. The frame is carried byte-exactly; only the 2.6x saving is lost. The same
+   * applies when the frame rides the WebRTC data channel, which carries this identical envelope.
+   */
+  sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
+    if (!this.socket) return false;
+    this.emitFrame(toBinaryEnvelope(header, payload));
+    return true;
+  }
+
+  onBinary(handler: (frame: BinaryFrameMessage) => void): () => void {
+    this.binaryHandlers.add(handler);
+    return () => this.binaryHandlers.delete(handler);
+  }
+
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
@@ -170,9 +192,24 @@ export class RelayTransportClient implements SessionTransport {
     this.socket = undefined;
   }
 
+  /**
+   * Which scope key seals this command, and which room it routes to. A `binary.frame` carries its
+   * routing in the header rather than at the top level, and a headerless one is machine-scoped —
+   * the same rule the text commands follow, read from one field further in.
+   */
+  private scopeOf(command: ClientCommandMsg): { scope: "machine" | "session"; sessionId?: string } {
+    if (MACHINE_SCOPE_COMMANDS.has(command.type)) return { scope: "machine" };
+    if (command.type === "binary.frame") {
+      const sessionId = command.header.sessionId;
+      return sessionId === undefined ? { scope: "machine" } : { scope: "session", sessionId };
+    }
+    return { scope: "session", sessionId: (command as { sessionId: string }).sessionId };
+  }
+
   private keyFor(command: ClientCommandMsg): string | undefined {
-    if (MACHINE_SCOPE_COMMANDS.has(command.type)) return this.machineKey;
-    return this.sessionKeys.get((command as { sessionId: string }).sessionId);
+    const { scope, sessionId } = this.scopeOf(command);
+    if (scope === "machine") return this.machineKey;
+    return this.sessionKeys.get(sessionId ?? "");
   }
 
   private emitFrame(command: ClientCommandMsg): void {
@@ -184,10 +221,10 @@ export class RelayTransportClient implements SessionTransport {
       return;
     }
     const sealed = secretboxSeal(JSON.stringify(command), key);
-    const scope = MACHINE_SCOPE_COMMANDS.has(command.type) ? "machine" : "session";
+    const { scope, sessionId } = this.scopeOf(command);
     const frame = {
       type: "relay.frame", scope, machineId: this.options.machineId,
-      ...(scope === "session" ? { sessionId: (command as { sessionId: string }).sessionId } : {}),
+      ...(scope === "session" ? { sessionId } : {}),
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     };
     if (this.dataPath?.isOpen) {
@@ -288,6 +325,11 @@ export class RelayTransportClient implements SessionTransport {
     if (plain === null) return;
     const event = decodeDaemonFrame(plain);
     if (!event) return;
+    if (event.type === "binary.frame") {
+      const binary = fromBinaryEnvelope(event);
+      if (binary) for (const handler of this.binaryHandlers) handler(binary);
+      return;
+    }
     for (const handler of this.handlers) handler(event);
   }
 

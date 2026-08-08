@@ -1,6 +1,8 @@
 import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
+  PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
+  type BinaryFrameHeaderMsg,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
@@ -10,8 +12,8 @@ import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import { WebRTCDataPath } from "@cadre/transport";
-import type { CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import { WebRTCDataPath, fromBinaryEnvelope, toBinaryEnvelope } from "@cadre/transport";
+import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
 import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
 
@@ -26,6 +28,10 @@ export interface RelayForwarderOptions {
   onEvent: (cb: (event: DaemonEventMsg) => void) => () => void;
   /** Dispatch a decrypted client command into the session host (manager.handle). */
   handle: (command: ClientCommandMsg, ctx: ReplyContext) => void;
+  /** Dispatch a decrypted bulk payload (host.handleBinary). Omitted -> binary frames are dropped. */
+  handleBinary?: (frame: BinaryFrameMessage, ctx: ReplyContext) => void;
+  /** Protocol version this daemon speaks. Defaults to PROTOCOL_VERSION; injectable for tests. */
+  protocolVersion?: string;
   /** 0c: local 3a presence snapshot, uplinked on every connect (manager.listLocalPresence). */
   listLocalPresence?: () => PresenceMsg[];
   /** 5a: machine capability advertisement, evaluated on every connect. */
@@ -102,6 +108,13 @@ export class RelayForwarder {
   /** 3R: per-sender identities, keyed by relay-stamped senderUserId. Never evicted:
    *  bounded by grantees, and relay-side disconnects aren't signaled to the daemon. */
   private readonly identities = new Map<string, CallerIdentity>();
+  /**
+   * Senders refused for protocol skew. Over the relay there is no socket to close — the daemon has
+   * one uplink shared by every client — so a refusal is a `daemon.protocol.mismatch` reply plus a
+   * standing refusal to dispatch anything else from that sender. Cleared when they say hello again
+   * with a compatible version, which is what an upgraded client does on reconnect.
+   */
+  private readonly refusedSenders = new Set<string>();
   /** 4b: one answerer path per relay-verified user; a new offer replaces the old path. */
   private readonly dataPaths = new Map<string, WebRTCDataPath>();
   private readonly signalBuses = new Map<string, SignalBus>();
@@ -412,7 +425,13 @@ export class RelayForwarder {
     const socket = this.socket;
     if (!socket) return;
     let frame: RelayFrame;
-    if (event.type === "session.list.result") {
+    // session.event / session.lifecycle / presence / turn all carry sessionId at the top level; a
+    // binary.frame carries it one level in, in its header. Everything else — session.list.result,
+    // daemon.protocol.mismatch, request.cancelled — is machine-scoped.
+    const sessionId = event.type === "binary.frame"
+      ? event.header.sessionId
+      : (event as { sessionId?: string }).sessionId;
+    if (sessionId === undefined) {
       const sealed = secretboxSeal(JSON.stringify(event), this.machineKey);
       frame = {
         type: "relay.frame", scope: "machine", machineId: this.options.machineId,
@@ -420,8 +439,6 @@ export class RelayForwarder {
         nonce: sealed.nonce, ciphertext: sealed.ciphertext,
       };
     } else {
-      // session.event / session.lifecycle / presence / turn all carry sessionId
-      const sessionId = (event as { sessionId: string }).sessionId;
       const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
       frame = {
         type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
@@ -535,25 +552,58 @@ export class RelayForwarder {
     if (!decoded.success) return; // zero-trust boundary: drop, never throw
     const command = decoded.data;
     if (command.type === "client.hello") {
-      if (sender) this.identities.set(sender, { userId: sender, name: command.name }); // verified id wins
-      else this.identity = { userId: command.userId, name: command.name }; // legacy relay: single slot
+      const daemonVersion = this.options.protocolVersion ?? PROTOCOL_VERSION;
+      const clientVersion = command.protocolVersion;
+      // Absent means "accept": every client built before the field existed omits it, and locking
+      // them out would be a breaking change made to enforce an additive one. See §8.
+      if (clientVersion !== undefined && !isProtocolCompatible(daemonVersion, clientVersion)) {
+        if (sender) this.refusedSenders.add(sender);
+        this.sendEvent({
+          type: "daemon.protocol.mismatch",
+          daemonVersion, clientVersion,
+          reason: describeProtocolMismatch(daemonVersion, clientVersion),
+          hint: PROTOCOL_MISMATCH_HINT,
+        }, sender);
+        return;
+      }
+      if (sender) {
+        this.refusedSenders.delete(sender);
+        this.identities.set(sender, { userId: sender, name: command.name }); // verified id wins
+      } else {
+        this.identity = { userId: command.userId, name: command.name }; // legacy relay: single slot
+      }
       return;
     }
-    if (sender) {
-      this.options.handle(command, {
+    if (sender !== undefined && this.refusedSenders.has(sender)) return;
+    const ctx = this.replyContextFor(sender);
+    if (command.type === "binary.frame") {
+      const binary = fromBinaryEnvelope(command);
+      if (binary) this.options.handleBinary?.(binary, ctx);
+      return;
+    }
+    this.options.handle(command, ctx);
+  }
+
+  /** Reply channel for one relay sender (or the legacy unstamped single slot). */
+  private replyContextFor(sender: string | undefined): ReplyContext {
+    if (sender !== undefined) {
+      return {
         connectionId: `relay:${this.options.machineId}:${sender}`,
         bindingId: this.options.bindingId,
         identity: this.identities.get(sender) ?? { userId: sender, name: sender },
-        reply: (event) => this.sendEvent(event, sender),
-      } as ReplyContext & { bindingId: string });
-      return;
+        reply: (event: DaemonEventMsg) => this.sendEvent(event, sender),
+        replyBinary: (header: BinaryFrameHeaderMsg, payload: Uint8Array) =>
+          this.sendEvent(toBinaryEnvelope(header, payload), sender),
+      } as ReplyContext & { bindingId: string };
     }
-    this.options.handle(command, {
+    return {
       connectionId: `relay:${this.options.machineId}`,
       bindingId: this.options.bindingId,
       identity: this.identity,
-      reply: (event) => this.sendEvent(event),
-    } as ReplyContext & { bindingId: string });
+      reply: (event: DaemonEventMsg) => this.sendEvent(event),
+      replyBinary: (header: BinaryFrameHeaderMsg, payload: Uint8Array) =>
+        this.sendEvent(toBinaryEnvelope(header, payload)),
+    } as ReplyContext & { bindingId: string };
   }
 }
 

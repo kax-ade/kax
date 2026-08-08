@@ -1,8 +1,9 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir as defaultHomedir, platform as defaultPlatform } from "node:os";
 import { dirname, parse, sep, resolve } from "node:path";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, RequestCancelMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
+import { RequestRegistry } from "../requests.js";
 
 export interface FsManagerDeps {
   /** Override for tests. Defaults to os.homedir(). */
@@ -15,6 +16,8 @@ export interface FsManagerDeps {
   maxEntries?: number;
   /** Structured log for truncation. Defaults to console.warn. */
   log?: (line: string) => void;
+  /** Shared in-flight registry. Defaults to one owned by this manager. */
+  requests?: RequestRegistry;
 }
 
 type FsCommand = Extract<ClientCommandMsg, { type: "fs.listDir" | "fs.roots" }>;
@@ -25,8 +28,10 @@ export class FsManager {
   private readonly driveProbe: (path: string) => Promise<boolean>;
   private readonly maxEntries: number;
   private readonly log: (line: string) => void;
+  readonly requests: RequestRegistry;
 
   constructor(deps: FsManagerDeps = {}) {
+    this.requests = deps.requests ?? new RequestRegistry();
     this.homedir = deps.homedir ?? defaultHomedir;
     this.platform = deps.platform ?? defaultPlatform();
     this.driveProbe = deps.driveProbe ?? (async (p) => {
@@ -38,11 +43,29 @@ export class FsManager {
   }
 
   async handle(command: FsCommand, ctx: ReplyContext): Promise<void> {
-    if (command.type === "fs.listDir") {
-      ctx.reply(await this.listDir(command));
-      return;
+    const handle = this.requests.begin(command.requestId, ctx);
+    try {
+      const result = command.type === "fs.listDir" ? await this.listDir(command) : await this.roots(command);
+      // `readdir` and the drive probes take no AbortSignal, so the work itself cannot be stopped
+      // mid-flight; suppressing the reply is the observable half of cancellation, and the half the
+      // caller actually needs — it has stopped listening. Anything that grows a signal-aware
+      // syscall later reads `handle.signal` and stops for real.
+      if (handle.cancelled) return;
+      ctx.reply(result);
+    } finally {
+      handle.finish();
     }
-    ctx.reply(await this.roots(command));
+  }
+
+  /** Abandon one of *this caller's* in-flight requests. Always acknowledged; see
+   *  {@link RequestRegistry.cancel}. */
+  cancel(command: RequestCancelMsg, ctx: ReplyContext): void {
+    this.requests.cancel(command, ctx);
+  }
+
+  /** A closed connection cancels everything it was waiting for. */
+  onDisconnect(connectionId: string): void {
+    this.requests.cancelConnection(connectionId);
   }
 
   private async listDir(command: Extract<FsCommand, { type: "fs.listDir" }>): Promise<DaemonEventMsg> {

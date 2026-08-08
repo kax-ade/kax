@@ -81,6 +81,9 @@ function controlHost(
     onDisconnect(connectionId) {
       inner.onDisconnect?.(connectionId);
     },
+    handleBinary(frame, ctx) {
+      inner.handleBinary?.(frame, ctx);
+    },
   };
 }
 
@@ -237,6 +240,7 @@ export async function startDaemon(
           capabilities: availableVendors,
           onEvent: (cb) => composite.onEvent(cb),
           handle: (command, ctx) => composite.handle(command, ctx),
+          handleBinary: (frame, ctx) => composite.handleBinary?.(frame, ctx),
           listLocalPresence: () => relayManager.listLocalPresence(),
           emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
           setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
@@ -318,6 +322,9 @@ function compositeHost(host: SessionHost, projectManager: ProjectManager, fsMana
     handle(command, ctx) {
       if (isVcsCommand(command)) { void projectManager.handle(command, ctx); return; }
       if (isFsCommand(command)) { void fsManager.handle(command, ctx); return; }
+      // Cancellation is registry-wide, not fs-specific; FsManager happens to own the registry
+      // because it is the only thing registering work in it today.
+      if (command.type === "request.cancel") { fsManager.cancel(command, ctx); return; }
       host.handle(command, ctx);
     },
     onEvent(handler) {
@@ -328,6 +335,11 @@ function compositeHost(host: SessionHost, projectManager: ProjectManager, fsMana
     },
     onDisconnect(connectionId) {
       host.onDisconnect?.(connectionId);
+      // A closed connection cancels everything it was waiting for: nothing will read the replies.
+      fsManager.onDisconnect(connectionId);
+    },
+    handleBinary(frame, ctx) {
+      host.handleBinary?.(frame, ctx);
     },
   };
 }

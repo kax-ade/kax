@@ -360,4 +360,122 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(events[0]).toEqual(msg);
   });
+
+  describe("binary frames over the relay", () => {
+    const PAYLOAD = Uint8Array.from({ length: 512 }, (_, i) => (i * 17) % 256);
+
+    it("carries a binary frame in the sealed envelope, machine-scoped by default", async () => {
+      await client.connect();
+      expect(client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-1", final: true }, PAYLOAD)).toBe(true);
+
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+      const frame = uplink.frames[0] as { scope: string; nonce: string; ciphertext: string };
+      expect(frame.scope).toBe("machine");
+      // Still end-to-end encrypted: the relay sees no header and no bytes.
+      expect(JSON.stringify(frame)).not.toContain("fs.readFile.chunk");
+      const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+        { type: string; header: { type: string; requestId: string }; payloadB64: string };
+      expect(envelope.type).toBe("binary.frame");
+      expect(envelope.header).toEqual({ type: "fs.readFile.chunk", requestId: "r-1", final: true });
+      expect([...Buffer.from(envelope.payloadB64, "base64")]).toEqual([...PAYLOAD]);
+    });
+
+    it("routes a session-scoped binary frame on the header's sessionId", async () => {
+      await client.connect();
+      client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-2", sessionId: "s-1" }, PAYLOAD);
+
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+      const frame = uplink.frames[0] as { scope: string; sessionId: string; nonce: string; ciphertext: string };
+      expect(frame.scope).toBe("session");
+      expect(frame.sessionId).toBe("s-1");
+      // Sealed under the *session* key, not the machine key.
+      expect(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)).toBeNull();
+      const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, sessionKey)!) as
+        { payloadB64: string };
+      expect([...Buffer.from(envelope.payloadB64, "base64")]).toEqual([...PAYLOAD]);
+    });
+
+    it("delivers an inbound binary frame to onBinary, and not to onEvent", async () => {
+      await client.connect();
+      const frames: { header: { type: string }; payload: Uint8Array }[] = [];
+      const events: unknown[] = [];
+      client.onBinary((frame) => frames.push(frame));
+      client.onEvent((event) => events.push(event));
+
+      const sealed = secretboxSeal(JSON.stringify({
+        type: "binary.frame",
+        header: { type: "fs.readFile.chunk", requestId: "r-3" },
+        payloadB64: Buffer.from(PAYLOAD).toString("base64"),
+      }), machineKey);
+      serverSockets[0]!.emit("frame", {
+        type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      });
+
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      expect(frames[0]!.header.type).toBe("fs.readFile.chunk");
+      expect([...frames[0]!.payload]).toEqual([...PAYLOAD]);
+      expect(events).toHaveLength(0);
+    });
+
+    it("rides the WebRTC data channel when it is open, and the socket floor when it is not", async () => {
+      const peer = makeControllablePeer();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        peerFactory: () => peer as unknown as RtcDataPeer,
+      });
+      await client.connect();
+
+      // floor before open
+      client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-4" }, PAYLOAD);
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+      expect(peer.sent).toHaveLength(0);
+
+      // channel after open — same envelope, one fewer hop
+      peer.fireOpen();
+      client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-5" }, PAYLOAD);
+      await vi.waitFor(() => expect(peer.sent).toHaveLength(1));
+      expect(uplink.frames).toHaveLength(1); // unchanged
+      const frame = JSON.parse(peer.sent[0]!) as { nonce: string; ciphertext: string };
+      const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+        { type: string; header: { requestId: string }; payloadB64: string };
+      expect(envelope.type).toBe("binary.frame");
+      expect(envelope.header.requestId).toBe("r-5");
+      expect([...Buffer.from(envelope.payloadB64, "base64")]).toEqual([...PAYLOAD]);
+    });
+
+    it("receives a binary frame back over the data channel", async () => {
+      const peer = makeControllablePeer();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        peerFactory: () => peer as unknown as RtcDataPeer,
+      });
+      await client.connect();
+      peer.fireOpen();
+      const frames: { header: { requestId: string }; payload: Uint8Array }[] = [];
+      client.onBinary((frame) => frames.push(frame));
+
+      const sealed = secretboxSeal(JSON.stringify({
+        type: "binary.frame",
+        header: { type: "fs.readFile.chunk", requestId: "r-6" },
+        payloadB64: Buffer.from(PAYLOAD).toString("base64"),
+      }), machineKey);
+      peer.fireMessage(JSON.stringify({
+        type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      }));
+
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      expect(frames[0]!.header.requestId).toBe("r-6");
+      expect([...frames[0]!.payload]).toEqual([...PAYLOAD]);
+    });
+
+    it("refuses to send with no socket", () => {
+      expect(client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-7" }, PAYLOAD)).toBe(false);
+    });
+  });
 });

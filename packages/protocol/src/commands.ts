@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BinaryEnvelope } from "./binary.js";
 import { FsListDirCmd, FsRootsCmd } from "./fs.js";
 import {
   Vendor,
@@ -79,8 +80,39 @@ export const ClientHello = z.object({
    * require one only if they were told the token out of band. See the bundled-daemon design §12.3.
    */
   token: z.string().min(1).optional(),
+  /**
+   * The protocol version this client speaks, so skew is caught at *connection* time rather than at
+   * probe time. `daemon.info.protocolVersion` already reports the daemon's, but that is a
+   * diagnostic a client may never run and cannot be a gate: it answers before authentication and
+   * the client is free to ignore it.
+   *
+   * **Optional, and its absence means "accept".** Every client shipped before this field existed
+   * omits it, and refusing them would be a breaking change to make an additive one — so an
+   * unversioned client is grandfathered in, exactly as it behaves today. The daemon may be
+   * configured to require it (`TransportServerOptions.requireProtocolVersion`), which is off by
+   * default and is the migration lever for the release that stops grandfathering.
+   */
+  protocolVersion: z.string().min(1).optional(),
 });
 export type ClientHelloMsg = z.infer<typeof ClientHello>;
+
+/**
+ * Abandon an in-flight request. Additive companion to the `requestId` that already threads through
+ * the fs commands.
+ *
+ * A timeout is a poor substitute: it fires on a fixed schedule whether the answer is still wanted
+ * or not, it cannot tell the daemon to stop working, and it leaves the reply to arrive later
+ * against a request nobody is listening for. A cancel says "stop, I have moved on" — which is what
+ * a collapsed tree node or a closed panel actually means.
+ */
+export const RequestCancel = z.object({
+  type: z.literal("request.cancel"),
+  requestId: RequestId,
+  machineId: MachineId.optional(),
+  /** Free-form, for logs only. */
+  reason: z.string().max(200).optional(),
+});
+export type RequestCancelMsg = z.infer<typeof RequestCancel>;
 
 export const SessionDetach = z.object({
   type: z.literal("session.detach"),
@@ -169,5 +201,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   WorktreeOpenReviewCmd,
   FsListDirCmd,
   FsRootsCmd,
+  RequestCancel,
+  // Client -> daemon bulk payload on a text-only transport (relay socket, WebRTC data channel).
+  // On a direct WebSocket the same frame rides as raw bytes and never appears in this union.
+  BinaryEnvelope,
 ]);
 export type ClientCommandMsg = z.infer<typeof ClientCommand>;

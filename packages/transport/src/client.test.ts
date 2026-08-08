@@ -63,7 +63,6 @@ describe("TransportClient", () => {
     // Simulates Node 22 on Windows: error fires, readyState stays 0 forever,
     // close event never fires. close() must resolve without hanging.
     const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
-    let closeAdded = false;
     const brokenSocket: ClientSocket = {
       readyState: 0, // stays CONNECTING — close event never fires
       send() {},
@@ -72,7 +71,6 @@ describe("TransportClient", () => {
       },
       addEventListener(type, listener) {
         (listeners[type] ??= []).push(listener);
-        if (type === "close") closeAdded = true;
       },
     };
     const client = new TransportClient("ws://x", { socketFactory: () => brokenSocket });
@@ -80,22 +78,23 @@ describe("TransportClient", () => {
     // Fire error synchronously (connect() sets this.socket first, then registers listeners).
     for (const l of listeners["error"] ?? []) l({});
     await expect(connectPromise).rejects.toThrow("websocket connection error");
+    const beforeClose = listeners["close"]?.length ?? 0;
     // close() must resolve immediately — not wait for a close event that will never fire.
     await client.close();
-    expect(closeAdded).toBe(false); // short-circuited; never registered the close listener
+    // Short-circuited: it registered no close listener of its own to wait on. (connect() installs
+    // one to catch a protocol-mismatch close code; that one is already there and is not a wait.)
+    expect(listeners["close"]?.length ?? 0).toBe(beforeClose);
   }, 2000);
 
   it("close() resolves immediately when socket readyState is CLOSED (3)", async () => {
     // Covers the path where the socket is already CLOSED (readyState === 3).
     const listeners: Record<string, ((ev: { data?: unknown }) => void)[]> = {};
-    let closeAdded = false;
     const alreadyClosedSocket: ClientSocket = {
       readyState: 3,
       send() {},
       close() {},
       addEventListener(type, listener) {
         (listeners[type] ??= []).push(listener);
-        if (type === "close") closeAdded = true;
       },
     };
     const client = new TransportClient("ws://x", { socketFactory: () => alreadyClosedSocket });
@@ -103,8 +102,9 @@ describe("TransportClient", () => {
     const connectPromise = client.connect();
     for (const l of listeners["open"] ?? []) l({});
     await connectPromise;
+    const beforeClose = listeners["close"]?.length ?? 0;
     await client.close();
-    expect(closeAdded).toBe(false);
+    expect(listeners["close"]?.length ?? 0).toBe(beforeClose);
   }, 2000);
 
   it("close() waits for the close event when socket is not yet CLOSED", async () => {

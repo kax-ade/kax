@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId } from "./primitives.js";
+import { BinaryEnvelope } from "./binary.js";
 import { FsListDirResult, FsRootsResult } from "./fs.js";
 import { ProjectInfo, WorktreeInfo, WorktreeStatus, FileStatusEntry } from "./vcs.js";
 
@@ -174,6 +175,40 @@ export const DaemonShutdownAck = z.object({
 });
 export type DaemonShutdownAckMsg = z.infer<typeof DaemonShutdownAck>;
 
+/**
+ * The daemon is refusing this connection because the client declared an incompatible protocol
+ * version. Sent immediately before the socket is closed with
+ * {@link PROTOCOL_MISMATCH_CLOSE_CODE}, so the refusal survives both a client that reads events and
+ * one that only watches close codes.
+ *
+ * Carries **both** versions and the remediation, because the whole point of the gate is that the
+ * failure names itself instead of surfacing later as an unrelated symptom.
+ */
+export const DaemonProtocolMismatch = z.object({
+  type: z.literal("daemon.protocol.mismatch"),
+  /** What the daemon speaks. */
+  daemonVersion: z.string().min(1),
+  /** What the client said it speaks, echoed back so a log line is self-contained. */
+  clientVersion: z.string().min(1),
+  /** Human-readable, names both versions and the rule that was applied. */
+  reason: z.string().min(1),
+  /** What to do about it. */
+  hint: z.string().min(1),
+});
+export type DaemonProtocolMismatchMsg = z.infer<typeof DaemonProtocolMismatch>;
+
+/** Acknowledges a `request.cancel`. `outcome: "unknown"` means nothing was in flight under that
+ *  `requestId` — the work had already finished, or never started. Sent either way so a caller
+ *  never waits on a cancel that raced its own result. */
+export const RequestCancelled = z.object({
+  type: z.literal("request.cancelled"),
+  requestId: RequestId,
+  machineId: MachineId.optional(),
+  outcome: z.enum(["cancelled", "unknown"]),
+  reason: z.string().optional(),
+});
+export type RequestCancelledMsg = z.infer<typeof RequestCancelled>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
@@ -189,5 +224,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   WorktreeStatusEvent,
   FsListDirResult,
   FsRootsResult,
+  DaemonProtocolMismatch,
+  RequestCancelled,
+  // Daemon -> client bulk payload on a text-only transport; see BinaryEnvelope.
+  BinaryEnvelope,
 ]);
 export type DaemonEventMsg = z.infer<typeof DaemonEvent>;
