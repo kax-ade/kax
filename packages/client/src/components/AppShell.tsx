@@ -14,7 +14,12 @@ import { useController, useSessionState, useStoreApi } from "../react/context.js
 import { createRelayRegistry } from "../relay/registry.js";
 import { selectActiveRelayAccount, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
-import { initSessionPanes, openSessionEditor, setSessionLabelSource } from "../workbench/panes.js";
+import {
+  activeSessionEditorId,
+  initSessionPanes,
+  openSessionEditor,
+  setSessionLabelSource,
+} from "../workbench/panes.js";
 import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { sessionTitle } from "./session-list.js";
@@ -83,10 +88,21 @@ export function AppShell() {
   // Open or focus the active session's editor tab whenever the active session
   // changes, and mirror the other direction: clicking a session tab makes that
   // session active, so the composer and the turn lock follow the visible tab.
-  // No loop - `openSessionEditor` on an already-active session is a no-op and
-  // `setActiveSession` with the same id does not notify.
+  //
+  // The guard is what stops the two directions fighting. Since tabs are keyed by
+  // (session, kind), activating another session's *diff* tab would come back
+  // through here and open that session's *chat* tab, stealing the focus the user
+  // just gave the diff. Any kind of tab for the session counts as already open.
   useEffect(() => {
-    if (activeId) void openSessionEditor(activeId);
+    if (!activeId) return;
+    let cancelled = false;
+    void (async () => {
+      if ((await activeSessionEditorId()) === activeId) return;
+      if (!cancelled) await openSessionEditor(activeId);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [activeId]);
 
   useEffect(() => {
