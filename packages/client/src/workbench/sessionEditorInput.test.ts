@@ -62,4 +62,17 @@ describe("session editor serialization", () => {
   it("rejects malformed json", () => {
     expect(deserializeSessionEditor("{not json")).toBeUndefined();
   });
+
+  /**
+   * `JSON.parse` succeeds for these, so they reach the property access rather
+   * than the catch. Throwing here would abort the editor part's whole layout
+   * restore, not just drop the one damaged tab.
+   */
+  it.each([["null", "null"], ["a bare string", '"nope"'], ["a number", "7"], ["an array", "[]"]])(
+    "rejects %s without throwing",
+    (_label, raw) => {
+      expect(() => deserializeSessionEditor(raw)).not.toThrow();
+      expect(deserializeSessionEditor(raw)).toBeUndefined();
+    },
+  );
 });
