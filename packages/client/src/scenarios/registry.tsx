@@ -70,7 +70,8 @@ declare global {
     /** Workbench handle for e2e/workbench.spec.ts; see `WorkbenchBoot`. */
     __cadreWorkbench?: {
       panes: {
-        openSession(sessionId: string): Promise<void>;
+        /** `kind` defaults to the transcript, exactly as it does in the app. */
+        openSession(sessionId: string, kind?: "chat" | "diff"): Promise<void>;
         closeSession(sessionId: string): Promise<void>;
         activeSessionId(): string | undefined;
         setSessionDirty(sessionId: string, dirty: boolean): void;

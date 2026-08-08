@@ -52,8 +52,23 @@ import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { isWorkbenchStarted } from "./host.js";
 import { addPortal, type PortalHandle } from "./portals.js";
+import {
+  DEFAULT_SESSION_VIEW_KIND,
+  deserializeSessionEditor,
+  isSessionViewKind,
+  serializeSessionEditor,
+  sessionEditorLabel,
+  sessionEditorMatches,
+  type SessionEditorRef,
+  type SessionViewKind,
+} from "./sessionEditorInput.js";
 
-/** Stable across releases: it is persisted inside the editor-part layout. */
+/**
+ * Stable across releases: it is persisted inside the editor-part layout.
+ *
+ * One type id for every kind, with the kind carried inside the input. A type id
+ * per kind would need its own pane and serializer registration each, for no gain.
+ */
 export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
 
 /**
@@ -83,51 +98,11 @@ export const SESSION_SCHEME = "cadre-session";
  * contains a `/`, in which case it matches `${scheme}:${path}`. A bare `*` would
  * therefore claim every resource in the app - including `cadre://` files - and
  * open them as session panes. The `/` in this pattern is what confines it.
+ *
+ * `**` spans separators, so it keeps matching now that the path carries a view
+ * kind as well as a session id (`cadre-session:/chat/s-1`).
  */
 const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
-
-/** Serializer payload version, so an old layout can be rejected rather than misread. */
-export const SERIALIZED_VERSION = 1;
-
-interface SerializedSessionEditor {
-  v: number;
-  sessionId: string;
-}
-
-/** The serializer's write half, exported so its round trip can be tested. */
-export function serializeSessionPayload(sessionId: string): string | undefined {
-  if (!sessionId) return undefined;
-  const payload: SerializedSessionEditor = { v: SERIALIZED_VERSION, sessionId };
-  return JSON.stringify(payload);
-}
-
-/**
- * The serializer's read half. **The rollback contract lives here** (design doc
- * section 13): a build that reads a payload it does not understand must decline
- * it, not guess.
- *
- * The case that motivates it is a downgrade. VS Code's editor-part memento
- * outlives a `git revert` - reverting code does not revert IndexedDB - so an
- * older build will be handed payloads a newer one wrote. Returning `undefined`
- * makes the editor part drop that one editor and restore the rest, which is the
- * only failure mode here that is neither data loss nor a broken window: a
- * *thrown* deserializer takes the whole restore with it, and a *guessed* one
- * reopens a tab whose meaning has changed.
- *
- * Every rejection is silent by design. There is no user-actionable difference
- * between "this tab was written by a version I do not know" and "this tab's
- * payload is corrupt", and a notification at startup for either would be noise.
- */
-export function parseSessionPayload(raw: string): string | undefined {
-  try {
-    const payload = JSON.parse(raw) as Partial<SerializedSessionEditor>;
-    if (payload.v !== SERIALIZED_VERSION) return undefined;
-    if (typeof payload.sessionId !== "string" || !payload.sessionId) return undefined;
-    return payload.sessionId;
-  } catch {
-    return undefined;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Injected app knowledge
@@ -157,6 +132,7 @@ interface Disposable {
 /** What we need of a `SessionEditorInput` without naming its VS Code base class. */
 export interface SessionInputLike extends Disposable {
   readonly sessionId: string;
+  readonly kind: SessionViewKind;
   isDirty(): boolean;
   setDirty(dirty: boolean): void;
   refreshLabel(): void;
@@ -164,6 +140,7 @@ export interface SessionInputLike extends Disposable {
 
 interface PaneEntry {
   sessionId: string;
+  kind: SessionViewKind;
   portal: PortalHandle;
 }
 
@@ -182,45 +159,78 @@ export function refreshSessionLabels(): void {
   for (const input of openInputs) input.refreshLabel();
 }
 
-function body(sessionId: string): ReactNode {
-  return <SessionPanel sessionId={sessionId} />;
+function body(sessionId: string, kind: SessionViewKind): ReactNode {
+  return (
+    <SessionPanel
+      sessionId={sessionId}
+      kind={kind}
+      onOpenView={(next) => void openSessionEditor(sessionId, next)}
+    />
+  );
 }
 
 /**
- * `cadre-session:/<sessionId>`.
+ * `cadre-session:/<kind>/<sessionId>`.
+ *
+ * Two things are being satisfied at once, and neither is optional.
  *
  * The id goes in the **path**, not the authority: `URI.toString()` lower-cases an
  * authority, so a session id with upper-case characters would not survive the
  * round trip through the untyped form, and the reopened tab would address a
  * session that does not exist. A path segment is preserved verbatim (and
  * percent-encoded where it has to be).
+ *
+ * The **kind** is in the path too, because a session may now be open as several
+ * tabs at once and a resource is an editor's identity. One URI for a transcript
+ * and its diff would make them the same editor to `matches()`, to the editor
+ * resolver and to reopen-closed-editor - so the diff tab could never be opened
+ * beside the transcript, and Ctrl+Shift+T would guess which one it was.
+ *
+ * Kind **first**, which is the non-obvious half. The kind is a closed set of
+ * known tokens, so "first segment is the kind, everything after it is the id"
+ * parses without ambiguity even for an id containing a `/`; id-first would let
+ * such an id swallow the kind segment. Query or fragment would have been the
+ * other option and are the worse one: `globMatchesResource` compares
+ * `${scheme}:${path}` only, so a kind held outside the path is invisible to the
+ * registration that has to route it.
  */
-export function sessionResource(sessionId: string): URI {
-  return URI.from({ scheme: SESSION_SCHEME, path: `/${sessionId}` });
+export function sessionResource(ref: SessionEditorRef): URI {
+  return URI.from({ scheme: SESSION_SCHEME, path: `/${ref.kind}/${ref.sessionId}` });
 }
 
 /**
- * The session a `cadre-session:` resource names, or undefined for anything else.
+ * The session and kind a `cadre-session:` resource names, or undefined for
+ * anything else.
  *
  * Strict about the *shape*, not just the scheme, and that is the point.
  * `globMatchesResource` matches on `${scheme}:${path}` alone - authority, query
- * and fragment are not part of the comparison - so `cadre-session://host/s-1`
- * and `cadre-session:/s-1?v=2` would both reach this resolver and, on a laxer
- * reading, both alias session `s-1`. Two resources that are not equal must not
+ * and fragment are not part of the comparison - so `cadre-session://host/chat/s-1`
+ * and `cadre-session:/chat/s-1?v=2` would both reach this resolver and, on a
+ * laxer reading, both alias one tab. Two resources that are not equal must not
  * name one editor: the editor part de-duplicates by input, so aliases produce
  * two tabs for one session. Only the canonical form {@link sessionResource}
  * emits is accepted; everything else is somebody else's problem, or nobody's.
+ *
+ * That includes the **pre-kind** form `cadre-session:/<sessionId>`, which an
+ * earlier build emitted. Accepting it as a chat tab would reintroduce exactly
+ * the aliasing above, and it buys nothing: the URI is derived from the input at
+ * construction and never read back from disk. The state that *does* outlive a
+ * build is the serializer payload, and that one migrates - see
+ * {@link deserializeSessionEditor}.
  */
-export function sessionIdFromResource(resource: URI): string | undefined {
+export function sessionRefFromResource(resource: URI): SessionEditorRef | undefined {
   if (resource.scheme !== SESSION_SCHEME) return undefined;
   if (resource.authority || resource.query || resource.fragment) return undefined;
   // The leading slash is required, not stripped opportunistically: `URI.parse`
-  // reads `cadre-session:s-1` as an opaque path with no slash, which is a
-  // *different* resource string for the same id.
+  // reads `cadre-session:chat/s-1` as an opaque path with no slash, which is a
+  // *different* resource string for the same tab.
   if (!resource.path.startsWith("/")) return undefined;
-  const id = resource.path.slice(1);
-  if (!id || id.includes("/")) return undefined;
-  return id;
+  const separator = resource.path.indexOf("/", 1);
+  if (separator < 0) return undefined;
+  const kind = resource.path.slice(1, separator);
+  const sessionId = resource.path.slice(separator + 1);
+  if (!isSessionViewKind(kind) || !sessionId) return undefined;
+  return { sessionId, kind };
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +238,8 @@ export function sessionIdFromResource(resource: URI): string | undefined {
 // ---------------------------------------------------------------------------
 
 interface SessionPaneApi {
-  openSession(sessionId: string): Promise<void>;
+  openSession(sessionId: string, kind?: SessionViewKind): Promise<void>;
+  /** Closes every kind of tab for this session. Does not end the session. */
   closeSession(sessionId: string): Promise<void>;
   /** The session shown by the active editor, if the active editor is a session. */
   activeSessionId(): string | undefined;
@@ -283,16 +294,24 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     ]);
 
     /**
-     * Carries a `sessionId` and a `cadre-session:` resource that is **identity,
-     * not storage** (see {@link SESSION_SCHEME}). `matches()` and `typeId` are
-     * what let the editor part de-duplicate tabs and restore them - without a
-     * stable `typeId` the restored tab comes back as an unknown editor.
+     * Carries a `sessionId`, a view `kind`, and a `cadre-session:` resource that
+     * is **identity, not storage** (see {@link SESSION_SCHEME}). `matches()` and
+     * `typeId` are what let the editor part de-duplicate tabs and restore them -
+     * without a stable `typeId` the restored tab comes back as an unknown editor.
+     *
+     * The resource is derived from *both* fields, so it agrees with `matches()`
+     * by construction: two inputs are the same editor exactly when they address
+     * the same resource. Anything less and the input-keyed and resource-keyed
+     * halves of the workbench would disagree about how many tabs exist.
      */
     class SessionEditorInput extends SimpleEditorInput implements SessionInputLike {
       static readonly ID = SESSION_EDITOR_TYPE_ID;
 
-      constructor(readonly sessionId: string) {
-        super(sessionResource(sessionId));
+      constructor(
+        readonly sessionId: string,
+        readonly kind: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
+      ) {
+        super(sessionResource({ sessionId, kind }));
         this.closeHandler = {
           // Closing a session tab is not destructive (the agent keeps running),
           // so there is nothing to confirm unless the input was marked dirty.
@@ -302,15 +321,20 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             return ConfirmResult.DONT_SAVE;
           },
         };
-        this.setName(labelSource(sessionId) ?? sessionId);
+        this.setName(this.composeName());
       }
 
       get typeId(): string {
         return SessionEditorInput.ID;
       }
 
+      /** Suffixed by kind, so two tabs for one session are distinguishable. */
+      private composeName(): string {
+        return sessionEditorLabel(labelSource(this.sessionId) ?? this.sessionId, this.kind);
+      }
+
       override getName(): string {
-        return labelSource(this.sessionId) ?? this.sessionId;
+        return this.composeName();
       }
 
       /**
@@ -322,12 +346,18 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * indistinguishable from the ones that did not.
        */
       refreshLabel(): void {
-        this.setName(labelSource(this.sessionId) ?? this.sessionId);
+        this.setName(this.composeName());
       }
 
       override matches(other: unknown): boolean {
         if (other === this) return true;
-        return other instanceof SessionEditorInput && other.sessionId === this.sessionId;
+        return (
+          other instanceof SessionEditorInput &&
+          sessionEditorMatches(
+            { sessionId: this.sessionId, kind: this.kind },
+            { sessionId: other.sessionId, kind: other.kind },
+          )
+        );
       }
 
       /**
@@ -374,24 +404,29 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         token: Parameters<InstanceType<typeof EditorPane>["setInput"]>[3],
       ): Promise<void> {
         await super.setInput(input, options, context, token);
-        const sessionId = (input as SessionEditorInput).sessionId;
+        const typed = input as SessionEditorInput;
+        const sessionId = typed.sessionId;
+        const kind = typed.kind;
         const host = this.host;
         if (!host) return;
         host.setAttribute("data-session-id", sessionId);
+        host.setAttribute("data-session-kind", kind);
         const entry = panes.get(this);
         if (entry) {
           // Reuse: retarget the existing portal instead of remounting, so the
-          // pane cannot keep showing the previous session.
+          // pane cannot keep showing the previous session or the previous kind.
           entry.sessionId = sessionId;
-          entry.portal.update(body(sessionId));
+          entry.kind = kind;
+          entry.portal.update(body(sessionId, kind));
         } else {
-          panes.set(this, { sessionId, portal: addPortal(host, body(sessionId)) });
+          panes.set(this, { sessionId, kind, portal: addPortal(host, body(sessionId, kind)) });
         }
       }
 
       override clearInput(): void {
         this.unmount();
         this.host?.removeAttribute("data-session-id");
+        this.host?.removeAttribute("data-session-kind");
         super.clearInput();
       }
 
@@ -463,14 +498,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         // factory with no session to build, and a throw inside `resolveEditor`
         // would surface as a broken `openEditor` rather than as "no editor for
         // this resource".
-        { canSupportResource: (resource: URI) => sessionIdFromResource(resource) !== undefined },
+        { canSupportResource: (resource: URI) => sessionRefFromResource(resource) !== undefined },
         {
           createEditorInput: ({ resource }: { resource: URI }) => {
-            const sessionId = sessionIdFromResource(resource);
-            if (!sessionId) throw new Error(`not a session resource: ${resource.toString()}`);
-            // Reuse the live input when the session is already open somewhere:
-            // a second instance would be a second tab for one session.
-            return { editor: findInput(sessionId) ?? track(new SessionEditorInput(sessionId)) };
+            const ref = sessionRefFromResource(resource);
+            if (!ref) throw new Error(`not a session resource: ${resource.toString()}`);
+            // Reuse the live input when this tab is already open somewhere: a
+            // second instance would be a second tab for one session *and kind*.
+            // Keyed by both, so reopening a closed diff cannot land on the chat.
+            return {
+              editor: findInput(ref.sessionId, ref.kind) ?? track(new SessionEditorInput(ref.sessionId, ref.kind)),
+            };
           },
         } as unknown as Parameters<typeof registerEditor>[3],
       ),
@@ -484,7 +522,8 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             return true;
           }
           serialize(editor: unknown): string | undefined {
-            return serializeSessionPayload((editor as SessionEditorInput).sessionId);
+            const input = editor as SessionEditorInput;
+            return serializeSessionEditor({ sessionId: input.sessionId, kind: input.kind });
           }
           /**
            * A session that no longer exists still restores: at restore time the
@@ -495,11 +534,14 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
            * because a dropped tab looks like data loss and cannot be reopened.
            *
            * A payload this build does not understand is a different case and gets
-           * the opposite answer - see {@link parseSessionPayload}.
+           * the opposite answer; a payload from a build that predates view kinds
+           * is a third, and is migrated. Both live in
+           * {@link deserializeSessionEditor}.
            */
           deserialize(_instantiationService: unknown, raw: string) {
-            const sessionId = parseSessionPayload(raw);
-            return sessionId ? track(new SessionEditorInput(sessionId)) : undefined;
+            const ref = deserializeSessionEditor(raw);
+            if (!ref) return undefined;
+            return track(new SessionEditorInput(ref.sessionId, ref.kind));
           }
         } as unknown as Parameters<typeof registerEditorSerializer>[1],
       ),
@@ -548,20 +590,22 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       });
     }
 
-    function findInput(sessionId: string): SessionEditorInput | undefined {
+    function findInput(sessionId: string, kind: SessionViewKind): SessionEditorInput | undefined {
       for (const group of groupsService.groups) {
         for (const editor of group.editors) {
-          if (editor instanceof SessionEditorInput && editor.sessionId === sessionId) return editor;
+          if (editor instanceof SessionEditorInput && editor.sessionId === sessionId && editor.kind === kind) {
+            return editor;
+          }
         }
       }
       return undefined;
     }
 
     return {
-      async openSession(sessionId) {
+      async openSession(sessionId, kind = DEFAULT_SESSION_VIEW_KIND) {
         await whenEditorPartVisible();
-        const existing = findInput(sessionId);
-        await editorService.openEditor(existing ?? track(new SessionEditorInput(sessionId)), { pinned: true });
+        const existing = findInput(sessionId, kind);
+        await editorService.openEditor(existing ?? track(new SessionEditorInput(sessionId, kind)), { pinned: true });
       },
       async closeSession(sessionId) {
         for (const group of groupsService.groups) {
@@ -581,11 +625,12 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           listener(active instanceof SessionEditorInput ? active.sessionId : undefined);
         });
       },
+      // Dirty state belongs to the transcript tab; a diff tab has nothing to save.
       setSessionDirty(sessionId, dirty) {
-        findInput(sessionId)?.setDirty(dirty);
+        findInput(sessionId, DEFAULT_SESSION_VIEW_KIND)?.setDirty(dirty);
       },
       isSessionDirty(sessionId) {
-        return findInput(sessionId)?.isDirty() ?? false;
+        return findInput(sessionId, DEFAULT_SESSION_VIEW_KIND)?.isDirty() ?? false;
       },
       dispose() {
         for (const registration of registrations) registration.dispose();
@@ -596,9 +641,22 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
   return api;
 }
 
-/** Open (or focus) a session tab. Resolves once the editor is open. */
-export async function openSessionEditor(sessionId: string): Promise<void> {
-  await (await initSessionPanes()).openSession(sessionId);
+/** Open (or focus) a session tab of the given kind. Resolves once the editor is open. */
+export async function openSessionEditor(
+  sessionId: string,
+  kind: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
+): Promise<void> {
+  await (await initSessionPanes()).openSession(sessionId, kind);
+}
+
+/**
+ * The session shown by the active editor, whatever kind of tab it is.
+ *
+ * Used to stop the active-session effect reopening a chat tab when the user has
+ * just opened another kind of tab for the same session.
+ */
+export async function activeSessionEditorId(): Promise<string | undefined> {
+  return (await initSessionPanes()).activeSessionId();
 }
 
 /** Close every tab showing this session. Does **not** end the session. */
