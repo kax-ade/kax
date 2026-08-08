@@ -254,6 +254,46 @@ Verified inputs for that list: neither `@anthropic-ai/claude-agent-sdk` (4.5 MB)
 (108 KB) contains any `.node`, `.wasm`, `.exe` or `bin` entry, and neither `ws` nor `chokidar@3` ships a
 native addon — all safe to inline. `node-datachannel` is the only native external.
 
+> **Correction (2026-08-08).** The paragraph above is true and still the right call, but the check
+> behind it was too narrow, and the conclusion drawn from it was wrong.
+>
+> What was checked was each SDK's **own package directory**. What was not checked was its
+> **platform-specific optional dependencies**, which is where both SDKs keep their agent binary:
+> `@anthropic-ai/claude-agent-sdk` resolves `@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude[.exe]`
+> (exactly version-pinned; the win32-x64 `claude.exe` is **272 MiB**), and `@openai/codex-sdk`
+> resolves `@openai/codex-<platform>-<arch>`'s vendored `codex` the same way. So "contains no `.exe`"
+> was a fact about the wrapper, not about what the SDK needs at runtime.
+>
+> Two consequences, opposite in sign:
+>
+> 1. **Inlining stays correct, and the binaries must never be bundled.** 272 MiB would be three
+>    times the 94 MiB `node.exe` we already ship, for the program CADRE exists to *drive* and that
+>    the user installs themselves. `packages/cli/src/build-integrity.test.ts` now fences this:
+>    `dist-engine/` must contain no `.exe`/`.dll`/`.dylib`/`.so`, `node_modules/` must hold
+>    `node-datachannel` alone, and the tree must stay under 40 MiB.
+> 2. **But the SDK has no `PATH` fallback, so inlining broke Claude spawns outright.** In the bundle
+>    the SDK's `createRequire(import.meta.url)` is the *bundle's* URL, `dist-engine/node_modules/`
+>    holds only `node-datachannel`, and the specifier resolves nowhere — so every `session.spawn`
+>    for `vendor: "claude"` died with
+>    `Native CLI binary for win32-x64 not found. Reinstall @anthropic-ai/claude-agent-sdk without --omit=optional, or set options.pathToClaudeCodeExecutable.`
+>    before a session existed. Measured against `dist-engine/cadre.js`, not inferred. The "a bundle
+>    that cannot start is a build failure" rule below did not catch it because the bundle *starts*
+>    perfectly; only spawning an agent fails.
+>
+> The fix is item 2's escape hatch: `@cadre/adapter` resolves the executable itself
+> (`src/claude/executable.ts`) and passes `options.pathToClaudeCodeExecutable`, in the order
+> `CADRE_CLAUDE_PATH` → `claude` on `PATH` (a `PATHEXT` walk on Windows, no `where`/`which`
+> subprocess) → the SDK's bundled platform binary if resolvable, which keeps the dev workspace and
+> ordinary npm installs working → otherwise an error naming the problem and the fix rather than a
+> module-resolution failure.
+>
+> **`@openai/codex-sdk` has the same defect and is not yet fixed.** `new Codex()` resolves its
+> binary eagerly in the constructor and throws `Unable to locate Codex CLI binaries…` from the
+> bundle; that string is present in `dist-engine/cadre.js` today. It needs the same treatment via
+> `codexPathOverride`, with one wrinkle Claude does not have: the SDK's own resolution also returns
+> `pathDirs` it prepends to the child's `PATH`, so an override must not be adopted blindly in the
+> workspace case.
+
 ```
 engine/
   cadre.js                 # the bundle (ESM)
