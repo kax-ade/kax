@@ -36,7 +36,8 @@ describe("session editor labels", () => {
 describe("session editor serialization", () => {
   it("round-trips a kind", () => {
     const raw = serializeSessionEditor({ sessionId: "s-1", kind: "diff" });
-    expect(deserializeSessionEditor(raw)).toEqual({ sessionId: "s-1", kind: "diff" });
+    expect(raw).toBeDefined();
+    expect(deserializeSessionEditor(raw!)).toEqual({ sessionId: "s-1", kind: "diff" });
   });
 
   it("migrates a v1 payload to chat rather than dropping the tab", () => {

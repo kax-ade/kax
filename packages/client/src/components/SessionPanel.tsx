@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import { TranscriptView } from "./TranscriptView.js";
 import { PermissionPrompt } from "./PermissionPrompt.js";
@@ -6,10 +6,23 @@ import { MessageInput } from "./MessageInput.js";
 import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
-import { cn } from "../lib/utils.js";
 import { useController, useSessionState } from "../react/context.js";
+import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
-export function SessionPanel({ sessionId }: { sessionId: string }) {
+/**
+ * `onOpenView` is injected rather than imported: `panes.tsx` imports this
+ * component, so reaching back into it for `openSessionEditor` would be a cycle.
+ * Same reason `setSessionLabelSource` pushes the store into `panes.tsx`.
+ */
+export function SessionPanel({
+  sessionId,
+  kind = "chat",
+  onOpenView,
+}: {
+  sessionId: string;
+  kind?: SessionViewKind;
+  onOpenView?: (kind: SessionViewKind) => void;
+}) {
   const controller = useController();
   const session = useSessionState((s) => s.sessions.get(sessionId));
   const project = useSessionState((s) => (session?.projectId ? s.projects.get(session.projectId) : undefined));
@@ -29,7 +42,10 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
   const leaseSuffix = holder && turn?.expiresAt ? ` - lease until ${formatLease(turn.expiresAt)}` : "";
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
-  const [mode, setMode] = useState<"chat" | "diff">("chat");
+  // The kind is the tab's identity now, so it is a prop rather than local state.
+  // A diff tab whose session lost its worktree falls back to the transcript
+  // instead of rendering an empty pane.
+  const mode: "chat" | "diff" = kind === "diff" && canDiff ? "diff" : "chat";
 
   const resolvedIds = new Set(
     events
@@ -74,10 +90,6 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
     return () => controller.detach(sessionId);
   }, [controller, sessionId, known]);
 
-  useEffect(() => {
-    if (!canDiff && mode !== "chat") setMode("chat");
-  }, [canDiff, mode]);
-
   // Connected, and the daemon still does not list it: the session is gone rather than slow to
   // arrive. Say that, and offer the only useful action, instead of leaving an empty panel.
   if (!known && connection === "connected") {
@@ -99,13 +111,11 @@ export function SessionPanel({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex h-full min-w-0 flex-col bg-background">
       {session ? <SessionHeader session={session} /> : null}
-      {canDiff ? (
+      {canDiff && kind === "chat" && onOpenView ? (
         <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
-          <button className={cn("rounded px-2", mode === "chat" && "bg-accent")} onClick={() => setMode("chat")}>
-            Chat
-          </button>
-          <button className={cn("rounded px-2", mode === "diff" && "bg-accent")} onClick={() => setMode("diff")}>
-            Diff
+          {/* Its own tab rather than a toggle, so the diff can sit beside the transcript. */}
+          <button type="button" className="rounded px-2 hover:bg-accent" onClick={() => onOpenView("diff")}>
+            Open diff
           </button>
         </div>
       ) : null}

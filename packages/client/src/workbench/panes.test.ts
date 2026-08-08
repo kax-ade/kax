@@ -1,62 +1,62 @@
 /**
- * The two module-level contracts of the session editor: its persisted payload,
- * and the identity URI that makes reopen-closed-editor work.
+ * The identity URI that makes reopen-closed-editor work, and its agreement with
+ * the `matches()` rule that decides how many tabs a session has.
  *
  * These live outside `initSessionPanes()` precisely so they can be tested here.
  * Everything else in `panes.tsx` needs a real workbench and is gated in
  * `e2e/workbench.spec.ts` - one `initialize()` per page means a vitest worker
- * cannot host it.
+ * cannot host it. The persisted payload is the other module-level contract; it
+ * has its own module and its own file, `sessionEditorInput.test.ts`.
  */
 
 import { describe, expect, it } from "vitest";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
-import {
-  SERIALIZED_VERSION,
-  SESSION_SCHEME,
-  parseSessionPayload,
-  serializeSessionPayload,
-  sessionIdFromResource,
-  sessionResource,
-} from "./panes.js";
+import { SESSION_SCHEME, sessionRefFromResource, sessionResource } from "./panes.js";
+import { sessionEditorMatches, type SessionViewKind } from "./sessionEditorInput.js";
 
-describe("session editor payload", () => {
-  it("round-trips a session id", () => {
-    const raw = serializeSessionPayload("s-1");
-    expect(raw).toBeDefined();
-    expect(parseSessionPayload(raw!)).toBe("s-1");
-  });
-
-  it("refuses to serialize an editor with no session", () => {
-    expect(serializeSessionPayload("")).toBeUndefined();
-  });
-
-  /**
-   * The rollback contract (design doc section 13). A `git revert` does not revert
-   * the IndexedDB the editor part restores from, so an older build *will* be
-   * handed payloads a newer one wrote. Declining one editor lets the rest of the
-   * layout restore; throwing would take the whole restore down with it.
-   */
-  it("declines a payload from a version it does not know", () => {
-    expect(parseSessionPayload(JSON.stringify({ v: SERIALIZED_VERSION + 1, sessionId: "s-1" }))).toBeUndefined();
-    expect(parseSessionPayload(JSON.stringify({ v: 0, sessionId: "s-1" }))).toBeUndefined();
-    expect(parseSessionPayload(JSON.stringify({ sessionId: "s-1" }))).toBeUndefined();
-    expect(parseSessionPayload(JSON.stringify({ v: "1", sessionId: "s-1" }))).toBeUndefined();
-  });
-
-  it("declines a corrupt or empty payload without throwing", () => {
-    for (const raw of ["", "{", "null", "[]", '"s-1"', "{}", JSON.stringify({ v: 1 }), JSON.stringify({ v: 1, sessionId: "" }), JSON.stringify({ v: 1, sessionId: 7 })]) {
-      expect(() => parseSessionPayload(raw)).not.toThrow();
-      expect(parseSessionPayload(raw)).toBeUndefined();
-    }
-  });
-});
+const KINDS: SessionViewKind[] = ["chat", "diff"];
 
 describe("session identity URI", () => {
   it("round-trips through toString()/parse()", () => {
-    const uri = sessionResource("s-1");
-    expect(uri.toString()).toBe("cadre-session:/s-1");
-    expect(sessionIdFromResource(URI.parse(uri.toString()))).toBe("s-1");
+    const uri = sessionResource({ sessionId: "s-1", kind: "chat" });
+    expect(uri.toString()).toBe("cadre-session:/chat/s-1");
+    expect(sessionRefFromResource(URI.parse(uri.toString()))).toEqual({ sessionId: "s-1", kind: "chat" });
+  });
+
+  /**
+   * The collision this scheme exists to avoid. One session may now be open as
+   * several tabs, and a resource is an editor's identity - so a URI that ignored
+   * the kind would make the transcript and the diff the same editor to the
+   * resolver, to `matches()` and to Ctrl+Shift+T.
+   */
+  it("gives each view kind of one session its own resource", () => {
+    const resources = KINDS.map((kind) => sessionResource({ sessionId: "s-1", kind }).toString());
+    expect(new Set(resources).size).toBe(KINDS.length);
+    for (const kind of KINDS) {
+      expect(sessionRefFromResource(URI.parse(sessionResource({ sessionId: "s-1", kind }).toString()))).toEqual({
+        sessionId: "s-1",
+        kind,
+      });
+    }
+  });
+
+  /**
+   * The two halves of the workbench must agree. The editor part de-duplicates
+   * open tabs by *input* (`matches()`) and the editor resolver addresses them by
+   * *resource*; if those disagreed, one session would be one tab in one half and
+   * two in the other - which is how you get a second tab that cannot be focused.
+   */
+  it("is equal exactly when matches() says the editors are the same", () => {
+    const refs = ["s-1", "s-2"].flatMap((sessionId) => KINDS.map((kind) => ({ sessionId, kind })));
+    for (const a of refs) {
+      for (const b of refs) {
+        expect(
+          sessionResource(a).toString() === sessionResource(b).toString(),
+          `${JSON.stringify(a)} vs ${JSON.stringify(b)}`,
+        ).toBe(sessionEditorMatches(a, b));
+      }
+    }
   });
 
   /**
@@ -66,21 +66,32 @@ describe("session identity URI", () => {
    * something that does not exist.
    */
   it("preserves case, which an authority would not", () => {
-    const uri = sessionResource("Session-ABC");
-    expect(sessionIdFromResource(URI.parse(uri.toString()))).toBe("Session-ABC");
+    const uri = sessionResource({ sessionId: "Session-ABC", kind: "chat" });
+    expect(sessionRefFromResource(URI.parse(uri.toString()))?.sessionId).toBe("Session-ABC");
   });
 
   it("percent-encodes ids that need it, and decodes them back", () => {
     for (const id of ["a b", "a#b", "a?b", "a%b", "sesión"]) {
-      expect(sessionIdFromResource(URI.parse(sessionResource(id).toString()))).toBe(id);
+      const uri = sessionResource({ sessionId: id, kind: "diff" });
+      expect(sessionRefFromResource(URI.parse(uri.toString()))).toEqual({ sessionId: id, kind: "diff" });
     }
+  });
+
+  /**
+   * Kind first, and this is the reason. The kind is a closed set of known
+   * tokens, so "first segment is the kind, the rest is the id" survives an id
+   * that contains a separator; id-first would let such an id swallow the kind.
+   */
+  it("survives a session id containing a separator", () => {
+    const uri = sessionResource({ sessionId: "a/b", kind: "diff" });
+    expect(sessionRefFromResource(URI.parse(uri.toString()))).toEqual({ sessionId: "a/b", kind: "diff" });
   });
 
   /** Anything that is not ours is not ours - notably the `cadre://` file scheme. */
   it("claims only its own scheme", () => {
-    expect(sessionIdFromResource(URI.parse("cadre://machine/c:/work/x"))).toBeUndefined();
-    expect(sessionIdFromResource(URI.parse("file:///tmp/x"))).toBeUndefined();
-    expect(sessionIdFromResource(URI.from({ scheme: SESSION_SCHEME, path: "/" }))).toBeUndefined();
+    expect(sessionRefFromResource(URI.parse("cadre://machine/c:/work/x"))).toBeUndefined();
+    expect(sessionRefFromResource(URI.parse("file:///tmp/x"))).toBeUndefined();
+    expect(sessionRefFromResource(URI.from({ scheme: SESSION_SCHEME, path: "/" }))).toBeUndefined();
   });
 
   /**
@@ -88,18 +99,26 @@ describe("session identity URI", () => {
    *
    * `globMatchesResource` compares `${scheme}:${path}` only, so a resource with
    * an authority, query or fragment reaches this resolver too. Accepting those
-   * would map several unequal resources onto one session - and since the editor
-   * part de-duplicates by *input*, that is two tabs for one conversation.
+   * would map several unequal resources onto one tab - and since the editor part
+   * de-duplicates by *input*, that is two tabs for one conversation.
+   *
+   * `cadre-session:/s-1` is on the list for the same reason rather than a
+   * different one: it is the pre-kind form an earlier build emitted, and reading
+   * it as the chat tab would alias `cadre-session:/chat/s-1`. Nothing is lost -
+   * a resource is derived from a live input and never read back from storage;
+   * the state that does outlive a build is the payload, which migrates.
    */
-  it("accepts only the canonical form, so nothing aliases a session", () => {
+  it("accepts only the canonical form, so nothing aliases a tab", () => {
     for (const raw of [
-      `${SESSION_SCHEME}://host/s-1`,
-      `${SESSION_SCHEME}:/s-1?revision=2`,
-      `${SESSION_SCHEME}:/s-1#top`,
+      `${SESSION_SCHEME}://host/chat/s-1`,
+      `${SESSION_SCHEME}:/chat/s-1?revision=2`,
+      `${SESSION_SCHEME}:/chat/s-1#top`,
+      `${SESSION_SCHEME}:/s-1`,
       `${SESSION_SCHEME}:/nested/s-1`,
-      `${SESSION_SCHEME}:s-1`,
+      `${SESSION_SCHEME}:/chat/`,
+      `${SESSION_SCHEME}:chat/s-1`,
     ]) {
-      expect(sessionIdFromResource(URI.parse(raw)), raw).toBeUndefined();
+      expect(sessionRefFromResource(URI.parse(raw)), raw).toBeUndefined();
     }
   });
 });

@@ -22,8 +22,12 @@ export interface SessionEditorRef {
   kind: SessionViewKind;
 }
 
-/** Serializer payload version. v1 had no `kind` and is migrated, not rejected. */
-const SERIALIZED_VERSION = 2;
+/**
+ * Serializer payload version, so an old layout can be migrated or declined
+ * rather than misread. v1 (`{ v: 1, sessionId }`) had no `kind` and is migrated;
+ * anything this build does not recognise is declined.
+ */
+export const SERIALIZED_VERSION = 2;
 
 export function isSessionViewKind(value: unknown): value is SessionViewKind {
   return typeof value === "string" && (KINDS as readonly string[]).includes(value);
@@ -46,11 +50,41 @@ export function sessionEditorLabel(base: string, kind: SessionViewKind): string 
   return kind === DEFAULT_SESSION_VIEW_KIND ? base : `${base} (${kind})`;
 }
 
-export function serializeSessionEditor(ref: SessionEditorRef): string {
+/**
+ * The serializer's write half.
+ *
+ * `undefined` for an input with no session - the editor part reads that as "this
+ * editor cannot be persisted" and leaves it out, which is the honest answer for
+ * a tab that could not be restored into anything.
+ */
+export function serializeSessionEditor(ref: SessionEditorRef): string | undefined {
+  if (!ref.sessionId) return undefined;
   return JSON.stringify({ v: SERIALIZED_VERSION, sessionId: ref.sessionId, kind: ref.kind });
 }
 
 /**
+ * The serializer's read half. **The rollback contract lives here** (design doc
+ * section 13), and it has three answers rather than two.
+ *
+ * The case that motivates it is a downgrade. VS Code's editor-part memento
+ * outlives a `git revert` - reverting code does not revert IndexedDB - so a
+ * build will be handed payloads another one wrote, in both directions:
+ *
+ * - a payload from a version this build **does not know** is declined. Returning
+ *   `undefined` makes the editor part drop that one editor and restore the rest,
+ *   which is the only failure mode here that is neither data loss nor a broken
+ *   window: a *thrown* deserializer takes the whole restore with it, and a
+ *   *guessed* one reopens a tab whose meaning has changed.
+ * - a payload from a version this build **does** know but that predates a field
+ *   is migrated, not declined. v1 tabs are already sitting in users' editor
+ *   parts; every one of them was a transcript, so reading them as `chat` is
+ *   knowledge, not a guess. Declining them would silently delete every restored
+ *   session tab on upgrade, which looks exactly like data loss.
+ *
+ * Every rejection is silent by design. There is no user-actionable difference
+ * between "this tab was written by a version I do not know" and "this tab's
+ * payload is corrupt", and a notification at startup for either would be noise.
+ *
  * Returns `undefined` for anything it cannot read exactly, which makes the
  * editor part drop that one tab rather than restore a broken pane.
  */
