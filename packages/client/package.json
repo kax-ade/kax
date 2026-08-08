@@ -2,7 +2,7 @@
   "name": "@cadre/client",
   "version": "0.0.0",
   "private": true,
-  "description": "Desktop client (React + TypeScript in Tauri 2): machine/session lists, live transcript, send, approve. See DESIGN.md §4.4.",
+  "description": "Desktop client (React + TypeScript in Tauri 2): machine/session lists, live transcript, send, approve. See DESIGN.md \u00a74.4.",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -14,7 +14,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "screenshots": "playwright test e2e/screenshots.spec.ts",
-    "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts e2e/csp.spec.ts e2e/app-boot.spec.ts",
+    "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts e2e/workbench.spec.ts e2e/csp.spec.ts e2e/app-boot.spec.ts",
     "scenarios": "vite --port 3100 --strictPort",
     "tauri": "tauri"
   },
@@ -67,7 +67,6 @@
     "@vscode/diff": "0.0.2-7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "dockview": "^6.6.1",
     "lucide-react": "^1.21.0",
     "monaco-editor": "npm:@codingame/monaco-vscode-editor-api@36.0.0",
     "react": "^18.3.0",

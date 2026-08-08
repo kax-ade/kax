@@ -45,14 +45,19 @@ const STATUS: Record<string, string> = { running: "text-ok", ended: "text-muted-
  */
 export function ExplorerSection({
   onOpenSession,
+  heading = true,
 }: {
   onOpenSession: (sessionId: string) => void;
+  /** False inside a VS Code view pane, which draws its own "PROJECTS" header. */
+  heading?: boolean;
 }) {
   const org = useSessionState((s) => s.org);
 
   return (
     <section aria-label="projects" className="flex min-h-0 flex-auto flex-col">
-      <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Projects</h2>
+      {heading ? (
+        <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Projects</h2>
+      ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-2">
         {org
           ? <OrgWorkspaceContents org={org} onOpenSession={onOpenSession} />

@@ -7,8 +7,46 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
-import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
+import { ChatList } from "./ChatList.js";
+import { ExplorerSection } from "./ExplorerSection.js";
+import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { useSessionState } from "../react/context.js";
+import { TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
+
+/**
+ * The sidebar's contents, without the workbench.
+ *
+ * After the views cutover there is no `WorkspaceSidebar` component: the sidebar
+ * is VS Code's sidebar part and these are the same panes rendered into it
+ * through a portal. What this harness reproduces is the *contract* between the
+ * rail and the panes - a section the rail hides is not on screen - because that
+ * is what these tests were written to protect and it survives the change of who
+ * owns the container.
+ *
+ * What it deliberately does not test is the part machinery: both panes visible
+ * at once, in one view container, with non-zero boxes and a working sash. Those
+ * are pixel facts, they live in `e2e/workbench.spec.ts`, and asserting them in
+ * jsdom would be asserting nothing.
+ */
+function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
+  const sections = useSessionState((s) => s.sidebarSections);
+  const anyVisible = TOGGLEABLE_VIEWS.some((view) => sections[view.id]);
+  return (
+    <div className="flex w-72 shrink-0 flex-col">
+      <ProjectSwitcher />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {anyVisible ? null : (
+          <p className="p-3 text-xs text-muted-foreground">
+            Every section is hidden. Use the icons at the top of the rail to bring one back.
+          </p>
+        )}
+        {sections.chat ? <ChatList onOpenSession={onOpenSession} /> : null}
+        {sections.explorer ? <ExplorerSection onOpenSession={onOpenSession} /> : null}
+      </div>
+    </div>
+  );
+}
 
 /** Only the two calls these tests make are real; the rest of the surface is never reached. */
 function stubController(): Controller {
@@ -76,7 +114,7 @@ function renderSidebar(store = createSessionStore(), controller = stubController
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
         <WorkspaceRail onOpenSettings={onOpenSettings} />
-        <WorkspaceSidebar onOpenSession={onOpenSession} />
+        <SidebarPanes onOpenSession={onOpenSession} />
       </AppProvider>
     </PlatformProvider>,
   );
@@ -87,7 +125,7 @@ function renderSidebar(store = createSessionStore(), controller = stubController
 // be the next test's starting state.
 beforeEach(() => localStorage.clear());
 
-describe("WorkspaceSidebar sections", () => {
+describe("sidebar sections", () => {
   it("shows the chat list and the projects tree by default", () => {
     const store = createSessionStore();
     seed(store);
@@ -130,7 +168,7 @@ describe("WorkspaceSidebar sections", () => {
 
   // §10.2: settings moved out of the sidebar footer and onto the rail. The aria-label is unchanged
   // on purpose - it is how the e2e gate opens settings.
-  it("opens settings from the rail, and the sidebar footer button is gone", async () => {
+  it("opens settings from the rail", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seed(store);

@@ -9,7 +9,7 @@ import {
   type IFileChange,
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
-import { RemoteUnsupportedError, type DirEntry } from "../fs/types.js";
+import { RemoteUnsupportedError, type DirEntry, type FileSystem } from "../fs/types.js";
 import {
   CADRE_SCHEME,
   CadreFileSystemProvider,
@@ -107,14 +107,21 @@ class FakeFs implements MutatingFileSystem {
   }
 }
 
-/** The base seam: no mkdir/delete/rename. */
-function readOnlySeam(fs: FakeFs) {
+/**
+ * A seam with no mkdir/delete/rename.
+ *
+ * `FileSystem` requires all three now, so this is deliberately a lie to the type
+ * system: the point of the test it feeds is that a *JavaScript* object which does
+ * not implement them - an older adapter, a hand-written fake - fails with
+ * `Unavailable` rather than a TypeError the Explorer renders as nothing.
+ */
+function readOnlySeam(fs: FakeFs): FileSystem {
   return {
     readDir: fs.readDir.bind(fs),
     readFile: fs.readFile.bind(fs),
     writeFile: fs.writeFile.bind(fs),
     stat: fs.stat.bind(fs),
-  };
+  } as unknown as FileSystem;
 }
 
 const POSIX_ROOT = "/home/u/proj";
@@ -591,6 +598,9 @@ describe("CadreFileSystemProvider - routing failures", () => {
       resolve: () => ({
         fs: {
           ...fs,
+          mkdir: (p: string) => fs.mkdir(p),
+          delete: (p: string, o: { recursive: boolean }) => fs.delete(p, o),
+          rename: (f: string, t: string, o: { overwrite: boolean }) => fs.rename(f, t, o),
           readDir: (p: string) => fs.readDir(p),
           writeFile: (p: string, c: string) => fs.writeFile(p, c),
           stat: (p: string) => fs.stat(p),

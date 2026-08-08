@@ -24,6 +24,9 @@ const testPlatform: Platform = {
       readFile: async () => "",
       writeFile: async () => {},
       stat: async () => ({ size: 0, isDir: false }),
+      mkdir: async () => {},
+      delete: async () => {},
+      rename: async () => {},
     };
   },
   openExternal() {},

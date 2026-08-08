@@ -45,7 +45,17 @@ function useClock(intervalMs: number = CLOCK_INTERVAL_MS): number {
  * path on the row is a column of identical text. What differs is what the session is about and when
  * it last moved.
  */
-export function ChatList({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
+export function ChatList({
+  onOpenSession,
+  heading = true,
+}: {
+  onOpenSession: (sessionId: string) => void;
+  /**
+   * False when the list is a VS Code view pane: the pane already draws a
+   * collapsible "CHATS" header, so ours would be the same word twice.
+   */
+  heading?: boolean;
+}) {
   const { hosts } = useChatListModel();
   const transcripts = useSessionState((s) => s.transcripts);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
@@ -53,7 +63,9 @@ export function ChatList({ onOpenSession }: { onOpenSession: (sessionId: string)
 
   return (
     <section aria-label="chats" className="flex min-h-0 flex-auto flex-col">
-      <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Chats</h2>
+      {heading ? (
+        <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Chats</h2>
+      ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {hosts.length === 0 ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">No sessions in this project</p>

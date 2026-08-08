@@ -10,7 +10,8 @@ import { createSessionStore, type SessionState } from "./store/store.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
-import { initWorkbench, setSessionSource } from "./workbench/services.js";
+import { createWorkbenchHost } from "./workbench/host.js";
+import { initWorkbench, registerWorkspaceRoot, setSessionSource } from "./workbench/services.js";
 import "./fonts.js";
 import "./styles.css";
 
@@ -34,20 +35,51 @@ function localMachineId(state: SessionState): string {
   return advertised.length === 1 ? advertised[0]! : "local";
 }
 
-// Module-level, not an effect: StrictMode double-invokes effects and Vite HMR
-// re-runs them, and VS Code can only be initialized once per page.
-setSessionSource(() => {
+function sessionSnapshot() {
   const s = store.getState();
   return {
-    // The active projection, because that is the session set DockController can
-    // open a file panel for at all.
     sessions: [...s.sessions.values()].map((x) => ({
-      sessionId: x.sessionId, cwd: x.cwd, machineId: x.machineId,
+      sessionId: x.sessionId,
+      cwd: x.cwd,
+      machineId: x.machineId,
     })),
     localMachineId: localMachineId(s),
   };
+}
+
+// Module-level, not an effect: StrictMode double-invokes effects and Vite HMR
+// re-runs them, and VS Code can only be initialized once per page.
+setSessionSource(sessionSnapshot);
+
+/**
+ * The `.monaco-workbench` host, built **imperatively before React**.
+ *
+ * This ordering is the whole point of the cutover's initialization design:
+ * `initialize()` needs a real element, VS Code appends its overlays to it, and
+ * React must not own it. Building it from an effect would be circular (the node
+ * does not exist until React commits) and would make StrictMode's double-invoke
+ * a correctness bug rather than a nuisance. `#root` from index.html is adopted
+ * and moved inside, so React mounts *within* the workbench element.
+ */
+const host = createWorkbenchHost();
+void initWorkbench(host);
+
+/**
+ * Register each local session root with the `cadre://` provider as it appears.
+ *
+ * VS Code has one workspace per page, so the *workspace folder* is fixed at
+ * initialize time (changing it would change the storage scope that restores the
+ * editor layout). Registering the roots is still worth doing: it is what makes a
+ * file under a second checkout readable at all, rather than 404 from the
+ * provider's own root check.
+ */
+store.subscribe(() => {
+  const { sessions, localMachineId: local } = sessionSnapshot();
+  for (const session of sessions) {
+    if (session.machineId !== local || !session.cwd) continue;
+    void registerWorkspaceRoot(session.machineId, session.cwd);
+  }
 });
-void initWorkbench();
 
 // D9: outside React on purpose. StrictMode double-invokes effects, and switchContext starts with
 // `await disconnectEngine()`, so an AppShell effect would race connect against disconnect. Runs
@@ -55,7 +87,7 @@ void initWorkbench();
 // boot connect already has somewhere to resolve its URIs from.
 void bootConnect(store, controller, platform);
 
-createRoot(document.getElementById("root")!).render(
+createRoot(host.root).render(
   <React.StrictMode>
     <PlatformProvider value={platform}>
       <AppProvider value={{ store, controller }}>
@@ -63,10 +95,6 @@ createRoot(document.getElementById("root")!).render(
           One probe loop for the app, mounted at the entry rather than inside a component so no
           surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
           the web build, which makes the whole thing inert.
-
-          A start that reports `running` reconnects through the existing `connectLocal`, which
-          claims its own generation - no second connection path is introduced. Nothing here stops
-          the daemon when the window closes (D3): it must outlive the app.
         */}
         <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
           <App />

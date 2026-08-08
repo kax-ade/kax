@@ -46,9 +46,10 @@
  * - Text only, UTF-8. The seam is string-based, so binary files cannot be
  *   represented. Reads of non-UTF-8 files fail at the seam; writes of non-UTF-8
  *   bytes are refused rather than silently mangled.
- * - `mtime`/`ctime` are 0 unless the seam supplies them. VS Code derives its etag
- *   from mtime+size, so an external edit that preserves size may not be detected
- *   as a conflict.
+ * - `mtime`/`ctime` are 0 unless the seam supplies them. `src/fs/local.ts` does
+ *   (Tauri's `stat` reports `mtime` and `birthtime`), so the etag VS Code derives
+ *   from mtime+size is real for local machines; a seam that omits them degrades
+ *   to size-only conflict detection rather than failing.
  * - **Symlink policy: none, and the root check is lexical.** The seam exposes no
  *   `lstat`/`realpath`, so links are followed transparently and never reported as
  *   `FileType.SymbolicLink`; a symlink or junction *inside* a root that points
@@ -82,7 +83,7 @@ import {
   type IStat,
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
-import type { FileSystem } from "../fs/types.js";
+import type { FileStat, FileSystem } from "../fs/types.js";
 import { RemoteUnsupportedError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 
@@ -96,12 +97,17 @@ export const CADRE_SCHEME = "cadre";
  * Windows changes three things: `/c:/...` means a drive, path comparison folds
  * case, and the OS error numbers in seam messages are the Win32 ones.
  *
- * `navigator.platform` is deprecated but is the only synchronous signal here and
- * is already what `services.ts` uses. Note the deliberate difference from that
- * file: it folds case on macOS too (matching VS Code's `file:` behaviour on a
- * default APFS volume); here only Windows folds, so a case-sensitive macOS
- * volume behaves correctly and a case-insensitive one only risks two URIs for
- * one file, which is the safer failure.
+ * `navigator.platform` is deprecated but is the only synchronous signal here.
+ *
+ * **This is now the only case-folding policy in the client.** `services.ts` used
+ * to run a second one that folded on macOS as well, for the `file:`-URI ->
+ * session routing behind the dock's `openEditor` bridge. The views-mode cutover
+ * deleted that bridge (VS Code opens editors itself, and resources are addressed
+ * as `cadre://`), so the divergence is resolved by there being one rule left.
+ * Windows-only is the rule that survived, deliberately: on a case-sensitive macOS
+ * volume folding would let `/srv/Root/secret` pass a root check for `/srv/root`,
+ * whereas *not* folding on a case-insensitive volume only risks two URIs naming
+ * one file - a cosmetic failure rather than a boundary failure.
  */
 export function detectWindows(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -405,33 +411,28 @@ function providerError(message: string, code: FileSystemProviderErrorCode): Erro
 // ---------------------------------------------------------------------------
 
 /**
- * `FileSystem` (src/fs/types.ts) has no mkdir/delete/rename, but
- * `IFileSystemProvider` requires all three. A seam that implements this
- * interface gets working mutation; one that does not fails those operations with
- * `Unavailable` rather than pretending to succeed.
+ * @deprecated `FileSystem` itself now carries `mkdir`/`delete`/`rename` (P3
+ * widened the seam), so this is a plain alias kept for callers that named it.
  */
-export interface MutatingFileSystem extends FileSystem {
-  mkdir(path: string): Promise<void>;
-  delete(path: string, opts: { recursive: boolean }): Promise<void>;
-  rename(from: string, to: string, opts: { overwrite: boolean }): Promise<void>;
-}
+export type MutatingFileSystem = FileSystem;
 
-/** `stat` may carry timestamps; the base seam does not, and 0 means "unknown". */
-interface SeamStat {
-  size: number;
-  isDir: boolean;
-  mtime?: number;
-  ctime?: number;
-}
+/** `stat` may carry timestamps; a seam that omits them means "unknown", not 0. */
+type SeamStat = FileStat;
 
-function mutating(fs: FileSystem, op: keyof MutatingFileSystem): MutatingFileSystem {
-  if (typeof (fs as Partial<MutatingFileSystem>)[op] !== "function") {
+/**
+ * The type says every seam implements the mutating half, but the check stays:
+ * `MachineFileSystem.fs` is supplied by callers, some of them JavaScript-shaped
+ * fakes and adapters written against the older four-method seam. Failing with
+ * `Unavailable` beats a `TypeError` surfacing in the Explorer as nothing at all.
+ */
+function mutating(fs: FileSystem, op: "mkdir" | "delete" | "rename"): FileSystem {
+  if (typeof (fs as Partial<FileSystem>)[op] !== "function") {
     throw providerError(
       `this filesystem does not support ${op}()`,
       FileSystemProviderErrorCode.Unavailable,
     );
   }
-  return fs as MutatingFileSystem;
+  return fs;
 }
 
 // ---------------------------------------------------------------------------

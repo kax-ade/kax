@@ -1,3 +1,17 @@
+/**
+ * Session routing for a filesystem path.
+ *
+ * **Status after the views-mode cutover, stated plainly:** `RoutableSession` is
+ * live - it is the shape `setSessionSource` supplies, and `services.ts` reads it
+ * to register workspace roots. `resolveTarget` is **not currently called**. It
+ * existed for the dock's `openEditor` bridge, which the cutover deleted (VS Code
+ * opens editors itself, and resources are addressed as `cadre://<machineId>/…`
+ * rather than `file:`). The design doc retains this module, and the function is a
+ * pure, tested "which session owns this path" rule that a reveal-in-explorer
+ * affordance would want, so it is kept rather than re-derived later - but it is
+ * dead weight today and should be deleted if nothing claims it.
+ */
+
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 
 export interface RoutableSession {

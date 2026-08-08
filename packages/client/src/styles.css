@@ -1,5 +1,3 @@
-@import "dockview/dist/styles/dockview.css";
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -95,20 +93,40 @@
   background: var(--scrollbar-slider-active);
 }
 
-/* dockview: map its theme variables to our tokens */
-.dockview-theme-cadre {
-  --dv-group-view-background-color: var(--background);
-  --dv-paneview-active-outline-color: var(--ring);
-  --dv-tabs-and-actions-container-background-color: var(--card);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--background);
-  --dv-activegroup-hiddenpanel-tab-background-color: var(--card);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--background);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--card);
-  --dv-activegroup-visiblepanel-tab-color: var(--foreground);
-  --dv-activegroup-hiddenpanel-tab-color: var(--muted-foreground);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--muted-foreground);
-  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted-foreground);
-  --dv-tab-divider-color: var(--border);
-  --dv-separator-border: var(--border);
-  --dv-icon-hover-background-color: var(--accent);
+/* ---------------------------------------------------------------------------
+   The workbench host.
+
+   `.monaco-workbench` is added by `src/workbench/host.ts`, not by the library:
+   every part stylesheet is scoped under it and nothing in monaco-vscode-api ever
+   applies it. It carries VS Code's own layout, so the only rules here are the
+   ones our shell needs.
+
+   `overflow: visible` on the host is deliberate. VS Code appends context menus,
+   dialogs, hovers and quick-pick into overlay containers *inside* this element;
+   an `overflow: hidden` ancestor clips them, which looks like "the context menu
+   does not work" rather than like a CSS bug.
+   --------------------------------------------------------------------------- */
+#workbench.monaco-workbench {
+  overflow: visible;
+}
+
+/* Part slots. `layoutPart` measures `offsetWidth`/`offsetHeight` of the slot's
+   parent, so both the wrapper and the slot need a definite box; a flex child
+   with no resolved size lays the part out at zero and it never recovers. */
+.cadre-part-host {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.cadre-part {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* Our React panes live inside VS Code's editor part; the part positions them. */
+.cadre-session-pane {
+  display: flex;
+  flex-direction: column;
 }

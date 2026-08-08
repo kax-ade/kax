@@ -1,0 +1,121 @@
+import { useSyncExternalStore, type ReactNode } from "react";
+import { createPortal, flushSync } from "react-dom";
+
+/**
+ * One React tree, many VS Code-owned DOM nodes.
+ *
+ * Both surfaces this cutover adds - the custom sidebar views (`views.tsx`) and the
+ * session editor panes (`panes.ts`) - hand us a bare `HTMLElement` created and
+ * owned by VS Code, and want React inside it. `createPortal` is the right tool
+ * and the reason is worth stating correctly, because the obvious justification is
+ * backwards: React context *does* cross a portal boundary. The portal stays in the
+ * React tree (so `AppProvider`, `PlatformProvider` and `LocalDaemonProvider` all
+ * apply) while its DOM lands wherever we point it. The rejected alternative is a
+ * second `createRoot` per pane with every provider re-supplied - duplicated wiring
+ * and two roots driving one zustand store.
+ *
+ * This module is the registry between the two: VS Code-side code calls
+ * {@link addPortal} from a `renderBody`/`createEditor` callback, and a single
+ * {@link PortalOutlet} inside `AppShell` renders whatever is registered.
+ *
+ * **Deliberately free of any VS Code import.** It is reachable from jsdom unit
+ * tests, which must never pull in the service graph.
+ */
+
+export interface PortalEntry {
+  readonly key: string;
+  readonly element: HTMLElement;
+  readonly node: ReactNode;
+}
+
+export interface PortalHandle {
+  readonly key: string;
+  /** Retarget this host at different content, e.g. a pane reused for another session. */
+  update(node: ReactNode): void;
+  /**
+   * Remove the portal. **Synchronous by contract**: callers unregister *before*
+   * the host node is detached, otherwise React keeps a subtree mounted into DOM
+   * that is no longer in the document and its effects keep running.
+   */
+  dispose(): void;
+}
+
+let entries: readonly PortalEntry[] = [];
+const listeners = new Set<() => void>();
+let nextKey = 1;
+
+function notify(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+/**
+ * Flush the re-render before returning.
+ *
+ * React schedules a `useSyncExternalStore` change; the host node is removed by VS
+ * Code the instant `dispose()` returns. Between those two points React would be
+ * holding a subtree mounted into a **detached** node, running its effects against
+ * DOM nobody can see - the exact failure the pane lifecycle has to avoid. So
+ * every mutation here commits synchronously.
+ *
+ * `flushSync` is a no-op-with-a-warning if React is already rendering. That
+ * cannot happen on the dispose path (VS Code calls it, not React), and the
+ * fallback - a scheduled render - is what we would have had anyway.
+ */
+function emit(): void {
+  try {
+    flushSync(notify);
+  } catch {
+    notify();
+  }
+}
+
+export function addPortal(element: HTMLElement, node: ReactNode): PortalHandle {
+  const key = `portal-${nextKey++}`;
+  entries = [...entries, { key, element, node }];
+  emit();
+  let disposed = false;
+  return {
+    key,
+    update(next) {
+      if (disposed) return;
+      entries = entries.map((entry) => (entry.key === key ? { ...entry, node: next } : entry));
+      emit();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      entries = entries.filter((entry) => entry.key !== key);
+      emit();
+    },
+  };
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function snapshot(): readonly PortalEntry[] {
+  return entries;
+}
+
+/** Every registered portal host, re-rendered whenever the set changes. */
+export function usePortals(): readonly PortalEntry[] {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/**
+ * Renders every registered portal. Mount exactly one of these, inside the
+ * providers - that placement is what makes context available to a pane whose DOM
+ * lives inside VS Code's editor part.
+ */
+export function PortalOutlet() {
+  const hosts = usePortals();
+  return <>{hosts.map((host) => createPortal(host.node, host.element, host.key))}</>;
+}
+
+/** Test seam. */
+export function resetPortalsForTests(): void {
+  entries = [];
+  listeners.clear();
+}

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioSessionSource } from "./registry.js";
+import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setSessionSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
@@ -42,15 +43,46 @@ async function markReady(): Promise<void> {
   await Promise.resolve();
   await nextFrame();
   await nextFrame();
-  for (let attempts = 0; attempts < 240 && document.querySelector("[data-scenario-loading]"); attempts += 1) {
+  // Raised from 240 with the views cutover: a workbench scenario waits for the
+  // whole service graph to initialize, the parts to attach and a file to open,
+  // which is comfortably more than the four seconds 240 frames allowed.
+  for (let attempts = 0; attempts < 2400 && document.querySelector("[data-scenario-loading]"); attempts += 1) {
     await nextFrame();
   }
+  await workbenchParts();
   document.documentElement.setAttribute("data-scenario-ready", "true");
+}
+
+/**
+ * Any scenario that renders the whole app now mounts VS Code parts, and those
+ * attach from a React effect after `initialize()` resolves - which is long after
+ * React's first commit. Without this wait a screenshot of, say, `local-boot`
+ * captures an empty sidebar and an empty editor area, while the Playwright
+ * assertions on the same scenario pass because they auto-retry. The shot and the
+ * gate would then disagree about the same page, which is worse than either being
+ * wrong.
+ *
+ * Bounded, and keyed on the wrapper React renders: a scenario with no workbench
+ * (a bare component, the index page) skips it entirely.
+ */
+async function workbenchParts(): Promise<void> {
+  if (!document.querySelector("[data-workbench-part]")) return;
+  const mounted = () =>
+    [...document.querySelectorAll("[data-workbench-part]")].every((slot) => slot.querySelector(".part"));
+  for (let attempts = 0; attempts < 2400 && !mounted(); attempts += 1) await nextFrame();
+  // One more frame so the part has laid out at its real size, not at zero.
+  await nextFrame();
+  await nextFrame();
 }
 
 const scenarioId = new URLSearchParams(window.location.search).get("scenario") ?? undefined;
 const scenario = scenarioId ? SCENARIOS.find((item) => item.id === scenarioId) : undefined;
-const root = createRoot(document.getElementById("root")!);
+
+// The `.monaco-workbench` host, built imperatively before React for the same
+// reason as in src/main.tsx: VS Code appends its overlays to it and React must
+// not own that element. `#root` from scenarios.html is adopted and moved inside.
+const host = createWorkbenchHost();
+const root = createRoot(host.root);
 
 // This is a separate rollup entry from src/main.tsx, so it must boot the
 // workbench itself: MonacoEditor awaits workbenchReady(), which rejects outright
@@ -65,7 +97,7 @@ const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenari
 // the workbench first would register colourless themes and the editor would fall
 // back to Monaco's stock palette.
 setSessionSource(scenarioSessionSource);
-void initWorkbench();
+void initWorkbench(host);
 
 root.render(element);
 void markReady();

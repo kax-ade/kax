@@ -208,8 +208,43 @@ export function memoryFileSystem(files: Record<string, string>): FileSystem {
     async writeFile(path, next) { contents.set(path, next); },
     async stat(path) {
       const found = contents.get(path);
-      if (found === undefined) throw new Error(`ENOENT: ${path}`);
-      return { size: found.length, isDir: false };
+      if (found !== undefined) {
+        return { size: found.length, isDir: false, mtime: 1_760_000_000_000, ctime: 1_760_000_000_000 };
+      }
+      // Directories are implied by path prefixes here, and the workspace root is
+      // one of them: without this the Explorer stats its own root, gets ENOENT,
+      // and paints the folder as unresolvable.
+      const prefix = path.endsWith("/") ? path : `${path}/`;
+      for (const key of contents.keys()) {
+        if (key.startsWith(prefix)) {
+          return { size: 0, isDir: true, mtime: 1_760_000_000_000, ctime: 1_760_000_000_000 };
+        }
+      }
+      throw new Error(`ENOENT: ${path}`);
+    },
+    // The mutating half of the seam. Enough for the Explorer's create/rename/
+    // delete to succeed against a scenario fixture; no directory bookkeeping,
+    // because directories here are implied by path prefixes.
+    async mkdir(path) {
+      contents.set(`${path}/.keep`, "");
+    },
+    async delete(path, opts) {
+      if (contents.delete(path)) return;
+      const prefix = `${path}/`;
+      for (const key of [...contents.keys()]) {
+        if (!key.startsWith(prefix)) continue;
+        if (!opts.recursive) throw new Error(`ENOTEMPTY: directory not empty, rmdir '${path}'`);
+        contents.delete(key);
+      }
+    },
+    async rename(from, to, opts) {
+      if (!opts.overwrite && contents.has(to)) {
+        throw new Error(`EEXIST: file already exists, rename '${from}' -> '${to}'`);
+      }
+      const found = contents.get(from);
+      if (found === undefined) throw new Error(`ENOENT: ${from}`);
+      contents.delete(from);
+      contents.set(to, found);
     },
   };
 }
