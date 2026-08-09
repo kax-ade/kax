@@ -23,6 +23,28 @@ describe("transcript rendering", () => {
     expect(screen.getByText(/\[tool\] Bash/)).toBeDefined();
   });
 
+  /**
+   * The mirror normalizers put a model's thinking, a compaction summary and a local command's
+   * stdout in `status.detail`. Rendering only `phase` dropped every one of them - present on the
+   * wire, invisible on screen - which reads as the transcript having lost the reasoning.
+   */
+  it("renders a status detail rather than dropping it", () => {
+    mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    expect(screen.getByText(/weighing two designs/)).toBeDefined();
+  });
+
+  it("folds a long status detail into a disclosure instead of flooding the log", () => {
+    const long = "x".repeat(400);
+    const { container } = mount([evt(0, "status", { phase: "thinking", detail: long })]);
+    expect(container.querySelector("details")).not.toBeNull();
+    expect(screen.getByText(/\[status\] thinking/)).toBeDefined();
+  });
+
+  it("still renders a status with no detail", () => {
+    mount([evt(0, "status", { phase: "session started" })]);
+    expect(screen.getByText("[status] session started")).toBeDefined();
+  });
+
   it("renders the raw line for transcript_line fallback events", () => {
     mount([evt(0, "transcript_line", { raw: "some raw line" })]);
     expect(screen.getByText("some raw line")).toBeDefined();

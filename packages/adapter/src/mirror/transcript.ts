@@ -1,0 +1,73 @@
+import type { NormalizedEvent } from "../types.js";
+
+/**
+ * Shared vocabulary for the two read-only transcript normalizers
+ * (`claude-tail/normalize.ts`, `codex-tail/normalize.ts`).
+ *
+ * Both used to end with "emit the raw JSONL line as `transcript_line`" for any
+ * record they could not classify, and the client renders that verbatim — so a
+ * record type the vendor added after we last looked became a wall of JSON in a
+ * human's conversation. The rule here is the opposite: an unclassified record is
+ * dropped, its type is reported once, and the raw text is reachable only behind a
+ * debug flag.
+ */
+export interface TranscriptNormalizeOptions {
+  /**
+   * Debug escape hatch: emit the raw JSONL text as a `transcript_line` for whole
+   * records the normalizer cannot classify, as the mirror did unconditionally
+   * before. Off by default — raw JSON in a transcript is the bug, not the feature.
+   * It does not apply to an unknown *block* inside a record that was classified;
+   * those are only reported.
+   */
+  rawUnknownLines?: boolean;
+  /**
+   * Called for every dropped record or block, with its type. The default
+   * implementation warns once per type for the life of the process; a caller's
+   * own hook is invoked on each occurrence (which is what makes it useful for
+   * counting), and must not throw — it runs inside the tail adapter's pump.
+   */
+  onUnknown?: (type: string) => void;
+}
+
+/**
+ * A mirrored transcript names no principal for the human who typed: the vendor
+ * files record no identity for them. `UserMessageData` requires a non-empty
+ * `userId`/`name`, so mirrored turns carry this placeholder rather than "".
+ */
+export const MIRROR_AUTHOR = { userId: "human", name: "human" } as const;
+
+const warned = new Set<string>();
+
+/**
+ * Report an unrecognized record type once per process, not once per record: a
+ * transcript holds thousands of lines of any given type, and dropping silently
+ * would make a *new* vendor record type invisible.
+ */
+function warnOnce(scope: string, type: string): void {
+  const id = `${scope} ${type}`;
+  if (warned.has(id)) return;
+  warned.add(id);
+  console.warn(`[cadre/adapter] ${scope}: unrecognized transcript record type ${JSON.stringify(type)} (dropped)`);
+}
+
+/**
+ * Report something the normalizer had to drop. Used for whole records and for
+ * unknown *blocks* inside a record it did classify — a vendor adding, say, a new
+ * assistant content block should not disappear from mirrors in silence.
+ */
+export function reportUnknown(scope: string, type: string, opts: TranscriptNormalizeOptions): void {
+  (opts.onUnknown ?? ((t: string) => warnOnce(scope, t)))(type);
+}
+
+/** Drop an unclassifiable record (reporting its type), or keep it raw under `rawUnknownLines`. */
+export function unclassifiedRecord(
+  scope: string,
+  line: string,
+  type: string,
+  opts: TranscriptNormalizeOptions,
+  parsed?: unknown,
+): NormalizedEvent[] {
+  reportUnknown(scope, type, opts);
+  if (opts.rawUnknownLines !== true) return [];
+  return [{ kind: "transcript_line", data: parsed === undefined ? { raw: line } : { raw: line, parsed } }];
+}

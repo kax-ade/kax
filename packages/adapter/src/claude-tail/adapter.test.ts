@@ -31,11 +31,42 @@ describe("ClaudeTailAdapter", () => {
     await session.stop();
   });
 
-  it("falls back to transcript_line for unrecognized lines", async () => {
-    const path = await tmpFile(JSON.stringify({ type: "summary", summary: "x" }) + "\n");
+  it("drops bookkeeping and unclassifiable lines instead of emitting raw JSON", async () => {
+    // The first three lines of every real transcript are `last-prompt`, `mode`
+    // and `permission-mode`; they used to make the first screenful pure JSON.
+    const path = await tmpFile(
+      [
+        JSON.stringify({ type: "last-prompt", lastPrompt: "hi", leafUuid: "u", sessionId: "s" }),
+        JSON.stringify({ type: "mode", mode: "normal", sessionId: "s" }),
+        JSON.stringify({ type: "permission-mode", permissionMode: "bypassPermissions", sessionId: "s" }),
+        JSON.stringify({ type: "cadre_unknown_record", sessionId: "s" }),
+        JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }),
+      ].join("\n") + "\n",
+    );
     const session = await new ClaudeTailAdapter().start({ cwd: "/x", args: { transcriptPath: path, pollMs: 10 } });
     const [ev] = await take(session.events, 1);
+    expect(ev).toEqual({ kind: "assistant_text", data: { text: "hi" } });
+    await session.stop();
+  });
+
+  it("keeps the raw line under args.rawUnknownLines (debug escape hatch)", async () => {
+    const path = await tmpFile(JSON.stringify({ type: "cadre_unknown_record", sessionId: "s" }) + "\n");
+    const session = await new ClaudeTailAdapter().start({
+      cwd: "/x",
+      args: { transcriptPath: path, pollMs: 10, rawUnknownLines: true },
+    });
+    const [ev] = await take(session.events, 1);
     expect(ev.kind).toBe("transcript_line");
+    await session.stop();
+  });
+
+  it("mirrors a human turn as user_message", async () => {
+    const path = await tmpFile(
+      JSON.stringify({ type: "user", message: { role: "user", content: "ok" }, sessionId: "s" }) + "\n",
+    );
+    const session = await new ClaudeTailAdapter().start({ cwd: "/x", args: { transcriptPath: path, pollMs: 10 } });
+    const [ev] = await take(session.events, 1);
+    expect(ev).toEqual({ kind: "user_message", data: { userId: "human", name: "human", text: "ok" } });
     await session.stop();
   });
 

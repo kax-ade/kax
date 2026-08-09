@@ -152,9 +152,29 @@ function resultBody(toolCallId: string, output: unknown): ReactNode {
   return <ToolDetails summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
 }
 
-const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => (
-  <Line className="text-muted-foreground">{`[status] ${data.phase}`}</Line>
-);
+/**
+ * A status line, and its detail when it carries one.
+ *
+ * The detail is where the mirror normalizers put content that has no better home: a model's
+ * thinking text, a compaction summary, the stdout of a local command. Rendering only `phase`
+ * dropped all of it on the floor - present on the wire, invisible on screen - which reads as the
+ * transcript having lost the reasoning rather than the renderer having ignored it.
+ *
+ * Long detail folds into the same disclosure the tool parts use, so a thinking block does not
+ * bury the conversation it belongs to.
+ */
+const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
+  const summary = `[status] ${data.phase}`;
+  if (data.detail === undefined || data.detail === null) {
+    return <Line className="text-muted-foreground">{summary}</Line>;
+  }
+  const text = typeof data.detail === "string" ? data.detail : prettyJson(data.detail);
+  if (!text) return <Line className="text-muted-foreground">{summary}</Line>;
+  if (typeof data.detail === "string" && text.length <= DETAIL_THRESHOLD) {
+    return <Line className="text-muted-foreground">{`${summary} ${text}`}</Line>;
+  }
+  return <ToolDetails summary={summary} body={text} open={text.length <= DETAIL_THRESHOLD} />;
+};
 
 const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({ data }) => <Line>{data.text}</Line>;
 

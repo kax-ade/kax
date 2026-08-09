@@ -1,13 +1,16 @@
 import { AsyncEventQueue } from "../internal/queue.js";
 import { normalizeCodexRollout } from "./normalize.js";
 import { FileTailer, tailerOptionsFromArgs } from "../mirror/tail.js";
+import type { TranscriptNormalizeOptions } from "../mirror/transcript.js";
 import { ReadOnlySessionError } from "../claude-tail/adapter.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 
 /** Read-only adapter: mirrors a Codex rollout file. opts.args.transcriptPath is
  * required; opts.args.pollMs overrides the tail interval and startOffset/
  * backfillBytes/backfillLines/maxChunkBytes bound the backfill (see
- * FileTailerOptions). send/respondPermission reject. */
+ * FileTailerOptions). opts.args.rawUnknownLines re-enables the raw JSONL fallback
+ * for records the normalizer cannot classify (debugging only — see
+ * `./normalize.ts`). send/respondPermission reject. */
 export class CodexTailAdapter implements AgentAdapter {
   readonly id = "codex-tail";
   readonly vendor = "codex" as const;
@@ -20,7 +23,7 @@ export class CodexTailAdapter implements AgentAdapter {
     }
     const tailer = new FileTailer(transcriptPath, tailerOptionsFromArgs(opts.args));
     const events = new AsyncEventQueue<NormalizedEvent>();
-    void this.pump(tailer, events);
+    void this.pump(tailer, events, { rawUnknownLines: opts.args?.rawUnknownLines === true });
     tailer.start();
     return {
       events,
@@ -31,10 +34,14 @@ export class CodexTailAdapter implements AgentAdapter {
     };
   }
 
-  private async pump(tailer: FileTailer, events: AsyncEventQueue<NormalizedEvent>): Promise<void> {
+  private async pump(
+    tailer: FileTailer,
+    events: AsyncEventQueue<NormalizedEvent>,
+    normalizeOpts: TranscriptNormalizeOptions,
+  ): Promise<void> {
     try {
       for await (const line of tailer.lines) {
-        for (const ev of normalizeCodexRollout(line)) events.push(ev);
+        for (const ev of normalizeCodexRollout(line, normalizeOpts)) events.push(ev);
       }
     } finally {
       events.close();
