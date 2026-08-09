@@ -25,7 +25,7 @@ export function ConnectionBar() {
 
   return (
     <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
-      <span className="font-display text-base font-semibold tracking-tight">CADRE</span>
+      <span className="font-display text-base font-semibold tracking-tight">Gear Cadre</span>
       <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
       {connection === "connected" && transportMode ? (
