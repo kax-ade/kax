@@ -65,6 +65,7 @@ export function TranscriptRuntimeProvider({
   onSend,
   disabled = false,
   viewerUserId,
+  ownsUnattributed = false,
   children,
 }: {
   events: readonly SessionEventMsg[];
@@ -77,6 +78,11 @@ export function TranscriptRuntimeProvider({
    * `viewer.tsx` for how an absent id is treated; `selectViewerUserId` is where callers get it.
    */
   viewerUserId?: string | undefined;
+  /**
+   * Whether turns that name no author are the reader's. True for a `human-started` session on
+   * this machine, where the unnamed human at the keyboard is the reader; see `viewer.tsx`.
+   */
+  ownsUnattributed?: boolean;
   children: ReactNode;
 }) {
   const converted = useMemo(() => eventsToMessages(events, sessionId), [events, sessionId]);
@@ -103,7 +109,9 @@ export function TranscriptRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ViewerProvider userId={viewerUserId}>{children}</ViewerProvider>
+      <ViewerProvider userId={viewerUserId} ownsUnattributed={ownsUnattributed}>
+        {children}
+      </ViewerProvider>
     </AssistantRuntimeProvider>
   );
 }

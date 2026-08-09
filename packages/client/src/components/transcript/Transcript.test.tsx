@@ -9,7 +9,12 @@ function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown)
 
 function mount(
   events: SessionEventMsg[],
-  props: { onSend?: (text: string) => void; disabled?: boolean; viewerUserId?: string } = {},
+  props: {
+    onSend?: (text: string) => void;
+    disabled?: boolean;
+    viewerUserId?: string;
+    ownsUnattributed?: boolean;
+  } = {},
 ) {
   return render(
     <TranscriptRuntimeProvider events={events} sessionId="s-1" {...props}>
@@ -183,6 +188,75 @@ describe("transcript rendering", () => {
     expect(container.querySelector("details")).toBeNull();
   });
 
+  /**
+   * A long typed prompt is a preview until the reader asks for the rest.
+   *
+   * Measured from a real transcript: the largest human turns run 290-499 characters with nothing
+   * injected, so they carry no payload disclosure and simply bury the reply underneath them.
+   */
+  it("clamps a long human turn to a preview and expands it on demand", () => {
+    const long = `${"word ".repeat(120)}end`;
+    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
+
+    const toggle = screen.getByRole("button", { name: /show the whole prompt/i });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(long)).toBeNull();
+    // The preview really is a prefix of the prompt, not a re-wording of it.
+    const preview = screen.getByText(/^word word/);
+    expect(preview.textContent!.length).toBeLessThan(long.length);
+    expect(long.startsWith(preview.textContent!.replace(/…$/, ""))).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(screen.getByText(long)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  /**
+   * A preview must never show a character the person did not type. `slice` counts UTF-16 code
+   * units, so a cut landing inside a surrogate pair leaves a lone half that renders as `�`;
+   * the reported length counts code points for the same reason - an emoji is one character to
+   * whoever typed it.
+   */
+  it("does not cut an astral character in half, and counts characters not code units", () => {
+    // 239 spaceless characters, then an emoji straddling the 240th code unit.
+    const long = `${"a".repeat(239)}\u{1F600}${"b".repeat(80)}`;
+    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
+
+    const preview = screen.getByText(/^a{50}/);
+    expect(preview.textContent).not.toContain("�");
+    expect([...preview.textContent!].every((ch) => ch === "a" || ch === "…")).toBe(true);
+    expect(screen.getByRole("button", { name: /show the whole prompt/i }).textContent).toContain(
+      [...long].length.toLocaleString(),
+    );
+  });
+
+  it("leaves a short human turn and every agent turn unclamped", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
+        evt(1, "assistant_text", { text: `${"word ".repeat(120)}end` }),
+      ],
+      { viewerUserId: "u-2" },
+    );
+    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
+    expect(screen.getByText(`${"word ".repeat(120)}end`)).toBeDefined();
+  });
+
+  /**
+   * "What I typed" and "what the model received" are different questions, so a long turn that also
+   * carries a differing payload keeps both controls rather than merging them into one.
+   */
+  it("keeps the prompt toggle and the payload disclosure apart", () => {
+    const long = `${"word ".repeat(120)}end`;
+    const { container } = mount(
+      [evt(0, "user_message", { userId: "u-2", name: "Grace", text: long, fullText: `<agents-instructions/>\n${long}`, injected: [{ kind: "agents_instructions", chars: 22 }] })],
+      { viewerUserId: "u-2" },
+    );
+    expect(screen.getByRole("button", { name: /show the whole prompt/i })).toBeDefined();
+    expect(container.querySelector("details")).not.toBeNull();
+    expect(screen.getByText(/full input sent to the model/)).toBeDefined();
+  });
+
   /** A rewritten slash command strips nothing, so the toggle must not be gated on `injected`. */
   it("still offers the payload when nothing was stripped", () => {
     const { container } = mount(
@@ -197,6 +271,36 @@ describe("transcript rendering", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9" });
     expect(screen.getByText("ship it")).toBeDefined();
     expect(screen.queryByText(/unknown/i)).toBeNull();
+  });
+
+  /**
+   * A mirrored session on this machine: the transcript file records no identity for whoever typed,
+   * but "human-started, here" says it was the reader. Their own words must not come back drawn as
+   * a stranger's, which is what the fabricated `human` author used to cause.
+   */
+  it("claims an unattributed turn when the session was typed on this machine", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9", ownsUnattributed: true });
+    expect(turnFor("ship it").className).toContain("items-end");
+    expect(bubbleFor("ship it").className).toContain("bg-primary");
+  });
+
+  it("leaves an unattributed turn on the left when the session is mirrored from elsewhere", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9", ownsUnattributed: false });
+    expect(turnFor("ship it").className).toContain("items-start");
+  });
+
+  /**
+   * The session-level rule answers only for turns with *no* author. A turn naming somebody else
+   * still belongs to them, whatever kind of session it arrived in - otherwise a shared mirror
+   * would hand the reader every participant's words.
+   */
+  it("never lets the session rule override an explicit author", () => {
+    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], {
+      viewerUserId: "u-9",
+      ownsUnattributed: true,
+    });
+    expect(turnFor("ship it").className).toContain("items-start");
+    expect(screen.getByText("Grace")).toBeDefined();
   });
 
   /** A user turn after an agent turn is a new block, whoever spoke last. */

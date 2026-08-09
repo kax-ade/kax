@@ -32,8 +32,8 @@ const CHAT_PANE = "Chats";
  * The file explorer pane is titled `ILabelService.getWorkspaceLabel()`, which for
  * the multi-root workspace this app always boots is the config file's basename
  * plus " (Workspace)" - see `WORKSPACE_CONFIG_URI`. It is deliberately *not* a
- * checkout name: the tree holds every registered project's roots, not one
- * project's.
+ * checkout name: the tree holds the selected project's *several* worktrees, and
+ * naming the pane after one of them would say the tree is that checkout.
  */
 const FILE_PANE = "Files (Workspace)";
 const PANES = [CHAT_PANE, FILE_PANE];
@@ -174,13 +174,20 @@ test.describe("layout contracts", () => {
  *
  * The fixture is one registered project with two worktrees plus a session in a
  * directory no project claims, which is every case the design has to answer.
+ *
+ * It answers them **one project at a time**. The window is scoped to a single
+ * project - the switcher selects it, the chat list is filtered by it - so a tree
+ * holding every registered project's checkouts was showing four projects nobody
+ * asked about beside a conversation list showing one. The unregistered directory
+ * did not stop being reachable; it became a switcher entry of its own, which is
+ * what `workbench-loose-session` selects.
  */
 test.describe("project roots in the explorer", () => {
   const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
   const WORKTREE_ROOT = "cadre://machine-studio/c%3A/work/cadre-sidebar";
   const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
 
-  test("a project's worktrees are the roots, labelled project (ref)", async ({ page }) => {
+  test("the selected project's worktrees are the roots, labelled project (ref)", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     // The primary checkout leads, whether or not anything is running in it, and
@@ -189,7 +196,6 @@ test.describe("project roots in the explorer", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
       { uri: CADRE_ROOT, name: "cadre (main)" },
       { uri: WORKTREE_ROOT, name: "cadre (feat/sidebar)" },
-      { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
 
     // And the labels really reach the tree - two folders whose basenames differ
@@ -197,7 +203,27 @@ test.describe("project roots in the explorer", () => {
     const roots = page.locator(".explorer-folders-view .monaco-list-row .label-name");
     await expect(roots.filter({ hasText: "cadre (main)" }).first()).toBeVisible();
     await expect(roots.filter({ hasText: "cadre (feat/sidebar)" }).first()).toBeVisible();
-    await expect(roots.filter({ hasText: "sidecar" }).first()).toBeVisible();
+  });
+
+  /**
+   * The defect: a session is running in `C:/work/sidecar`, which belongs to no
+   * project and is its own switcher entry - so while `cadre` is selected, the
+   * tree must not carry it.
+   */
+  test("a directory belonging to another entry is not a root of the selected project", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).not.toContain(SIDECAR_ROOT);
+    await expect(
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }),
+    ).toHaveCount(0);
+    // ...and its files are still *readable*, because a chat in it can open one. Showing
+    // fewer folders than we can read is the deliberate asymmetry; reading fewer than we
+    // show would be the bug.
+    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
+    await expect
+      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .toContain("notes.md");
   });
 
   /**
@@ -213,14 +239,14 @@ test.describe("project roots in the explorer", () => {
     // primary checkout.
     await expect(selected).toContainText("cadre (main)");
 
-    // Opened through the pane API rather than the chat row: the chat list is scoped
-    // to the selected *project*, and this session deliberately belongs to none - so
-    // clicking it would test the switcher on the way to testing the reveal.
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-sidecar"));
+    // Opened through the pane API rather than the chat row: driving the row would
+    // test the chat list on the way to testing the reveal. The session runs in the
+    // project's *other* worktree, which is a root already on screen.
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-worktree"));
 
-    await expect(selected).toContainText("sidecar");
+    await expect(selected).toContainText("cadre (feat/sidebar)");
     // Revealing did not grow the folder list - that is the whole distinction.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toHaveLength(3);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toHaveLength(2);
   });
 
   /**
@@ -253,18 +279,70 @@ test.describe("project roots in the explorer", () => {
    * were all discovered on disk rather than registered.
    */
   test("a session outside every project root becomes a browsable root of its own", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-    // `sidecar` is in the fixture for exactly this reason: no project names it.
-    // The root is derived here by the same `explorerRoots` the app runs, from a
-    // store the scenario seeded - so this is the real rule, not a hand-written list.
-    const folders = await page.evaluate(() => window.__cadreWorkbench!.folders());
-    expect(folders.at(-1)).toEqual({ uri: SIDECAR_ROOT, name: "sidecar" });
+    // The same store as `workbench-multi-root`, with the unregistered directory
+    // selected in the switcher instead of the project. The root is derived by the
+    // same `explorerScope`/`explorerRoots` the app runs, from a store the scenario
+    // seeded - so this is the real rule, not a hand-written list.
+    await gotoScenario(page, "workbench-loose-session");
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: SIDECAR_ROOT, name: "sidecar" },
+    ]);
 
     // And its files are actually reachable, which is the whole reason it is a root:
     // a session whose directory the tree cannot browse is the outcome this rejected.
     await expect(
       page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "notes.md" }).first(),
     ).toBeVisible();
+  });
+
+  /**
+   * The scope moving is the *point* of the change, so it is asserted through the
+   * control a user actually has: the project switcher.
+   *
+   * Both directions matter. Selecting the unregistered directory has to take the
+   * project's worktrees away, and coming back has to bring them back - a tree that
+   * only ever accumulates would look correct on the first switch and wrong from
+   * the second onwards.
+   */
+  test("switching project re-scopes the tree in both directions", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+
+    await selectProject(page, "sidecar");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
+    await expect(
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }).first(),
+    ).toBeVisible();
+
+    await selectProject(page, "cadre");
+    await expect
+      .poll(() => page.evaluate(() => window.__cadreWorkbench!.roots()))
+      .toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+  });
+
+  /**
+   * The trade this migration was told not to make, re-checked against the one
+   * thing that now edits the folder list on a user gesture.
+   *
+   * Roots are added and removed *inside* a workspace whose identity is a constant
+   * (`WORKSPACE_CONFIG_URI`), so re-scoping cannot touch the storage the editor
+   * part restores tabs from. Change that constant instead and every user's layout
+   * is orphaned silently, in the shape of "the app opened with no tabs" - which is
+   * exactly what this reload would catch.
+   */
+  test("tabs still restore after a project switch", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+
+    await selectProject(page, "sidecar");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
+
+    await reloadWorkbench(page);
+
+    const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
+    expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
   });
 
   /**
@@ -441,11 +519,7 @@ test.describe("project roots in the explorer", () => {
     expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
     // And the roots are back, rebuilt from the store rather than from a stale
     // workspace file: the config lives in an in-memory provider on purpose.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
-      CADRE_ROOT,
-      WORKTREE_ROOT,
-      SIDECAR_ROOT,
-    ]);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
   });
 
   /**
@@ -500,6 +574,25 @@ test.describe("project roots in the explorer", () => {
     await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toHaveCount(0);
   });
 });
+
+/**
+ * Change the window's project through the switcher, the way a user does.
+ *
+ * Driven through the real control rather than `setActiveProjectKey`, because the
+ * claim under test is that the *user gesture* re-scopes the tree - and the
+ * switcher, the chat list and the Explorer reading one selection is the whole
+ * design. Radix opens its menu on `pointerdown`, which Playwright's `click`
+ * dispatches.
+ */
+async function selectProject(page: Page, name: string): Promise<void> {
+  // Only once the previous menu has actually gone. Radix closes on `onSelect` and restores focus
+  // to the trigger asynchronously, and its dismiss layer swallows a `pointerdown` that lands
+  // during that window - so a second switch in one test silently opens nothing and the item wait
+  // times out with the menu closed.
+  await expect(page.locator("[role='menu']")).toHaveCount(0);
+  await page.getByLabel("active project").click();
+  await page.getByLabel(`select project ${name}`).click();
+}
 
 async function paneHeights(page: Page): Promise<Record<string, number>> {
   return page.evaluate((titles) => {

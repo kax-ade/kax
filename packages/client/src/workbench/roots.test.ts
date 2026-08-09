@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
-import { basename, explorerRoots } from "./roots.js";
+import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import { buildChatListModel } from "../components/session-list.js";
+import { basename, explorerRoots, explorerScope } from "./roots.js";
 
 /**
  * The rule the Explorer's tree is built from, tested where it is a pure function.
@@ -175,6 +176,101 @@ describe("explorerRoots", () => {
       sessions: [{ machineId: "m-1", cwd: "C:/work/cadre" }],
     });
     expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" }]);
+  });
+});
+
+/**
+ * The scoping rule, driven through the *real* chat-list model rather than a hand-made
+ * `ChatListModel`.
+ *
+ * That is the whole point of the design: "which project is the window on" has exactly one answer,
+ * `buildChatListModel`'s, and a fixture that invented its own would test the two staying in step
+ * by asserting they do not have to.
+ */
+describe("explorerScope", () => {
+  const MACHINE: MachineInfo = {
+    machineId: "m-1",
+    name: "Studio",
+    online: true,
+    capabilities: ["claude"],
+    lastSeenAt: "2026-06-15T09:00:00.000Z",
+  };
+
+  function session(over: Partial<SessionSummary> & Pick<SessionSummary, "sessionId" | "cwd">): SessionSummary {
+    return {
+      machineId: "m-1",
+      vendor: "claude",
+      name: "",
+      status: "running",
+      startedAt: "2026-06-15T09:00:00.000Z",
+      lastSeq: -1,
+      class: "app-managed",
+      ...over,
+    };
+  }
+
+  function scopeFor(sessions: SessionSummary[], projects: ProjectInfo[], activeKey?: string) {
+    return explorerScope(
+      buildChatListModel({
+        machines: [MACHINE],
+        sessions,
+        projects,
+        transcripts: new Map(),
+        activeKey,
+      }),
+    );
+  }
+
+  const SIDECAR = session({ sessionId: "s-loose", cwd: "D:/scratch/api" });
+  const IN_PROJECT = session({ sessionId: "s-cadre", cwd: "C:/work/cadre", projectId: "p-1" });
+
+  it("gives the selected project its checkouts, and no other project's", () => {
+    const other = project({ projectId: "p-2", name: "zeta", path: "C:/work/zeta" });
+    const scope = scopeFor([IN_PROJECT], [project(), other], "p-1");
+    expect(scope.projects.map((p) => p.projectId)).toEqual(["p-1"]);
+    // And the roots that follow really are only that project's worktrees.
+    expect(
+      explorerRoots({ ...scope, worktrees: new Map([["p-1", [MAIN, FEATURE]], ["p-2", [MAIN]]]) }).map((r) => r.label),
+    ).toEqual(["cadre (main)", "cadre (feat/x)"]);
+  });
+
+  /** The pre-scoping behaviour, kept - for the entry it actually belongs to. */
+  it("makes an unregistered directory the root when it is the selected entry", () => {
+    const scope = scopeFor([IN_PROJECT, SIDECAR], [project()], "cwd:d:/scratch/api");
+    expect(scope.projects).toEqual([]);
+    expect(explorerRoots({ ...scope, worktrees: new Map() })).toEqual([
+      { machineId: "m-1", path: "D:/scratch/api", label: "api" },
+    ]);
+  });
+
+  /** ...and is *not* a root beside another project's checkouts, which is the defect being fixed. */
+  it("drops a session of another entry from the selected project's tree", () => {
+    const scope = scopeFor([IN_PROJECT, SIDECAR], [project()], "p-1");
+    expect(scope.sessions.map((s) => s.cwd)).toEqual(["C:/work/cadre"]);
+    expect(explorerRoots({ ...scope, worktrees: new Map([["p-1", [MAIN]]]) })).toEqual([
+      { machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" },
+    ]);
+  });
+
+  /** "Not in project" is sessions with no usable cwd: there is nothing honest to show. */
+  it("contributes nothing for the no-path entry", () => {
+    const scope = scopeFor([session({ sessionId: "s-nowhere", cwd: "" })], [project()], "no-project");
+    expect(scope.projects).toEqual([]);
+    expect(explorerRoots({ ...scope, worktrees: new Map() })).toEqual([]);
+  });
+
+  /**
+   * A persisted key naming a project that has since gone: the model falls back to its first entry,
+   * and the tree has to follow that fallback rather than emptying.
+   */
+  it("follows the model's fallback when the persisted selection names nothing", () => {
+    const scope = scopeFor([IN_PROJECT], [project()], "p-vanished");
+    expect(scope.projects.map((p) => p.projectId)).toEqual(["p-1"]);
+  });
+
+  it("is empty when there is nothing to select", () => {
+    expect(explorerScope(buildChatListModel({ machines: [], sessions: [], projects: [], transcripts: new Map() })))
+      .toEqual({ projects: [], sessions: [] });
   });
 });
 

@@ -96,6 +96,63 @@ describe("SessionPanel", () => {
     expect(controller.decide).toHaveBeenCalledWith("s-1", "r-2", "allow");
   });
 
+  /**
+   * The ownership rule for a mirrored session, exercised where the facts live.
+   *
+   * A mirrored transcript records no identity for whoever typed, so its human turns arrive with no
+   * author at all. What decides the side is the session: `human-started` on the machine this GUI
+   * runs on was typed by the reader. `items-end` is the alignment `UserMessage` gives a turn it
+   * considers the reader's.
+   */
+  function mirrorTurn(store: ReturnType<typeof createSessionStore>, machineId: string) {
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "created",
+      summary: { sessionId: "s-1", machineId, vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "human-started" },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
+      event: { kind: "user_message", data: { text: "ship it" } },
+    });
+  }
+
+  function sideOf(text: string): string {
+    const node = screen.getByText(text).closest<HTMLElement>("[class*='items-']");
+    if (!node) throw new Error(`no aligned turn wrapper around ${text}`);
+    return node.className;
+  }
+
+  it("draws an unattributed turn as the reader's when the mirror is this machine's", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" }]);
+    mirrorTurn(store, "studio");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(sideOf("ship it")).toContain("items-end");
+  });
+
+  it("leaves it on the left when the mirror is another machine's", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" }]);
+    mirrorTurn(store, "laptop");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(sideOf("ship it")).toContain("items-start");
+  });
+
+  /**
+   * The guard: with several machines advertised the client cannot say which one it is sitting at,
+   * so `selectLocalMachineId` is `undefined` and *nothing* is claimed. A fallback that matched a
+   * session id would be a guess deciding whose words these are.
+   */
+  it("claims nothing when the local machine cannot be identified", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "studio", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-09T10:00:00Z" },
+      { machineId: "laptop", name: "Laptop", online: true, capabilities: ["codex"], lastSeenAt: "2026-06-09T10:00:00Z" },
+    ]);
+    mirrorTurn(store, "studio");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(sideOf("ship it")).toContain("items-start");
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({

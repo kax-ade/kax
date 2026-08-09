@@ -105,7 +105,7 @@ describe("normalizeClaudeTranscriptLine", () => {
             gitBranch: "feat/transcript-archival-t1",
           }),
         ),
-      ).toEqual([{ kind: "user_message", data: { userId: "human", name: "human", text: "also modify the CLAUDE.md first" } }]);
+      ).toEqual([{ kind: "user_message", data: { text: "also modify the CLAUDE.md first" } }]);
     });
 
     it("maps a text-block user record to user_message", () => {
@@ -113,7 +113,7 @@ describe("normalizeClaudeTranscriptLine", () => {
         normalizeClaudeTranscriptLine(
           line({ type: "user", message: { role: "user", content: [{ type: "text", text: "ok" }] }, sessionId: "s" }),
         ),
-      ).toEqual([{ kind: "user_message", data: { userId: "human", name: "human", text: "ok" } }]);
+      ).toEqual([{ kind: "user_message", data: { text: "ok" } }]);
     });
 
     it("drops an isMeta user record (injected skill body, not a turn)", () => {
@@ -162,7 +162,25 @@ describe("normalizeClaudeTranscriptLine", () => {
       // daemons sent, so an older client is not looking at a new shape for no reason.
       expect(
         normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: "ship it" } })),
-      ).toEqual([{ kind: "user_message", data: { userId: "human", name: "human", text: "ship it" } }]);
+      ).toEqual([{ kind: "user_message", data: { text: "ship it" } }]);
+    });
+
+    /**
+     * The absence is load-bearing, so it is asserted on the key set rather than
+     * left implicit in a `toEqual`.
+     *
+     * A mirrored turn used to carry `{ userId: "human", name: "human" }`, and a
+     * client decides which side of the transcript a turn belongs on by comparing
+     * the author against the reader's id - so an id that matches nobody drew the
+     * reader's own words, typed in their own terminal, as a stranger's. The file
+     * genuinely does not say who typed; saying so is what lets a client conclude
+     * ownership from the session instead.
+     */
+    it("names no author, because the transcript on disk does not record who typed", () => {
+      const [event] = normalizeClaudeTranscriptLine(
+        line({ type: "user", message: { role: "user", content: "ship it" } }),
+      );
+      expect(Object.keys(event!.data as Record<string, unknown>)).toEqual(["text"]);
     });
 
     it("splits a turn that mixes typed text with an injected notification", () => {
@@ -174,8 +192,6 @@ describe("normalizeClaudeTranscriptLine", () => {
         {
           kind: "user_message",
           data: {
-            userId: "human",
-            name: "human",
             text: "now do T2",
             fullText: `${notification}\n\nnow do T2`,
             injected: [{ kind: "task_notification", chars: notification.length }],
@@ -217,8 +233,6 @@ describe("normalizeClaudeTranscriptLine", () => {
         {
           kind: "user_message",
           data: {
-            userId: "human",
-            name: "human",
             text: "/model claude-fable-5",
             fullText: markup,
             injected: [],

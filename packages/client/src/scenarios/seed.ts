@@ -119,12 +119,80 @@ export function claudeSession(
   };
 }
 
-export function mirrorSession(id: string): SessionSummary {
+export function mirrorSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return claudeSession(id, "C:/work/cadre", {
     machineId: "machine-studio",
     class: "human-started",
     lastSeq: 2,
+    ...overrides,
   });
+}
+
+/**
+ * A mirrored transcript, shaped exactly as the tail adapters emit one: the human turns carry
+ * **no author at all**.
+ *
+ * That is not an omission in the fixture - a vendor transcript on disk records no identity for
+ * whoever typed, so `adapter/src/mirror/transcript.ts` deliberately emits none rather than the
+ * `{ userId: "human", name: "human" }` placeholder it used to invent. Which side these turns land
+ * on is therefore decided by the *session*: typed at this machine, or mirrored from another.
+ */
+export function mirrorTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    { kind: "user_message", data: { text: "Why is the archive reader failing to unwrap the second epoch?" } },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The unwrap list is filtered to the archive's `currentKeyId`, so a chunk written under an "
+          + "earlier epoch has no key to open it. The manifest carries every epoch's wrap; the reader "
+          + "just never looks past the current one.",
+      },
+    },
+    { kind: "user_message", data: { text: "Fix it and add the regression." } },
+    { kind: "assistant_text", data: { text: "Selecting the unwrap by the chunk's own `keyId` now." } },
+  ];
+}
+
+/**
+ * One short prompt and one long one, so the clamp and the un-clamped case sit in a single shot.
+ *
+ * The long turn is 300-odd characters of ordinary typed prose, which is the shape the clamp exists
+ * for: real transcripts run 290-499 characters with nothing injected, so they carry no payload
+ * disclosure and simply bury the reply the reader came for.
+ */
+export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Where does the relay stamp sender identity?" } },
+    { kind: "assistant_text", data: { text: "In `forward.ts`, on the way out - the client's claim is discarded." } },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario",
+        name: "You",
+        text:
+          "1. we should only show the files related to the current project in the file explorer. "
+          + "2. human turns in a mirrored session are mine, so they belong on the right, not on the "
+          + "left under a made-up name. 3. a long prompt like this one should collapse to a preview "
+          + "with a control to open it, because right now it pushes the answer I am reading off the "
+          + "bottom of the pane every single time.",
+      },
+    },
+    // Longer than the clamp threshold on purpose: the agent's answer is what the reader is here
+    // for, so it must stay whole while the prompt above it folds. One shot shows both rules.
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Taking them in order. The explorer now scopes to whichever entry the switcher has "
+          + "selected, so a project's worktrees are the only roots and an unregistered directory is "
+          + "its own entry rather than a stray sibling. Mirrored human turns carry no author at all "
+          + "now, and the client decides ownership from the session's class and machine. The prompt "
+          + "above is the third one, folded.",
+      },
+    },
+  ];
 }
 
 /**

@@ -179,7 +179,7 @@ describe("normalizeCodexRollout", () => {
     expect(normalizeCodexRollout(line)).toEqual([
       {
         kind: "user_message",
-        data: { userId: "human", name: "human", text: "Give a concrete verdict on one design question." },
+        data: { text: "Give a concrete verdict on one design question." },
       },
     ]);
   });
@@ -194,8 +194,6 @@ describe("normalizeCodexRollout", () => {
       {
         kind: "user_message",
         data: {
-          userId: "human",
-          name: "human",
           text: "setup the project",
           fullText: message,
           injected: [{ kind: "agents_instructions", chars: dump.length }],

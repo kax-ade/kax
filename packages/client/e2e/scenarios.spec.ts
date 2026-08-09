@@ -174,6 +174,67 @@ test("read-only mirror shows badge and takeover control", async ({ page }) => {
   await expect(page.getByRole("button", { name: /take over/i })).toBeVisible();
 });
 
+/**
+ * The mirrored-session ownership rule, measured on both sides of the fact that decides it.
+ *
+ * A transcript on disk records no identity for whoever typed, so these turns carry no author at
+ * all. The session says whose they are: `human-started` **on this machine** was typed by the
+ * reader, and the same session mirrored from another machine was not. Geometry, because "right"
+ * and "left" is the entire claim - and the same transcript is used for both, so nothing but the
+ * session can be producing the difference.
+ */
+test("a mirror typed at this machine puts the reader's turns on the right", async ({ page }) => {
+  await gotoScenario(page, "mirror-local-turns");
+  const viewport = page.getByLabel("transcript");
+  const turn = viewport.getByText("Fix it and add the regression.");
+  const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
+
+  expect(viewportBox!.x + viewportBox!.width - (turnBox!.x + turnBox!.width)).toBeLessThan(24);
+  expect(turnBox!.x).toBeGreaterThan(viewportBox!.x + viewportBox!.width / 2);
+  // No label: the side already says whose it is, and there is no name to show anyway.
+  await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
+});
+
+test("a mirror from another machine leaves those turns on the left", async ({ page }) => {
+  await gotoScenario(page, "mirror-remote-turns");
+  const viewport = page.getByLabel("transcript");
+  const turn = viewport.getByText("Fix it and add the regression.");
+  const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
+
+  expect(turnBox!.x - viewportBox!.x).toBeLessThan(24);
+  await expect(viewport.getByText("human", { exact: true })).toHaveCount(0);
+});
+
+/**
+ * A long typed prompt is a preview until asked otherwise, and expanding it must not move the
+ * bubble off its own side: the clamp is a length change, not a layout change.
+ */
+test("a long prompt is clamped, expands in place, and keeps its side", async ({ page }) => {
+  await gotoScenario(page, "long-prompt-clamped");
+  const viewport = page.getByLabel("transcript");
+  const bubble = viewport.getByText(/^1\. we should only show the files/);
+  const toggle = page.getByRole("button", { name: /show the whole prompt/i });
+
+  // Exactly one, on the one long *human* turn - the agent's reply below is longer still and
+  // carries no control at all. The complaint was prompts burying the answer, and the answer is
+  // what people are reading.
+  await expect(toggle).toHaveCount(1);
+  await expect(viewport.getByText(/The explorer now scopes to whichever entry/)).toBeVisible();
+  const collapsed = await bubble.boundingBox();
+  expect(await bubble.innerText()).toContain("…");
+  expect(await bubble.innerText()).not.toContain("every single time");
+
+  await toggle.click();
+
+  await expect(page.getByRole("button", { name: "Show less" })).toBeVisible();
+  const expanded = await bubble.boundingBox();
+  expect(await bubble.innerText()).toContain("every single time");
+  expect(expanded!.height).toBeGreaterThan(collapsed!.height);
+  // Same right gutter and same measure - only taller.
+  expect(expanded!.x + expanded!.width).toBeCloseTo(collapsed!.x + collapsed!.width, 0);
+  expect(expanded!.width).toBeCloseTo(collapsed!.width, 0);
+});
+
 test("archived session renders decrypted transcript", async ({ page }) => {
   await gotoScenario(page, "archived-session");
   await expect(page.getByText("Archived transcript restored from MinIO.")).toBeVisible();
