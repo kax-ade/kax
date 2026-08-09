@@ -742,3 +742,115 @@ test.describe("transcript markdown", () => {
     await expect(transcript.locator("pre code", { hasText: "SELECT session_id" })).toBeVisible();
   });
 });
+
+/**
+ * The *content* half of markdown parity: highlighting, maths and images.
+ *
+ * All three land after the first paint, and all three have a failure mode that looks like success
+ * from the DOM alone - correctly-classed grey code, a formula that is really its own TeX source,
+ * a placeholder chip where a diagram should be. So the assertions here are on **computed colour**
+ * and on painted `src` values rather than on class names.
+ */
+test.describe("markdown document", () => {
+  const REMOTE = "https://diagrams.example.test/scheduler.png";
+
+  /** A 1x1 PNG, so a click-to-load can be answered without leaving the machine. */
+  const ONE_PIXEL = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+
+  /** Every distinct computed colour among a fence's token spans. */
+  async function fenceColours(page: Page): Promise<string[]> {
+    return page.evaluate(() => {
+      const fence = document.querySelector('[data-markdown-fence="tokenized"]');
+      const spans = [...(fence?.querySelectorAll("span") ?? [])];
+      return [...new Set(spans.map((span) => getComputedStyle(span).color))];
+    });
+  }
+
+  for (const [scenario, mode] of [
+    ["markdown-document", "light"],
+    ["markdown-document-dark", "dark"],
+  ] as const) {
+    /**
+     * The assertion the spec asked for by name. A resolved language id does not prove a grammar
+     * loaded, and `mtk*` classes are only styled because the TextMate service writes an *unscoped*
+     * stylesheet into `<head>` - an undocumented property this feature depends on entirely. Class
+     * presence would pass with all of that broken; distinct colours would not.
+     */
+    test(`${mode}: a fence is coloured by the workbench theme, not merely classed`, async ({ page }) => {
+      await gotoScenario(page, scenario);
+      const fence = page.locator('[data-markdown-fence="tokenized"]');
+      await expect(fence).toHaveCount(1);
+      await expect(fence).toHaveAttribute("data-markdown-fence-language", "ts");
+
+      const colours = await fenceColours(page);
+      // More than one colour is the whole claim: one colour is an unloaded grammar or an
+      // unstyled class, and both render as a grey block that still passes a class assertion.
+      expect(colours.length, `token colours in ${mode}: ${colours.join(", ")}`).toBeGreaterThanOrEqual(4);
+
+      // And they are this theme's colours, not the other one's painted on the wrong background:
+      // every token has to be legible against the block it sits in.
+      const background = await fence.evaluate((node) => getComputedStyle(node).backgroundColor);
+      const luminance = (colour: string) => {
+        const [r, g, b] = colour.match(/\d+/g)!.map(Number) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const back = luminance(background);
+      for (const colour of colours) {
+        expect(Math.abs(luminance(colour) - back), `${colour} on ${background}`).toBeGreaterThan(40);
+      }
+    });
+  }
+
+  test("typesets maths rather than showing its source", async ({ page }) => {
+    await gotoScenario(page, "markdown-document");
+    // Inline and display, both of them.
+    await expect(page.locator(".katex")).toHaveCount(4);
+    // MathML for assistive technology, beside the visual HTML.
+    await expect(page.locator(".katex-mathml math").first()).toBeAttached();
+    // The delimiters are gone from the prose, which is what "rendered" means here.
+    await expect(page.getByText("$\sum", { exact: false })).toHaveCount(0);
+    // `trust: false`: KaTeX's own route from author text to markup produces nothing.
+    await expect(page.locator("[data-markdown] a")).toHaveCount(0);
+  });
+
+  test("draws the document's own images and nothing else", async ({ page }) => {
+    const requested: string[] = [];
+    page.on("request", (request) => requested.push(request.url()));
+    await gotoScenario(page, "markdown-document");
+
+    const painted = page.locator('img[data-markdown-image="painted"]');
+    await expect(painted).toHaveCount(2);
+    for (const src of await painted.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("src")))) {
+      // A `data:` URL, always: the shipped CSP is `img-src 'self' data:`.
+      expect(src?.startsWith("data:image/")).toBe(true);
+    }
+    // The remote one has not been fetched, and is not an `<img>` at all.
+    expect(requested.filter((url) => url.includes("diagrams.example.test"))).toEqual([]);
+    await expect(page.locator(`img[src="${REMOTE}"]`)).toHaveCount(0);
+  });
+
+  test("fetches a remote image only when the reader asks, and paints it from bytes", async ({ page }) => {
+    let hits = 0;
+    await page.route("**/diagrams.example.test/**", async (route) => {
+      hits += 1;
+      await route.fulfill({ status: 200, contentType: "image/png", body: ONE_PIXEL });
+    });
+    await gotoScenario(page, "markdown-document");
+
+    const button = page.locator("button[data-markdown-image]");
+    await expect(button).toHaveCount(1);
+    // Informed consent: the host it would talk to is on screen before the click.
+    await expect(button.locator("[data-markdown-image-action]")).toHaveText("load from diagrams.example.test");
+    expect(hits).toBe(0);
+
+    await button.click();
+    const loaded = page.locator('img[data-markdown-image-source="remote"]');
+    await expect(loaded).toHaveCount(1);
+    expect(hits).toBe(1);
+    // Painted from a `data:` URL rather than by pointing the element at the network.
+    expect(await loaded.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+  });
+});

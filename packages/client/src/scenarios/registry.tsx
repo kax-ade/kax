@@ -16,6 +16,7 @@ import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
 import { resetWorkbenchFileSystems, setWorkbenchFileSystems, syncWorkspaceRoots } from "../workbench/services.js";
 import { isWorkbenchStarted } from "../workbench/host.js";
+import { applyWorkbenchTheme, watchWorkbenchTheme } from "../workbench/theme.js";
 import type { Platform } from "../platform/types.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
@@ -35,6 +36,7 @@ import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
 import { AppProvider, useSessionState } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
@@ -51,6 +53,10 @@ import {
   EDITOR_FILE_SOURCE,
   EDITOR_MARKDOWN_PATH,
   EDITOR_MARKDOWN_SOURCE,
+  MARKDOWN_DOCUMENT_IMAGES,
+  MARKDOWN_DOCUMENT_PNG_B64,
+  MARKDOWN_DOCUMENT_SOURCE,
+  MARKDOWN_DOCUMENT_URI,
   claudeSession,
   markdownTranscriptSample,
   machine,
@@ -1399,6 +1405,106 @@ function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOpt
   });
 }
 
+
+/**
+ * The markdown document surface, rendered directly rather than through the editor pane.
+ *
+ * Directly, because the pane does not yet hand the renderer a document URI or a way to read - that
+ * wiring belongs with the view-mode work - and a local image cannot be shown without both. What
+ * this scenario proves is the renderer's half: a relative `src` resolved against the document's
+ * URI, bytes turned into a `data:` URL, maths typeset, and a fence coloured by the workbench's own
+ * theme (every scenario boots the workbench, so the language service and the `.mtk*` stylesheet
+ * are real here).
+ *
+ * The loader is a lookup over `MARKDOWN_DOCUMENT_IMAGES`, keyed by the **resolved** URI, so the
+ * resolution being checked is the renderer's and not the fixture's.
+ */
+function markdownDocumentScenario(themeMode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode });
+  const encoder = new TextEncoder();
+  const png = Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (c) => c.charCodeAt(0));
+  const loadImage = async (uri: string): Promise<Uint8Array> => {
+    if (uri.endsWith("/palette.png")) return png;
+    const text = MARKDOWN_DOCUMENT_IMAGES[uri];
+    if (text === undefined) throw new Error(`ENOENT: no such file: ${uri}`);
+    return encoder.encode(text);
+  };
+  return renderComponent(
+    store,
+    controller,
+    <PlatformProvider value={scenarioPlatform()}>
+      <MarkdownDocumentBoot loadImage={loadImage} themeMode={themeMode} />
+    </PlatformProvider>,
+  );
+}
+
+/**
+ * The document, plus the `data-scenario-loading` marker that keeps a screenshot off it until the
+ * three asynchronous things have actually landed.
+ *
+ * All three arrive after the first paint by design - KaTeX through a dynamic import, the fence
+ * after the grammar registry settles, the images after their reads - so a shot taken on React's
+ * first commit catches raw TeX, grey code and two placeholder chips, and looks exactly like this
+ * feature not working. That happened; this is the fix.
+ *
+ * Bounded, so a genuinely broken build settles and *fails its assertions* rather than hanging the
+ * whole screenshot run.
+ */
+function MarkdownDocumentBoot({
+  loadImage,
+  themeMode,
+}: {
+  loadImage: (uri: string) => Promise<Uint8Array>;
+  themeMode: "light" | "dark";
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    let attempts = 0;
+    const painted = () => {
+      const element = host.current;
+      if (!element) return false;
+      return (
+        element.querySelector(".katex") !== null &&
+        element.querySelector('[data-markdown-fence="tokenized"]') !== null &&
+        element.querySelectorAll('img[data-markdown-image="painted"]').length === 2
+      );
+    };
+    const tick = () => {
+      if (!alive) return;
+      attempts += 1;
+      if (painted() || attempts > 400) setSettled(true);
+      else setTimeout(tick, 25);
+    };
+    /**
+     * The `.mtk*` colours come from the workbench's **active colour theme**, and the only thing
+     * that ever switches it is a `MutationObserver` that `AppShell` starts. This scenario renders
+     * the component alone, so without these two lines the dark shot is the light theme's token
+     * colours on a black background - dark grey on near-black, unreadable, and indistinguishable
+     * from "highlighting never happened".
+     */
+    const stopWatching = watchWorkbenchTheme();
+    void applyWorkbenchTheme(themeMode).finally(tick);
+    return () => {
+      alive = false;
+      stopWatching();
+    };
+  }, [themeMode]);
+  return (
+    <div ref={host} className="h-full overflow-y-auto px-6 py-4">
+      {settled ? null : <span data-scenario-loading />}
+      <MarkdownContent
+        variant="document"
+        text={MARKDOWN_DOCUMENT_SOURCE}
+        baseUri={MARKDOWN_DOCUMENT_URI}
+        loadImage={loadImage}
+        className="mx-auto max-w-[90ch] text-sm leading-relaxed"
+      />
+    </div>
+  );
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "disconnected",
@@ -2452,6 +2558,27 @@ export const SCENARIOS: Scenario[] = [
     description: "The rendered .md under the dark tokens - the theme the code blocks and table borders have to survive.",
     render() {
       return workbenchScenario({ themeMode: "dark", openMarkdown: true });
+    },
+  },
+  {
+    id: "markdown-document",
+    title: "Markdown document - maths, highlighting and images",
+    description:
+      "The content half of markdown parity, in one document: KaTeX inline and display maths, a "
+      + "TypeScript fence coloured by VS Code's own tokenizer and theme, an SVG and a PNG read "
+      + "from the document's own directory, and a remote image still behind its click.",
+    render() {
+      return markdownDocumentScenario("light");
+    },
+  },
+  {
+    id: "markdown-document-dark",
+    title: "Markdown document - dark theme",
+    description:
+      "The same document under the dark tokens. Token colours come from the workbench theme rather "
+      + "than from this renderer, so the two themes are the only way to see that they follow it.",
+    render() {
+      return markdownDocumentScenario("dark");
     },
   },
   {

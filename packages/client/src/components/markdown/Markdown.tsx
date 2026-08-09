@@ -1,9 +1,22 @@
-import { isValidElement, memo, type AnchorHTMLAttributes, type ReactNode } from "react";
+import {
+  createContext,
+  isValidElement,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type AnchorHTMLAttributes,
+  type ReactNode,
+} from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { cn } from "../../lib/utils.js";
 import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
+import { tokenizeFence } from "./tokenize.js";
+import { classifyImage, fetchRemoteImage, toDataUrl, type MarkdownImageLoader } from "./images.js";
+import type { MathPlugins } from "./math.js";
 
 /**
  * The markdown renderer. **One renderer, two surfaces**: chat turns and the `.md` editor tab.
@@ -24,7 +37,20 @@ import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
  *    replace it with a web page destroys the user's session, their open tabs and their scroll
  *    position, with no back button in a Tauri window. Every anchor is intercepted (see `Link`).
  *
- * `<img>` is neutralised for a related reason - see `Image`.
+ * Images follow from the same rule and are the one place the two surfaces genuinely differ - see
+ * `images.ts` for why a `.md` file the user opened may draw its own diagrams while a transcript
+ * may not read anything from disk.
+ *
+ * ## The two things that arrive late
+ *
+ * Fenced-code colours (`tokenize.ts`) and KaTeX (`math.ts`) are both **asynchronous and
+ * optional**, and the renderer is written so that neither can hold up or damage the text:
+ *
+ * - A fence renders as plain source immediately and repaints when - if - its grammar tokenizes.
+ *   Each result carries the block's own content, so a tokenization that lands after the document
+ *   changed is dropped instead of painting the previous version's code over the current text.
+ * - Math loads only when the source contains a `$`, so a document without maths never fetches
+ *   KaTeX, its stylesheet or its fonts.
  *
  * ## Styling
  *
@@ -232,24 +258,254 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
 }
 
 /**
- * Images are not rendered, they are *described*.
+ * What the surrounding document lets an image do.
  *
- * An `<img>` whose `src` a model chose is an outbound request the reader did not ask for - a
- * tracking pixel at best. The shipped CSP (`img-src 'self' data:`) already blocks the remote case,
- * which means the honest choice is between a broken-image glyph and saying what was there; and a
- * CSP violation from a transcript would also fail `e2e/csp.spec.ts`, which asserts zero.
+ * A context rather than props threaded through `components`: the component map is a per-variant
+ * constant (rebuilding it per render would re-mount every element in the document on every
+ * keystroke), so the per-*instance* facts have to arrive another way.
  */
-function Image({ alt, src, title }: { alt?: string; src?: unknown; title?: string }) {
-  const label = alt || title || "image";
-  return (
-    <span
-      className="rounded border border-border bg-background px-1 font-mono text-xs text-muted-foreground"
-      title={typeof src === "string" ? src : undefined}
-      data-markdown-image=""
-    >
+interface MarkdownDocument {
+  /** The document's own URI. A relative image `src` is resolved against it; see `images.ts`. */
+  baseUri?: string;
+  /** Reads a resolved local URI. Absent means this surface reads nothing from disk. */
+  loadImage?: MarkdownImageLoader;
+}
+
+const DocumentContext = createContext<MarkdownDocument>({});
+
+/** The chip that stands in for an image that is not (yet) painted. */
+function ImagePlaceholder({
+  label,
+  src,
+  action,
+  onActivate,
+}: {
+  label: string;
+  src?: string;
+  action?: string;
+  onActivate?: () => void;
+}) {
+  const className =
+    "rounded border border-border bg-background px-1 font-mono text-xs text-muted-foreground";
+  const body = (
+    <>
       {`[image: ${label}]`}
-    </span>
+      {action ? (
+        <span data-markdown-image-action="" className="ml-1 underline underline-offset-2">
+          {action}
+        </span>
+      ) : null}
+    </>
   );
+  if (!onActivate) {
+    return (
+      <span className={className} title={src} data-markdown-image="">
+        {body}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={cn(className, "hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring")}
+      title={src}
+      data-markdown-image=""
+      onClick={onActivate}
+    >
+      {body}
+    </button>
+  );
+}
+
+/**
+ * An image: described by default, drawn when it is one this surface is allowed to draw.
+ *
+ * Three outcomes, and the interesting property is that **none of them ever put a non-`data:` URL
+ * in a `src` attribute**. The shipped CSP is `img-src 'self' data:`, so a remote `src` would be
+ * refused by the browser and would fail `e2e/csp.spec.ts`, which asserts zero violations; bytes
+ * therefore arrive through a loader or through `fetch` and are painted from a `data:` URL.
+ *
+ * 1. **Local**, on a surface with a document URI and a loader: read and drawn. `images.ts` says
+ *    which surfaces those are and why the containment check is the daemon's, not ours.
+ * 2. **Remote**: never fetched on load. The chip becomes a button naming the host it would talk
+ *    to, so the click is informed rather than merely explicit.
+ * 3. **Anything else** - `data:`, `blob:`, `javascript:`, `file:`, a relative path in a chat turn:
+ *    described and inert, exactly as every image was before this existed.
+ *
+ * A failure at any point falls back to the chip with the reason in its tooltip. A broken-image
+ * glyph would say less than the alt text it replaced.
+ */
+function Image({
+  alt,
+  src,
+  title,
+  allowLocal,
+}: {
+  alt?: string;
+  src?: unknown;
+  title?: string;
+  allowLocal: boolean;
+}) {
+  const label = alt || title || "image";
+  const raw = typeof src === "string" ? src : "";
+  const { baseUri, loadImage } = useContext(DocumentContext);
+  const target = classifyImage(raw, allowLocal && loadImage ? baseUri : undefined);
+  const [painted, setPainted] = useState<{ key: string; url: string } | null>(null);
+  const [failure, setFailure] = useState<string | undefined>(undefined);
+  /**
+   * The URL the reader consented to, **not** a boolean.
+   *
+   * `react-markdown` reconciles an image at the same tree position into this same instance, so a
+   * document that repaints with a different `src` - a streamed turn, an edited file - would
+   * inherit a `true` and fetch the *new* host with no click. Consent is to one destination.
+   */
+  const [consented, setConsented] = useState<string | undefined>(undefined);
+
+  // Keyed on the resolved target, so a document that changes underneath the pane cannot leave the
+  // previous file's bytes on screen - the same staleness rule the fences follow. `target` itself is
+  // rebuilt every render, so the effects below depend on these primitives instead.
+  const key = target.kind === "local" ? target.uri : target.kind === "remote" ? target.url : "";
+  const mime = target.kind === "local" ? target.mime : "";
+
+  useEffect(() => {
+    if (!mime || !loadImage) return;
+    let live = true;
+    setFailure(undefined);
+    void loadImage(key)
+      .then((bytes) => {
+        if (live) setPainted({ key, url: toDataUrl(bytes, mime) });
+      })
+      .catch((err: unknown) => {
+        if (live) setFailure(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      live = false;
+    };
+  }, [key, mime, loadImage]);
+
+  // Only ever the URL the click named. A `src` that changed since is a different destination and
+  // needs its own click.
+  const fetching = target.kind === "remote" && consented === key ? key : "";
+
+  useEffect(() => {
+    if (!fetching) return;
+    let live = true;
+    // A request nobody is waiting for is still a request. Suppressing its result is not the same
+    // as stopping it: an abandoned image would otherwise go on downloading after the document
+    // repainted or the pane closed.
+    const controller = new AbortController();
+    setFailure(undefined);
+    void fetchRemoteImage(fetching, controller.signal)
+      .then((url) => {
+        if (live) setPainted({ key: fetching, url });
+      })
+      .catch((err: unknown) => {
+        if (live) setFailure(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [fetching]);
+
+  if (painted && painted.key === key) {
+    return (
+      <img
+        src={painted.url}
+        alt={label}
+        title={title || raw}
+        data-markdown-image="painted"
+        data-markdown-image-source={target.kind}
+        className="my-2 max-w-full rounded border border-border"
+      />
+    );
+  }
+  const reason = failure ? `${raw} - ${failure}` : raw;
+  if (target.kind === "remote" && consented !== key) {
+    return (
+      <ImagePlaceholder
+        label={label}
+        src={reason}
+        action={`load from ${hostOf(target.url)}`}
+        onActivate={() => setConsented(key)}
+      />
+    );
+  }
+  return <ImagePlaceholder label={label} src={reason || undefined} action={failure ? "unavailable" : undefined} />;
+}
+
+/** The host a click would talk to, so consent to a fetch is consent to a named destination. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * A fenced block, coloured by VS Code's tokenizer when one is available.
+ *
+ * The block paints as plain source first and repaints if tokenization succeeds, which is the
+ * ordering that matters: highlighting is decoration, and a reader must never wait on a grammar
+ * load to see their code.
+ *
+ * **Stale results are dropped by comparing content, not by trusting the cleanup.** Tokenization is
+ * async and this component is reused across renders - `react-markdown` reconciles a fence at the
+ * same tree position into the same instance - so an in-flight tokenization of the *previous* text
+ * can resolve after the pane has repainted with an edit. The effect's `live` flag closes that in
+ * the ordinary case; the check at render is what makes it true regardless of how React batched the
+ * updates, and it is the one an edited document depends on.
+ *
+ * `dangerouslySetInnerHTML` is used, and is the reason `tokenize.ts` validates the tokenizer's
+ * output against a shape before returning it. Read that file's header before changing this.
+ */
+function Fence({ children, className }: { children?: ReactNode; className: string }) {
+  const source = fenceSource(children);
+  const code = source?.code ?? "";
+  const language = source?.language ?? "";
+  const [tokens, setTokens] = useState<{ code: string; language: string; html: string } | null>(null);
+
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    void tokenizeFence(code, language).then((html) => {
+      if (live && html !== null) setTokens({ code, language, html });
+    });
+    return () => {
+      live = false;
+    };
+    // `source` is rebuilt every render; its two fields are the whole input to the tokenizer.
+  }, [code, language, source !== null]);
+
+  const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
+  return (
+    <pre
+      className={className}
+      data-markdown-fence={html ? "tokenized" : "plain"}
+      data-markdown-fence-language={language || undefined}
+    >
+      {html === null ? children : <code dangerouslySetInnerHTML={{ __html: html }} />}
+    </pre>
+  );
+}
+
+/**
+ * The `(code, language)` pair inside a `<pre>`, or `null` when the shape is not a fence.
+ *
+ * `remark-rehype` renders a fence as `<pre><code class="language-ts">`, and the trailing newline
+ * every code node carries is dropped: the tokenizer would otherwise emit a final empty line, so a
+ * highlighted block would be one line taller than the plain one it replaces.
+ */
+function fenceSource(children: ReactNode): { code: string; language: string } | null {
+  const child = Array.isArray(children) ? children.find((node) => isValidElement(node)) : children;
+  if (!isValidElement(child)) return null;
+  const props = child.props as { className?: unknown; children?: ReactNode };
+  const className = typeof props.className === "string" ? props.className : "";
+  return {
+    code: flatten(props.children).replace(/\n$/, ""),
+    language: /(?:^|\s)language-(\S+)/.exec(className)?.[1] ?? "",
+  };
 }
 
 /**
@@ -320,7 +576,10 @@ function componentsFor(variant: MarkdownVariant): Components {
     a: (props) => (
       <Link {...props} className={cn("underline underline-offset-2", compact ? "text-inherit" : "text-primary")} />
     ),
-    img: Image,
+    // Only a document may read from disk - see `images.ts`. The flag is baked in here rather than
+    // read from context so that the asymmetry between the two surfaces is a property of the
+    // component map, not of whatever a caller happened to provide.
+    img: (props) => <Image {...props} allowLocal={!compact} />,
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }) => <em className="italic">{children}</em>,
     del: ({ children }) => <del className="line-through">{children}</del>,
@@ -336,9 +595,12 @@ function componentsFor(variant: MarkdownVariant): Components {
      * Wrapping rather than `overflow-x-auto`: a chat bubble is at most 75ch wide and a horizontal
      * scrollbar inside a vertically scrolling transcript is a trap. Same choice the hand-written
      * tool-output blocks in `transcript/parts.tsx` already make.
+     *
+     * The `<pre>` is `Fence`'s rather than an inline element because a fence may be repainted with
+     * tokenized markup after its grammar loads - see `Fence`.
      */
     pre: ({ children }) => (
-      <pre
+      <Fence
         className={cn(
           "mt-2 whitespace-pre-wrap break-words rounded-md border border-border p-2 font-mono text-xs leading-relaxed text-foreground",
           codeSurface,
@@ -346,7 +608,7 @@ function componentsFor(variant: MarkdownVariant): Components {
         )}
       >
         {children}
-      </pre>
+      </Fence>
     ),
     code: ({ children }) => (
       <code className={cn("rounded border border-border px-1 py-0.5 font-mono text-[0.9em] text-foreground", codeSurface)}>
@@ -385,10 +647,65 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
 const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks];
 const DOCUMENT_PLUGINS = [remarkGfm, remarkHtmlAsText];
 
+// ---------------------------------------------------------------------------
+// Math, loaded on demand
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether this source could contain maths at all.
+ *
+ * Cheap and deliberately over-eager: a `$` that turns out not to delimit an expression costs one
+ * module load and renders identically. The point is the other direction - a document with no `$`
+ * anywhere provably has no maths, so KaTeX is never fetched for it.
+ *
+ * The chat surface needs two, because it only recognises `$$…$$`; see `math.ts` on `$PATH`.
+ */
+export function mightContainMath(text: string, variant: MarkdownVariant): boolean {
+  return variant === "compact" ? text.includes("$$") : text.includes("$");
+}
+
+/** One import per page, shared by every renderer, and remembered so a second document paints at once. */
+let mathModule: Promise<typeof import("./math.js")> | undefined;
+let loadedMath: typeof import("./math.js") | undefined;
+
+function useMath(wanted: boolean, variant: MarkdownVariant): MathPlugins | undefined {
+  const [module, setModule] = useState(loadedMath);
+  useEffect(() => {
+    if (!wanted || module) return;
+    let live = true;
+    mathModule ??= import("./math.js");
+    void mathModule
+      .then((resolved) => {
+        loadedMath = resolved;
+        if (live) setModule(resolved);
+      })
+      .catch((err: unknown) => {
+        // A document renders without its formulas rather than not at all - the TeX source stays
+        // on screen as text, which is what it was before the plugin ran.
+        console.error("[cadre] could not load KaTeX", err);
+      });
+    return () => {
+      live = false;
+    };
+  }, [wanted, module]);
+  if (!wanted || !module) return undefined;
+  return variant === "compact" ? module.compactMath : module.documentMath;
+}
+
 export interface MarkdownProps {
   text: string;
   variant?: MarkdownVariant;
   className?: string;
+  /**
+   * The document's own URI (`cadre://<machine>/<path>`), which is what makes a relative image
+   * `src` addressable. Document surfaces only; a transcript has no "here".
+   */
+  baseUri?: string;
+  /**
+   * Reads a local image the document points at. Absent means this surface reads nothing from
+   * disk, which is the default and the only correct answer for agent-authored markdown.
+   */
+  loadImage?: MarkdownImageLoader;
 }
 
 /**
@@ -399,23 +716,39 @@ export const MarkdownContent = memo(function MarkdownContent({
   text,
   variant = "compact",
   className,
+  baseUri,
+  loadImage,
 }: MarkdownProps) {
+  const math = useMath(mightContainMath(text, variant), variant);
+  const base = variant === "compact" ? CHAT_PLUGINS : DOCUMENT_PLUGINS;
+  // Stable identities: a new plugin array or a new context value on every render would re-parse
+  // the document and re-mount every image in it, on a component a transcript renders constantly.
+  const remarkPlugins = useMemo(() => (math ? [...base, ...math.remark] : base), [base, math]);
+  const document = useMemo(() => ({ baseUri, loadImage }), [baseUri, loadImage]);
   return (
     <div
       data-markdown={variant}
+      data-markdown-math={math ? "" : undefined}
       className={cn(
         // `whitespace-normal` undoes the bubble's `pre-wrap`; see the header.
         "min-w-0 whitespace-normal break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         className,
       )}
     >
-      <Markdown
-        remarkPlugins={variant === "compact" ? CHAT_PLUGINS : DOCUMENT_PLUGINS}
-        // No `rehypePlugins`, and in particular no `rehype-raw`. See `remarkHtmlAsText`.
-        components={COMPONENTS[variant]}
-      >
-        {text}
-      </Markdown>
+      <DocumentContext.Provider value={document}>
+        <Markdown
+          remarkPlugins={remarkPlugins}
+          /**
+           * The **only** rehype plugin, and never `rehype-raw`. KaTeX emits hast nodes that
+           * `react-markdown` turns into React elements, so this adds no HTML parsing to the
+           * pipeline - see `math.ts` and `remarkHtmlAsText`.
+           */
+          rehypePlugins={math?.rehype}
+          components={COMPONENTS[variant]}
+        >
+          {text}
+        </Markdown>
+      </DocumentContext.Provider>
     </div>
   );
 });

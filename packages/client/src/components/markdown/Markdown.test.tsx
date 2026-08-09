@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { MarkdownContent } from "./Markdown.js";
 import { PlatformProvider } from "../../platform/context.js";
 import type { Platform } from "../../platform/types.js";
@@ -23,10 +23,23 @@ function stubPlatform(openExternal: (url: string) => void): Platform {
   };
 }
 
-function mount(text: string, options: { variant?: "compact" | "document"; openExternal?: (url: string) => void } = {}) {
+interface MountOptions {
+  variant?: "compact" | "document";
+  openExternal?: (url: string) => void;
+  /** The document's own URI, without which nothing relative resolves. See `images.ts`. */
+  baseUri?: string;
+  loadImage?: (uri: string) => Promise<Uint8Array>;
+}
+
+function mount(text: string, options: MountOptions = {}) {
   return render(
     <PlatformProvider value={stubPlatform(options.openExternal ?? (() => {}))}>
-      <MarkdownContent text={text} variant={options.variant ?? "compact"} />
+      <MarkdownContent
+        text={text}
+        variant={options.variant ?? "compact"}
+        baseUri={options.baseUri}
+        loadImage={options.loadImage}
+      />
     </PlatformProvider>,
   );
 }
@@ -74,10 +87,145 @@ describe("markdown rendering", () => {
     expect(container.textContent).toContain("before <b>bold</b> after");
   });
 
-  it("describes an image instead of fetching one", () => {
+  it("describes a remote image instead of fetching one", () => {
     const { container } = mount("![a diagram](https://example.test/pixel.png)");
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector("[data-markdown-image]")?.textContent).toBe("[image: a diagram]");
+    expect(container.querySelector("[data-markdown-image]")?.textContent).toContain("[image: a diagram]");
+  });
+});
+
+/**
+ * Images, which are the one place the two surfaces genuinely differ.
+ *
+ * A `.md` file the user opened may draw its own diagrams. A transcript may not read anything from
+ * disk, because its author is not its reader. And nothing, on either surface, reaches the network
+ * without a click - see `images.ts`.
+ */
+describe("markdown images", () => {
+  const DOC = "cadre://machine-studio/c:/work/cadre/docs/BUDGETS.md";
+  const PNG = new Uint8Array([137, 80, 78, 71]);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("draws a relative image in a document by resolving it against the document's URI", async () => {
+    const loadImage = vi.fn(async () => PNG);
+    const { container } = mount("![flow](./img/flow.png)", { variant: "document", baseUri: DOC, loadImage });
+
+    await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
+    const img = container.querySelector("img")!;
+    // Painted from bytes as a `data:` URL: the shipped CSP is `img-src 'self' data:`, so this is
+    // the only shape that can reach the screen at all.
+    expect(img.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
+    expect(img.getAttribute("alt")).toBe("flow");
+    expect(loadImage).toHaveBeenCalledWith("cadre://machine-studio/c:/work/cadre/docs/img/flow.png");
+  });
+
+  it("reads nothing from disk for a chat turn, even when a loader is available", async () => {
+    const loadImage = vi.fn(async () => PNG);
+    const { container } = mount("![flow](./img/flow.png)", { variant: "compact", baseUri: DOC, loadImage });
+    await waitFor(() => expect(container.querySelector("[data-markdown-image]")).not.toBeNull());
+    // The whole assertion: an agent asked the app to read a file and paint it, and it did not.
+    expect(loadImage).not.toHaveBeenCalled();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("says what happened when a local read fails", async () => {
+    const loadImage = vi.fn(async () => {
+      throw new Error("EACCES: outside every root");
+    });
+    const { container } = mount("![flow](./flow.png)", { variant: "document", baseUri: DOC, loadImage });
+    await waitFor(() =>
+      expect(container.querySelector("[data-markdown-image-action]")?.textContent).toBe("unavailable"),
+    );
+    // The alt text stays on screen; a broken-image glyph would say less than the words it replaced.
+    expect(container.querySelector("[data-markdown-image]")?.textContent).toContain("[image: flow]");
+    expect(container.querySelector("[data-markdown-image]")?.getAttribute("title")).toContain("EACCES");
+  });
+
+  it("fetches a remote image only after a click, and names the host first", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: new Headers({ "content-type": "image/png" }),
+      arrayBuffer: async () => PNG.buffer,
+    }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { container } = mount("![a diagram](https://example.test/pixel.png)", { variant: "document" });
+    const button = container.querySelector<HTMLButtonElement>("button[data-markdown-image]")!;
+    // Informed, not merely explicit: the reader is told which host the click talks to.
+    expect(button.querySelector("[data-markdown-image-action]")?.textContent).toBe("load from example.test");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
+    expect(container.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
+    // Never as a remote `src`, which the CSP would refuse and `e2e/csp.spec.ts` would fail on.
+    expect(container.querySelector("img[src^='http']")).toBeNull();
+  });
+
+  /**
+   * Consent is to a **destination**, not to an image slot.
+   *
+   * `react-markdown` reconciles the image at the same tree position into the same component
+   * instance, so a document that repaints with a different `src` - a streamed turn, an edited
+   * file - would inherit the earlier click and contact the new host with no click of its own.
+   */
+  it("does not carry a click over to a src that changed underneath it", async () => {
+    const fetched: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        fetched.push(url);
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: new Headers({ "content-type": "image/png" }),
+          arrayBuffer: async () => PNG.buffer,
+        } as unknown as Response;
+      }),
+    );
+    const view = render(
+      <PlatformProvider value={stubPlatform(() => {})}>
+        <MarkdownContent variant="document" text="![x](https://first.test/a.png)" />
+      </PlatformProvider>,
+    );
+    fireEvent.click(view.container.querySelector("button[data-markdown-image]")!);
+    await waitFor(() => expect(view.container.querySelector("img")).not.toBeNull());
+    expect(fetched).toEqual(["https://first.test/a.png"]);
+
+    view.rerender(
+      <PlatformProvider value={stubPlatform(() => {})}>
+        <MarkdownContent variant="document" text="![x](https://second.test/b.png)" />
+      </PlatformProvider>,
+    );
+    // Back to a button naming the new host, and nothing was requested from it.
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-markdown-image-action]")?.textContent).toBe(
+        "load from second.test",
+      ),
+    );
+    expect(fetched).toEqual(["https://first.test/a.png"]);
+  });
+
+  it("leaves every other scheme inert and unclickable", () => {
+    for (const src of [
+      "data:image/png;base64,iVBORw0KGgo=",
+      "blob:https://example.test/9f2",
+      "javascript:alert(1)",
+      "file:///etc/passwd.png",
+      "cadre://other-machine/c:/secret.png",
+      "command:workbench.action.terminal.new",
+    ]) {
+      const { container } = mount(`![x](${src})`, { variant: "document", baseUri: DOC, loadImage: async () => PNG });
+      expect(container.querySelector("img"), src).toBeNull();
+      expect(container.querySelector("button"), src).toBeNull();
+      expect(container.querySelector("[data-markdown-image]")?.textContent, src).toContain("[image: x]");
+    }
   });
 });
 
@@ -197,6 +345,46 @@ describe("markdown links", () => {
       expect(container.querySelector("[data-markdown-link=inert]")?.textContent).toBe("x");
     }
     expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The denylist, enumerated.
+   *
+   * The allowlist (`http`, `https`, `mailto`, `tel`) is what actually decides, so in principle
+   * these are covered by construction. They are named one by one anyway because they are the ones
+   * that would *do* something if they ever got through, and two of them - `command:` and
+   * `vscode:` - are schemes VS Code's own markdown preview allows. `command:` in particular is
+   * arbitrary code execution by URL: it is the reason this list is written down rather than left
+   * implicit.
+   *
+   * Each is asserted on both surfaces, because a document is no more entitled to run a command
+   * than a transcript is.
+   */
+  it.each([
+    ["command:", "command:workbench.action.terminal.new"],
+    ["vscode:", "vscode://file/etc/passwd"],
+    ["vscode-insiders:", "vscode-insiders://file/etc/passwd"],
+    ["file:", "file:///etc/passwd"],
+    ["cadre:", "cadre://machine-studio/c:/work/cadre/.env"],
+    ["data:", "data:text/html,<script>alert(1)</script>"],
+    ["blob:", "blob:https://example.test/9f2"],
+    ["javascript:", "javascript:alert(1)"],
+  ])("leaves a %s link inert on both surfaces", (_scheme, href) => {
+    for (const variant of ["compact", "document"] as const) {
+      const openExternal = vi.fn();
+      const { container } = mount(`[open me](${href})`, { variant, openExternal });
+
+      // No anchor at all, rather than a dead one: an href in the DOM is one bypassed handler away
+      // from being followed, and drag-and-drop follows it with no handler involved.
+      expect(container.querySelector("a"), href).toBeNull();
+      expect(container.querySelector("[href]"), href).toBeNull();
+      const inert = container.querySelector("[data-markdown-link=inert]")!;
+      expect(inert.textContent, href).toBe("open me");
+
+      fireEvent.click(inert);
+      fireEvent(inert, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+      expect(openExternal, href).not.toHaveBeenCalled();
+    }
   });
 });
 

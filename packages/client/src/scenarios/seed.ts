@@ -426,6 +426,79 @@ const BUDGET = { totalMiB: 15.5, largestChunkMiB: 4.0 };
 `;
 
 /**
+ * The document that exercises the *content* half of markdown parity: KaTeX maths, a fence with a
+ * language whose grammar has to load, a local image resolved against the document's own URI, and a
+ * remote one that must stay behind a click.
+ *
+ * Every one of those four is a claim a screenshot can falsify. Unstyled `mtk*` spans, a formula
+ * left as TeX source, a `[image: …]` chip where a diagram should be and an image that loaded
+ * without being asked all look like this document rendering correctly until you look at it.
+ */
+export const MARKDOWN_DOCUMENT_URI = "cadre://machine-studio/c:/work/cadre/docs/TOKENS.md";
+
+export const MARKDOWN_DOCUMENT_SOURCE = `# Token budgets
+
+The scheduler spends its budget on the *largest* remaining span, so the cost of a
+plan is $\\sum_{i=1}^{n} w_i \\cdot c_i$ where $w_i$ is the weight of span $i$.
+
+$$
+\\text{cost}(P) = \\max_{s \\in P} \\frac{w_s}{1 + e^{-\\lambda t_s}}
+$$
+
+## Picking the next span
+
+\`\`\`ts
+export function nextSpan(spans: readonly Span[], budget: number): Span | undefined {
+  // A span is affordable when its weight fits what is left of the budget.
+  const affordable = spans.filter((span) => span.weight <= budget);
+  return affordable.sort((a, b) => b.weight - a.weight)[0];
+}
+\`\`\`
+
+![the scheduler loop](./img/scheduler.svg)
+
+A swatch read straight off disk: ![palette](./img/palette.png)
+
+And one this app will not fetch on its own:
+![a remote diagram](https://diagrams.example.test/scheduler.png)
+
+> The budget is not a suggestion; it is the only thing that makes the plan finite.
+`;
+
+/**
+ * The two images the document points at, as the bytes a filesystem read would return.
+ *
+ * Keyed by the **resolved** URI, so the scenario's loader is a lookup and the resolution it is
+ * checking is the renderer's own.
+ */
+export const MARKDOWN_DOCUMENT_IMAGES: Readonly<Record<string, string>> = {
+  "cadre://machine-studio/c:/work/cadre/docs/img/scheduler.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96">
+  <rect x="1" y="1" width="358" height="94" rx="8" fill="#eef2ff" stroke="#6366f1"/>
+  <rect x="20" y="28" width="90" height="40" rx="6" fill="#ffffff" stroke="#6366f1"/>
+  <text x="65" y="53" font-family="sans-serif" font-size="13" text-anchor="middle" fill="#312e81">collect</text>
+  <rect x="135" y="28" width="90" height="40" rx="6" fill="#ffffff" stroke="#6366f1"/>
+  <text x="180" y="53" font-family="sans-serif" font-size="13" text-anchor="middle" fill="#312e81">rank</text>
+  <rect x="250" y="28" width="90" height="40" rx="6" fill="#ffffff" stroke="#6366f1"/>
+  <text x="295" y="53" font-family="sans-serif" font-size="13" text-anchor="middle" fill="#312e81">spend</text>
+  <path d="M110 48h25M225 48h25" stroke="#6366f1" stroke-width="2" marker-end="url(#a)"/>
+  <defs><marker id="a" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0l6 3-6 3z" fill="#6366f1"/></marker></defs>
+</svg>`,
+};
+
+/**
+ * A 48x48 four-band PNG, base64.
+ *
+ * Binary on purpose: the SVG above proves the *resolution*, and this proves that what reaches the
+ * `<img>` is bytes turned into a `data:` URL rather than text handed straight through - the one
+ * part of the local path a text file cannot exercise. Flat bands so it deflates to 140 bytes;
+ * large enough that a screenshot shows whether it painted.
+ */
+export const MARKDOWN_DOCUMENT_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAU0lEQVR42u3OoQ3AIBAAQDymY7EHCXt0DAx7dKcaBJ4Z" +
+  "3r245Aa40sdOpQgJCQkJCQVDf5upCAkJCQkJRUPP96YiJCQkJCQUDZ1VUxESEhISEgq6l+F6kxzOK1AAAAAASUVORK5C" +
+  "YII=";
+
+/**
  * An in-memory FileSystem keyed by absolute path, so a scenario can open a file
  * panel without a daemon or a Tauri host. Writes are kept so an edited buffer
  * still saves.
