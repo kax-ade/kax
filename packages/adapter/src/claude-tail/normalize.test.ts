@@ -143,6 +143,91 @@ describe("normalizeClaudeTranscriptLine", () => {
     });
   });
 
+  /**
+   * A `user` record carries the whole content sent to the model, not what the person typed. These
+   * pin the two halves apart: the bubble text, and the payload that must still reach a reader
+   * debugging the agent. See `mirror/human-input.ts` for the corpus counts behind each form.
+   */
+  describe("human turns vs. injected payload", () => {
+    const notification = [
+      "<task-notification>",
+      "<task-id>a451b4f420b11d83b</task-id>",
+      "<status>completed</status>",
+      '<summary>Agent "Fix Claude transcript JSON noise" finished</summary>',
+      "</task-notification>",
+    ].join("\n");
+
+    it("adds no fields to a turn that was human end to end", () => {
+      // The common case (1,447 of 1,925 emitted events) stays byte-identical to what older
+      // daemons sent, so an older client is not looking at a new shape for no reason.
+      expect(
+        normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: "ship it" } })),
+      ).toEqual([{ kind: "user_message", data: { userId: "human", name: "human", text: "ship it" } }]);
+    });
+
+    it("splits a turn that mixes typed text with an injected notification", () => {
+      expect(
+        normalizeClaudeTranscriptLine(
+          line({ type: "user", message: { role: "user", content: `${notification}\n\nnow do T2` } }),
+        ),
+      ).toEqual([
+        {
+          kind: "user_message",
+          data: {
+            userId: "human",
+            name: "human",
+            text: "now do T2",
+            fullText: `${notification}\n\nnow do T2`,
+            injected: [{ kind: "task_notification", chars: notification.length }],
+          },
+        },
+      ]);
+    });
+
+    it("demotes a turn that is nothing but a task notification to a status aside", () => {
+      // 211 of these in the corpus. Rendered as a right-aligned bubble they read as the human
+      // announcing their own agent's completion.
+      expect(
+        normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: notification } })),
+      ).toEqual([{ kind: "status", data: { phase: "task_notification", detail: notification } }]);
+    });
+
+    it("demotes an interruption marker to a status aside", () => {
+      expect(
+        normalizeClaudeTranscriptLine(
+          line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } }),
+        ),
+      ).toEqual([{ kind: "status", data: { phase: "interrupted", detail: "[Request interrupted by user]" } }]);
+    });
+
+    it("demotes local command output to a status aside", () => {
+      const stdout = "<local-command-stdout>Set model to claude-fable-5</local-command-stdout>";
+      expect(normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: stdout } }))).toEqual([
+        { kind: "status", data: { phase: "local_command_stdout", detail: stdout } },
+      ]);
+    });
+
+    it("keeps a slash command as a turn, rendered the way it was typed", () => {
+      const markup = [
+        "<command-name>/model</command-name>",
+        "            <command-message>model</command-message>",
+        "            <command-args>claude-fable-5</command-args>",
+      ].join("\n");
+      expect(normalizeClaudeTranscriptLine(line({ type: "user", message: { role: "user", content: markup } }))).toEqual([
+        {
+          kind: "user_message",
+          data: {
+            userId: "human",
+            name: "human",
+            text: "/model claude-fable-5",
+            fullText: markup,
+            injected: [],
+          },
+        },
+      ]);
+    });
+  });
+
   describe("thinking", () => {
     it("maps a thinking-only assistant record to a thinking status carrying the text", () => {
       // 596 of one file's 2,429 assistant records hold nothing but a thinking block.

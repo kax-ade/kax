@@ -1,4 +1,5 @@
-import { MIRROR_AUTHOR, unclassifiedRecord, type TranscriptNormalizeOptions } from "../mirror/transcript.js";
+import { extractCodexHumanInput } from "../mirror/human-input.js";
+import { humanTurn, unclassifiedRecord, type TranscriptNormalizeOptions } from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
 
 /**
@@ -84,11 +85,14 @@ function eventMsg(
       return text ? [{ kind: "assistant_text", data: { text } }] : [];
     }
     case "user_message": {
-      // What the human typed. The persisted `response_item` twin of this message
-      // is dropped instead (see responseItem) because it also carries the
-      // AGENTS.md / environment context Codex injects under the user role.
+      // The human's turn — but not only theirs. The persisted `response_item` twin of this message
+      // is dropped instead (see responseItem) because it also carries the AGENTS.md / environment
+      // context Codex injects under the user role; this event carries a slice of the same problem,
+      // since 31 of 2,425 observed messages open with the project's whole AGENTS.md wrapped in
+      // `<agents-instructions>` and end with the one line the person actually typed. `humanTurn`
+      // separates them and keeps the payload verbatim on the event.
       const text = typeof payload.message === "string" ? payload.message : "";
-      return text.trim() ? [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text } }] : [];
+      return humanTurn(text, extractCodexHumanInput);
     }
     case "error":
       return [{ kind: "error", data: { message: messageOf(payload) } }];
