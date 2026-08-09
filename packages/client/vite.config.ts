@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
+import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -118,7 +119,7 @@ export default defineConfig(({ mode }) => {
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
     // build is not merely redundant but breaks the app outright.
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, react(), ...(isWeb ? [cspMeta] : [])],
+    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), ...(isWeb ? [cspMeta] : [])],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
@@ -148,6 +149,7 @@ export default defineConfig(({ mode }) => {
       watch: { ignored: ["**/src-tauri/**"] },
     },
     build: {
+      assetsInlineLimit,
       ...(isWeb ? { outDir: "dist/web", emptyOutDir: true } : {}),
       rollupOptions: {
         input: {

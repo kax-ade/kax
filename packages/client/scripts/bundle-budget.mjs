@@ -24,9 +24,25 @@ const MIB = 1024 * 1024;
  * Measured 13.53 MiB on c382abe, of which ~9.65 MiB is the VS Code graph. Headroom is deliberately
  * modest: enough that ordinary feature work does not trip it, small enough that another dependency
  * of Monaco's size cannot land unnoticed.
+ *
+ * ## Raised to 16.0 for markdown parity (spec 2026-08-10, §6-§9)
+ *
+ * Measured on the same machine and the same command, `15.14 -> 15.69 MiB` (211 -> 236 files). The
+ * split, and what each part buys:
+ *
+ * | part | MiB | note |
+ * |---|---|---|
+ * | KaTeX JS (`assets/math-*.js`) | 0.270 | its own chunk; fetched only by a document with a `$` |
+ * | KaTeX CSS (`assets/math-*.css`) | 0.021 | same chunk boundary, same trigger |
+ * | KaTeX fonts (20 x woff2) | 0.248 | woff2 only - see `vite.katex.ts`; woff+ttf would add 0.86 |
+ * | fenced-code highlighting | ~0.01 | a deep import into a VS Code graph that was already here |
+ *
+ * So the whole rise is KaTeX (0.538 of 0.55 MiB), **none of it in the main bundle**: a page that
+ * renders no maths downloads none of it. Syntax highlighting is close to free because it reuses
+ * the tokenizer, grammars and theme the editor already ships.
  */
 const BUDGET = {
-  totalMiB: 15.5,
+  totalMiB: 16.0,
   largestChunkMiB: 4.0,
 };
 

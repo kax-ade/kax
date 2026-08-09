@@ -273,6 +273,10 @@ const SCENARIOS = [
   // `script-src` lines above are the ones that would refuse them.
   "markdown-transcript",
   "editor-markdown",
+  // The content half: KaTeX's own stylesheet and twenty woff2 files against `font-src`, and two
+  // images painted from `data:` URLs against `img-src`. Every one of those is a directive this
+  // policy names, and a refusal would show up as a document that renders without its diagrams.
+  "markdown-document",
   "session-transcript",
   "tool-calls",
   "login-panel",
