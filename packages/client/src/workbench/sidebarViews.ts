@@ -19,7 +19,6 @@ export const FILE_EXPLORER_VIEW_ID = "workbench.explorer.fileView";
 export const EMPTY_EXPLORER_VIEW_ID = "workbench.explorer.emptyView";
 
 export const CHAT_VIEW_ID = "cadre.chats";
-export const PROJECTS_VIEW_ID = "cadre.projects";
 
 export interface ToggleableView {
   /**
@@ -32,10 +31,19 @@ export interface ToggleableView {
   label: string;
 }
 
-/** The views the rail toggles, in sidebar order. */
+/**
+ * The views the rail toggles, in sidebar order.
+ *
+ * One entry, since the Projects pane was retired: the file tree is VS Code's own
+ * view, registered with `canToggleVisibility: false` by
+ * `ExplorerViewletViewsContribution`, so the rail cannot offer a toggle for it
+ * that would work. `SidebarSectionId` still carries `"explorer"` because it is a
+ * persisted key (`cadre.settings` -> `sidebarSections`) that existing installs
+ * have written; dropping it from the type would not delete the stored value, it
+ * would only stop anything reading it.
+ */
 export const TOGGLEABLE_VIEWS: readonly ToggleableView[] = [
   { id: "chat", viewId: CHAT_VIEW_ID, label: "Chats" },
-  { id: "explorer", viewId: PROJECTS_VIEW_ID, label: "Projects" },
 ];
 
 interface ViewsServiceLike {
@@ -55,8 +63,8 @@ async function viewsService(): Promise<ViewsServiceLike | undefined> {
  * Show or hide one sidebar view.
  *
  * The file explorer view is registered with `canToggleVisibility: false`, so this
- * is only meaningful for our own two - which are registered with it `true`
- * precisely so `closeView` is not a no-op.
+ * is only meaningful for our own - which is registered with it `true` precisely
+ * so `closeView` is not a no-op.
  */
 export async function setViewVisible(viewId: string, visible: boolean): Promise<void> {
   const service = await viewsService();

@@ -71,6 +71,15 @@ export type CadreUnknownData = { kind: string; data: unknown };
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
 
+/**
+ * What the model actually received, when that differs from what the person typed.
+ *
+ * The bubble shows the human's words; this is what sits behind the disclosure beside it. Both
+ * halves matter: attributing an injected payload to a person is wrong, and hiding what an agent
+ * was given makes it undebuggable.
+ */
+export type CadreSentPayload = { fullText: string; injected: { kind: string; chars: number }[] };
+
 /** `toolName` for a tool result whose `tool_call` never arrived - the name is genuinely unknown. */
 export const UNKNOWN_TOOL_NAME = "unknown";
 
@@ -315,11 +324,23 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
 
       case "user_message": {
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
+        const custom: Record<string, unknown> = { author };
+        // `fullText` is present only when the payload sent to the model differed from what the
+        // person typed - a slash command expanded, or a whole AGENTS.md prepended. Carrying it
+        // lets the bubble show the human's words while the transcript still holds, exactly, what
+        // the agent received. `injected` may legitimately be empty: a rewritten slash command
+        // strips nothing, so the toggle must not be gated on it.
+        if (typeof d.fullText === "string" && d.fullText.length > 0) {
+          custom["sent"] = {
+            fullText: d.fullText,
+            injected: Array.isArray(d.injected) ? (d.injected as CadreSentPayload["injected"]) : [],
+          } satisfies CadreSentPayload;
+        }
         out.push({
           role: "user",
           id: id(),
           content: [{ type: "text", text: str(d.text) }],
-          metadata: { custom: { author } },
+          metadata: { custom },
         });
         runId += 1;
         break;

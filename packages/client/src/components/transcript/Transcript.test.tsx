@@ -156,6 +156,42 @@ describe("transcript rendering", () => {
     expect(turnFor("not yet").className).toContain("mt-4");
   });
 
+  /**
+   * A turn carries what the person typed and, when they differ, what the model was actually sent -
+   * an expanded slash command, a prepended AGENTS.md. The bubble is the human's words; the payload
+   * sits behind a disclosure so an agent stays debuggable without putting words in someone's mouth.
+   */
+  it("shows the typed text in the bubble and the sent payload behind a disclosure", () => {
+    const full = `<agents-instructions>${"x".repeat(500)}</agents-instructions>\nship it`;
+    const { container } = mount(
+      [evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it", fullText: full, injected: [{ kind: "agents_instructions", chars: 521 }] })],
+      { viewerUserId: "u-2" },
+    );
+    expect(screen.getByText("ship it")).toBeDefined();
+    // The payload is present but collapsed, and the summary says how much was added.
+    const details = container.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details?.open).toBe(false);
+    expect(screen.getByText(/full input sent to the model/)).toBeDefined();
+    expect(screen.getByText(/521/)).toBeDefined();
+  });
+
+  it("offers no disclosure when the payload is exactly what was typed", () => {
+    const { container } = mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], {
+      viewerUserId: "u-2",
+    });
+    expect(container.querySelector("details")).toBeNull();
+  });
+
+  /** A rewritten slash command strips nothing, so the toggle must not be gated on `injected`. */
+  it("still offers the payload when nothing was stripped", () => {
+    const { container } = mount(
+      [evt(0, "user_message", { userId: "u-2", name: "Grace", text: "/model fable", fullText: "<command-name>model</command-name>", injected: [] })],
+      { viewerUserId: "u-2" },
+    );
+    expect(container.querySelector("details")).not.toBeNull();
+  });
+
   /** No attribution at all means there is nothing to label - and no invented name to label with. */
   it("labels an unattributed turn with nothing rather than a placeholder", () => {
     mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9" });

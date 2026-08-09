@@ -17,6 +17,9 @@ import { PlatformProvider } from "../platform/context.js";
 import { resetWorkbenchFileSystems, setWorkbenchFileSystems } from "../workbench/services.js";
 import type { Platform } from "../platform/types.js";
 import type { RoutableSession } from "../workbench/services.js";
+import { explorerRoots, type WorkspaceRootSpec } from "../workbench/roots.js";
+import { detectWindows } from "../workbench/fsProvider.js";
+import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
@@ -30,7 +33,6 @@ import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
-import { ExplorerSection } from "../components/ExplorerSection.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
 import { AppProvider, useSessionState } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
@@ -81,13 +83,23 @@ declare global {
       mounted(): string[];
       /** The Explorer's roots, as `cadre://` URI strings. */
       roots(): Promise<string[]>;
+      /** The Explorer's roots *with their labels* - the half a URI list cannot show. */
+      folders(): Promise<{ uri: string; name: string }[]>;
       /**
-       * Replace the session snapshot the workbench reconciles roots against, then
-       * reconcile. `setSessionSource` is the production seam - `src/main.tsx`
+       * Replace the snapshot the workbench reconciles roots against, then
+       * reconcile. `setWorkspaceSource` is the production seam - `src/main.tsx`
        * feeds it from the store - so driving it here tests the real function
        * rather than a parallel one.
+       *
+       * Roots and sessions are separate arguments because they are separate
+       * concerns: roots are what the Explorer *shows*, sessions are what the
+       * `cadre://` provider may *read*, and a test has to be able to move one
+       * without the other.
        */
-      setSessions(sessions: { sessionId: string; cwd: string; machineId: string }[]): Promise<void>;
+      setWorkspace(next: {
+        roots?: { machineId: string; path: string; label: string }[];
+        sessions?: { sessionId: string; cwd: string; machineId: string }[];
+      }): Promise<void>;
       openFile(path: string): Promise<void>;
       back(): Promise<void>;
       forward(): Promise<void>;
@@ -217,16 +229,35 @@ function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser 
 // app does.
 let activeScenarioStore: StoreApi<SessionState> | undefined;
 
-export function scenarioSessionSource(): { sessions: RoutableSession[]; localMachineId: string } {
+/**
+ * The scenario page's half of the production seam.
+ *
+ * It derives roots through the same `explorerRoots` the app does rather than
+ * listing them by hand, so a scenario that seeds a project and its worktrees gets
+ * exactly the tree the app would build from the same store - which is what makes
+ * a workbench screenshot evidence about the app rather than about the fixture.
+ */
+export function scenarioWorkspaceSource(): {
+  roots: WorkspaceRootSpec[];
+  sessions: RoutableSession[];
+  localMachineId: string;
+} {
   const state = activeScenarioStore?.getState();
   const sessions = [...(state?.sessions.values() ?? [])].map((session) => ({
     sessionId: session.sessionId, cwd: session.cwd, machineId: session.machineId,
   }));
+  const roots = explorerRoots({
+    projects: [...(state?.projects.values() ?? [])],
+    worktrees: state?.worktrees ?? new Map(),
+    sessions,
+    machineNames: new Map([...(state?.machines ?? [])].map(([id, machine]) => [id, machine.name])),
+    windows: detectWindows(),
+  });
   // Scenarios have no daemon to name the local machine, so the active session's
   // machine stands in for it - that is the machine whose files a scenario can
   // actually open.
   const active = state?.activeSessionId ? state.sessions.get(state.activeSessionId) : undefined;
-  return { sessions, localMachineId: active?.machineId ?? "local" };
+  return { roots, sessions, localMachineId: active?.machineId ?? "local" };
 }
 
 /** A Platform with no daemon and no disk: the workbench filesystem is injected separately. */
@@ -437,12 +468,23 @@ function WorkbenchBoot({
       // about the service it is meant to gate.
       const panes = await import("../workbench/panes.js");
       const history = await import("../workbench/history.js");
+      let pinned = scenarioWorkspaceSource();
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
         roots: () => workbench.workspaceRoots(),
-        async setSessions(sessions) {
-          workbench.setSessionSource(() => ({ sessions, localMachineId: machineId }));
+        folders: () => workbench.workspaceFolders(),
+        async setWorkspace(next) {
+          // Accumulated, not re-derived: once a test has pinned the workspace it
+          // must stay pinned, or changing only the roots would quietly restore
+          // the sessions from the store underneath it.
+          pinned = {
+            roots: next.roots ?? pinned.roots,
+            sessions: next.sessions ?? pinned.sessions,
+            localMachineId: machineId,
+          };
+          const snapshot = pinned;
+          workbench.setWorkspaceSource(() => snapshot);
           await workbench.syncWorkspaceRoots();
         },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
@@ -506,10 +548,40 @@ async function typeIntoActiveEditor(text: string): Promise<void> {
   for (let attempts = 0; attempts < 100 && !document.querySelector(".tab.dirty"); attempts += 1) await sleep(25);
 }
 
-/** A second checkout on the same machine, for the multi-root Explorer. */
+/**
+ * The worktree of the workbench project, and a directory nobody registered.
+ *
+ * Two different reasons a second root exists, in one fixture: `WORKTREE_CWD` is a
+ * *worktree* of the registered project, so it is a labelled sibling of the
+ * primary checkout (`cadre (feat/sidebar)` beside `cadre (main)`); `SIDECAR_CWD`
+ * belongs to no project at all and is only there because a session is running in
+ * it. Everything the redesign turns on is visible in one screenshot.
+ */
+const WORKTREE_CWD = "C:/work/cadre-sidebar";
+const WORKTREE_FILE_PATH = `${WORKTREE_CWD}/packages/client/src/sample.ts`;
 const SIDECAR_CWD = "C:/work/sidecar";
 const SIDECAR_FILE_PATH = `${SIDECAR_CWD}/notes.md`;
-const SIDECAR_FILE_SOURCE = "# Sidecar\n\nA second checkout, open in its own session.\n";
+const SIDECAR_FILE_SOURCE = "# Sidecar\n\nA directory no project claims, with a session running in it.\n";
+
+/** The registered project the workbench scenarios take their roots from. */
+const WORKBENCH_PROJECT: ProjectInfo = {
+  projectId: "project-cadre",
+  machineId: "machine-studio",
+  name: "cadre",
+  path: EDITOR_CWD,
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
+  },
+  defaultRef: "main",
+  health: "ok",
+};
+
+const WORKBENCH_WORKTREES: WorktreeInfo[] = [
+  { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: EDITOR_CWD, isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
+  { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: WORKTREE_CWD, isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
+];
 
 /**
  * A workbench scenario: the real `AppShell` over a seeded store, with the
@@ -517,34 +589,62 @@ const SIDECAR_FILE_SOURCE = "# Sidecar\n\nA second checkout, open in its own ses
  * and the editor have something to read.
  */
 function workbenchScenario(
-  options: ScenarioOptions & { openFile?: boolean; dirty?: boolean; secondRoot?: boolean },
+  options: ScenarioOptions & {
+    openFile?: boolean;
+    dirty?: boolean;
+    secondRoot?: boolean;
+    openWorktreeMenu?: boolean;
+  },
 ): ReactElement {
   const { store, controller } = createScenarioContext(options);
   seedMachines(store, [MACHINES[0]]);
+  // The project is what the Explorer's roots come from now, so every workbench
+  // scenario seeds one - a shell with sessions and no project would have an empty
+  // file tree, which is the state this redesign exists to stop being normal.
+  store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT] });
   seedSession(
     store,
-    claudeSession("session-editor", EDITOR_CWD, { machineId: "machine-studio", lastSeq: 5 }),
+    claudeSession("session-editor", EDITOR_CWD, {
+      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 5,
+    }),
     { active: true },
   );
   seedTranscript(store, "session-editor", transcriptSample());
   if (options.secondRoot) {
-    // A second session in a *different checkout on the same machine*: the case
-    // the Explorer used to collapse to one root. Not made active, so the shell
-    // still opens `session-editor` and the difference is the tree, not the tab.
+    // Two second roots, for the two different reasons one exists: a *worktree* of
+    // the same project, which must read as its labelled sibling, and a session in
+    // a directory no project claims, which must not simply vanish from the tree.
+    store.getState().applyEvent({
+      type: "worktree.list.result",
+      projectId: "project-cadre",
+      worktrees: WORKBENCH_WORKTREES,
+    });
     seedSession(
       store,
       claudeSession("session-sidecar", SIDECAR_CWD, { machineId: "machine-studio", lastSeq: 2 }),
     );
     seedTranscript(store, "session-sidecar", [
-      { kind: "assistant_text", data: { text: "Working in the sidecar checkout." } },
+      { kind: "assistant_text", data: { text: "Working in a directory no project claims." } },
     ]);
   }
   const platform = scenarioPlatform();
+  // The same two calls `src/main.tsx` makes, so the Explorer's context menu on a
+  // worktree root offers what the app would offer and dispatches through the real
+  // controller (the mock transport records what it sends).
+  setWorktreeActionHost({
+    merge: (worktreeId) => controller.mergeWorktree(worktreeId),
+    discard: (worktreeId) => controller.removeWorktree(worktreeId),
+  });
+  setWorktreeRoots(
+    worktreeRootEntries({ projects: store.getState().projects.values(), worktrees: store.getState().worktrees }),
+  );
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
   installMemoryFileSystem({
     [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
-    ...(options.secondRoot ? { [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE } : {}),
+    ...(options.secondRoot
+      ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
+      : {}),
   });
   return (
     <PlatformProvider value={platform}>
@@ -557,6 +657,7 @@ function workbenchScenario(
             openPath={options.openFile ? EDITOR_FILE_PATH : undefined}
             dirty={options.dirty}
           />
+          {options.openWorktreeMenu ? <AutoContextMenu rowText="cadre (feat/sidebar)" /> : null}
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
           </Suspense>
@@ -564,6 +665,58 @@ function workbenchScenario(
       )}
     </PlatformProvider>
   );
+}
+
+/**
+ * Right-click an Explorer row and hold the scenario loading until the menu is up.
+ *
+ * The worktree actions live on a VS Code context menu, so the only way to shoot
+ * them is to open one - there is no React surface to render directly. Two things
+ * this has to respect, both of them undocumented and both of them silent when got
+ * wrong: the row does not exist until the tree has resolved its roots (hence the
+ * poll), and `MenuActionViewItem` arms its mouse-up handler on a 100 ms
+ * `RunOnceScheduler` so that the click which *opened* the menu cannot activate an
+ * item - so the shot waits past that too, or a screenshot run that happens to
+ * click would find the menu inert.
+ */
+function AutoContextMenu({ rowText }: { rowText: string }) {
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      // After the boot handle exists, not merely after the row does. `WorkbenchBoot`
+      // opens the active session's editor on its way up, and the focus change that
+      // costs would dismiss a context view opened before it - leaving a screenshot
+      // with no menu and no error to say why.
+      for (let waited = 0; waited < 400 && !cancelled && !window.__cadreWorkbench; waited += 1) await sleep(25);
+      await sleep(100);
+      for (let attempts = 0; attempts < 400 && !cancelled; attempts += 1) {
+        const row = [...document.querySelectorAll<HTMLElement>(".explorer-folders-view .monaco-list-row")].find(
+          (candidate) => candidate.textContent?.includes(rowText),
+        );
+        if (row) {
+          const box = row.getBoundingClientRect();
+          row.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: Math.round(box.x + box.width / 2),
+              clientY: Math.round(box.y + box.height / 2),
+            }),
+          );
+          for (let waited = 0; waited < 80 && !document.querySelector(".monaco-menu"); waited += 1) await sleep(25);
+          await sleep(150);
+          break;
+        }
+        await sleep(25);
+      }
+      if (!cancelled) setDone(true);
+    })();
+    return () => { cancelled = true; };
+  }, [rowText]);
+
+  return done ? null : <div data-scenario-loading className="sr-only" />;
 }
 
 function AutoLoginPanel({
@@ -840,13 +993,14 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
  * The rail beside the sidebar's *contents*.
  *
  * After the views cutover the real sidebar is VS Code's sidebar part, and its
- * panes are the same `ChatList` / `ExplorerSection` components rendered through a
- * portal. These scenarios exist to shoot those components and the switcher above
- * them, so they compose them directly rather than booting the whole workbench -
- * which keeps them fast and deterministic. The *composition* (both panes visible
- * at once, resizable, in one container) is covered by `workbench-shell` and by
- * the layout assertions in `e2e/workbench.spec.ts`, which is where a claim about
- * the sidebar part belongs.
+ * pane is the same `ChatList` rendered through a portal. These scenarios exist to
+ * shoot that component and the switcher above it, so they compose them directly
+ * rather than booting the whole workbench - which keeps them fast and
+ * deterministic. The *composition* (chat and file panes visible at once,
+ * resizable, in one container) is covered by `workbench-shell` and by the layout
+ * assertions in `e2e/workbench.spec.ts`, which is where a claim about the sidebar
+ * part belongs. The file tree itself is not composable this way at all, which is
+ * the other reason it is only ever shot through `workbench-*`.
  */
 function sidebarFrame(): ReactNode {
   return (
@@ -864,7 +1018,6 @@ function SidebarPanes() {
       <ProjectSwitcher />
       <div className="flex min-h-0 flex-1 flex-col divide-y divide-border">
         {sections.chat ? <ChatList onOpenSession={() => {}} /> : null}
-        {sections.explorer ? <ExplorerSection onOpenSession={() => {}} /> : null}
       </div>
     </div>
   );
@@ -1518,37 +1671,11 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "worktree-actions",
     title: "Worktree Actions",
-    description: "Sidebar git project with a non-primary worktree exposing the ... actions menu.",
+    description:
+      "The worktree root's Explorer context menu: Merge and Discard, the two actions the retired "
+      + "Projects pane owned and the only ones that act on a worktree rather than a project.",
     render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      seedMachines(store, [MACHINES[0]]);
-      store.getState().applyEvent({
-        type: "project.list.result",
-        projects: [
-          {
-            projectId: "p-1",
-            machineId: "machine-studio",
-            name: "cadre",
-            path: "/repo",
-            vcs: {
-              kind: "git",
-              refKind: "branch",
-              capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false },
-            },
-            defaultRef: "main",
-            health: "ok",
-          },
-        ],
-      });
-      store.getState().applyEvent({
-        type: "worktree.list.result",
-        projectId: "p-1",
-        worktrees: [
-          { worktreeId: "w-1", projectId: "p-1", ref: "main", path: "/repo", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-24T08:00:00Z" },
-          { worktreeId: "w-2", projectId: "p-1", ref: "feat/x", path: "/wt/feat-x", isPrimary: false, status: { state: "dirty", changedFiles: 3 }, lastActivityAt: "2026-06-24T10:00:00Z" },
-        ],
-      });
-      return renderApp(store, controller);
+      return workbenchScenario({ themeMode: "light", secondRoot: true, openWorktreeMenu: true });
     },
   },
   {
@@ -1962,8 +2089,10 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "workbench-multi-root",
-    title: "Workbench - two project roots",
-    description: "Two sessions in different checkouts on one machine, each an Explorer root.",
+    title: "Workbench - project roots",
+    description:
+      "One project's two worktrees as labelled Explorer siblings - cadre (main), cadre (feat/sidebar) - "
+      + "plus the directory a session is running in that no project claims.",
     render() {
       return workbenchScenario({ themeMode: "light", secondRoot: true });
     },
@@ -2253,13 +2382,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "sidebar-projects-collapsed",
-    title: "Sidebar Projects Collapsed",
-    description: "The projects tree hidden from the rail; the chat list takes the whole sidebar.",
+    id: "sidebar-project-unhealthy",
+    title: "Sidebar Project Unhealthy",
+    description:
+      "A project whose VCS cannot be reached: marked in the switcher list and offering the reconnect "
+      + "the retired Projects pane used to own.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      store.getState().setSidebarSection("explorer", false);
+      store.getState().applyEvent({
+        type: "project.lifecycle",
+        change: "health",
+        project: { ...SIDEBAR_PROJECT, health: "unreachable" },
+      });
       return renderComponent(store, controller, sidebarFrame());
     },
   },

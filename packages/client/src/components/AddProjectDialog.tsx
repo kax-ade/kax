@@ -40,8 +40,14 @@ function canWrite(role: WorkspaceRole): boolean {
  * The workspace fallback is deliberately tighter than the tree's: `workspaces[0]` stands in only
  * when *nothing* is selected. A `workspaceId` that is set but absent from the tree means the
  * selected workspace was removed or is not this user's, and quietly creating the project in an
- * unrelated workspace is worse than not offering the action. `ExplorerSection` keeps the loose
- * rule because it only decides what to *display*.
+ * unrelated workspace is worse than not offering the action. The looser rule - fall back to the
+ * first workspace - is fine for anything that only decides what to *display*, which is why
+ * `session-list.ts` keeps it for the switcher's entry list.
+ *
+ * This verdict answers "may I add a project or a checkout **to a workspace**". It deliberately does
+ * not answer "may I create a workspace": a user whose every workspace is read-only, or who has
+ * none, is exactly the user who needs to create one, so `ProjectSwitcher` gates that on the
+ * presence of an org tree instead.
  */
 export function useAddProjectTarget(): AddProjectTarget {
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);

@@ -1,6 +1,6 @@
 /**
- * The sidebar views: our chat list and project tree, registered as VS Code views
- * **in the same view container as the built-in file explorer**.
+ * The sidebar views: our chat list, registered as a VS Code view **in the same
+ * view container as the built-in file explorer**.
  *
  * ## Why one container is not a detail
  *
@@ -18,8 +18,18 @@
  * | view id | pane | owner |
  * |---|---|---|
  * | `cadre.chats` | conversation list | ours, via portal |
- * | `cadre.projects` | project / worktree / session tree | ours, via portal |
  * | `workbench.explorer.fileView` | file tree | VS Code |
+ *
+ * ## Where the Projects pane went
+ *
+ * There was a third view, `cadre.projects`, holding a project / worktree /
+ * session tree. It is gone: every kind of browsing it offered was duplicated -
+ * its sessions by the chat list, its projects by the switcher above it, and its
+ * worktrees by the file tree, which now takes its roots from exactly those
+ * projects and worktrees (`roots.ts`). What was *not* duplicated were its
+ * actions, and those moved rather than being dropped: merge and discard to the
+ * worktree root's Explorer context menu (`explorerActions.ts`), and spawn,
+ * share, reconnect, "new workspace" and "add checkout" to the project switcher.
  *
  * The activity bar is **not** mounted: the rail is ours because it carries
  * sign-in, daemon and connection state that no VS Code contribution models. It
@@ -27,30 +37,23 @@
  */
 
 import { ChatList } from "../components/ChatList.js";
-import { ExplorerSection } from "../components/ExplorerSection.js";
 import { useController } from "../react/context.js";
 import { addPortal } from "./portals.js";
 import {
   CHAT_VIEW_ID,
   EMPTY_EXPLORER_VIEW_ID,
   EXPLORER_VIEW_CONTAINER_ID,
-  PROJECTS_VIEW_ID,
 } from "./sidebarViews.js";
 
 /**
- * These take no props: the pane is created by VS Code, so there is nowhere to
- * thread a callback in from. They read the controller from context instead -
- * which works precisely because the portal keeps them inside the app's React
- * tree (see `portals.tsx`).
+ * Takes no props: the pane is created by VS Code, so there is nowhere to thread a
+ * callback in from. It reads the controller from context instead - which works
+ * precisely because the portal keeps it inside the app's React tree (see
+ * `portals.tsx`).
  */
 function ChatsView() {
   const controller = useController();
   return <ChatList heading={false} onOpenSession={(id) => controller.openSession(id)} />;
-}
-
-function ProjectsView() {
-  const controller = useController();
-  return <ExplorerSection heading={false} onOpenSession={(id) => controller.openSession(id)} />;
 }
 
 let registered: { dispose(): void } | undefined;
@@ -96,34 +99,23 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
       canToggleVisibility: true,
       renderBody: (body) => addPortal(body, <ChatsView />),
     }),
-    registerCustomView({
-      id: PROJECTS_VIEW_ID,
-      name: "Projects",
-      order: -1,
-      location: ViewContainerLocation.Sidebar,
-      viewContainer: container,
-      collapsed: false,
-      canMoveView: true,
-      canToggleVisibility: true,
-      renderBody: (body) => addPortal(body, <ProjectsView />),
-    }),
   ];
 
   /**
    * Drop VS Code's "No Folder Opened" view, and **keep** dropping it.
    *
    * It renders whenever the workspace has no folder - which for CADRE is simply
-   * "no session is open yet" - and its only affordances are **Open Folder** and
-   * **Open Recent**, wired to commands this app does not implement. A pair of
-   * dead buttons is worse than an empty pane, and the pane is not empty anyway:
-   * Chats and Projects are right above it.
+   * "nothing is registered and nothing is running yet" - and its only affordances
+   * are **Open Folder** and **Open Recent**, wired to commands this app does not
+   * implement. A pair of dead buttons is worse than an empty pane, and the pane
+   * is not empty anyway: Chats is right above it.
    *
    * A one-shot deregistration is not enough, and the gap is invisible until the
-   * *last* session closes. `ExplorerViewletViewsContribution` re-registers the
-   * view from `onDidChangeWorkspaceFolders` whenever the folder count reaches
-   * zero, so with roots now coming and going (`syncWorkspaceRoots`) the button
-   * pair reappears the moment a user closes their last project - a screen nobody
-   * looks at during development, because fixtures seed a session first.
+   * *last* root goes. `ExplorerViewletViewsContribution` re-registers the view
+   * from `onDidChangeWorkspaceFolders` whenever the folder count reaches zero,
+   * so with roots coming and going (`syncWorkspaceRoots`) the button pair
+   * reappears the moment a user removes their last project - a screen nobody
+   * looks at during development, because fixtures seed a project first.
    */
   let emptyView = viewRegistry.getViews(container).find((view) => view.id === EMPTY_EXPLORER_VIEW_ID);
   const dropEmptyView = () => {

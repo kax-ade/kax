@@ -1,0 +1,212 @@
+/**
+ * Where the Explorer's roots come from: **registered projects and their
+ * worktrees**, not open sessions.
+ *
+ * ## Why not session cwds
+ *
+ * Deriving one root per distinct `(machine, session cwd)` was never designed -
+ * it is what fell out of the cutover, and it has three consequences a user
+ * feels. The tree **churns with agent activity**: a session starts and a root
+ * appears, it ends and the root goes. A project with several worktrees shows as
+ * **flat siblings with near-identical names** and nothing saying they are one
+ * project. And the **primary checkout is missing entirely** whenever nothing
+ * happens to be running in it.
+ *
+ * Projects and worktrees are the durable structure: the user registered the
+ * project, the daemon enumerates its worktrees, and neither moves because an
+ * agent finished a turn.
+ *
+ * ## Why the label carries the project name
+ *
+ * VS Code's roots are flat - a workspace folder cannot contain another - and
+ * CADRE's worktrees live under `~/.cadre/worktrees`, *outside* the project
+ * directory, so "the project folder with its worktrees inside it" is not a shape
+ * the Explorer can express. What it does offer is a folder **name** independent
+ * of the path (`IWorkspaceFolderCreationData.name`), so the relationship is
+ * carried in the label instead: `cadre (main)`, `cadre (feat/sidebar)`. Flat
+ * siblings, but legible ones.
+ *
+ * ## The session that belongs to no project
+ *
+ * A session whose cwd is under no project root gets a root of its own, named
+ * after its directory. That is the deliberate choice between two imperfect
+ * options: an extra root is explainable ("something is running here"), whereas
+ * silently having no root means the file tree cannot show the files of a session
+ * the user is looking at, and nothing on screen says why. It is also the normal
+ * state of a machine with nothing registered - mirrored, human-started sessions
+ * discovered on disk - so the alternative would be an empty Explorer for a large
+ * share of users.
+ *
+ * Nesting is resolved by shallowest-first: a session inside a directory that is
+ * already a root (project or otherwise) adds nothing.
+ *
+ * Pure, and free of VS Code imports on purpose: this is the part with rules in
+ * it, so it is the part that is unit-tested. `services.ts` only registers and
+ * reconciles what this returns.
+ */
+
+import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { isUnderRoot, normalize } from "../fs/sandbox.js";
+
+/** One Explorer root: where it is, and what it is called. */
+export interface WorkspaceRootSpec {
+  machineId: string;
+  /** Absolute, normalized (forward slashes, no `.`/`..` segments). */
+  path: string;
+  /** The folder name the Explorer shows - `project (ref)` for a worktree. */
+  label: string;
+}
+
+/** The bit of a session this module needs. */
+export interface RootSession {
+  cwd: string;
+  machineId: string;
+}
+
+export interface ExplorerRootsInput {
+  projects: readonly ProjectInfo[];
+  /** Keyed by `projectId`, exactly as the store holds it. */
+  worktrees: ReadonlyMap<string, readonly WorktreeInfo[]>;
+  sessions: readonly RootSession[];
+  /**
+   * What to call each machine, for the one thing a label cannot leave out.
+   *
+   * A project checked out on two machines produces two roots with the *same*
+   * name - `cadre (main)` twice - and multi-machine is CADRE's normal case, not
+   * an edge one. So a label that would otherwise be ambiguous is qualified with
+   * the machine, and only then: a single-machine user never sees machine names
+   * they did not ask for. Missing from the map means the id stands in, which is
+   * still an answer.
+   */
+  machineNames?: ReadonlyMap<string, string>;
+  /**
+   * Fold path case when deduplicating. Windows only, matching `fsProvider`'s
+   * single case-folding policy: folding everywhere would merge `/work/Foo` and
+   * `/work/foo` - two different checkouts on a case-sensitive filesystem - into
+   * one root, and the second tree would simply never appear.
+   *
+   * **This is the UI host's OS, not the addressed machine's**, and that is a known
+   * approximation carried over from the code this replaced. `fsProvider` folds
+   * per-machine for *reads* (`machine.windows`), but that flag is discovered by
+   * the provider on first contact and is not in the store, so there is nothing
+   * better to consult at the moment the folder list is computed. The cost is
+   * confined to deduplication: a Windows client driving a case-sensitive machine
+   * merges two roots differing only in case.
+   */
+  windows?: boolean;
+}
+
+/**
+ * The Explorer's roots, in the order they should appear.
+ *
+ * Projects first (by name, then machine), each contributing its worktrees with
+ * the primary one leading; then the session directories no project claims, from
+ * shallowest to deepest so a nested session folds into its parent rather than
+ * appearing beside it.
+ */
+export function explorerRoots(input: ExplorerRootsInput): WorkspaceRootSpec[] {
+  const windows = input.windows ?? false;
+  const fold = (value: string) => (windows ? value.toLowerCase() : value);
+  // The machine id folds unconditionally: it becomes a URI authority, which
+  // `URI.toString()` lower-cases, so two ids differing only in case are one
+  // machine by construction (see `fsProvider.toAuthority`).
+  const seen = new Set<string>();
+  const roots: WorkspaceRootSpec[] = [];
+
+  function add(machineId: string, rawPath: string, label: string): void {
+    if (!machineId || !rawPath) return;
+    const path = normalize(rawPath);
+    if (!path) return;
+    const key = `${machineId.toLowerCase()}|${fold(path)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push({ machineId, path, label });
+  }
+
+  for (const project of [...input.projects].sort(byProject)) {
+    const worktrees = [...(input.worktrees.get(project.projectId) ?? [])].sort(byWorktree);
+    if (worktrees.length === 0) {
+      // No worktree list yet (it arrives on its own message), or a VCS with no
+      // isolation at all. The project's own directory is the root, under its
+      // plain name; the label gains its `(ref)` when the list lands.
+      add(project.machineId, project.path, project.name);
+      continue;
+    }
+    for (const worktree of worktrees) {
+      add(project.machineId, worktree.path, `${project.name} (${worktree.ref})`);
+    }
+  }
+
+  const loose = input.sessions
+    .filter((session) => session.cwd && session.machineId)
+    .map((session) => ({ machineId: session.machineId, path: normalize(session.cwd) }))
+    .filter((session) => session.path)
+    // Shallowest first, so a session in a subdirectory of another session's cwd
+    // is absorbed by it instead of adding a second, nested-looking root.
+    .sort((a, b) => fold(a.path).localeCompare(fold(b.path)));
+
+  for (const session of loose) {
+    const covered = roots.some(
+      (root) =>
+        root.machineId.toLowerCase() === session.machineId.toLowerCase() &&
+        isUnderRoot(fold(root.path), fold(session.path)),
+    );
+    if (covered) continue;
+    add(session.machineId, session.path, basename(session.path));
+  }
+
+  return disambiguate(roots, input.machineNames);
+}
+
+/**
+ * Qualify any label that more than one root would answer to.
+ *
+ * Only the ambiguous ones: a label is the whole point of this design, and
+ * appending a machine to every root would spend it on a distinction most users
+ * do not have.
+ */
+function disambiguate(
+  roots: WorkspaceRootSpec[],
+  machineNames: ReadonlyMap<string, string> | undefined,
+): WorkspaceRootSpec[] {
+  const counts = new Map<string, number>();
+  for (const root of roots) counts.set(root.label, (counts.get(root.label) ?? 0) + 1);
+  if ([...counts.values()].every((count) => count === 1)) return roots;
+  return roots.map((root) =>
+    (counts.get(root.label) ?? 0) > 1
+      ? { ...root, label: `${root.label} · ${machineNames?.get(root.machineId) ?? root.machineId}` }
+      : root,
+  );
+}
+
+/** The last path segment - what a directory with no project to name it is called. */
+export function basename(path: string): string {
+  const normalized = normalize(path);
+  const trimmed = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+  const cut = trimmed.lastIndexOf("/");
+  return (cut === -1 ? trimmed : trimmed.slice(cut + 1)) || trimmed || path;
+}
+
+/**
+ * The order projects are visited in, exported so anything deriving a *parallel*
+ * view of the same roots (`explorerActions.worktreeRootEntries`) visits them the
+ * same way. Both resolve a duplicate `(machine, path)` by keeping the first, and
+ * "the first" only means the same thing in both if the walk does.
+ */
+export function byProject(a: ProjectInfo, b: ProjectInfo): number {
+  return (
+    compare(a.name, b.name) ||
+    compare(a.machineId, b.machineId) ||
+    compare(a.projectId, b.projectId)
+  );
+}
+
+/** Primary first - the checkout the user thinks of as "the project" - then by ref. */
+function byWorktree(a: WorktreeInfo, b: WorktreeInfo): number {
+  if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+  return compare(a.ref, b.ref) || compare(a.worktreeId, b.worktreeId);
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

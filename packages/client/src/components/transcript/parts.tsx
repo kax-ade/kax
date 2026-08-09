@@ -14,6 +14,7 @@ import {
   type CadreAuthor,
   type CadreErrorData,
   type CadrePermissionRequestData,
+  type CadreSentPayload,
   type CadreStatusData,
   type CadreTranscriptLineData,
   type CadreUnknownData,
@@ -201,9 +202,28 @@ export function useUserTurn(): UserTurn {
 }
 
 /** `user_message` text. Whose it is decides which side and which fill; `UserMessage` aligns it. */
+/**
+ * The payload a turn was sent with, when it differs from what the person typed.
+ *
+ * Module-level and primitive-returning for the reason documented above `selectAuthorId`:
+ * `useAuiState` memoizes on selector identity and settles with `Object.is`, so returning the
+ * object itself would re-render on every tick.
+ */
+function sentOf(message: unknown): CadreSentPayload | undefined {
+  const sent = (message as MessageLike | undefined)?.metadata?.custom?.["sent"];
+  return typeof sent === "object" && sent !== null ? (sent as CadreSentPayload) : undefined;
+}
+
+const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.fullText ?? "";
+const selectSentInjectedChars = (state: TurnState): number =>
+  (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
+
 export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
   const { mine } = useUserTurn();
+  const fullText = useAuiState(selectSentFullText);
+  const injectedChars = useAuiState(selectSentInjectedChars);
   return (
+    <>
     <div
       className={cn(
         BUBBLE,
@@ -214,6 +234,20 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
     >
       {text}
     </div>
+      {fullText.length > 0 ? (
+        <div className={cn(MEASURE, "min-w-0 text-xs text-muted-foreground")}>
+          <Disclosure
+            open={false}
+            summary={
+              injectedChars > 0
+                ? `full input sent to the model (+${injectedChars.toLocaleString()} injected chars)`
+                : "full input sent to the model"
+            }
+            body={fullText}
+          />
+        </div>
+      ) : null}
+    </>
   );
 };
 

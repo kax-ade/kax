@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
-import { SCENARIOS, scenarioSessionSource } from "./registry.js";
+import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost } from "../workbench/host.js";
-import { initWorkbench, setSessionSource } from "../workbench/services.js";
+import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
@@ -96,7 +96,7 @@ const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenari
 // tokens onto :root - registerCadreThemes snapshots those tokens, so starting
 // the workbench first would register colourless themes and the editor would fall
 // back to Monaco's stock palette.
-setSessionSource(scenarioSessionSource);
+setWorkspaceSource(scenarioWorkspaceSource);
 void initWorkbench(host);
 
 root.render(element);
