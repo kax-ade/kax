@@ -1,6 +1,20 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
+/**
+ * The bubble a turn's text is drawn in.
+ *
+ * Markdown rendering put block elements between a turn's text and the box that carries its fill,
+ * border and padding, so `getByText` now lands *inside* the bubble and its box is inset by the
+ * bubble's `px-3`. Every geometry assertion below is a claim about where the bubble sits, so they
+ * climb to it. `data-turn` is on the two bubble components in `transcript/parts.tsx` and exists
+ * for exactly this: after markdown there is no longer a class or a text node that reliably
+ * identifies the box rather than something inside it.
+ */
+function bubbleOf(text: Locator): Locator {
+  return text.locator("xpath=ancestor-or-self::*[@data-turn][1]");
+}
+
 async function expandDetails(details: Locator): Promise<void> {
   if ((await details.getAttribute("open")) === null) {
     await details.locator("summary").click();
@@ -186,7 +200,7 @@ test("read-only mirror shows badge and takeover control", async ({ page }) => {
 test("a mirror typed at this machine puts the reader's turns on the right", async ({ page }) => {
   await gotoScenario(page, "mirror-local-turns");
   const viewport = page.getByLabel("transcript");
-  const turn = viewport.getByText("Fix it and add the regression.");
+  const turn = bubbleOf(viewport.getByText("Fix it and add the regression."));
   const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
 
   expect(viewportBox!.x + viewportBox!.width - (turnBox!.x + turnBox!.width)).toBeLessThan(24);
@@ -198,7 +212,7 @@ test("a mirror typed at this machine puts the reader's turns on the right", asyn
 test("a mirror from another machine leaves those turns on the left", async ({ page }) => {
   await gotoScenario(page, "mirror-remote-turns");
   const viewport = page.getByLabel("transcript");
-  const turn = viewport.getByText("Fix it and add the regression.");
+  const turn = bubbleOf(viewport.getByText("Fix it and add the regression."));
   const [turnBox, viewportBox] = await Promise.all([turn.boundingBox(), viewport.boundingBox()]);
 
   expect(turnBox!.x - viewportBox!.x).toBeLessThan(24);
@@ -212,7 +226,12 @@ test("a mirror from another machine leaves those turns on the left", async ({ pa
 test("a long prompt is clamped, expands in place, and keeps its side", async ({ page }) => {
   await gotoScenario(page, "long-prompt-clamped");
   const viewport = page.getByLabel("transcript");
-  const bubble = viewport.getByText(/^1\. we should only show the files/);
+  /**
+   * By `data-turn`, not by its opening words. Expanded, the prompt is markdown - and it happens to
+   * begin "1. ", so CommonMark reads it as an ordered list and the "1." becomes a *marker* rather
+   * than text. A text locator would therefore find the collapsed bubble and lose the expanded one.
+   */
+  const bubble = viewport.locator("[data-turn=user]").filter({ hasText: "we should only show the files" });
   const toggle = page.getByRole("button", { name: /show the whole prompt/i });
 
   // Exactly one, on the one long *human* turn - the agent's reply below is longer still and
@@ -276,9 +295,9 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   await gotoScenario(page, "multi-human-chat");
 
   const viewport = page.getByLabel("transcript");
-  const mine = viewport.getByText("Take the second one.");
-  const theirs = viewport.getByText("That matches what I saw on the laptop yesterday.");
-  const agent = viewport.getByText(/Moving the acknowledgement/);
+  const mine = bubbleOf(viewport.getByText("Take the second one."));
+  const theirs = bubbleOf(viewport.getByText("That matches what I saw on the laptop yesterday."));
+  const agent = bubbleOf(viewport.getByText(/Moving the acknowledgement/));
 
   const [mineBox, theirsBox, agentBox, viewportBox] = await Promise.all([
     mine.boundingBox(),
@@ -600,4 +619,71 @@ test("editor dirty tab marks the file tab unsaved", async ({ page }) => {
   await expect(page.getByText("unsaved scenario edit")).toBeVisible();
   await expect(page.locator(".tab.dirty")).toHaveCount(1);
   await expect(page.locator(".tab.dirty")).toContainText("sample.ts");
+});
+
+/**
+ * Markdown in the transcript.
+ *
+ * Three properties, and two of them are about what does *not* happen: raw HTML must not become
+ * markup, and a link must not take the webview with it. The third is the visible one - agent
+ * output is drawn as a document rather than as its source.
+ */
+test.describe("transcript markdown", () => {
+  test("renders an agent turn as markdown rather than as its source", async ({ page }) => {
+    await gotoScenario(page, "markdown-transcript");
+    const transcript = page.getByLabel("transcript");
+
+    await expect(transcript.locator("h2", { hasText: "What I found" })).toBeVisible();
+    await expect(transcript.locator("h3", { hasText: "Options" })).toBeVisible();
+    await expect(transcript.locator("ol li")).toHaveCount(2);
+    await expect(transcript.locator("pre code")).toContainText("socket.write(frame)");
+    await expect(transcript.locator("table tbody tr")).toHaveCount(2);
+    await expect(transcript.locator("blockquote")).toContainText("stop being a lie");
+    // The defect that started this: an agent bubble reading `forward.ts`, backticks and all.
+    await expect(transcript.getByText("`forward.ts`")).toHaveCount(0);
+    await expect(transcript.locator("code", { hasText: "forward.ts" }).first()).toBeVisible();
+  });
+
+  test("shows embedded HTML as text and never as an element", async ({ page }) => {
+    await gotoScenario(page, "markdown-transcript");
+    const transcript = page.getByLabel("transcript");
+    // Not rendered...
+    await expect(transcript.locator("b")).toHaveCount(0);
+    // ...and not swallowed either: a refusal the reader cannot see is a different bug.
+    await expect(transcript.getByText("<b>markup</b>", { exact: false })).toBeVisible();
+  });
+
+  test("a markdown link opens externally instead of navigating the window away", async ({ page }) => {
+    await gotoScenario(page, "markdown-transcript");
+    const before = page.url();
+    // The scenario platform's `openExternal` is a no-op, so a link that navigated would be the
+    // only thing that could change this page - which is exactly the failure being fenced.
+    const opened: string[] = [];
+    page.on("popup", (popup) => opened.push(popup.url()));
+
+    await page.getByLabel("transcript").getByRole("link", { name: "the relay notes" }).click();
+    await page.waitForTimeout(300);
+
+    expect(page.url()).toBe(before);
+    expect(opened).toEqual([]);
+    await expect(page.getByLabel("transcript").locator("h2", { hasText: "What I found" })).toBeVisible();
+  });
+
+  /**
+   * A preview is a cut at a character count and markdown is not character-local, so the clamped
+   * form stays plain: the fence marker is still on screen and nothing has been parsed into a code
+   * block that would swallow the rest of the prompt.
+   */
+  test("keeps a clamped prompt preview plain and renders it once expanded", async ({ page }) => {
+    await gotoScenario(page, "markdown-transcript");
+    const transcript = page.getByLabel("transcript");
+    const bubble = transcript.getByText("```sql", { exact: false });
+    await expect(bubble).toBeVisible();
+
+    const toggle = transcript.getByRole("button", { name: /show the whole prompt/i });
+    const before = await transcript.locator("pre").count();
+    await toggle.click();
+    await expect(transcript.locator("pre")).toHaveCount(before + 1);
+    await expect(transcript.locator("pre code", { hasText: "SELECT session_id" })).toBeVisible();
+  });
 });

@@ -49,7 +49,10 @@ import {
   EDITOR_CWD,
   EDITOR_FILE_PATH,
   EDITOR_FILE_SOURCE,
+  EDITOR_MARKDOWN_PATH,
+  EDITOR_MARKDOWN_SOURCE,
   claudeSession,
+  markdownTranscriptSample,
   machine,
   memoryFileSystem,
   minutesAgo,
@@ -105,6 +108,16 @@ declare global {
         sessions?: { sessionId: string; cwd: string; machineId: string }[];
       }): Promise<void>;
       openFile(path: string): Promise<void>;
+      /**
+       * Execute a registered command by id.
+       *
+       * The markdown toggle lives on the editor title bar, which is VS Code's own toolbar: its
+       * button carries no stable test handle and is rendered by a menu contribution the DOM
+       * exposes only as an anonymous `<a class="action-label codicon-*">`. Driving the command is
+       * what the button does anyway, and it keeps the test about the toggle rather than about
+       * which codicon VS Code picked.
+       */
+      runCommand(id: string, ...args: unknown[]): Promise<unknown>;
       back(): Promise<void>;
       forward(): Promise<void>;
       reopenClosed(): Promise<void>;
@@ -465,6 +478,17 @@ function paintedTokenClasses(): number {
 }
 
 /**
+ * The rendered markdown pane, once its React body has actually mounted.
+ *
+ * `[data-cadre-markdown-pane]` is the host the pane creates in `createEditor`, and it exists the
+ * moment the tab opens - before the text model has resolved. `[data-markdown-pane]` is the React
+ * body inside it, so it is the one that answers "is the document on screen".
+ */
+function markdownPaneBody(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("[data-cadre-markdown-pane] [data-markdown-pane]");
+}
+
+/**
  * The workbench, booted and settled.
  *
  * Everything below this point is the production path: `initWorkbench` builds the
@@ -479,10 +503,15 @@ function WorkbenchBoot({
   machineId,
   openPath,
   dirty,
+  markdown = false,
+  markdownSource = false,
 }: {
   machineId: string;
   openPath?: string;
   dirty?: boolean;
+  /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
+  markdown?: boolean;
+  markdownSource?: boolean;
 }) {
   const [ready, setReady] = useState(false);
 
@@ -491,7 +520,22 @@ function WorkbenchBoot({
     void (async () => {
       const workbench = await import("../workbench/services.js");
       await workbench.workbenchReady();
-      if (openPath) {
+      if (openPath && markdown) {
+        await workbench.openFileEditor(machineId, openPath);
+        // Twice, for the same reason the text-editor branch below does it: `AppShell` opens the
+        // active session's tab from its own effect, which lands *after* this one and pushes the
+        // file into the background. One call leaves the screenshot on the session tab.
+        await workbench.openFileEditor(machineId, openPath);
+        // The pane resolves its text model asynchronously, so "the tab is open" is not "the
+        // document is on screen". Bounded, so a broken registration settles the scenario and
+        // fails its assertions rather than hanging the whole screenshot run.
+        for (let attempts = 0; attempts < 400 && !markdownPaneBody(); attempts += 1) await sleep(25);
+        if (markdownSource) {
+          markdownPaneBody()?.querySelector<HTMLElement>("[data-markdown-show-source]")?.click();
+          // The swap re-resolves the editor and mounts Monaco, which then has to tokenize.
+          for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
+        }
+      } else if (openPath) {
         await workbench.openFileEditor(machineId, openPath);
         // Re-activate, and do it *before* waiting for tokens. `AppShell` opens
         // the active session's tab from its own effect, and that lands after this
@@ -534,6 +578,13 @@ function WorkbenchBoot({
           await workbench.syncWorkspaceRoots();
         },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
+        async runCommand(id: string, ...args: unknown[]) {
+          const api = await import("@codingame/monaco-vscode-api");
+          const commands = (await api.getService(api.ICommandService)) as unknown as {
+            executeCommand(id: string, ...args: unknown[]): Promise<unknown>;
+          };
+          return commands.executeCommand(id, ...args);
+        },
         back: () => history.navigateBack(),
         forward: () => history.navigateForward(),
         reopenClosed: () => history.reopenLastClosedEditor(),
@@ -640,6 +691,10 @@ function workbenchScenario(
   options: ScenarioOptions & {
     openFile?: boolean;
     dirty?: boolean;
+    /** Open the fixture `.md`, which resolves to the rendered preview editor. */
+    openMarkdown?: boolean;
+    /** With `openMarkdown`, press the preview's own **Source** button before settling. */
+    markdownSource?: boolean;
     secondRoot?: boolean;
     openWorktreeMenu?: boolean;
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
@@ -719,6 +774,9 @@ function workbenchScenario(
   // so the initial workspace root resolves to the fixture rather than to nothing.
   installMemoryFileSystem({
     [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
+    // Always present, not only for the markdown scenarios: the Explorer tree is a screenshot
+    // subject in its own right, and a project whose only file is `sample.ts` is not one.
+    [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
     ...(options.secondRoot
       ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
       : {}),
@@ -731,8 +789,13 @@ function workbenchScenario(
         <>
           <WorkbenchBoot
             machineId="machine-studio"
-            openPath={options.openFile ? EDITOR_FILE_PATH : undefined}
+            openPath={options.openFile ? EDITOR_FILE_PATH : options.openMarkdown ? EDITOR_MARKDOWN_PATH : undefined}
             dirty={options.dirty}
+            // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
+            // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
+            // pane's own button, which only exists once that pane has mounted.
+            markdown={options.openMarkdown === true}
+            markdownSource={options.markdownSource}
           />
           {options.openWorktreeMenu ? <AutoContextMenu rowText="cadre (feat/sidebar)" /> : null}
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
@@ -1341,6 +1404,63 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "markdown-transcript",
+    title: "Markdown transcript",
+    description:
+      "Agent turns rendered as markdown - headings, inline code, a fenced block, both list kinds, "
+      + "a GFM table, a quote and a link - beside a human turn clamped to a plain-text preview "
+      + "because its cut lands inside an open fence.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-markdown";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, markdownTranscriptSample());
+      // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
+      // than the module default's `window.open` - the e2e gate asserts that clicking one opens
+      // nothing at all, and a real popup would make "did not navigate" untestable.
+      return renderComponent(
+        store,
+        controller,
+        <PlatformProvider value={scenarioPlatform()}>
+          <SessionPanel sessionId={sessionId} />
+        </PlatformProvider>,
+      );
+    },
+  },
+  {
+    id: "markdown-transcript-dark",
+    title: "Markdown transcript - dark theme",
+    description:
+      "The same conversation under the dark tokens: code chips, fenced blocks and table borders "
+      + "all have to stay legible against the agent's filled bubble in both themes.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = "session-markdown-dark";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, markdownTranscriptSample());
+      // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
+      // than the module default's `window.open` - the e2e gate asserts that clicking one opens
+      // nothing at all, and a real popup would make "did not navigate" untestable.
+      return renderComponent(
+        store,
+        controller,
+        <PlatformProvider value={scenarioPlatform()}>
+          <SessionPanel sessionId={sessionId} />
+        </PlatformProvider>,
+      );
     },
   },
   {
@@ -2270,6 +2390,35 @@ export const SCENARIOS: Scenario[] = [
     description: "The same file under the dark theme tokens, proving editor colours follow CADRE.",
     render() {
       return workbenchScenario({ themeMode: "dark", openFile: true });
+    },
+  },
+  {
+    id: "editor-markdown",
+    title: "Editor - markdown rendered",
+    description:
+      "A .md file open in the rendered view, which is what opening one from the Explorer gives "
+      + "you: headings, lists, a fenced block, a GFM table, a quote - and an embedded HTML tag "
+      + "shown as literal text rather than rendered.",
+    render() {
+      return workbenchScenario({ themeMode: "light", openMarkdown: true });
+    },
+  },
+  {
+    id: "editor-markdown-source",
+    title: "Editor - markdown source",
+    description:
+      "The same file after pressing Source in the preview header: the tab is replaced in place by "
+      + "the ordinary text editor, with the file's markdown grammar highlighting it.",
+    render() {
+      return workbenchScenario({ themeMode: "light", openMarkdown: true, markdownSource: true });
+    },
+  },
+  {
+    id: "editor-markdown-dark",
+    title: "Editor - markdown rendered, dark theme",
+    description: "The rendered .md under the dark tokens - the theme the code blocks and table borders have to survive.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", openMarkdown: true });
     },
   },
   {

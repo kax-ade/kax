@@ -6,6 +6,7 @@ import type {
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { cn } from "../../lib/utils.js";
+import { MarkdownContent } from "../markdown/Markdown.js";
 import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
@@ -114,9 +115,21 @@ function Disclosure({ summary, body, open }: { summary: string; body: string; op
   );
 }
 
-/** The agent's own words. */
+/**
+ * The agent's own words, rendered as markdown.
+ *
+ * This is the surface the feature exists for. Agent replies arrive full of code spans, fenced
+ * blocks, lists and headings, and rendering them literally put backticks and hashes on screen -
+ * the transcript showed `` `forward.ts` `` rather than a filename.
+ *
+ * `BUBBLE`'s `whitespace-pre-wrap` still applies to the box; `MarkdownContent` resets it on its
+ * own root (see that file) because the newline text nodes between block elements would otherwise
+ * paint as blank lines.
+ */
 export const TranscriptText: TextMessagePartComponent = ({ text }) => (
-  <div className={cn(BUBBLE, "rounded-tl-sm border-border bg-muted text-foreground")}>{text}</div>
+  <div data-turn="assistant" className={cn(BUBBLE, "rounded-tl-sm border-border bg-muted text-foreground")}>
+    <MarkdownContent text={text} />
+  </div>
 );
 
 type MessageLike = { role?: string; metadata?: { custom?: Record<string, unknown> } };
@@ -289,6 +302,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
   return (
     <>
     <div
+      data-turn="user"
       className={cn(
         BUBBLE,
         mine
@@ -296,7 +310,19 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
           : "rounded-tl-sm border-primary bg-background text-foreground",
       )}
     >
-      {clampable && !expanded ? previewOf(text) : text}
+      {/*
+        **The preview is plain text; the whole prompt is markdown.** Not an oversight - a preview
+        is a cut at a character count, and markdown is not a character-local grammar. Cutting at
+        240 characters lands inside an unterminated fence or table roughly as often as a long
+        prompt contains one, and an unterminated fence swallows everything after it: the preview
+        would render as a code block containing the rest of the message, which is a worse lie than
+        showing three backticks. Sanitizing the cut (closing whatever it opened) is the other
+        option and is strictly guesswork about text the reader has not asked to see yet.
+
+        The trade is that expanding changes how the same text is drawn. That is visible, one click
+        away, and honest; a silently mis-parsed preview is none of those.
+      */}
+      {clampable && !expanded ? previewOf(text) : <MarkdownContent text={text} />}
     </div>
       {clampable ? (
         <button

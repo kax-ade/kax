@@ -877,3 +877,80 @@ test.describe("pane lifecycle", () => {
     await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(0);
   });
 });
+
+/**
+ * The `.md` editor tab.
+ *
+ * The property that needs a real workbench is **routing**: opening a markdown file has to resolve
+ * to our own pane rather than to Monaco, and the toggle has to *replace* that tab rather than open
+ * a second one with the same name. Neither is observable from jsdom, and both fail silently -
+ * a resolver that declines simply gives you the text editor, which looks like nothing happened.
+ */
+test.describe("markdown editor", () => {
+  test("opening a .md file resolves to the rendered view", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+
+    const pane = page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+    await expect(pane).toHaveCount(1);
+    await expect(pane.locator("h1", { hasText: "Bundle budgets" })).toBeVisible();
+    await expect(pane.locator("table tbody tr")).toHaveCount(2);
+    await expect(pane.locator("pre code")).toContainText("largestChunkMiB");
+    // Rendered, so no text editor for this file and no markdown source on screen.
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+    await expect(pane.getByText("# Bundle budgets")).toHaveCount(0);
+    // The tab is still the file's, named and closable like any other.
+    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
+  });
+
+  test("raw HTML in a file is shown, not rendered", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    const pane = page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+    await expect(pane.locator("aside")).toHaveCount(0);
+    await expect(pane.getByText("<aside>", { exact: false })).toBeVisible();
+  });
+
+  test("Source replaces the tab in place, and the title toggle brings it back", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+
+    await page.locator("[data-markdown-show-source]").click();
+
+    // The text editor, on the same file, in the same one tab - not a second tab with one name.
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(0);
+    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
+
+    // Back again through the editor-title action, which is the only route that exists once the
+    // pane - and its own Source button - is off screen.
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.markdown.toggleView"));
+    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
+  });
+
+  test("the title-bar toggle is offered for a markdown tab and not for a TypeScript one", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    // The editor group's own toolbar, by its aria-label: `.title-actions` also matches the
+    // Explorer's, which is earlier in the document and would make this pass for the wrong reason.
+    const title = page.locator('[aria-label="Editor actions"]');
+    await expect(title.getByLabel(/toggle markdown preview/i)).toHaveCount(1);
+
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("Sample module");
+    await expect(title.getByLabel(/toggle markdown preview/i)).toHaveCount(0);
+  });
+
+  test("a .ts file still opens as text", async ({ page }) => {
+    await gotoScenario(page, "editor-file");
+    await expect(page.locator(".monaco-editor")).toHaveCount(1);
+    await expect(page.locator("[data-cadre-markdown-pane]")).toHaveCount(0);
+  });
+
+  test("a restored layout brings the rendered view back, not a text editor", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+
+    await reloadWorkbench(page);
+
+    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
+    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+  });
+});

@@ -29,9 +29,6 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--muted-foreground", "sideBarTitle.foreground"],
   ["--muted-foreground", "tab.inactiveForeground"],
   ["--accent", "editor.selectionBackground"],
-  ["--accent", "list.hoverBackground"],
-  ["--accent", "list.activeSelectionBackground"],
-  ["--accent", "list.inactiveSelectionBackground"],
   ["--primary", "editorCursor.foreground"],
   ["--primary", "focusBorder"],
   ["--primary", "tab.activeBorderTop"],
@@ -53,6 +50,59 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
+ * The list ids, which are a *wash* of a token rather than a token.
+ *
+ * These three used to be `--accent`, and that made every one of them invisible:
+ * `resolveTheme` defines `--accent` as `p.surface`, the same value it gives
+ * `--card`, and `--card` is `sideBar.background`. So a hovered row, a selected
+ * row and the sidebar behind them were all one colour, and the Explorer had no
+ * selection feedback at all - which is nothing like VS Code, where the selected
+ * row is the most obvious thing in the tree.
+ *
+ * A wash of `--foreground` rather than a fixed grey (VS Code's own `#2a2d2e` /
+ * `#e8e8e8`) because CADRE themes are user-supplied: an opaque colour picked for
+ * one palette is wrong for the next, whereas foreground-over-surface is correct
+ * for any pair by construction and gets lighter/darker in the right direction on
+ * its own. Alphas are ordered hover < inactive selection < active selection, the
+ * same ranking VS Code's built-ins use, so a selected row still reads as
+ * selected while the pointer is somewhere else.
+ *
+ * `list.activeSelectionForeground` and `list.hoverForeground` stay `--foreground`
+ * (see above) and stay correct, which is the other reason not to use `--primary`
+ * here: a saturated fill would need its own contrasting foreground.
+ */
+const ALPHA_MAP: ReadonlyArray<readonly [string, string, number]> = [
+  ["--foreground", "list.hoverBackground", 0.08],
+  ["--foreground", "list.inactiveSelectionBackground", 0.12],
+  ["--foreground", "list.activeSelectionBackground", 0.16],
+];
+
+/**
+ * A hex colour scaled to `alpha`, as `#RRGGBBAA`, or undefined for anything else.
+ *
+ * Undefined rather than a guess because the palette schema is deliberately
+ * permissive ("hex or oklch(...)", `theme/schema.ts`), and `#` + `oklch(...)` +
+ * an alpha byte is not a colour. Dropping the id falls back to the base
+ * `vs`/`vs-dark` value, which is a real VS Code colour; emitting a malformed one
+ * is parsed as red.
+ *
+ * All four hex lengths are accepted, and the two that already carry alpha are
+ * **multiplied** rather than overwritten: `alpha` is the strength of a wash, so
+ * an already-translucent foreground has to end up fainter than an opaque one,
+ * not equally strong.
+ */
+function withAlpha(value: string, alpha: number): string | undefined {
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value)?.[1];
+  if (!hex) return undefined;
+  const full = hex.length <= 4 ? [...hex].map((c) => c + c).join("") : hex;
+  const existing = full.length === 8 ? parseInt(full.slice(6, 8), 16) / 255 : 1;
+  const byte = Math.round(Math.min(Math.max(alpha, 0), 1) * existing * 255)
+    .toString(16)
+    .padStart(2, "0");
+  return `#${full.slice(0, 6)}${byte}`;
+}
+
+/**
  * Read resolved values, never the `var()` strings - Monaco cannot parse those.
  * An empty value means the token was read before theme/apply.ts wrote the root;
  * emit nothing rather than an invalid colour.
@@ -61,6 +111,10 @@ export function buildThemeColors(read: (token: string) => string): Record<string
   const out: Record<string, string> = {};
   for (const [token, id] of COLOR_MAP) {
     const value = read(token).trim();
+    if (value) out[id] = value;
+  }
+  for (const [token, id, alpha] of ALPHA_MAP) {
+    const value = withAlpha(read(token).trim(), alpha);
     if (value) out[id] = value;
   }
   return out;
@@ -160,6 +214,39 @@ export async function registerCadreThemes(): Promise<void> {
   );
 
   for (const theme of THEMES) registerFileUrl(`./${theme.file}`, themeDataUrl(theme));
+  await whenReady();
+}
+
+/** The `contributes.iconThemes` id inside `vscode-theme-seti`, and the value `workbench.iconTheme` is defaulted to. */
+export const FILE_ICON_THEME_ID = "vs-seti";
+
+/**
+ * Register VS Code's built-in **file icon theme** (Seti), the one a stock VS Code
+ * ships enabled.
+ *
+ * Without it the Explorer renders every row as bare text plus a twisty. That is
+ * not a styling gap in our tree - it is VS Code's own tree with its icon theme
+ * switched off, which looks exactly this plain in real VS Code too.
+ *
+ * Unlike the colour themes above there is no manifest to build: the package
+ * *is* the extension, and importing it calls `registerExtension` and
+ * `registerFileUrl` for the manifest, `vs-seti-icon-theme.json` and `seti.woff`
+ * as a side effect. Dynamic for the same reason as everything else here - a
+ * static import would drag VS Code's CSS into every jsdom test that reaches
+ * this module (design doc 3.1).
+ *
+ * Selection goes through `workbench.iconTheme` in `configurationDefaults`
+ * (`services.ts`), **not** through a `setFileIconTheme(id)` call, and that is
+ * what spares this the bounded retry `applyWorkbenchTheme` needs. The colour
+ * path has to resolve a theme object because `setColorTheme` looks an id up
+ * once and silently does nothing on a miss; the icon path is driven from the
+ * configuration instead, and `WorkbenchThemeService.installRegistryListeners`
+ * re-runs `restoreFileIconTheme()` - which re-reads `workbench.iconTheme` -
+ * every time the icon-theme registry changes. So registering late is not a
+ * race: the registration itself is what re-triggers the lookup.
+ */
+export async function registerFileIconTheme(): Promise<void> {
+  const { whenReady } = await import("@codingame/monaco-vscode-theme-seti-default-extension");
   await whenReady();
 }
 
