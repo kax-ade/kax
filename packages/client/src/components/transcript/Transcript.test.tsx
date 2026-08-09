@@ -24,10 +24,17 @@ function mount(
   );
 }
 
-/** The bubble a turn is drawn in: the element carrying the text, not the alignment wrapper. */
+/**
+ * The bubble a turn is drawn in: the box with the fill and the border, not the alignment wrapper
+ * outside it and not the block element inside it.
+ *
+ * The climb is what markdown rendering costs this helper. A turn's text now lives in a `<p>` (or a
+ * `<li>`, or a `<pre>`) inside the bubble rather than directly in it, so `getByText` lands one or
+ * two levels deep. `rounded-lg` is `BUBBLE`'s own; the markdown blocks use `rounded-md`/`rounded`.
+ */
 function bubbleFor(text: string): HTMLElement {
-  const node = screen.getByText(text);
-  return node as HTMLElement;
+  const node = screen.getByText(text) as HTMLElement;
+  return node.closest<HTMLElement>("[class*='rounded-lg']") ?? node;
 }
 
 /** The `MessagePrimitive.Root` a part belongs to - the element that decides the side. */
@@ -387,5 +394,63 @@ describe("read-only transcript", () => {
     render(<ReadOnlyTranscript events={[evt(0, "assistant_text", { text: "archived hello" })]} sessionId="s-1" />);
     expect(screen.getByText("archived hello")).toBeDefined();
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  /**
+   * The archive reader mounts this with **no `AppProvider` above it**, so anything the renderer
+   * reaches for through context has to have a working default. `usePlatform` does (the module
+   * platform), which is what lets a markdown link still know where to open; a hook that threw
+   * here would take the whole archive view down and only in the archive view.
+   */
+  it("renders markdown without an AppProvider above it", () => {
+    const { container } = render(
+      <ReadOnlyTranscript
+        events={[evt(0, "assistant_text", { text: "# Archived\n\nwith `code` and [a link](https://x.test/)" })]}
+        sessionId="s-1"
+      />,
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Archived");
+    expect(container.querySelector("code")?.textContent).toBe("code");
+    expect(container.querySelector("a[data-markdown-link=external]")).not.toBeNull();
+  });
+});
+
+/**
+ * Markdown on the chat surface.
+ *
+ * The renderer itself is covered in `markdown/Markdown.test.tsx`; what is asserted here is the
+ * *wiring* - which turns get it, and what the clamped preview does about it.
+ */
+describe("transcript markdown", () => {
+  it("renders an agent turn as markdown", () => {
+    const { container } = mount([
+      evt(0, "assistant_text", { text: "## Done\n\nEdited `forward.ts`:\n\n```ts\nconst a = 1;\n```" }),
+    ]);
+    expect(container.querySelector("h2")?.textContent).toBe("Done");
+    expect(container.querySelector("pre code")?.textContent).toContain("const a = 1;");
+    // The screenshot that started this: literal backticks in an agent bubble.
+    expect(container.textContent).not.toContain("`forward.ts`");
+  });
+
+  it("renders a short human turn as markdown too", () => {
+    const { container } = mount([evt(0, "user_message", { text: "please fix `forward.ts`" })]);
+    expect(container.querySelector("code")?.textContent).toBe("forward.ts");
+  });
+
+  /**
+   * A preview is a cut at a character count, and markdown is not character-local: cutting inside a
+   * fence would leave it open, and an open fence swallows the rest of the message into a code
+   * block. So the clamped form stays plain text and only the expanded one is parsed.
+   */
+  it("leaves a clamped prompt preview as plain text and renders markdown once expanded", () => {
+    const text = `\`\`\`sql\nSELECT ${"col, ".repeat(60)}\nFROM t;\n\`\`\``;
+    expect(text.length).toBeGreaterThan(240);
+    const { container } = mount([evt(0, "user_message", { text })]);
+    // Nothing was parsed: the fence marker is still on screen and there is no code block.
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.textContent).toContain("```sql");
+
+    fireEvent.click(screen.getByRole("button", { name: /show the whole prompt/i }));
+    expect(container.querySelector("pre")).not.toBeNull();
   });
 });

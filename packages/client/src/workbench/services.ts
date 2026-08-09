@@ -35,7 +35,7 @@ import type { WorkspaceRootSpec } from "./roots.js";
 import { registerExplorerActions } from "./explorerActions.js";
 import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
 import { initSessionPanes } from "./panes.js";
-import { registerCadreThemes } from "./theme.js";
+import { FILE_ICON_THEME_ID, registerCadreThemes, registerFileIconTheme } from "./theme.js";
 import { registerSidebarViews } from "./views.js";
 
 /** Grammars are built-in extensions; importing them registers their contribution. */
@@ -608,6 +608,18 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
            * and changing it does nothing here.
            */
           "workbench.tips.enabled": false,
+          /**
+           * The file icon theme, and the reason the Explorer has icons at all.
+           * monaco-vscode-api leaves this unset, which is *not* the same as VS
+           * Code's default: stock VS Code ships `vs-seti` selected, so an
+           * unset value renders the tree as bare text with a twisty and reads
+           * as "our tree is unstyled" rather than "the icon theme is off".
+           *
+           * Set here rather than with `setFileIconTheme(id)` on purpose - see
+           * `registerFileIconTheme` in `theme.ts` for why the configuration
+           * route is the one that cannot lose the registration race.
+           */
+          "workbench.iconTheme": FILE_ICON_THEME_ID,
         },
         workspaceProvider: {
           workspace: { workspaceUri: WORKSPACE_CONFIG_URI },
@@ -621,6 +633,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
 
     await Promise.all(GRAMMARS.map((load) => load()));
     await registerCadreThemes();
+    await registerFileIconTheme();
     await persistWorkbenchStateOnHide();
     // After initialize, and before any editor is opened: the pane registration
     // is what makes a SessionEditorInput openable at all, and the serializer is

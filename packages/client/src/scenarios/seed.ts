@@ -263,6 +263,66 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
   ];
 }
 
+/**
+ * A transcript whose agent turns are real markdown.
+ *
+ * Every construct the chat surface has to draw, in one screenshot's worth of conversation:
+ * headings, inline code, a fenced block, both kinds of list, a table, a link and a block quote -
+ * plus a turn carrying embedded HTML, which must appear as literal text rather than as markup or
+ * as nothing at all.
+ *
+ * The human turns are here for the other half of the decision: the second one is over the
+ * clamp threshold and opens a fence it never closes, which is the case that makes a
+ * markdown-rendered *preview* impossible (see `PROMPT_PREVIEW_LIMIT` in `transcript/parts.tsx`).
+ */
+export function markdownTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "Why is `forward.ts` dropping frames?" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "## What I found\n\n"
+          + "`forward.ts` acknowledges a frame *before* the flush callback runs, so:\n\n"
+          + "1. the sender believes the frame landed\n"
+          + "2. nothing retries it\n\n"
+          + "```ts\n"
+          + "socket.write(frame);\n"
+          + "ack(frame.seq); // <- too early: write() has not flushed\n"
+          + "```\n\n"
+          + "### Options\n\n"
+          + "| option | cost | risk |\n"
+          + "| --- | --- | --- |\n"
+          + "| ack in the flush callback | one extra tick | none |\n"
+          + "| pending window + resend | bookkeeping | duplicate frames |\n\n"
+          + "> Either way the ack has to stop being a lie.\n\n"
+          + "See [the relay notes](https://example.test/relay) for the wire ordering rules.",
+      },
+    },
+    {
+      kind: "assistant_text",
+      data: { text: "The daemon's own log line is emitted as <b>markup</b>, which is worth knowing about." },
+    },
+    {
+      kind: "user_message",
+      data: {
+        userId: "gui-scenario",
+        name: "You",
+        text:
+          "Take the second one. For reference here is the query I was running when it happened, "
+          + "which is long enough to be clamped and opens a fence it never closes:\n\n"
+          + "```sql\nSELECT session_id, seq, ts, kind, length(payload) AS bytes\n"
+          + "FROM session_events\nWHERE session_id = $1 AND seq BETWEEN $2 AND $3\n"
+          + "ORDER BY seq ASC",
+      },
+    },
+  ];
+}
+
 /** The cwd every editor scenario seeds its session with. */
 export const EDITOR_CWD = "C:/work/cadre";
 /** The file the editor scenarios open, absolute and under EDITOR_CWD. */
@@ -301,6 +361,49 @@ export async function loadBudgets(path: string): Promise<Budget[]> {
 export function describe(budget: Budget): string {
   return \`\${budget.label}: \${budget.ceilingBytes} bytes\`;
 }
+`;
+
+/** The markdown file the `.md` editor scenarios open, absolute and under EDITOR_CWD. */
+export const EDITOR_MARKDOWN_PATH = `${EDITOR_CWD}/docs/BUDGETS.md`;
+
+/**
+ * Every construct the renderer has to style, in a document short enough to fit one screenshot:
+ * two heading levels, prose with inline code and a link, an ordered and an unordered list, a
+ * fenced block, a GFM table, a blockquote and a rule.
+ *
+ * The `<aside>` at the end is not decoration either. It is the assertion that embedded HTML is
+ * shown as text rather than rendered - if a screenshot of this ever shows a styled aside, or shows
+ * nothing where the tag was, `rehype-raw` has been added or the HTML is being dropped silently.
+ */
+export const EDITOR_MARKDOWN_SOURCE = `# Bundle budgets
+
+The client ships a **hard ceiling** on \`dist/\`, checked by
+[the budget script](https://example.test/bundle-budget). Raising it is a visible edit
+with a reason attached.
+
+## What is measured
+
+1. the total size of every emitted file
+2. the largest single chunk
+
+- \`total\` guards the download
+- \`largestChunk\` guards a single parse
+
+| budget | ceiling | today |
+| --- | ---: | ---: |
+| total | 15.5 MiB | 14.88 MiB |
+| largest chunk | 4.0 MiB | 2.64 MiB |
+
+\`\`\`js
+const BUDGET = { totalMiB: 15.5, largestChunkMiB: 4.0 };
+\`\`\`
+
+> A one-off measurement tells you where you are; only a ceiling tells you when you
+> have moved.
+
+---
+
+<aside>Raw HTML is shown, never rendered.</aside>
 `;
 
 /**

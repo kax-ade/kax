@@ -51,6 +51,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { isWorkbenchStarted } from "./host.js";
+import { registerMarkdownEditor } from "./markdownPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -199,6 +200,29 @@ export function sessionResource(ref: SessionEditorRef): URI {
 }
 
 /**
+ * The tab icon for a session, as a **codicon id**, because a session is not a file.
+ *
+ * Nothing needed this while no file icon theme was registered: with the theme
+ * off, `EditorInput.getIcon()` returning nothing left the tab bare and so did
+ * everything else. With Seti on, `getIconClasses` falls back to the *resource* -
+ * `cadre-session:/chat/<id>` - and an extensionless path resolves to Seti's
+ * `_default` glyph, so every transcript tab would wear a generic text-file icon
+ * next to the real one on `sample.ts`. That is worse than no icon: it asserts
+ * something false about what the tab holds.
+ *
+ * Returning a `ThemeIcon` is how VS Code's own non-file editors (Settings,
+ * Keybindings, Welcome) opt out - `getIconClasses` short-circuits to
+ * `codicon-<id> predefined-file-icon` and never consults the file icon theme.
+ * The codicon only paints while an icon theme is active
+ * (`.monaco-workbench:not(.file-icons-enabled) .predefined-file-icon::before {
+ * content: unset }`), which is the other half of why this belongs with the theme
+ * registration rather than before it.
+ */
+export function sessionEditorIcon(kind: SessionViewKind): { id: string } {
+  return { id: kind === "diff" ? "diff" : "comment-discussion" };
+}
+
+/**
  * The session and kind a `cadre-session:` resource names, or undefined for
  * anything else.
  *
@@ -276,6 +300,28 @@ const INERT: SessionPaneApi = {
 export function initSessionPanes(): Promise<SessionPaneApi> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
   api ??= (async () => {
+    /**
+     * The `.md` preview editor, registered from here rather than from `services.ts`.
+     *
+     * It has to be in place *before* anything opens a file, or the first `.md`
+     * opened on a cold start resolves to the text editor and the preview only
+     * appears on the second try. `services.ts` awaits this function as the last
+     * step of `initWorkbench` and `openFileEditor` waits on `workbenchReady()`,
+     * so this is the one hook with that guarantee - and both registrations are
+     * the same kind of thing (a custom editor pane plus its serializer), so they
+     * belong on the same schedule.
+     *
+     * **Started here, awaited at the bottom.** `await`ing it on this line instead
+     * costs the session registrations below several microtasks - five dynamic
+     * imports and three `getService` calls - and that is enough to miss the
+     * editor part's layout restore: a persisted session tab whose serializer is
+     * not yet registered is dropped. The failure is almost invisible, because the
+     * *active* session's tab is reopened a moment later by `AppShell` anyway; only
+     * a second, inactive session tab actually disappears. Measured, not guessed -
+     * `e2e/workbench.spec.ts`'s "a session that no longer exists restores as a tab
+     * that explains itself" fails with the await and passes without it.
+     */
+    const markdownReady = registerMarkdownEditor();
     const [
       {
         EditorPane,
@@ -335,6 +381,11 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
       override getName(): string {
         return this.composeName();
+      }
+
+      /** See {@link sessionEditorIcon}: opts the tab out of the file icon theme. */
+      override getIcon() {
+        return sessionEditorIcon(this.kind);
       }
 
       /**
@@ -553,6 +604,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       return input;
     }
 
+    const markdownEditor = await markdownReady;
     const editorService = await getService(IEditorService);
     const groupsService = await getService(IEditorGroupsService);
     // The editor part restores its persisted layout during `initialize`; opening
@@ -634,6 +686,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       },
       dispose() {
         for (const registration of registrations) registration.dispose();
+        markdownEditor.dispose();
         api = undefined;
       },
     };

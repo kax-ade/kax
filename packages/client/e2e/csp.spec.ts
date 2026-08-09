@@ -268,6 +268,11 @@ const SCENARIOS = [
   "editor-file",
   "editor-theme-dark",
   "editor-dirty-tab",
+  // Both markdown surfaces. A renderer that draws model output is exactly where a stray remote
+  // `<img>`, an inline style or an injected script would show up first, and the `img-src`/
+  // `script-src` lines above are the ones that would refuse them.
+  "markdown-transcript",
+  "editor-markdown",
   "session-transcript",
   "tool-calls",
   "login-panel",
