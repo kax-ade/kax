@@ -7,6 +7,7 @@ import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { useController, useSessionState } from "../react/context.js";
+import { selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
@@ -35,7 +36,11 @@ export function SessionPanel({
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
   const connection = useSessionState((s) => s.connection);
-  const userId = useSessionState((s) => s.userId);
+  // The id the daemon knows this client by, so presence, the turn lock and the transcript all
+  // agree on who "I" am. In a relay context that is the relay account, not the per-install local
+  // id - which is what `client.hello` announces there, and what a shared session stamps a turn
+  // with. It collapses to the local id whenever there is no relay account.
+  const userId = useSessionState(selectViewerUserId);
   const myUserId = userId;
   const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
   const amOwner = myRole === "owner";
@@ -238,6 +243,7 @@ export function SessionPanel({
         sessionId={sessionId}
         onSend={sendInput}
         disabled={status !== "running" || isObserver}
+        viewerUserId={userId}
       >
         <TranscriptThread />
         {pending?.event.kind === "permission_request" ? (

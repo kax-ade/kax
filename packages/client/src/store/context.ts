@@ -153,6 +153,25 @@ export function selectActiveRelayAccount(state: {
 }
 
 /**
+ * The id the *daemon* knows this client by - i.e. the one a `user_message` this client sent comes
+ * back stamped with, and therefore the only id a transcript can compare an author against to
+ * decide "this turn is mine".
+ *
+ * Two sources, because there are two: `client.hello` announces the relay account's `userId` in a
+ * relay context (`connectRelay`/`connectRelayFanout`) and the persisted local `userId` otherwise
+ * (`connect`). Preferring the relay account is what makes a shared session attribute correctly -
+ * the local id is a per-install `gui-xxxxxx` that no other participant has ever seen.
+ */
+export function selectViewerUserId(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  relayAccounts: PersistedRelayAccount[];
+  userId: string;
+}): string {
+  return selectActiveRelayAccount(state)?.userId ?? state.userId;
+}
+
+/**
  * Does the *active context* need a relay login before the app is usable?
  *
  * Deliberately not "is there an active relay account" (`selectActiveRelayAccount`): a local

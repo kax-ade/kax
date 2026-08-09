@@ -5,6 +5,8 @@ import type {
   TextMessagePartComponent,
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
+import { cn } from "../../lib/utils.js";
+import { useViewerUserId } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
@@ -26,9 +28,30 @@ import {
  * of `convert.ts`, and `DATA_COMPONENTS` is derived from `DATA_PART` rather than hand-keyed so a
  * new converter part type fails the build instead of vanishing from the transcript.
  *
- * The look is deliberately the old flat terminal log: one row per event, monospace, coloured by
- * kind, no bubbles or avatars. `@assistant-ui/react` ships no CSS, so nothing here fights a
- * stylesheet we do not use.
+ * The look is a chat: speech in bubbles, machinery underneath it, everything else a quiet aside.
+ *
+ * - **Speech is a bubble.** Human turns fill with `primary` on the right when they are the
+ *   reader's own, and sit on the left outlined in `primary` under a name when they belong to
+ *   another person in the session. The agent gets a third, filled-`muted` bubble on the left. The
+ *   three have to be told apart at a glance in *both* themes, which is why the difference is
+ *   filled-accent vs. outlined-accent vs. plain surface rather than three shades of one colour -
+ *   the runtime themes collapse `--muted`, `--accent`, `--card` and `--secondary` onto a single
+ *   `surface` value (`theme/resolve.ts`), so only `background`, `surface`, `border` and `primary`
+ *   are actually distinct colours to build with.
+ * - **Tool calls and results are not speech.** They stay on the agent's side, directly under its
+ *   bubble, monospace and collapsible - output to be read, not something anyone said.
+ * - **`data-*` parts are asides.** Status, errors, permission notices and the rest are centred,
+ *   small and muted, so they read as marginalia between turns rather than as turns.
+ *
+ * One thing every part must respect: the *message* component supplies alignment (a flex column,
+ * `items-start` or `items-end`), and each part draws its own box. assistant-ui gives us no seam
+ * between a message and its parts, and a single chunked assistant message routinely mixes text,
+ * tool calls and status - so a bubble drawn once around the whole message would have to swallow
+ * all three.
+ *
+ * Colour note: Tailwind cannot apply an opacity modifier to these tokens (they are bare
+ * `var(--x)`, with no `<alpha-value>` slot), so `bg-muted/30` and friends silently emit *no rule
+ * at all*. Every colour here is therefore a solid token.
  */
 
 /** `fromThreadMessageLike` strips the `data-` prefix; `by_name` matches the remainder. */
@@ -38,6 +61,17 @@ function partName(type: `data-${string}`): string {
 
 /** Longer payloads start collapsed. Same threshold the hand-written transcript used. */
 const DETAIL_THRESHOLD = 200;
+
+/**
+ * The measure a bubble wraps at.
+ *
+ * Two limits, whichever is smaller: `75ch` so a bubble never runs past a comfortable reading
+ * measure in a wide editor pane, and `80%` so it still leaves the gutter that makes a
+ * left/right conversation legible in a narrow one.
+ */
+const MEASURE = "max-w-[min(75ch,80%)]";
+
+const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg border px-3 py-2 text-sm leading-relaxed`;
 
 function isEmptyValue(value: unknown): boolean {
   if (value == null) return true;
@@ -67,38 +101,120 @@ function parseArgs(argsText: string): unknown {
   }
 }
 
-function ToolDetails({ summary, body, open }: { summary: string; body: string; open: boolean }) {
+/** A collapsible payload. `list-none` so the row reads as a line, not as an OS disclosure widget. */
+function Disclosure({ summary, body, open }: { summary: string; body: string; open: boolean }) {
   return (
-    <details open={open}>
+    <details open={open} className="min-w-0">
       <summary className="cursor-pointer break-words">{summary}</summary>
-      <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed">
+      <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-muted p-2 text-left font-mono text-xs leading-relaxed text-foreground">
         {body}
       </pre>
     </details>
   );
 }
 
-function Line({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={className ?? "text-foreground"}>{children}</div>;
-}
+/** The agent's own words. */
+export const TranscriptText: TextMessagePartComponent = ({ text }) => (
+  <div className={cn(BUBBLE, "rounded-tl-sm border-border bg-muted text-foreground")}>{text}</div>
+);
 
-/** `assistant_text`. A `<div>` per part keeps one event on one row, as the flat log did. */
-export const TranscriptText: TextMessagePartComponent = ({ text }) => <Line>{text}</Line>;
+type MessageLike = { role?: string; metadata?: { custom?: Record<string, unknown> } };
 
-function selectAuthor(state: { message: { metadata: { custom: Record<string, unknown> } } }): CadreAuthor | undefined {
-  const author = state.message.metadata.custom.author;
+function authorOf(message: unknown): CadreAuthor | undefined {
+  const author = (message as MessageLike | undefined)?.metadata?.custom?.["author"];
   return typeof author === "object" && author !== null ? (author as CadreAuthor) : undefined;
 }
 
 /**
- * `user_message` text. Multi-human attribution has no first-class concept, so the converter parks
- * the author in `metadata.custom` and this reads it back - the label is part of the line
- * (`name: text`), not a separate chat header, so a busy session stays one row per turn.
+ * The selectors below are module-level constants on purpose: `useAuiState` memoizes on selector
+ * identity, and each returns a primitive so the `Object.is` comparison it does actually settles.
  */
+type TurnState = { message: { index: number }; thread: { messages: readonly unknown[] } };
+
+const selectAuthorId = (state: TurnState): string => authorOf(state.message)?.userId ?? "";
+const selectAuthorName = (state: TurnState): string => authorOf(state.message)?.name ?? "";
+
+/**
+ * Everything the transcript can tell two speakers apart by, as one comparable string.
+ *
+ * Id *and* name, because `convert.ts` coerces a missing field to `""` and either half can be
+ * absent: an id-less turn is still distinguishable by name, and a rename mid-session should show
+ * the new name rather than hide under the old one's heading. Two turns whose id and name are both
+ * empty are genuinely indistinguishable - they compare equal, which is why they are also drawn
+ * with no name at all rather than under a shared invented one.
+ *
+ * A NUL joins the two halves rather than a space, because a display name may contain spaces and a
+ * separator that can occur inside either half lets `{id:"a", name:"b c"}` and `{id:"a b",
+ * name:"c"}` compare equal.
+ */
+const selectTurnKey = (state: TurnState): string => `${selectAuthorId(state)}\u0000${selectAuthorName(state)}`;
+
+function turnKeyOf(message: MessageLike | undefined): string {
+  const author = authorOf(message);
+  return `${author?.userId ?? ""}\u0000${author?.name ?? ""}`;
+}
+
+/**
+ * Is the turn before this one the same person's?
+ *
+ * Consecutive turns from one speaker should read as one block, so the second and later ones drop
+ * the name and tighten up. Grouping is decided here rather than in `convert.ts` because the
+ * library re-chunks messages after conversion - a converter-side flag would be computed against a
+ * list that no longer exists by the time it is rendered.
+ *
+ * At index 0 the lookup is `messages[-1]`, i.e. `undefined`, and the `role` guard rejects it - the
+ * first turn in a transcript is never a continuation.
+ */
+const selectGroupedWithPrevious = (state: TurnState): boolean => {
+  const previous = state.thread.messages[state.message.index - 1] as MessageLike | undefined;
+  if (previous?.role !== "user") return false;
+  return turnKeyOf(previous) === selectTurnKey(state);
+};
+
+export interface UserTurn {
+  /** Display name, falling back to the author id; empty when the turn carries no attribution. */
+  name: string;
+  /** The reader's own turn - drawn filled, on the right. */
+  mine: boolean;
+  /** Continuation of the previous turn by the same person. */
+  grouped: boolean;
+}
+
+/**
+ * Multi-human attribution has no first-class assistant-ui concept, so the converter parks the
+ * author in `metadata.custom` and this reads it back.
+ */
+export function useUserTurn(): UserTurn {
+  const authorId = useAuiState(selectAuthorId);
+  const authorName = useAuiState(selectAuthorName);
+  const grouped = useAuiState(selectGroupedWithPrevious);
+  const viewerUserId = useViewerUserId();
+  return {
+    // No placeholder: a turn with no attribution at all says nothing, which is the truth. An
+    // invented "Unknown" heading over every turn of a mirrored session would be noise, and worse,
+    // would look like a participant.
+    name: authorName || authorId,
+    // An unknown viewer means "not mine" - see `viewer.tsx` for why that is the safe direction.
+    mine: viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId,
+    grouped,
+  };
+}
+
+/** `user_message` text. Whose it is decides which side and which fill; `UserMessage` aligns it. */
 export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
-  const author = useAuiState(selectAuthor);
-  const name = author?.name || author?.userId || "?";
-  return <span>{`${name}: ${text}`}</span>;
+  const { mine } = useUserTurn();
+  return (
+    <div
+      className={cn(
+        BUBBLE,
+        mine
+          ? "rounded-tr-sm border-primary bg-primary text-primary-foreground"
+          : "rounded-tl-sm border-primary bg-background text-foreground",
+      )}
+    >
+      {text}
+    </div>
+  );
 };
 
 /**
@@ -108,6 +224,10 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
  * price of assistant-ui's chunking (a `{role:"tool"}` message crossing a user turn is *discarded*
  * by `joinExternalMessages`), and it is why the result is drawn as its own sibling row rather than
  * nested inside the call's `<details>` - the two lines still read as two lines.
+ *
+ * The block is indented under the agent's bubble and recessed onto the page background rather than
+ * filled like one: it belongs to the agent's turn without pretending to be part of what the agent
+ * said.
  */
 export function TranscriptToolCall({
   toolCallId,
@@ -122,12 +242,20 @@ export function TranscriptToolCall({
   const orphan = providerMetadata?.["cadre"]?.["orphanResult"] === true && toolName === UNKNOWN_TOOL_NAME;
 
   return (
-    <>
-      {orphan ? null : <Line className="text-muted-foreground">{callBody(toolName, argsText)}</Line>}
-      {result === undefined ? null : (
-        <Line className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result)}</Line>
+    <div
+      className={cn(
+        MEASURE,
+        // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
+        // multi-line, and the viewport used to supply both. Dropping them here would silently
+        // reflow every short result onto one line.
+        "ml-2 space-y-1 overflow-hidden whitespace-pre-wrap break-words rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs leading-relaxed",
       )}
-    </>
+    >
+      {orphan ? null : <div className="text-muted-foreground">{callBody(toolName, argsText)}</div>}
+      {result === undefined ? null : (
+        <div className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result)}</div>
+      )}
+    </div>
   );
 }
 
@@ -135,7 +263,7 @@ function callBody(toolName: string, argsText: string): ReactNode {
   const summary = `[tool] ${toolName}`;
   const input = prettyJson(parseArgs(argsText));
   if (!input) return summary;
-  return <ToolDetails summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
+  return <Disclosure summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
 }
 
 function resultBody(toolCallId: string, output: unknown): ReactNode {
@@ -144,13 +272,57 @@ function resultBody(toolCallId: string, output: unknown): ReactNode {
   if (typeof output === "string") {
     if (output.length === 0) return summary;
     if (output.length <= DETAIL_THRESHOLD) return `[ok] ${output}`;
-    return <ToolDetails summary={summary} body={output} open={false} />;
+    return <Disclosure summary={summary} body={output} open={false} />;
   }
 
   const json = prettyJson(output);
   if (!json) return summary;
-  return <ToolDetails summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
+  return <Disclosure summary={summary} body={json} open={json.length <= DETAIL_THRESHOLD} />;
 }
+
+/**
+ * A quiet aside between turns: small, muted, and in a centred column, so it is legible but never
+ * mistaken for something a participant said.
+ *
+ * `justify` is the *text* alignment inside that column, and it is not cosmetic. A bare marker
+ * ("[status] session started") reads as an aside when it is centred; a status carrying a model's
+ * thinking, or a raw tail line, is several lines of prose, and centre-justified prose is markedly
+ * harder to read than the flat log it replaced. So content sets `justify="left"` and markers keep
+ * the default.
+ */
+function Meta({
+  className,
+  mono = false,
+  justify = "center",
+  children,
+}: {
+  className?: string;
+  mono?: boolean;
+  justify?: "center" | "left";
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex w-full justify-center">
+      <div
+        className={cn(
+          "min-w-0 max-w-[min(75ch,92%)] whitespace-pre-wrap break-words text-xs leading-relaxed",
+          justify === "left" ? "w-full text-left" : "text-center",
+          mono ? "font-mono" : undefined,
+          className ?? "text-muted-foreground",
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** `assistant_text`, but from the tail adapter's raw line channel - machinery, so monospace. */
+const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({ data }) => (
+  <Meta mono justify="left">
+    {data.text}
+  </Meta>
+);
 
 /**
  * A status line, and its detail when it carries one.
@@ -165,21 +337,22 @@ function resultBody(toolCallId: string, output: unknown): ReactNode {
  */
 const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
   const summary = `[status] ${data.phase}`;
-  if (data.detail === undefined || data.detail === null) {
-    return <Line className="text-muted-foreground">{summary}</Line>;
-  }
+  if (data.detail === undefined || data.detail === null) return <Meta>{summary}</Meta>;
   const text = typeof data.detail === "string" ? data.detail : prettyJson(data.detail);
-  if (!text) return <Line className="text-muted-foreground">{summary}</Line>;
+  if (!text) return <Meta>{summary}</Meta>;
   if (typeof data.detail === "string" && text.length <= DETAIL_THRESHOLD) {
-    return <Line className="text-muted-foreground">{`${summary} ${text}`}</Line>;
+    // Short enough to sit inline, but it is still prose - left, not centred.
+    return <Meta justify="left">{`${summary} ${text}`}</Meta>;
   }
-  return <ToolDetails summary={summary} body={text} open={text.length <= DETAIL_THRESHOLD} />;
+  return (
+    <Meta justify="left">
+      <Disclosure summary={summary} body={text} open={text.length <= DETAIL_THRESHOLD} />
+    </Meta>
+  );
 };
 
-const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({ data }) => <Line>{data.text}</Line>;
-
 const ErrorPart: DataMessagePartComponent<CadreErrorData> = ({ data }) => (
-  <Line className="text-destructive">{`[error] ${data.message}`}</Line>
+  <Meta className="font-medium text-destructive">{`[error] ${data.message}`}</Meta>
 );
 
 /**
@@ -188,17 +361,17 @@ const ErrorPart: DataMessagePartComponent<CadreErrorData> = ({ data }) => (
  * same decision, with different role rules.
  */
 const PermissionRequestPart: DataMessagePartComponent<CadrePermissionRequestData> = ({ data }) => (
-  <Line className="text-warn">{`[permission] ${data.tool}`}</Line>
+  <Meta className="text-warn">{`[permission] ${data.tool}`}</Meta>
 );
 
 const ApprovalResolvedPart: DataMessagePartComponent<CadreApprovalResolvedData> = ({ data }) => (
-  <Line className="text-ok">
+  <Meta className="text-ok">
     {`${data.name || data.userId || "?"} ${data.decision === "allow" ? "approved" : "denied"}: ${data.requestId}`}
-  </Line>
+  </Meta>
 );
 
 /** An event kind off the wire this build does not know. Prints the kind, as the old log did. */
-const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Line>{data.kind}</Line>;
+const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Meta mono>{data.kind}</Meta>;
 
 /**
  * Every `DATA_PART` entry, keyed by the name assistant-ui will look up. Spelling the map out of
@@ -215,7 +388,7 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
 };
 
 /** A part type we emit but forgot to register would otherwise render nothing; say so instead. */
-const DataFallback: DataMessagePartComponent = ({ name }) => <Line className="text-muted-foreground">{`[${name}]`}</Line>;
+const DataFallback: DataMessagePartComponent = ({ name }) => <Meta mono>{`[${name}]`}</Meta>;
 
 export const ASSISTANT_PART_COMPONENTS = {
   Text: TranscriptText,

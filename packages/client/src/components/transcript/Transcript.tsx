@@ -9,8 +9,10 @@ import {
 } from "@assistant-ui/react";
 import type { AppendMessage } from "@assistant-ui/react";
 import type { SessionEventMsg } from "@cadre/protocol";
+import { cn } from "../../lib/utils.js";
 import { eventsToMessages, type ConverterMessage } from "./convert.js";
-import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS } from "./parts.js";
+import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
+import { ViewerProvider } from "./viewer.js";
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -62,6 +64,7 @@ export function TranscriptRuntimeProvider({
   sessionId,
   onSend,
   disabled = false,
+  viewerUserId,
   children,
 }: {
   events: readonly SessionEventMsg[];
@@ -69,6 +72,11 @@ export function TranscriptRuntimeProvider({
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
   onSend?: ((text: string) => void) | undefined;
   disabled?: boolean;
+  /**
+   * The reader, so their own turns can be told from the other humans' in a shared session. See
+   * `viewer.tsx` for how an absent id is treated; `selectViewerUserId` is where callers get it.
+   */
+  viewerUserId?: string | undefined;
   children: ReactNode;
 }) {
   const converted = useMemo(() => eventsToMessages(events, sessionId), [events, sessionId]);
@@ -93,20 +101,49 @@ export function TranscriptRuntimeProvider({
   );
   const runtime = useExternalStoreRuntime(adapter);
 
-  return <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>;
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ViewerProvider userId={viewerUserId}>{children}</ViewerProvider>
+    </AssistantRuntimeProvider>
+  );
 }
 
+/**
+ * Everything that is not a human turn: the agent's speech, its tool calls, and the `data-*` asides.
+ *
+ * All of it hangs off the left edge. The parts draw their own boxes (see `parts.tsx`) because one
+ * chunked assistant message routinely mixes all three kinds, so there is no single bubble to draw
+ * here. Consecutive agent output needs no grouping rule: `joinExternalMessages` has already merged
+ * a contiguous run into this one message.
+ */
 function AssistantMessage() {
   return (
-    <MessagePrimitive.Root>
+    <MessagePrimitive.Root className="mt-4 flex w-full flex-col items-start gap-1.5">
       <MessagePrimitive.Parts components={ASSISTANT_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
 }
 
+/**
+ * A human turn - the reader's own on the right, anybody else's on the left under their name.
+ *
+ * The name is deliberately *not* shown for the reader's own turns (the side already says so) nor
+ * on a continuation of the same person's previous turn, which is what keeps a back-and-forth from
+ * turning into a column of repeated labels.
+ */
 function UserMessage() {
+  const { name, mine, grouped } = useUserTurn();
   return (
-    <MessagePrimitive.Root className="text-primary">
+    <MessagePrimitive.Root
+      className={cn(
+        "flex w-full flex-col gap-1",
+        mine ? "items-end" : "items-start",
+        grouped ? "mt-1" : "mt-4",
+      )}
+    >
+      {mine || grouped || name.length === 0 ? null : (
+        <span className="px-1 text-xs font-medium text-primary">{name}</span>
+      )}
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
@@ -115,15 +152,18 @@ function UserMessage() {
 const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
 
 /**
- * The scrolling log. `Viewport` owns auto-scroll; the container classes are the ones the
- * hand-written transcript used, because the dense monospace log is the product, not a placeholder.
+ * The scrolling conversation. `Viewport` owns auto-scroll.
+ *
+ * The viewport itself carries no type styling any more: a bubble is prose in the UI font, a tool
+ * block is monospace, and an aside is smaller than both, so each part picks its own. What is left
+ * here is the scroll box and the gutter the alignment needs.
  */
 export function TranscriptThread() {
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <ThreadPrimitive.Viewport
         aria-label="transcript"
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words p-3 font-mono text-sm leading-relaxed"
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm"
       >
         <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
       </ThreadPrimitive.Viewport>
@@ -154,9 +194,17 @@ export function TranscriptComposer({ readOnly = false }: { readOnly?: boolean })
 }
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */
-export function ReadOnlyTranscript({ events, sessionId }: { events: readonly SessionEventMsg[]; sessionId: string }) {
+export function ReadOnlyTranscript({
+  events,
+  sessionId,
+  viewerUserId,
+}: {
+  events: readonly SessionEventMsg[];
+  sessionId: string;
+  viewerUserId?: string | undefined;
+}) {
   return (
-    <TranscriptRuntimeProvider events={events} sessionId={sessionId}>
+    <TranscriptRuntimeProvider events={events} sessionId={sessionId} viewerUserId={viewerUserId}>
       <TranscriptThread />
     </TranscriptRuntimeProvider>
   );

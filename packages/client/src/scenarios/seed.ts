@@ -127,6 +127,13 @@ export function mirrorSession(id: string): SessionSummary {
   });
 }
 
+/**
+ * A short human turn, a long agent one, and a tool call between them.
+ *
+ * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph
+ * of answer both look right, so the sample carries one of each rather than six lines of the same
+ * size. Every transcript screenshot is shot through this.
+ */
 export function transcriptSample(): SeedTranscriptEvent[] {
   return [
     { kind: "status", data: { phase: "session started" } },
@@ -134,7 +141,57 @@ export function transcriptSample(): SeedTranscriptEvent[] {
     { kind: "assistant_text", data: { text: "I found the session list and transcript rendering paths." } },
     { kind: "tool_call", data: { toolCallId: "tool-1", name: "Read", input: { file_path: "packages/client/src/App.tsx" } } },
     { kind: "tool_result", data: { toolCallId: "tool-1", output: "AppShell renders the client frame." } },
-    { kind: "assistant_text", data: { text: "Next I will tighten the focused scenarios around real store state." } },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The sidebar is three stacked regions - the workspace rail, the project switcher and the "
+          + "chat list - and only the last of them scrolls. Each chat row is a single line: vendor "
+          + "icon, title, relative time, status dot. That works until the title is long, at which "
+          + "point the title is the cell that gives way and the time and dot stay pinned to the "
+          + "right edge.\n\nNext I will tighten the focused scenarios around real store state, so "
+          + "the layout is exercised with the shapes it actually has to survive rather than with "
+          + "fixtures chosen to fit.",
+      },
+    },
+  ];
+}
+
+/**
+ * Two people and an agent in one session.
+ *
+ * `gui-scenario` is the reader (the scenario store's own user), so their turns are the ones that
+ * must come back on the right; Bea is another collaborator and has to be visibly neither the
+ * reader nor the agent. This is the case a chat layout is most likely to get wrong and least
+ * likely to be noticed getting wrong, which is why it has a scenario of its own.
+ */
+export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why is the relay dropping frames after a reconnect?" } },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The resume path replays from the last acknowledged sequence, but the acknowledgement is "
+          + "written before the frame is flushed, so anything still in the socket's buffer at the "
+          + "moment the connection drops is counted as delivered and never resent.",
+      },
+    },
+    { kind: "user_message", data: { userId: "user-bea", name: "Bea", text: "That matches what I saw on the laptop yesterday." } },
+    { kind: "user_message", data: { userId: "user-bea", name: "Bea", text: "Can you show the ack write?" } },
+    { kind: "tool_call", data: { toolCallId: "tool-ack", name: "Read", input: { file_path: "packages/relay/src/forward.ts", start_line: 88, end_line: 120 } } },
+    // The trailing path is one unbroken token, longer than the block is wide: the redesign moved
+    // `break-words` off the viewport and onto the parts, and this is what catches a part that
+    // forgot it. Kept under the 200-character disclosure threshold so it renders inline, where it
+    // can actually overflow, rather than folding into a collapsed payload.
+    { kind: "tool_result", data: { toolCallId: "tool-ack", output: "forward.ts:104 markDelivered(seq) runs before socket.write() resolves - see packages/relay/src/forward/deliveryWindow/markDeliveredBeforeFlush.integration.test.ts" } },
+    // Short on purpose: under the disclosure threshold, so the shot shows that `status.detail`
+    // really does reach the screen rather than showing a collapsed summary that could be hiding
+    // nothing at all.
+    { kind: "status", data: { phase: "thinking", detail: "Two fixes: ack after the flush callback, or keep a pending window and re-send on resume." } },
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Take the second one." } },
+    { kind: "assistant_text", data: { text: "Moving the acknowledgement behind a pending window, then." } },
   ];
 }
 

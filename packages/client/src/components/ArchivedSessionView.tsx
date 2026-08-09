@@ -92,7 +92,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   }
   // No controller behind an archive: `ReadOnlyTranscript` supplies the rejecting `onNew` the
   // adapter demands and renders no composer, so the transcript is genuinely read-only.
-  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} />;
+  // The account whose keys opened the archive is also the reader, so their own turns in the
+  // replayed conversation still sit on their side of it.
+  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={account?.userId} />;
 }
 
 export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[]): SessionEventMsg[] {

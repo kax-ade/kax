@@ -175,6 +175,97 @@ test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await expect(page.getByLabel("verified").first()).toBeVisible();
 });
 
+/**
+ * The multi-human case, measured rather than eyeballed: in a session with two people the reader's
+ * own turns must sit on the opposite side of the transcript from the other human's, and the agent
+ * must share the other human's side without sharing their bubble. Geometry is the assertion
+ * because that is the whole claim - a class-name check would pass with everything in one column.
+ */
+test("two humans in one session are drawn on opposite sides, the agent with neither", async ({ page }) => {
+  await gotoScenario(page, "multi-human-chat");
+
+  const viewport = page.getByLabel("transcript");
+  const mine = viewport.getByText("Take the second one.");
+  const theirs = viewport.getByText("That matches what I saw on the laptop yesterday.");
+  const agent = viewport.getByText(/Moving the acknowledgement/);
+
+  const [mineBox, theirsBox, agentBox, viewportBox] = await Promise.all([
+    mine.boundingBox(),
+    theirs.boundingBox(),
+    agent.boundingBox(),
+    viewport.boundingBox(),
+  ]);
+
+  // Edges, not the midpoint: "starts past the centre" is only true of a bubble narrower than half
+  // the pane, so it would stop meaning anything the moment someone types a long message.
+  const centre = viewportBox!.x + viewportBox!.width / 2;
+  const left = viewportBox!.x;
+  const right = viewportBox!.x + viewportBox!.width;
+  // Right-aligned: the reader's bubble ends at the right gutter and starts to the right of both
+  // left-aligned ones.
+  expect(right - (mineBox!.x + mineBox!.width)).toBeLessThan(24);
+  expect(mineBox!.x).toBeGreaterThan(theirsBox!.x);
+  // Left-aligned: the other human and the agent share one gutter.
+  expect(theirsBox!.x - left).toBeLessThan(24);
+  expect(agentBox!.x).toBeCloseTo(theirsBox!.x, 0);
+  // ...and nothing spans the pane, or "sides" would mean nothing. Every bubble, not just one.
+  for (const box of [mineBox!, theirsBox!, agentBox!]) {
+    expect(box.width).toBeLessThan(viewportBox!.width * 0.85);
+  }
+
+  // The other human is named; the reader is not, because the side already says so.
+  await expect(viewport.getByText("Bea", { exact: true })).toHaveCount(1);
+  await expect(viewport.getByText("You", { exact: true })).toHaveCount(0);
+
+  // Same side as the agent, different bubble - asserted per channel rather than on a concatenated
+  // string, which would stay green with the fills flattened as long as the borders still differed.
+  const paint = (locator: typeof mine) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { fill: style.backgroundColor, outline: style.borderTopColor };
+    });
+  const [minePaint, theirsPaint, agentPaint] = await Promise.all([paint(mine), paint(theirs), paint(agent)]);
+  // The reader's turn is the filled one.
+  expect(minePaint.fill).not.toBe(agentPaint.fill);
+  expect(minePaint.fill).not.toBe(theirsPaint.fill);
+  // The other human's is the outlined one: the runtime themes collapse muted/accent/card onto a
+  // single surface value, so the outline - not the fill - is what has to carry this difference.
+  expect(theirsPaint.outline).not.toBe(agentPaint.outline);
+  expect(theirsPaint.outline).toBe(minePaint.outline);
+
+  // Tool machinery stays monospace on the agent's side rather than becoming speech.
+  const tool = page.locator("details").filter({ hasText: "Read" }).first();
+  await expect(tool).toBeVisible();
+  const toolBox = (await tool.boundingBox())!;
+  expect(toolBox.x).toBeLessThan(centre);
+
+  // A status detail is still on screen - it carries thinking text, and a previous pass dropped it
+  // entirely. Centred, so it reads as an aside between turns rather than as a turn.
+  const status = viewport.getByText(/keep a pending window/);
+  await expect(status).toBeVisible();
+  const statusBox = (await status.boundingBox())!;
+  expect(statusBox.x + statusBox.width / 2).toBeCloseTo(centre, 0);
+
+  // Nothing runs off the side of its own box. The fixture's tool output ends in an unbroken
+  // 80-character path, which is exactly what a part that lost `break-words` when the viewport
+  // stopped supplying it would push past the edge. Checked per element rather than on the viewport
+  // alone: the boxes clip their own overflow, so a clipped line never reaches the viewport's
+  // `scrollWidth` and a top-level check stays green while text is being cut off inside.
+  const overflowing = () =>
+    viewport.evaluate((root) =>
+      [root, ...root.querySelectorAll<HTMLElement>("*")]
+        .filter((node) => node.scrollWidth > node.clientWidth + 1)
+        .map((node) => `${node.tagName}.${node.className}`),
+    );
+  expect(await overflowing()).toEqual([]);
+  // Again narrow, where the 80% cap takes over from the 75ch one.
+  await page.setViewportSize({ width: 520, height: 800 });
+  expect(await overflowing()).toEqual([]);
+  const narrowBox = (await viewport.boundingBox())!;
+  const narrowAgent = (await agent.boundingBox())!;
+  expect(narrowAgent.width).toBeLessThanOrEqual(narrowBox.width * 0.85);
+});
+
 test("local boot is usable with no relay account and no login gate", async ({ page }) => {
   await gotoScenario(page, "local-boot");
 
