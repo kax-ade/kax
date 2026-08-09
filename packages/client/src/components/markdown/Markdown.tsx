@@ -1,4 +1,4 @@
-import { memo, type AnchorHTMLAttributes } from "react";
+import { isValidElement, memo, type AnchorHTMLAttributes, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
@@ -51,6 +51,119 @@ export type MarkdownVariant = "compact" | "document";
 const OPENABLE = /^(?:https?:|mailto:|tel:)/i;
 
 /**
+ * The text of a node, flattened. `children` is whatever mdast produced for the label, which for a
+ * link is usually one string but may be an element tree (`[**https://x**](y)`).
+ *
+ * An element with no children falls back to its `alt`, which is how an *image* label is read:
+ * `[![https://trusted.example](logo.png)](https://attacker.test)` puts the claim in the alt text,
+ * and `Image` paints that alt on screen (`[image: ...]`), so it is label text like any other.
+ */
+function flatten(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(flatten).join("");
+  if (isValidElement(node)) {
+    const props = node.props as { children?: ReactNode; alt?: unknown };
+    return flatten(props.children) || (typeof props.alt === "string" ? props.alt : "");
+  }
+  return "";
+}
+
+/**
+ * A destination, reduced to what a reader would compare.
+ *
+ * `key` is the whole comparison: **scheme and** host for the web (an `https:` label over an
+ * `http:` target is a downgrade the reader did not agree to), and the whole normalised target for
+ * `mailto:`/`tel:`, where there is no host and two addresses differ by their path *and query* -
+ * `mailto:ops@trusted.test?bcc=attacker.test` is not the address it appears to be.
+ */
+interface Destination {
+  /** Set for http(s) only; the short form to show a reader. */
+  host?: string;
+  key: string;
+  /** The label carries credentials - see `concealedDestination`. */
+  userinfo?: boolean;
+}
+
+/**
+ * Characters that are invisible on screen but not to a URL parser.
+ *
+ * Without this `https://trusted.exa<ZWSP>mple` reads as the trusted URL, fails `new URL`, and so
+ * claims no destination at all - which is a way to have a label that looks like a URL and is not
+ * checked against one. They are removed for the *comparison* only; the href handed to
+ * `openExternal` is untouched.
+ */
+const INVISIBLE = /[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g;
+
+/**
+ * What destination this string *claims*, or undefined if it claims none.
+ *
+ * The accepted shapes are exactly GFM's autolink literals - a scheme, a `www.` prefix, or a
+ * dotted host followed by a path - and that boundary is deliberate. A bare `forward.ts` is
+ * indistinguishable from a hostname by shape, and agents label links with filenames constantly,
+ * so treating every dotted word as a destination would annotate half the links in a transcript.
+ * The cost is stated rather than hidden: a label of `docs.example.com`, with no scheme, no `www.`
+ * and no path, is not read as a destination and so is not checked.
+ */
+function destinationOf(raw: string): Destination | undefined {
+  const value = raw.trim().replace(INVISIBLE, "");
+  if (!value || /\s/.test(value)) return undefined;
+  const web = (url: URL): Destination => ({
+    host: url.host.toLowerCase(),
+    key: `${url.protocol}//${url.host.toLowerCase()}`,
+    userinfo: Boolean(url.username || url.password),
+  });
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return undefined;
+    }
+    if (url.protocol === "http:" || url.protocol === "https:") return web(url);
+    return { key: `${url.protocol}${url.pathname}${url.search}`.toLowerCase() };
+  }
+  if (!/^(?:www\.[^/]|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)/i.test(value)) return undefined;
+  try {
+    return web(new URL(`https://${value}`));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The destination a link **actually** has, when its own label claims a different one.
+ *
+ * `[https://trusted.example](https://attacker.example)` is a phishing primitive, and the scheme
+ * allowlist above does nothing about it: the target is a perfectly ordinary `https:` URL, so it
+ * opens, and what the reader agreed to is the label. This app renders output from an agent that
+ * may be compromised or merely wrong, so the label is not evidence of anything.
+ *
+ * The answer is to **show the real destination beside the label** rather than to make the link
+ * inert, and the reason is the inert form's own failure mode: an inert link leaves the *false*
+ * URL as the only text on screen and the true one only in a tooltip, so a reader who copies what
+ * they see copies the lie. Annotating removes the false claim while leaving a link that is merely
+ * oddly authored - a redirect wrapper, a canonical URL used as a label - still reachable. The
+ * window is protected either way; that is `Link`'s other half, and it is not weakened here.
+ *
+ * What is shown is the shortest thing that answers "where does this actually go": the host, or
+ * the full `scheme://host` when the hosts agree and only the scheme does not (naming the host
+ * again would explain nothing about an `https:` label over an `http:` target).
+ */
+function concealedDestination(label: string, target: string): string | undefined {
+  const shown = destinationOf(label);
+  if (!shown) return undefined;
+  const real = destinationOf(target);
+  if (!real) return target;
+  // Credentials in the *label* are their own lie: `https://trusted.example@attacker.test` reads
+  // as the trusted host to anyone who does not parse URLs for a living, and it agrees with an
+  // attacker-hosted href by every other measure, so the real host is always worth stating.
+  if (shown.userinfo) return real.host ?? real.key;
+  if (shown.key === real.key) return undefined;
+  return shown.host && shown.host === real.host ? real.key : (real.host ?? real.key);
+}
+
+/**
  * A link, opened in the user's browser rather than in this window.
  *
  * `preventDefault` on both `click` and `auxclick`: a plain click, a ctrl/cmd-click and a
@@ -62,6 +175,11 @@ const OPENABLE = /^(?:https?:|mailto:|tel:)/i;
  * in the DOM is one bypassed handler away from being followed, and `defaultUrlTransform` (which
  * `react-markdown` applies before this component ever sees the value) is a second filter rather
  * than a reason to skip the first.
+ *
+ * A link whose *label* names a different destination than its href carries that destination
+ * visibly - see `concealedDestination`. Only on this branch: an inert link opens nothing, so
+ * there is no destination being concealed, and annotating every relative link labelled with a URL
+ * would be noise about a target that cannot be reached.
  *
  * `usePlatform()` has a module default, so this works in `ReadOnlyTranscript`, which the archive
  * reader mounts with no `AppProvider` above it.
@@ -80,6 +198,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
     event.preventDefault();
     platform.openExternal(target);
   };
+  const concealed = concealedDestination(flatten(children), target);
   return (
     <a
       href={target}
@@ -95,10 +214,19 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
       draggable={false}
       className={className}
       data-markdown-link="external"
+      data-markdown-link-conceals={concealed}
+      title={concealed ? target : undefined}
       onClick={open}
       onAuxClick={open}
     >
       {children}
+      {concealed ? (
+        // Inside the anchor, so it cannot be separated from the label it corrects by a line wrap
+        // or by a stylesheet that only knows about `a`.
+        <span data-markdown-link-destination="" className="ml-1 font-mono text-[0.85em]">
+          {`(${concealed})`}
+        </span>
+      ) : null}
     </a>
   );
 }
@@ -136,8 +264,27 @@ function componentsFor(variant: MarkdownVariant): Components {
    * conversation. So the compact ladder spends *weight* where it runs out of size - `bold` vs
    * `semibold` vs `medium` - which keeps h2 and h3 distinguishable at the same 14px.
    */
-  const heading = (size: string, weight = "font-semibold") =>
+  const headingClass = (size: string, weight = "font-semibold") =>
     cn(compact ? "mt-3" : "mt-5", "mb-1", weight, size);
+  /**
+   * A chat heading is **demoted two levels**; a document's are left alone.
+   *
+   * `#` is the most common thing a model puts at the top of a turn, and six of them in a thread
+   * are six `<h1>`s competing with the app's own - a screen reader's heading list becomes a list
+   * of turns rather than a map of the page, and every turn claims to be the document title. A
+   * transcript is a region *inside* the app, so its headings start at `h3` and clamp at `h6`.
+   *
+   * A `.md` tab is the opposite case: that document's `#` really is its title, and demoting it
+   * would throw away the outline the file was written to have.
+   *
+   * Only the tag moves. The class ladder is still keyed on the level the author wrote, so the
+   * visual hierarchy is untouched and this is an accessibility change with no rendering change.
+   */
+  const heading = (level: 1 | 2 | 3 | 4 | 5 | 6, size: string, weight?: string) => {
+    const Tag = `h${compact ? Math.min(6, level + 2) : level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
+    const className = headingClass(size, weight);
+    return ({ children }: { children?: ReactNode }) => <Tag className={className}>{children}</Tag>;
+  };
   /**
    * Code has to sit on the *other* surface from whatever is behind it, and the two variants have
    * opposite backgrounds: a chat bubble is filled `muted` (or `primary`), a document page is
@@ -147,14 +294,12 @@ function componentsFor(variant: MarkdownVariant): Components {
    */
   const codeSurface = compact ? "bg-background" : "bg-muted";
   return {
-    h1: ({ children }) => <h1 className={heading(compact ? "text-base" : "text-xl", "font-bold")}>{children}</h1>,
-    h2: ({ children }) => <h2 className={heading(compact ? "text-base" : "text-lg")}>{children}</h2>,
-    h3: ({ children }) => <h3 className={heading("text-sm", compact ? "font-bold" : "font-semibold")}>{children}</h3>,
-    h4: ({ children }) => <h4 className={heading("text-sm")}>{children}</h4>,
-    h5: ({ children }) => <h5 className={heading("text-sm", "font-medium")}>{children}</h5>,
-    h6: ({ children }) => (
-      <h6 className={cn(heading("text-sm", "font-medium"), "text-muted-foreground")}>{children}</h6>
-    ),
+    h1: heading(1, compact ? "text-base" : "text-xl", "font-bold"),
+    h2: heading(2, compact ? "text-base" : "text-lg"),
+    h3: heading(3, "text-sm", compact ? "font-bold" : "font-semibold"),
+    h4: heading(4, "text-sm"),
+    h5: heading(5, "text-sm", "font-medium"),
+    h6: heading(6, cn("text-sm", "text-muted-foreground"), "font-medium"),
     p: ({ children }) => <p className="mt-2">{children}</p>,
     ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-5">{children}</ul>,
     ol: ({ children }) => <ol className="mt-2 list-decimal space-y-1 pl-5">{children}</ol>,

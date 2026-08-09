@@ -15,7 +15,7 @@
  * the real services rather than against a fake dock.
  */
 import { test, expect, type Page } from "@playwright/test";
-import { gotoScenario, reloadWorkbench } from "./_ready";
+import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_ready";
 
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 
@@ -944,13 +944,54 @@ test.describe("markdown editor", () => {
     await expect(page.locator("[data-cadre-markdown-pane]")).toHaveCount(0);
   });
 
+  /**
+   * The restore path, on a boot that **opens nothing** - see
+   * `reloadWorkbenchForRestore`. Reloading the ordinary way proves nothing here:
+   * the scenario re-opens `BUDGETS.md` on its way up, so a tab the editor part
+   * dropped is recreated a moment later and the assertion passes against a
+   * layout that never restored. The serializer, and the registration that has to
+   * be in place before the restore runs, are only observable this way.
+   */
   test("a restored layout brings the rendered view back, not a text editor", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
     await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
 
-    await reloadWorkbench(page);
+    await reloadWorkbenchForRestore(page);
 
-    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
+    const tab = page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" });
+    await expect(tab).toHaveCount(1);
+    // Activated rather than reopened: `AppShell` puts the active session's tab in
+    // front on every boot, and with nothing reopening the file this tab comes back
+    // in the background. Clicking it can only work if the input restored.
+    await tab.click();
     await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    // The rendered document, not merely the pane's host: a restored input whose
+    // pane cannot resolve its model would satisfy the line above and show nothing.
+    await expect(page.locator("[data-markdown-pane] h1", { hasText: "Bundle budgets" })).toBeVisible();
+  });
+
+  /**
+   * The tab that is not the active one, which is the only one that can prove the
+   * registration order.
+   *
+   * `AppShell` re-opens the active session's tab from its own effect, so a
+   * dropped *active* tab comes back regardless. An inactive markdown tab has
+   * nothing to recreate it: if `registerMarkdownEditor` has not registered its
+   * serializer by the time the editor part restores, this tab is silently gone
+   * and no other assertion in this file notices.
+   */
+  test("an inactive markdown tab survives a restore that reopens nothing", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    // A second tab, opened after the markdown one, so the markdown tab is not the
+    // active editor when the layout is written.
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("Sample module");
+
+    await reloadWorkbenchForRestore(page);
+
+    const tabs = page.locator(".tabs-container .tab");
+    await expect(tabs.filter({ hasText: "BUDGETS.md" })).toHaveCount(1);
+    await expect(tabs.filter({ hasText: "sample.ts" })).toHaveCount(1);
   });
 });

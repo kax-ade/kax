@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /**
@@ -633,8 +633,10 @@ test.describe("transcript markdown", () => {
     await gotoScenario(page, "markdown-transcript");
     const transcript = page.getByLabel("transcript");
 
-    await expect(transcript.locator("h2", { hasText: "What I found" })).toBeVisible();
-    await expect(transcript.locator("h3", { hasText: "Options" })).toBeVisible();
+    // `h4`/`h5`, not `h2`/`h3`: a chat heading is demoted two levels so a turn cannot claim
+    // to be the page title - see the heading ladder in `components/markdown/Markdown.tsx`.
+    await expect(transcript.locator("h4", { hasText: "What I found" })).toBeVisible();
+    await expect(transcript.locator("h5", { hasText: "Options" })).toBeVisible();
     await expect(transcript.locator("ol li")).toHaveCount(2);
     await expect(transcript.locator("pre code")).toContainText("socket.write(frame)");
     await expect(transcript.locator("table tbody tr")).toHaveCount(2);
@@ -653,20 +655,73 @@ test.describe("transcript markdown", () => {
     await expect(transcript.getByText("<b>markup</b>", { exact: false })).toBeVisible();
   });
 
-  test("a markdown link opens externally instead of navigating the window away", async ({ page }) => {
-    await gotoScenario(page, "markdown-transcript");
-    const before = page.url();
-    // The scenario platform's `openExternal` is a no-op, so a link that navigated would be the
-    // only thing that could change this page - which is exactly the failure being fenced.
-    const opened: string[] = [];
-    page.on("popup", (popup) => opened.push(popup.url()));
+  /**
+   * Links, and what "opens externally" has to mean to be worth asserting.
+   *
+   * The weak version of this test checks only that the page did not navigate. A handler that
+   * calls `preventDefault()` and forwards nothing passes it - that is a link which silently does
+   * nothing, and it looks identical from outside. So every case below reads back the exact URL
+   * the platform was handed (`window.__cadreOpenExternal`), and the no-navigation assertions
+   * stay as the other half rather than as the whole thing.
+   */
+  test.describe("markdown links", () => {
+    /** Every URL handed to `platform.openExternal`, in order. */
+    const opened = (page: Page) => page.evaluate(() => window.__cadreOpenExternal ?? []);
 
-    await page.getByLabel("transcript").getByRole("link", { name: "the relay notes" }).click();
-    await page.waitForTimeout(300);
+    test("hands the exact URL to the platform, by click, middle click and keyboard alike", async ({ page }) => {
+      await gotoScenario(page, "markdown-transcript");
+      const before = page.url();
+      const popups: string[] = [];
+      page.on("popup", (popup) => popups.push(popup.url()));
+      const transcript = page.getByLabel("transcript");
 
-    expect(page.url()).toBe(before);
-    expect(opened).toEqual([]);
-    await expect(page.getByLabel("transcript").locator("h2", { hasText: "What I found" })).toBeVisible();
+      await transcript.getByRole("link", { name: "the relay notes" }).click();
+      // A middle click is a different event, and cancelling only `click` would leave it as a
+      // second route to navigating the webview away.
+      await transcript.getByRole("link", { name: "the relay notes" }).click({ button: "middle" });
+      // Keyboard activation goes through the same handler and must not be a third route out.
+      await transcript.getByRole("link", { name: "the wire format" }).focus();
+      await page.keyboard.press("Enter");
+
+      expect(await opened(page)).toEqual([
+        "https://example.test/relay",
+        "https://example.test/relay",
+        "https://example.test/wire",
+      ]);
+      expect(page.url()).toBe(before);
+      expect(popups).toEqual([]);
+      await expect(transcript.locator("h4", { hasText: "What I found" })).toBeVisible();
+    });
+
+    test("shows the real destination when the label names a different one", async ({ page }) => {
+      await gotoScenario(page, "markdown-transcript");
+      const transcript = page.getByLabel("transcript");
+      const link = transcript.locator("a[data-markdown-link-conceals]");
+
+      await expect(link).toHaveCount(1);
+      // On screen, not only in a tooltip: a reader who copies what they see must not copy the lie.
+      await expect(link.locator("[data-markdown-link-destination]")).toHaveText("(relay-notes.test)");
+      await link.click();
+      // And it still goes where the href says, not where the label claims.
+      expect(await opened(page)).toEqual(["https://relay-notes.test/relay"]);
+    });
+
+    test("leaves no anchor at all for a target it will not open", async ({ page }) => {
+      await gotoScenario(page, "markdown-transcript");
+      const transcript = page.getByLabel("transcript");
+
+      // `javascript:`, a relative path and a fragment: three targets this app cannot open, none
+      // of which may leave an `href` in the DOM for a bypassed handler to follow.
+      for (const label of ["run this", "the local notes", "further up"]) {
+        const inert = transcript.locator("[data-markdown-link=inert]", { hasText: label });
+        await expect(inert).toHaveCount(1);
+        await inert.click();
+      }
+      await expect(transcript.locator("a[href^='javascript:']")).toHaveCount(0);
+      await expect(transcript.locator("a[href='./notes.md']")).toHaveCount(0);
+      await expect(transcript.locator("a[href='#what-i-found']")).toHaveCount(0);
+      expect(await opened(page)).toEqual([]);
+    });
   });
 
   /**
