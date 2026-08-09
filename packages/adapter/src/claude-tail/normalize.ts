@@ -1,6 +1,7 @@
 import { normalizeClaude } from "../claude/normalize.js";
+import { extractClaudeHumanInput } from "../mirror/human-input.js";
 import {
-  MIRROR_AUTHOR,
+  humanTurn,
   reportUnknown,
   unclassifiedRecord,
   type TranscriptNormalizeOptions,
@@ -149,9 +150,11 @@ function assistantRecord(rec: Record<string, any>, opts: TranscriptNormalizeOpti
  *
  *  - **tool results** (93% of them) — `content` is an array of `tool_result`
  *    blocks, mapped as before;
- *  - **a human turn** — `content` is a bare string (or `text` blocks). This is
- *    what the human typed, and it used to render as raw JSON; it now becomes a
- *    `user_message`, which also gives a mirrored session a title in the sidebar;
+ *  - **a human turn** — `content` is a bare string (or `text` blocks). It used to
+ *    render as raw JSON; it now becomes a `user_message`, which also gives a
+ *    mirrored session a title in the sidebar. It is *not* purely what the human
+ *    typed: the same payload carries whatever Claude Code injected into the turn,
+ *    so it goes through `userMessage` below rather than straight onto an event;
  *  - **injected context** — the same shape but `isMeta: true` (skill bodies,
  *    caveat notices). Claude Code does not show these as turns and neither do we;
  *    the `Skill` tool call that pulled the body in is already in the transcript.
@@ -212,9 +215,14 @@ function safeJson(value: unknown): string {
   }
 }
 
+/**
+ * A user turn's payload is what went to the model, not what the human typed: Claude Code injects
+ * task notifications, slash-command markup, local command output and context reminders into it.
+ * `humanTurn` splits the two, keeps the payload verbatim on the event when they differ, and
+ * demotes a payload that was injected end to end from speech to a `status` aside.
+ */
 function userMessage(text: string): NormalizedEvent[] {
-  if (text.trim().length === 0) return [];
-  return [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text } }];
+  return humanTurn(text, extractClaudeHumanInput);
 }
 
 /**

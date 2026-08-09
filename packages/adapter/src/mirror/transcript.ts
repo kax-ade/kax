@@ -1,3 +1,4 @@
+import type { HumanInput } from "./human-input.js";
 import type { NormalizedEvent } from "../types.js";
 
 /**
@@ -35,6 +36,40 @@ export interface TranscriptNormalizeOptions {
  * `userId`/`name`, so mirrored turns carry this placeholder rather than "".
  */
 export const MIRROR_AUTHOR = { userId: "human", name: "human" } as const;
+
+/**
+ * Turns one user-turn payload into the event it should actually be.
+ *
+ * Both vendors record the *whole* content of a user turn — everything the model received — and
+ * both inject material into it that the human never wrote. Three outcomes:
+ *
+ *  - **all human** → the `user_message` this always emitted, unchanged on the wire;
+ *  - **human text plus injections** → the same `user_message`, but `text` is what the person
+ *    typed, with `fullText` carrying the payload verbatim and `injected` naming what was removed.
+ *    Nothing is dropped; the client renders `text` as the bubble and `fullText` behind a toggle;
+ *  - **no human text at all** → a `status` aside phased by the injection that filled it
+ *    (`task_notification`, `interrupted`, …), with the payload in `detail`. It was never speech,
+ *    and a completion notice drawn as a right-aligned human bubble is the bug this fixes.
+ *
+ * A payload that is blank to begin with yields nothing at all — there is no event to attribute.
+ * Anything else always produces an event, so no path here can drop what the model was sent.
+ */
+export function humanTurn(full: string, extract: (full: string) => HumanInput): NormalizedEvent[] {
+  if (full.trim().length === 0) return [];
+
+  const { text, injected } = extract(full);
+  if (text.length === 0) {
+    // `injected_input` is unreachable today — an emptied payload always matched a rule — but the
+    // fallback is the difference between an unforeseen vendor form becoming an unnamed aside and
+    // it vanishing off the wire entirely.
+    return [{ kind: "status", data: { phase: injected[0]?.kind ?? "injected_input", detail: full } }];
+  }
+  // `text === full` rather than an empty `injected`: a slash command is *rewritten* to the line the
+  // human typed without any of it being injected context, and the markup it replaced still has to
+  // reach the wire.
+  if (text === full) return [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text } }];
+  return [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text, fullText: full, injected } }];
+}
 
 const warned = new Set<string>();
 

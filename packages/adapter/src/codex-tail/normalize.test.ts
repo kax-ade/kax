@@ -184,6 +184,34 @@ describe("normalizeCodexRollout", () => {
     ]);
   });
 
+  it("splits the AGENTS.md dump Codex prefixes to a user_message", () => {
+    // 31 of 2,425 real user_message events open with the project's whole AGENTS.md and end with
+    // the one line the person typed; the median payload was 16,922 characters.
+    const dump = "<agents-instructions>\n# Project Instructions (root)\n\n## Layout\n- frontend/\n</agents-instructions>";
+    const message = `${dump}\n\nsetup the project`;
+    const line = JSON.stringify({ type: "event_msg", payload: { type: "user_message", message } });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "user_message",
+        data: {
+          userId: "human",
+          name: "human",
+          text: "setup the project",
+          fullText: message,
+          injected: [{ kind: "agents_instructions", chars: dump.length }],
+        },
+      },
+    ]);
+  });
+
+  it("demotes a user_message that is nothing but injected instructions to a status", () => {
+    const dump = "<agents-instructions>\n# Project Instructions (root)\n</agents-instructions>";
+    const line = JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: dump } });
+    expect(normalizeCodexRollout(line)).toEqual([
+      { kind: "status", data: { phase: "agents_instructions", detail: dump } },
+    ]);
+  });
+
   it("drops an encrypted reasoning record instead of dumping the blob", () => {
     // summary: [] in all 3,994 reasoning records of a 670-rollout sample.
     const parsed = {

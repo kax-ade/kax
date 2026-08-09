@@ -42,6 +42,26 @@ describe("phase 3a schemas", () => {
     const um = { userId: "u-1", name: "Alice", text: "hi" };
     expect(UserMessageData.parse(um)).toEqual(um);
   });
+
+  it("carries the sent payload alongside the human's own words", () => {
+    // A vendor CLI injects notifications and context into the same user turn. `text` is the
+    // bubble; `fullText` is what the model actually received, and must survive the round trip
+    // rather than being stripped as an unknown key.
+    const um = {
+      userId: "human",
+      name: "human",
+      text: "now do T2",
+      fullText: "<task-notification><status>completed</status></task-notification>\n\nnow do T2",
+      injected: [{ kind: "task_notification", chars: 63 }],
+    };
+    expect(UserMessageData.parse(um)).toEqual(um);
+  });
+
+  it("rejects an injected span with no kind or a negative size", () => {
+    const base = { userId: "human", name: "human", text: "hi", fullText: "hi there" };
+    expect(UserMessageData.safeParse({ ...base, injected: [{ kind: "", chars: 1 }] }).success).toBe(false);
+    expect(UserMessageData.safeParse({ ...base, injected: [{ kind: "x", chars: -1 }] }).success).toBe(false);
+  });
 });
 
 describe("phase 3a schema rejection tests", () => {

@@ -90,10 +90,43 @@ export const PresenceViewer = Viewer.extend({
 });
 export type PresenceViewer = z.infer<typeof PresenceViewer>;
 
+/**
+ * One span of non-human material removed from a user turn's payload: an agent-completion notice, a
+ * `<system-reminder>`, an AGENTS.md dump. `kind` is deliberately a free string rather than an enum
+ * — the vendors add injected forms faster than this schema ships, and a client that cannot name a
+ * kind should still be able to say *how much* was injected instead of failing to parse the event.
+ */
+export const InjectedSpan = z.object({
+  kind: z.string().min(1),
+  chars: z.number().int().nonnegative(),
+});
+export type InjectedSpan = z.infer<typeof InjectedSpan>;
+
+/**
+ * A human turn.
+ *
+ * `text` is what the person actually typed. That is not the same thing as what the model received:
+ * a vendor CLI injects task notifications, slash-command markup, local command output and context
+ * reminders into the *same* user turn, and rendering all of it as a chat bubble attributes machine
+ * output to a person.
+ *
+ * So when the two differ, `fullText` carries the payload verbatim — nothing is dropped on the
+ * wire, because somebody debugging an agent needs to see exactly what it was sent — and `injected`
+ * says what was taken out to get from one to the other. Both are absent when the turn was human
+ * end to end, which is the common case and keeps those events byte-identical to older daemons'.
+ *
+ * A client renders `text` as the bubble and puts `fullText` behind a disclosure. A turn that was
+ * *entirely* injected is not a `user_message` at all: the adapter reclassifies it to a `status`
+ * aside, since a notification drawn as somebody's speech is the bug this exists to fix.
+ */
 export const UserMessageData = z.object({
   userId: UserId,
   name: DisplayName,
   text: z.string(),
+  /** The full content sent to the model. Present only when it differs from `text`. */
+  fullText: z.string().optional(),
+  /** What `fullText` holds and `text` does not, in source order. Present only with `fullText`. */
+  injected: z.array(InjectedSpan).optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
