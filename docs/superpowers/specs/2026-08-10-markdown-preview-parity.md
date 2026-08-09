@@ -97,9 +97,15 @@ top. Containers are excluded; their children carry the lines. Concretely `UL`, `
 and bare `PRE` are dropped at consumption time.
 
 The one place a `PRE` *is* kept is the code-fence case, and the earlier draft
-described this contradictorily. Precisely: `remark-rehype` puts `hProperties` on
-the outer `<pre>`, so a `PRE` carrying `data-line` **is** the fence's map entry,
-while a `PRE` without one is skipped.
+described this contradictorily. It was also **factually wrong, corrected here from
+the implementation**: `remark-rehype` puts `hProperties` on the inner `<code>`, not
+the outer `<pre>` — exactly where markdown-it puts them — so VS Code's
+`CODE`-inside-`PRE` rule ports unchanged and needs no adaptation at all.
+
+A second thing only implementation revealed: `hProperties.className`
+**overwrites** the `language-*` class that `mdast-util-to-hast` sets, so stamping
+silently un-highlighted every fence. The plugin re-adds it. Phase 1's fence test
+caught this, which is the argument for landing content before sync.
 
 `endLine` comes from the **AST** (`position.end.line - 1`), not from counting
 newlines in rendered text as VS Code's preview script must — it has no AST at that

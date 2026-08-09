@@ -273,6 +273,11 @@ const SCENARIOS = [
   // `script-src` lines above are the ones that would refuse them.
   "markdown-transcript",
   "editor-markdown",
+  // Side by side is the one composition where the preview's own local image is read through the
+  // `cadre://` provider and painted from a `data:` URL *beside* a Monaco editor - two surfaces
+  // under one policy, and the place a provider that handed back a `blob:` or an `http:` src would
+  // first be refused.
+  "editor-markdown-side-by-side",
   // The content half: KaTeX's own stylesheet and twenty woff2 files against `font-src`, and two
   // images painted from `data:` URLs against `img-src`. Every one of those is a directive this
   // policy names, and a refusal would show up as a document that renders without its diagrams.

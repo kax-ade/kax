@@ -138,6 +138,23 @@ describe("the daemon filesystem seam", () => {
     await expect(fs.readFile("/work/repo/logo.png")).rejects.toThrow(/not valid UTF-8/);
   });
 
+  /**
+   * The same bytes, undecoded. `readFile`'s `EILSEQ` above is a deliberate refusal for text that
+   * will be edited and written back; a markdown preview drawing a PNG needs the other answer, and
+   * the wire already carried it.
+   */
+  it("serves the bytes of a file the text read refuses", async () => {
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]);
+    const client = fakeClient({
+      readFile: vi.fn(async () => ({ bytes: png, mtime: 11 })),
+    } as Partial<DaemonFsClient>);
+    const fs = createDaemonFileSystem(client, "m-1");
+    await expect(fs.readFileBytes("/work/repo/logo.png")).resolves.toEqual(png);
+    // And it refreshes the same stat a text read would, so the two paths cannot disagree about
+    // how big the file is.
+    await expect(fs.stat("/work/repo/logo.png")).resolves.toEqual({ size: 7, isDir: false, mtime: 11 });
+  });
+
   it("passes a refusal straight through, so denied cannot be mistaken for missing", async () => {
     const denial = new FsRequestError("path is outside every granted root", {
       code: "EACCES", denied: "outside-roots", path: "/etc",

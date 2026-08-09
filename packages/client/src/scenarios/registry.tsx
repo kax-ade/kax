@@ -51,6 +51,7 @@ import {
   EDITOR_CWD,
   EDITOR_FILE_PATH,
   EDITOR_FILE_SOURCE,
+  EDITOR_MARKDOWN_IMAGE_PATH,
   EDITOR_MARKDOWN_PATH,
   EDITOR_MARKDOWN_SOURCE,
   MARKDOWN_DOCUMENT_IMAGES,
@@ -142,6 +143,23 @@ declare global {
       /** The editor part's persisted memento, or undefined if it has not written one. */
       editorMemento(): Promise<string | undefined>;
       activeEditor(): Promise<{ typeId?: string; dirty: boolean; resource?: string } | undefined>;
+      /**
+       * Read or set the `.md` **text editor**'s scroll position.
+       *
+       * A handle rather than a DOM poke because Monaco's scroll lives on an internal scrollable
+       * element with no stable selector, and because `setScrollTop` is what a real scroll produces
+       * - assigning to a DOM node's `scrollTop` would move a container Monaco does not read.
+       */
+      markdownEditorScroll(top?: number): Promise<number | undefined>;
+      /** Which editor types are open, per group, left to right. The mode is visible in this. */
+      editorLayout(): Promise<{ typeIds: string[] }[]>;
+      /**
+       * Write a workbench setting, as the Settings editor would.
+       *
+       * `IConfigurationService.updateValue` rather than a private hook, so what a test turns off is
+       * the same thing a user turns off - a setting only a test can reach is not a setting.
+       */
+      setSetting(key: string, value: unknown): Promise<void>;
     };
   }
 }
@@ -357,10 +375,18 @@ function scenarioPlatform(): Platform {
  * registry is reset first because one page renders one scenario and a machine registered by a
  * previous render would otherwise keep serving the previous fixture.
  */
-function installMemoryFileSystem(files: Record<string, string>): void {
-  const fs = memoryFileSystem(files);
+function installMemoryFileSystem(
+  files: Record<string, string>,
+  binary: Record<string, Uint8Array> = {},
+): void {
+  const fs = memoryFileSystem(files, binary);
   resetWorkbenchFileSystems();
   setWorkbenchFileSystems(() => fs);
+}
+
+/** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */
+function markdownFixturePng(): Uint8Array {
+  return Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (character) => character.charCodeAt(0));
 }
 
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
@@ -538,6 +564,8 @@ function WorkbenchBoot({
   dirty,
   markdown = false,
   markdownSource = false,
+  markdownSideBySide = false,
+  markdownScrollLine,
 }: {
   machineId: string;
   openPath?: string;
@@ -545,6 +573,10 @@ function WorkbenchBoot({
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
+  /** Put the pair into Side by side and settle on *both* halves being on screen. */
+  markdownSideBySide?: boolean;
+  /** Scroll the source editor to this 0-based line and let sync carry the preview with it. */
+  markdownScrollLine?: number;
 }) {
   const [ready, setReady] = useState(false);
 
@@ -569,10 +601,43 @@ function WorkbenchBoot({
         // document is on screen". Bounded, so a broken registration settles the scenario and
         // fails its assertions rather than hanging the whole screenshot run.
         for (let attempts = 0; attempts < 400 && !markdownPaneBody(); attempts += 1) await sleep(25);
+        // The local image is read through the provider and painted from a `data:` URL, all of it
+        // after first paint - a shot taken before it lands shows a placeholder chip and looks
+        // exactly like the image wiring not existing.
+        for (
+          let attempts = 0;
+          attempts < 200 && !document.querySelector('img[data-markdown-image="painted"]');
+          attempts += 1
+        ) {
+          await sleep(25);
+        }
         if (markdownSource) {
           markdownPaneBody()?.querySelector<HTMLElement>("[data-markdown-show-source]")?.click();
           // The swap re-resolves the editor and mounts Monaco, which then has to tokenize.
           for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
+        }
+        if (markdownSideBySide) {
+          // Through the pane's own button, so the screenshot is of the affordance a user would
+          // press rather than of a command only a test can reach.
+          markdownPaneBody()
+            ?.querySelector<HTMLElement>('[data-markdown-mode-button="sideBySide"]')
+            ?.click();
+          // Both halves, and the source half tokenized: a shot of a side-by-side view whose left
+          // pane is still uncoloured is a shot of the wrong moment.
+          for (
+            let attempts = 0;
+            attempts < 400 && (!markdownPaneBody() || paintedTokenClasses() < 4);
+            attempts += 1
+          ) {
+            await sleep(25);
+          }
+          if (markdownScrollLine !== undefined) {
+            await scrollMarkdownSourceToLine(markdownScrollLine);
+            // The preview follows through the sync's own path, which is asynchronous by way of the
+            // scroll event; two frames is enough for it to land and be laid out.
+            await nextFrame();
+            await nextFrame();
+          }
         }
       } else if (openPath) {
         await workbench.openFileEditor(machineId, openPath);
@@ -643,6 +708,29 @@ function WorkbenchBoot({
           const group = groups.activeGroup;
           if (group.activeEditor) await group.closeEditor(group.activeEditor);
         },
+        async markdownEditorScroll(top?: number) {
+          const monaco = await import("monaco-editor");
+          const editor = monaco.editor
+            .getEditors()
+            .find((candidate) => candidate.getModel()?.uri.path.toLowerCase().endsWith(".md"));
+          if (!editor) return undefined;
+          if (top !== undefined) editor.setScrollTop(top);
+          return editor.getScrollTop();
+        },
+        async setSetting(key: string, value: unknown) {
+          const api = await import("@codingame/monaco-vscode-api");
+          const configuration = (await api.getService(api.IConfigurationService)) as unknown as {
+            updateValue(key: string, value: unknown): Promise<void>;
+          };
+          await configuration.updateValue(key, value);
+        },
+        async editorLayout() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const groups = await api.getService(api.IEditorGroupsService);
+          return groups.groups.map((group) => ({
+            typeIds: group.editors.map((editor) => (editor as { typeId?: string }).typeId ?? ""),
+          }));
+        },
         async activeEditor() {
           const api = await import("@codingame/monaco-vscode-api");
           const editorService = await api.getService(api.IEditorService);
@@ -666,6 +754,22 @@ function WorkbenchBoot({
   }, [machineId, openPath, dirty]);
 
   return ready ? null : <div data-scenario-loading className="sr-only" />;
+}
+
+/**
+ * Scroll the `.md` **source** editor to a line, and let the sync carry the preview.
+ *
+ * The editor is moved rather than the preview because that is the direction a reader drives most:
+ * type, scroll, watch the rendered side keep up. Driving `setScrollTop` (rather than `revealLine`)
+ * is also what a wheel produces, so the scenario exercises the same event path a user does.
+ */
+async function scrollMarkdownSourceToLine(line: number): Promise<void> {
+  const monaco = await import("monaco-editor");
+  const editor = monaco.editor
+    .getEditors()
+    .find((candidate) => candidate.getModel()?.uri.path.toLowerCase().endsWith(".md"));
+  if (!editor) return;
+  editor.setScrollTop(editor.getTopForLineNumber(line + 1, true));
 }
 
 /**
@@ -734,6 +838,10 @@ function workbenchScenario(
     openMarkdown?: boolean;
     /** With `openMarkdown`, press the preview's own **Source** button before settling. */
     markdownSource?: boolean;
+    /** With `openMarkdown`, press **Side by side** and settle on both halves. */
+    markdownSideBySide?: boolean;
+    /** With `markdownSideBySide`, scroll the source to this 0-based line before settling. */
+    markdownScrollLine?: number;
     secondRoot?: boolean;
     openWorktreeMenu?: boolean;
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
@@ -811,15 +919,20 @@ function workbenchScenario(
   publishWorktreeRoots(store);
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
-  installMemoryFileSystem({
-    [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
-    // Always present, not only for the markdown scenarios: the Explorer tree is a screenshot
-    // subject in its own right, and a project whose only file is `sample.ts` is not one.
-    [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
-    ...(options.secondRoot
-      ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
-      : {}),
-  });
+  installMemoryFileSystem(
+    {
+      [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
+      // Always present, not only for the markdown scenarios: the Explorer tree is a screenshot
+      // subject in its own right, and a project whose only file is `sample.ts` is not one.
+      [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
+      ...(options.secondRoot
+        ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
+        : {}),
+    },
+    // Binary, so the preview's local image goes through the widened read rather than through a
+    // string the fixture happened to be able to hold.
+    { [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng() },
+  );
   return (
     <PlatformProvider value={platform}>
       {withDaemon(
@@ -835,6 +948,8 @@ function workbenchScenario(
             // pane's own button, which only exists once that pane has mounted.
             markdown={options.openMarkdown === true}
             markdownSource={options.markdownSource}
+            markdownSideBySide={options.markdownSideBySide}
+            markdownScrollLine={options.markdownScrollLine}
           />
           {options.openWorktreeMenu ? <AutoContextMenu rowText="cadre (feat/sidebar)" /> : null}
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
@@ -2558,6 +2673,37 @@ export const SCENARIOS: Scenario[] = [
     description: "The rendered .md under the dark tokens - the theme the code blocks and table borders have to survive.",
     render() {
       return workbenchScenario({ themeMode: "dark", openMarkdown: true });
+    },
+  },
+  {
+    id: "editor-markdown-side-by-side",
+    title: "Editor - markdown side by side",
+    description:
+      "The real text editor and the rendered preview in adjacent editor groups, scrolled to the "
+      + "same place by the sync: source left, preview right, as VS Code arranges them. What the "
+      + "shot has to show is *alignment* - the same heading at the top of both panes.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        openMarkdown: true,
+        markdownSideBySide: true,
+        // Deep enough that both panes are genuinely scrolled, and on a heading, so agreement
+        // between the two sides is legible in a still image rather than a matter of pixels.
+        markdownScrollLine: 30,
+      });
+    },
+  },
+  {
+    id: "editor-markdown-side-by-side-dark",
+    title: "Editor - markdown side by side, dark theme",
+    description: "Side by side under the dark tokens: two panes, two surfaces, one scroll position.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        openMarkdown: true,
+        markdownSideBySide: true,
+        markdownScrollLine: 30,
+      });
     },
   },
   {

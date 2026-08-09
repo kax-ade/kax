@@ -62,6 +62,7 @@ export interface DaemonFileSystemOptions {
 export interface CancellableFileSystem extends FileSystem {
   readDir(path: string, opts?: FsRequestOptions): Promise<DirEntry[]>;
   readFile(path: string, opts?: FsRequestOptions): Promise<string>;
+  readFileBytes(path: string, opts?: FsRequestOptions): Promise<Uint8Array>;
   stat(path: string, opts?: FsRequestOptions): Promise<FileStat>;
 }
 
@@ -230,6 +231,25 @@ export function createDaemonFileSystem(
       };
       remember(path, value, at);
       return value;
+    },
+
+    /**
+     * The bytes, undecoded.
+     *
+     * The decode in `readFile` below was never the round trip - the wire already carries bytes -
+     * so this is the same request with the lossy step removed, not a second one. It exists because
+     * a markdown preview has to draw a PNG, and `readFile`'s `EILSEQ` is a deliberate refusal
+     * rather than a limit of the protocol.
+     */
+    async readFileBytes(path, opts: FsRequestOptions = {}) {
+      const at = generation;
+      const { bytes, mtime } = await ask(() => client.readFile(machineId, path, opts));
+      remember(path, {
+        size: bytes.byteLength,
+        isDir: false,
+        ...(mtime === undefined ? {} : { mtime }),
+      }, at);
+      return bytes;
     },
 
     async readFile(path, opts = {}) {

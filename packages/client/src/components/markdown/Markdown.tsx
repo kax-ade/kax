@@ -14,6 +14,7 @@ import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { cn } from "../../lib/utils.js";
 import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
+import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
 import { classifyImage, fetchRemoteImage, toDataUrl, type MarkdownImageLoader } from "./images.js";
 import type { MathPlugins } from "./math.js";
@@ -464,6 +465,13 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
   const source = fenceSource(children);
   const code = source?.code ?? "";
   const language = source?.language ?? "";
+  /**
+   * The fence's line stamp lives on the inner `<code>` (see `lineMap.ts`), and the tokenized branch
+   * below *replaces* that element - so the attributes have to be re-applied here or a fence would
+   * drop out of the scroll map the moment its grammar loaded. Which is precisely the kind of defect
+   * that only shows up after the first repaint.
+   */
+  const stamp = source?.stamp ?? {};
   const [tokens, setTokens] = useState<{ code: string; language: string; html: string } | null>(null);
 
   useEffect(() => {
@@ -485,7 +493,7 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
       data-markdown-fence={html ? "tokenized" : "plain"}
       data-markdown-fence-language={language || undefined}
     >
-      {html === null ? children : <code dangerouslySetInnerHTML={{ __html: html }} />}
+      {html === null ? children : <code {...stamp} dangerouslySetInnerHTML={{ __html: html }} />}
     </pre>
   );
 }
@@ -497,7 +505,9 @@ function Fence({ children, className }: { children?: ReactNode; className: strin
  * every code node carries is dropped: the tokenizer would otherwise emit a final empty line, so a
  * highlighted block would be one line taller than the plain one it replaces.
  */
-function fenceSource(children: ReactNode): { code: string; language: string } | null {
+function fenceSource(
+  children: ReactNode,
+): { code: string; language: string; stamp: SourceLineProps } | null {
   const child = Array.isArray(children) ? children.find((node) => isValidElement(node)) : children;
   if (!isValidElement(child)) return null;
   const props = child.props as { className?: unknown; children?: ReactNode };
@@ -505,6 +515,7 @@ function fenceSource(children: ReactNode): { code: string; language: string } | 
   return {
     code: flatten(props.children).replace(/\n$/, ""),
     language: /(?:^|\s)language-(\S+)/.exec(className)?.[1] ?? "",
+    stamp: sourceLineProps(props),
   };
 }
 
@@ -539,7 +550,14 @@ function componentsFor(variant: MarkdownVariant): Components {
   const heading = (level: 1 | 2 | 3 | 4 | 5 | 6, size: string, weight?: string) => {
     const Tag = `h${compact ? Math.min(6, level + 2) : level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
     const className = headingClass(size, weight);
-    return ({ children }: { children?: ReactNode }) => <Tag className={className}>{children}</Tag>;
+    return (props: { children?: ReactNode }) => {
+      const { className: stampClass, ...stamp } = sourceLineProps(props);
+      return (
+        <Tag className={cn(className, stampClass)} {...stamp}>
+          {props.children}
+        </Tag>
+      );
+    };
   };
   /**
    * Code has to sit on the *other* surface from whatever is behind it, and the two variants have
@@ -556,16 +574,43 @@ function componentsFor(variant: MarkdownVariant): Components {
     h4: heading(4, "text-sm"),
     h5: heading(5, "text-sm", "font-medium"),
     h6: heading(6, cn("text-sm", "text-muted-foreground"), "font-medium"),
-    p: ({ children }) => <p className="mt-2">{children}</p>,
+    p: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return (
+        <p className={cn("mt-2", className)} {...stamp}>
+          {props.children}
+        </p>
+      );
+    },
+    // `ul`/`ol` carry no stamp: a list container's box coincides with its first item's, and two
+    // entries at one position is what breaks the binary search. See `lineMap.ts`.
     ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-5">{children}</ul>,
     ol: ({ children }) => <ol className="mt-2 list-decimal space-y-1 pl-5">{children}</ol>,
     // A "loose" list wraps each item's text in its own paragraph, which would inherit `p`'s
     // top margin and double every gap. The first paragraph in an item is therefore flattened.
-    li: ({ children }) => <li className="[&>p]:mt-0 [&>p~p]:mt-2">{children}</li>,
-    blockquote: ({ children }) => (
-      <blockquote className="mt-2 border-l-2 border-border pl-3 text-muted-foreground">{children}</blockquote>
-    ),
-    hr: () => <hr className="my-3 border-border" />,
+    li: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return (
+        <li className={cn("[&>p]:mt-0 [&>p~p]:mt-2", className)} {...stamp}>
+          {props.children}
+        </li>
+      );
+    },
+    blockquote: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return (
+        <blockquote
+          className={cn("mt-2 border-l-2 border-border pl-3 text-muted-foreground", className)}
+          {...stamp}
+        >
+          {props.children}
+        </blockquote>
+      );
+    },
+    hr: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return <hr className={cn("my-3 border-border", className)} {...stamp} />;
+    },
     /**
      * The anchor's *colour* is set here rather than in `Link`, because it depends on what is
      * behind it. In a chat the reader's own bubble is filled with `primary`, where `text-primary`
@@ -610,18 +655,39 @@ function componentsFor(variant: MarkdownVariant): Components {
         {children}
       </Fence>
     ),
-    code: ({ children }) => (
-      <code className={cn("rounded border border-border px-1 py-0.5 font-mono text-[0.9em] text-foreground", codeSurface)}>
-        {children}
-      </code>
-    ),
+    // The stamp reaches this component for a **fence** only - inline code is not a mapped block, so
+    // `sourceLineProps` returns nothing for it. `Fence` re-applies the same attributes when it
+    // swaps in tokenized markup; both paths have to carry them or a fence stops being an anchor
+    // halfway through its own first paint.
+    code: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return (
+        <code
+          className={cn(
+            "rounded border border-border px-1 py-0.5 font-mono text-[0.9em] text-foreground",
+            codeSurface,
+            className,
+          )}
+          {...stamp}
+        >
+          {props.children}
+        </code>
+      );
+    },
     // GFM tables. `block` + `overflow-x-auto` so a wide table scrolls itself instead of forcing
     // the bubble past its measure.
-    table: ({ children }) => (
-      <div className="mt-2 overflow-x-auto">
-        <table className="w-full border-collapse text-left">{children}</table>
-      </div>
-    ),
+    table: (props) => {
+      const { className, ...stamp } = sourceLineProps(props);
+      return (
+        <div className="mt-2 overflow-x-auto">
+          {/* The stamp goes on the `<table>`, which is the element hast produced and so the one
+              whose box the source line actually names; the scrolling wrapper is ours. */}
+          <table className={cn("w-full border-collapse text-left", className)} {...stamp}>
+            {props.children}
+          </table>
+        </div>
+      );
+    },
     th: ({ children }) => (
       <th className={cn("border border-border px-2 py-1 font-semibold", codeSurface)}>{children}</th>
     ),
@@ -645,7 +711,14 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
  * that spans lines keeps its line structure once it has become text.
  */
 const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks];
-const DOCUMENT_PLUGINS = [remarkGfm, remarkHtmlAsText];
+/**
+ * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
+ * particular the paragraph `remarkHtmlAsText` puts where a raw-HTML block was.
+ *
+ * Document only. A transcript has no source editor to sync with, and the attributes would be a
+ * per-turn cost paid by every message in a thread for nothing.
+ */
+const DOCUMENT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSourceLines];
 
 // ---------------------------------------------------------------------------
 // Math, loaded on demand

@@ -1,47 +1,66 @@
 /**
- * The rendered `.md` editor tab, and the toggle back to source.
+ * The `.md` editor tab: three view modes, and the scroll sync that makes two of them a pair.
  *
  * ## Why not VS Code's markdown preview
  *
  * `@codingame/monaco-vscode-markdown-language-features-default-extension` exists and would give
- * the real thing - but VS Code's preview is a **webview**, and a webview needs the extension host
- * that the workbench design leaves unresolved under Tauri's custom protocol. This pane renders on
- * the same `MarkdownContent` the chat transcript uses, which sidesteps the extension host and buys
- * a property worth having on its own: a fenced block looks identical in a transcript and in a file.
+ * the real thing - but VS Code's preview is a **webview**, and no `@codingame` package implements
+ * one (design spec §2). This pane renders on the same `MarkdownContent` the chat transcript uses,
+ * which sidesteps the extension host and buys a property worth having on its own: a fenced block
+ * looks identical in a transcript and in a file.
  *
- * ## Rendered is the default, and how you get back
+ * ## The three modes
  *
- * `registerEditor` at `default` priority claims `*.md`, so opening one from the Explorer opens the
- * rendered view. That is the right default here because of what markdown *is* in this app: plans,
- * specs, READMEs, AGENTS.md and agent-written notes - documents read far more often than edited.
- * A source default would also make the feature invisible: nobody discovers a preview they have to
- * ask for.
+ * | Mode | Composition |
+ * |---|---|
+ * | Source | the real text editor alone |
+ * | Preview | this pane alone |
+ * | Side by side | the real text editor in one group, this pane in the next |
  *
- * Two routes back, deliberately:
+ * Side-by-side is **two editor groups holding the real text editor**, as VS Code does. Nothing here
+ * reimplements editing: dirty state, undo, find, save and tab restore all stay on VS Code's
+ * machinery, and the preview is a second tab beside it rather than a control inside it.
  *
- * 1. The **Source** button in the pane's own header. Labelled, always visible, and the one this
- *    package's tests drive.
- * 2. A **Toggle Markdown Preview** action in the editor title bar, which is the only route that
- *    exists once the tab *is* the text editor and this pane is no longer on screen.
+ * ## Mode is derived from the tabs, not stored
  *
- * Both go through `IEditorService.replaceEditors`, so the tab swaps in place rather than opening a
- * second tab with the same name. And if both were somehow broken, closing the tab and reopening
- * the file from the Explorer still lands on the preview - the user is never trapped in one view.
+ * The obvious design - remember a mode per document and reapply it - has a failure that is hard to
+ * see and impossible to undo: a stored mode can disagree with what is actually open, and on restore
+ * it *reopens* the half the user deliberately closed. So there is no stored mode. The mode of a
+ * pair is read off the workbench: a preview with a text editor for the same resource in another
+ * group is `sideBySide`, a preview alone is `preview`, a text editor alone is `source`. Restore
+ * therefore **adopts** whatever the workbench recreated and can never create a tab restore did not.
  *
- * The title action is a *toggle* rather than a pair of "show preview" / "show source" items with
- * complementary `when` clauses. One clause (`resourceExtname == .md`) has one way to be wrong;
- * two clauses keyed on the active editor's type have several, all of them silent.
+ * ## A URI does not identify an editor
+ *
+ * The same model can be open in two groups, or inside a diff editor, and a restored-but-inactive
+ * input has no instantiated `ICodeEditor` at all. So sync binds a **pair**: this pane instance (which
+ * belongs to exactly one group) and one source `EditorInput` in one specific `IEditorGroup`, whose
+ * control is read from *that group's* `activeEditorPane`. `IEditorService.activeTextEditorControl`
+ * is never consulted - it moves to the preview the moment the preview takes focus, which is the
+ * common case for a pane the user just clicked in.
+ *
+ * A source half that is open but not active in its group yields no control, and sync stays dormant
+ * until it does - `refreshPairs` runs on every group change, so it attaches by itself.
  *
  * ## Content comes from the text model, not from disk
  *
- * `ITextModelService.createModelReference` resolves the same model the text editor edits, so
- * toggling source -> edit -> preview shows the edit rather than the last saved bytes, and a file
- * changed underneath the app repaints. Reading through `IFileService` instead would show stale
- * text in exactly the workflow the toggle exists for.
+ * `ITextModelService.createModelReference` resolves the same model the text editor edits, so an
+ * unsaved edit shows in the preview and a file changed underneath the app repaints. Reading through
+ * `IFileService` instead would show stale bytes in exactly the workflow side-by-side exists for.
  */
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
+import type { MarkdownImageLoader } from "../components/markdown/images.js";
+import { collectCodeLines, lineAtOffset, previewGeometry } from "../components/markdown/scrollSync.js";
+import {
+  createMarkdownScrollSync,
+  whenImagesSettled,
+  type EditorSide,
+  type MarkdownScrollSync,
+  type SyncSettings,
+} from "../components/markdown/syncDriver.js";
+import { lineAtScrollTop, scrollTopForLine, type LineTops } from "./editorLines.js";
 import { isWorkbenchStarted } from "./host.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 
@@ -52,6 +71,11 @@ export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
 const TEXT_EDITOR_ID = "default";
 
 export const MARKDOWN_TOGGLE_COMMAND = "cadre.markdown.toggleView";
+/** Takes a {@link MarkdownViewMode}. Drives the header buttons and is the e2e seam. */
+export const MARKDOWN_SET_MODE_COMMAND = "cadre.markdown.setViewMode";
+
+/** `SIDE_GROUP` from `vs/workbench/services/editor/common/editorService`: open beside the active group. */
+const SIDE_GROUP = -2;
 
 /**
  * Basename-only, which is what `globMatchesResource` compares against for a pattern with no `/`.
@@ -73,50 +97,124 @@ export function markdownFileName(resource: { path: string }): string {
   return segments[segments.length - 1] || resource.path;
 }
 
+/** The three compositions of §3. */
+export type MarkdownViewMode = "source" | "preview" | "sideBySide";
+
+/**
+ * What mode the tabs on screen *are*. See the header on why this is derived rather than stored.
+ *
+ * Exported and pure so the rule is testable without a workbench, which matters because it is the
+ * rule a restore has to agree with.
+ */
+export function deriveViewMode(halves: { preview: boolean; source: boolean }): MarkdownViewMode {
+  if (halves.preview && halves.source) return "sideBySide";
+  return halves.preview ? "preview" : "source";
+}
+
+export const MARKDOWN_MODE_LABELS: Readonly<Record<MarkdownViewMode, string>> = {
+  source: "Source",
+  preview: "Preview",
+  sideBySide: "Side by side",
+};
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+/** VS Code's own setting ids, so the two products stay guessable from each other. */
+export const SYNC_SETTING_KEYS = {
+  previewFollowsEditor: "markdown.preview.scrollPreviewWithEditor",
+  editorFollowsPreview: "markdown.preview.scrollEditorWithPreview",
+} as const;
+
+let syncSettings: SyncSettings = { previewFollowsEditor: true, editorFollowsPreview: true };
+
+/** Read live by every pair, so flipping a setting takes effect without reopening anything. */
+function currentSyncSettings(): SyncSettings {
+  return syncSettings;
+}
+
 // ---------------------------------------------------------------------------
 // The React body
 // ---------------------------------------------------------------------------
 
+interface ModeButtonProps {
+  mode: MarkdownViewMode;
+  current: MarkdownViewMode;
+  onSelect: (mode: MarkdownViewMode) => void;
+}
+
+function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
+  const active = mode === current;
+  return (
+    <button
+      type="button"
+      // `data-markdown-show-source` is the Source button's *second* hook and is kept deliberately:
+      // it is what the workbench e2e and the screenshot scenarios already drive, and renaming it
+      // would turn a UI change into a test rewrite for no gain.
+      {...(mode === "source" ? { "data-markdown-show-source": "" } : {})}
+      data-markdown-mode-button={mode}
+      aria-current={active ? "true" : undefined}
+      aria-pressed={active}
+      onClick={() => onSelect(mode)}
+      className={
+        active
+          ? "rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
+          : "rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+      }
+    >
+      {MARKDOWN_MODE_LABELS[mode]}
+    </button>
+  );
+}
+
 /**
- * The rendered document, with the view toggle above it.
+ * The rendered document, with the mode switch above it.
  *
- * The header is inside the pane rather than only in the editor title bar because it has to carry a
- * *label*. An icon-only toolbar button is the correct VS Code idiom and is genuinely worse here:
- * "this file is being shown rendered, and there is a source view" is exactly the thing a reader
- * who has never seen this feature needs told, once.
+ * The switch is inside the pane rather than only in the editor title bar because it has to carry
+ * *labels*. An icon-only toolbar button is the correct VS Code idiom and is genuinely worse here:
+ * "this file is being shown rendered, there is a source view, and you can have both" is exactly
+ * what a reader who has never seen this feature needs told, once.
  */
 export function MarkdownDocument({
   name,
   text,
-  onShowSource,
+  mode,
+  onSetMode,
+  baseUri,
+  loadImage,
 }: {
   name: string;
   text: string;
-  onShowSource: () => void;
+  mode: MarkdownViewMode;
+  onSetMode: (mode: MarkdownViewMode) => void;
+  baseUri?: string;
+  loadImage?: MarkdownImageLoader;
 }) {
   return (
-    <div className="flex h-full w-full flex-col bg-background text-foreground" data-markdown-pane="">
+    <div
+      className="flex h-full w-full flex-col bg-background text-foreground"
+      data-markdown-pane=""
+      data-markdown-mode={mode}
+    >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-1.5">
         <span className="truncate font-mono text-xs text-muted-foreground">{name}</span>
         <div className="flex items-center gap-1" role="group" aria-label="Markdown view">
-          <span
-            aria-current="true"
-            className="rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
-          >
-            Rendered
-          </span>
-          <button
-            type="button"
-            onClick={onShowSource}
-            data-markdown-show-source=""
-            className="rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            Source
-          </button>
+          <ModeButton mode="source" current={mode} onSelect={onSetMode} />
+          <ModeButton mode="preview" current={mode} onSelect={onSetMode} />
+          <ModeButton mode="sideBySide" current={mode} onSelect={onSetMode} />
         </div>
       </div>
-      <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-6 py-4">
-        <MarkdownContent variant="document" text={text} className="mx-auto max-w-[90ch] text-sm leading-relaxed" />
+      {/* The scroll container the sync drives, named so the pane can find it without a ref
+          crossing the portal boundary. */}
+      <div data-markdown-scroll="" className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-6 py-4">
+        <MarkdownContent
+          variant="document"
+          text={text}
+          baseUri={baseUri}
+          loadImage={loadImage}
+          className="mx-auto max-w-[90ch] text-sm leading-relaxed"
+        />
       </div>
     </div>
   );
@@ -130,10 +228,56 @@ interface Disposable {
   dispose(): void;
 }
 
+/** What we need of an `IEditorGroup`, structurally, so nothing here forces an eager VS Code import. */
+interface GroupLike {
+  readonly editors: readonly EditorInputLike[];
+  readonly activeEditorPane?: { getControl?(): unknown } | null;
+  onDidModelChange(listener: () => void): Disposable;
+  onDidActiveEditorChange(listener: () => void): Disposable;
+  closeEditor(editor: unknown): Promise<void>;
+  focus(): void;
+}
+
+interface EditorInputLike {
+  readonly typeId?: string;
+  readonly resource?: URI;
+}
+
+/** What we need of an `ICodeEditor`. */
+interface CodeEditorLike {
+  getModel(): { uri?: URI; getLineCount(): number } | null;
+  getTopForLineNumber(line: number, includeViewZones?: boolean): number;
+  getContentHeight(): number;
+  getScrollTop(): number;
+  getScrollHeight(): number;
+  setScrollTop(top: number): void;
+  getLayoutInfo(): { height: number };
+  getDomNode(): HTMLElement | null;
+  onDidScrollChange(listener: (event: { scrollTopChanged: boolean }) => void): Disposable;
+}
+
 interface PaneEntry {
   portal: PortalHandle;
+  host: HTMLElement;
+  input?: EditorInputLike;
+  resource?: URI;
+  group?: GroupLike;
+  /**
+   * The source half this pane is paired with, as `refreshPairs` decided it.
+   *
+   * Recorded rather than re-derived on demand, because "which editor is *this* preview's other
+   * half" is the whole difference between a mode that is per-pair and one that is per-URI - and a
+   * second lookup from a button handler would be free to answer differently.
+   */
+  source?: { input: EditorInputLike; group: GroupLike };
+  mode: MarkdownViewMode;
   modelRef?: Disposable;
   contentListener?: Disposable;
+  sync?: MarkdownScrollSync;
+  boundEditor?: CodeEditorLike;
+  repaint: () => void;
+  /** Delegated `dblclick`, installed once per pane. */
+  revealListener?: () => void;
 }
 
 const panes = new Map<object, PaneEntry>();
@@ -141,6 +285,11 @@ const panes = new Map<object, PaneEntry>();
 /** Test/inspection seam: how many markdown preview panes are mounted. */
 export function mountedMarkdownPanes(): number {
   return panes.size;
+}
+
+/** Test/inspection seam: the mode each mounted preview pane believes it is in. */
+export function mountedMarkdownModes(): MarkdownViewMode[] {
+  return [...panes.values()].map((entry) => entry.mode);
 }
 
 let registration: Promise<Disposable> | undefined;
@@ -154,7 +303,22 @@ interface TextModelReference {
 }
 
 /**
- * The three services this pane needs, none of them at registration time.
+ * Bytes for a local image the document points at, read through VS Code's own file service - which
+ * routes to the `cadre://` provider, which routes to the daemon, which is where containment lives.
+ *
+ * A module constant rather than a per-render closure: `MarkdownContent` memoises its document
+ * context on `(baseUri, loadImage)`, so a fresh function identity per render would remount every
+ * image in the document on every keystroke.
+ */
+const loadDocumentImage: MarkdownImageLoader = async (uri) => {
+  const { getService, IFileService } = await import("@codingame/monaco-vscode-api");
+  const fileService = await getService(IFileService);
+  const content = await fileService.readFile(URI.parse(uri));
+  return content.value.buffer;
+};
+
+/**
+ * The four services this pane needs, none of them at registration time.
  *
  * A function rather than a hand-written interface so the services keep their real types: naming
  * them structurally would mean this file no longer typechecks against the API it calls. The
@@ -162,17 +326,18 @@ interface TextModelReference {
  * would drag VS Code's CSS into every jsdom test that reaches this module.
  */
 async function resolveServices() {
-  const { getService, IEditorService, IEditorGroupsService, ITextModelService } = await import(
-    "@codingame/monaco-vscode-api"
-  );
-  const [editorService, groupsService, textModelService] = await Promise.all([
+  const { getService, IEditorService, IEditorGroupsService, ITextModelService, IConfigurationService } =
+    await import("@codingame/monaco-vscode-api");
+  const [editorService, groupsService, textModelService, configurationService] = await Promise.all([
     getService(IEditorService),
     getService(IEditorGroupsService),
     getService(ITextModelService),
+    getService(IConfigurationService),
   ]);
   return {
     editorService,
     groupsService,
+    configurationService,
     textModelService: textModelService as unknown as {
       createModelReference(resource: URI): Promise<TextModelReference>;
     },
@@ -182,14 +347,12 @@ async function resolveServices() {
 type MarkdownServices = Awaited<ReturnType<typeof resolveServices>>;
 
 /**
- * Register the markdown preview editor, its input, its serializer and the title-bar toggle.
+ * Register the markdown preview editor, its input, its serializer, the title-bar toggle and the
+ * pair supervisor.
  *
  * Must run after `initialize()` and **before anything opens a file**, which is why `panes.tsx`
  * calls it: `services.ts` awaits `initSessionPanes()` as its last step, so piggybacking there is
  * the one hook guaranteed to be in place before `openFileEditor` can resolve a `.md`.
- *
- * Resolves to an inert handle with no workbench, so a jsdom unit test that imports this module
- * never reaches the VS Code service graph.
  *
  * ## Why the registrations come before the services
  *
@@ -197,16 +360,9 @@ type MarkdownServices = Awaited<ReturnType<typeof resolveServices>>;
  * layout on its own schedule, and a serializer that is not registered when it does **drops that
  * tab** - silently, with no error, and looking exactly like a tab the user closed. So everything
  * needed to restore a tab (the pane, the resolver, the serializer) is registered off the *first*
- * await, one dynamic import deep, and the three services are resolved on a promise nothing here
- * blocks on.
- *
- * That ordering is the same one `panes.tsx` spells out for the session serializer and for the same
- * reason - it starts this function and only awaits it at the bottom, so any await added above these
- * registrations would push them behind the restore it is trying to beat. The services are used by
- * `setInput`, by `swap` and by the toggle command, all of which run in response to something a user
- * or the workbench did, i.e. long after this resolves. `findInput` is the one caller that cannot
- * wait, and it degrades to "no live input found", which costs a duplicate construction that
- * `matches()` then de-duplicates.
+ * await, one dynamic import deep, and the services are resolved on a promise nothing here blocks
+ * on. Anything added above those three registrations pushes them behind the restore they exist to
+ * beat.
  */
 export function registerMarkdownEditor(): Promise<Disposable> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
@@ -231,7 +387,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
     /**
      * Identity is `(typeId, resource)`. The text editor's own input for the same file has a
      * different `typeId`, so the two are different editors to the editor part - which is what lets
-     * `replaceEditors` swap one for the other in place.
+     * `replaceEditors` swap one for the other in place, and what lets both be open at once.
      */
     class MarkdownPreviewInput extends SimpleEditorInput {
       static readonly ID = MARKDOWN_EDITOR_TYPE_ID;
@@ -276,6 +432,340 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         group as Parameters<typeof editorService.replaceEditors>[1],
       );
     }
+
+    // -- the halves of a pair, located ---------------------------------------
+
+    interface Half {
+      input: EditorInputLike;
+      group: GroupLike;
+    }
+
+    function groups(): readonly GroupLike[] {
+      return (resolved?.groupsService.groups ?? []) as unknown as readonly GroupLike[];
+    }
+
+    function isPreviewInput(input: EditorInputLike): boolean {
+      return input.typeId === MARKDOWN_EDITOR_TYPE_ID;
+    }
+
+    /**
+     * Every half of the given kind for `resource`, in group order.
+     *
+     * "Source" is anything holding this resource that is not our preview - deliberately, and not
+     * because the file editor's `typeId` was too much trouble to name. Only two editors are
+     * registered for `.md` here (this preview at `default`, the text editor below it), so the
+     * alternative to "not the preview" is a hard-coded VS Code-internal type id that would silently
+     * stop matching on an upgrade. A diff editor does not collide: `SideBySideEditorInput.resource`
+     * is undefined, so it never matches the comparison above.
+     */
+    function findHalves(resource: string, want: "preview" | "source"): Half[] {
+      const found: Half[] = [];
+      for (const group of groups()) {
+        for (const input of group.editors) {
+          if (input.resource?.toString() !== resource) continue;
+          if (isPreviewInput(input) !== (want === "preview")) continue;
+          found.push({ input, group });
+        }
+      }
+      return found;
+    }
+
+    function findHalf(resource: string, want: "preview" | "source"): Half | undefined {
+      return findHalves(resource, want)[0];
+    }
+
+    /**
+     * The source half a given preview should pair with: the **nearest unclaimed one**, measured in
+     * group positions, never itself.
+     *
+     * Nearness is what keeps two pairs of the same document from cross-wiring. With previews in
+     * groups 1 and 3 and sources in 0 and 2, taking the first unclaimed source in enumeration order
+     * pairs the group-1 preview with the group-0 source and the group-3 preview with the group-2
+     * one only by luck of iteration order; after a group is moved it is as likely to pair each
+     * preview with the *other* one's editor, and then scrolling one source moves the wrong preview.
+     * `claimed` alone cannot fix that - it enforces one-to-one, not who-with-whom.
+     */
+    function nearestSource(
+      resource: string,
+      previewGroup: GroupLike,
+      claimed: ReadonlySet<EditorInputLike>,
+    ): Half | undefined {
+      const order = groups();
+      const previewAt = order.indexOf(previewGroup);
+      let best: Half | undefined;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (const half of findHalves(resource, "source")) {
+        if (half.group === previewGroup) continue;
+        if (claimed.has(half.input)) continue;
+        const at = order.indexOf(half.group);
+        // Ties break towards the group *before* the preview, which is where side-by-side puts the
+        // source: `at < previewAt` wins a tie with `at > previewAt` at the same distance.
+        const distance = Math.abs(at - previewAt) * 2 + (at > previewAt ? 1 : 0);
+        if (distance < bestDistance) {
+          best = half;
+          bestDistance = distance;
+        }
+      }
+      return best;
+    }
+
+    /** This pane as a half, once `setInput` has given it an input and a group. */
+    function ownHalf(entry: PaneEntry): Half | undefined {
+      return entry.input && entry.group ? { input: entry.input, group: entry.group } : undefined;
+    }
+
+    /** Whether a half is still where it was: an input can be closed or moved between two awaits. */
+    function stillOpen(half: Half): boolean {
+      return groups().includes(half.group) && half.group.editors.includes(half.input);
+    }
+
+    /** The mounted pane for a preview half, if the pane has been built. */
+    function paneFor(half: Half | undefined): PaneEntry | undefined {
+      if (!half) return undefined;
+      for (const entry of panes.values()) {
+        if (entry.input === half.input && entry.group === half.group) return entry;
+      }
+      return undefined;
+    }
+
+    /** The source `refreshPairs` bound to this preview - the other half of *this* pair. */
+    function sourcePairedWith(preview: Half | undefined): Half | undefined {
+      const source = paneFor(preview)?.source;
+      return source && stillOpen(source) ? source : undefined;
+    }
+
+    /** The preview whose pair claims this source, so a Source button acts on its own preview. */
+    function previewPairedWith(source: Half | undefined): Half | undefined {
+      if (!source) return undefined;
+      for (const entry of panes.values()) {
+        if (entry.source?.input !== source.input) continue;
+        if (!entry.input || !entry.group) continue;
+        const half = { input: entry.input, group: entry.group };
+        if (stillOpen(half)) return half;
+      }
+      return undefined;
+    }
+
+    /**
+     * The live `ICodeEditor` a group is showing for `resource`, if any.
+     *
+     * Read from **this group's** `activeEditorPane`, never from
+     * `IEditorService.activeTextEditorControl`: that one follows focus, so it points at whatever
+     * the user last clicked - very often the preview itself.
+     */
+    function codeEditorIn(group: GroupLike, resource: string): CodeEditorLike | undefined {
+      const control = group.activeEditorPane?.getControl?.() as Partial<CodeEditorLike> | undefined;
+      if (!control || typeof control.getTopForLineNumber !== "function") return undefined;
+      if (typeof control.getModel !== "function") return undefined;
+      if (control.getModel()?.uri?.toString() !== resource) return undefined;
+      return control as CodeEditorLike;
+    }
+
+    // -- sync ----------------------------------------------------------------
+
+    function editorSideOf(control: CodeEditorLike): EditorSide {
+      const tops: LineTops = {
+        lineCount: () => control.getModel()?.getLineCount() ?? 0,
+        // View zones included: they occupy pixels between lines, and attributing them to no line
+        // makes every anchor below one drift by their height.
+        topForLine: (line) => control.getTopForLineNumber(line, true),
+        contentHeight: () => control.getContentHeight(),
+      };
+      return {
+        topLine: () => lineAtScrollTop(tops, control.getScrollTop()),
+        revealLine(line) {
+          const before = control.getScrollTop();
+          const wanted = scrollTopForLine(tops, line);
+          const limit = Math.max(0, control.getScrollHeight() - control.getLayoutInfo().height);
+          control.setScrollTop(Math.max(0, Math.min(wanted, limit)));
+          const after = control.getScrollTop();
+          return { changed: after !== before, clamped: Math.abs(wanted - after) > 1 };
+        },
+        onDidScroll: (listener) =>
+          // Vertical only: a horizontal scroll moves no source line and would otherwise re-align
+          // the preview on every keystroke past the right edge.
+          control.onDidScrollChange((event) => {
+            if (event.scrollTopChanged) listener();
+          }),
+        domNode: () => control.getDomNode() ?? undefined,
+      };
+    }
+
+    function detachSync(entry: PaneEntry): void {
+      entry.sync?.dispose();
+      entry.sync = undefined;
+      entry.boundEditor = undefined;
+    }
+
+    function attachSync(entry: PaneEntry, control: CodeEditorLike | undefined): void {
+      if (entry.boundEditor === control) return;
+      detachSync(entry);
+      if (!control) return;
+      const container = entry.host.querySelector<HTMLElement>("[data-markdown-scroll]");
+      const content = container?.querySelector<HTMLElement>("[data-markdown]");
+      // The React body may not have mounted yet (a pane whose model is still resolving). Leaving
+      // `boundEditor` unset means the next `refreshPairs` tries again, which is the dormant state
+      // the spec asks for rather than a permanently unsynced pair.
+      if (!container || !content) return;
+      entry.boundEditor = control;
+      const sync = createMarkdownScrollSync({
+        preview: { container, content },
+        editor: editorSideOf(control),
+        settings: currentSyncSettings,
+      });
+      entry.sync = sync;
+      // First alignment waits for images, because an image that lands afterwards moves every anchor
+      // below it - and is bounded, because a provider read that never settles must not hold the
+      // pane's first alignment forever.
+      //
+      // The identity check is against **this** sync, not against `entry.sync`: the wait can outlive
+      // its own binding (the pane is retargeted, the pair is rebuilt), and an old document's
+      // timeout firing into the new pair would yank the reader's scroll position back for reasons
+      // nothing on screen explains.
+      void whenImagesSettled(content).then(() => {
+        if (entry.sync !== sync) return;
+        sync.invalidate();
+        sync.syncPreviewToEditor();
+      });
+    }
+
+    /**
+     * Recompute every pane's mode and sync binding.
+     *
+     * Cheap and total rather than incremental: the events that can change a pair are numerous
+     * (open, close, move, group add/remove, group merge, active-editor change) and an incremental
+     * update has to be right about all of them. Recomputing from the group list is right about all
+     * of them by construction, and the list is a handful of entries.
+     */
+    function refreshPairs(): void {
+      const claimed = new Set<EditorInputLike>();
+      for (const entry of panes.values()) {
+        const resource = entry.resource?.toString();
+        if (!resource || !entry.group) {
+          detachSync(entry);
+          continue;
+        }
+        const source = nearestSource(resource, entry.group, claimed);
+        if (source) claimed.add(source.input);
+        entry.source = source;
+        const mode = deriveViewMode({ preview: true, source: Boolean(source) });
+        attachSync(entry, source ? codeEditorIn(source.group, resource) : undefined);
+        if (entry.mode !== mode) {
+          entry.mode = mode;
+          entry.repaint();
+          // The repaint replaced the DOM the sync was measuring; rebind against the new nodes.
+          const control = entry.boundEditor;
+          detachSync(entry);
+          attachSync(entry, control);
+        }
+      }
+    }
+
+    // -- mode transitions ----------------------------------------------------
+
+    /**
+     * Mode transitions, serialised per document.
+     *
+     * Each transition is several awaits long (open beside, then replace in place) and every step
+     * fires group events that re-derive the pairs. Two clicks in quick succession would otherwise
+     * interleave: the second reads the halves the first has not finished moving, and the pair ends
+     * up in a composition neither click asked for - or the first resumes and swaps an input that no
+     * longer exists. Queueing per resource makes each transition see a settled workbench.
+     */
+    const transitions = new Map<string, Promise<void>>();
+
+    function setViewMode(resource: URI, target: MarkdownViewMode, from?: Half): Promise<void> {
+      const key = resource.toString();
+      const queued = (transitions.get(key) ?? Promise.resolve())
+        .catch(() => {})
+        .then(() => applyViewMode(resource, target, from));
+      transitions.set(
+        key,
+        queued.finally(() => {
+          if (transitions.get(key) === queued) transitions.delete(key);
+        }),
+      );
+      return queued;
+    }
+
+    /**
+     * Move a document to a view mode.
+     *
+     * `from` is **the half that asked**, and it is what makes mode per-pair rather than per-URI: a
+     * document open as two independent pairs has two Source buttons, and clicking the second one
+     * must not close the first pair's preview. Without it every transition would act on whichever
+     * half `findHalf` happened to enumerate first.
+     *
+     * **Two pairs of one document are not reachable from the UI today, and this is untested.**
+     * Measured rather than assumed: the Explorer reuses the live input, `openEditor` on an
+     * already-open input reveals it instead of duplicating, and `workbench.action.splitEditorRight`
+     * does not duplicate a custom editor pane - so there is no gesture that produces a second
+     * preview, and no e2e can drive the case. The binding is here because it is the correct shape
+     * and because the spec requires it, not because a test proves it; a route that does produce a
+     * second pair should arrive with the test this could not have.
+     *
+     * Side by side always ends up **source on the left, preview on the right**, which is VS Code's
+     * arrangement and the one every screenshot and every muscle memory expects. Getting there from
+     * a lone preview therefore opens the preview to the side *first* and then turns the original
+     * tab into the source: doing it the other way round would leave the preview on the left.
+     */
+    async function applyViewMode(resource: URI, target: MarkdownViewMode, from?: Half): Promise<void> {
+      const { editorService, groupsService } = await services;
+      const key = resource.toString();
+      const asked = from && stillOpen(from) ? from : undefined;
+      const askedIsPreview = asked ? isPreviewInput(asked.input) : false;
+      const preview = askedIsPreview ? asked : previewPairedWith(asked) ?? findHalf(key, "preview");
+      const source = askedIsPreview
+        ? sourcePairedWith(asked) ?? findHalf(key, "source")
+        : (asked ?? findHalf(key, "source"));
+      if (!preview && !source) return;
+
+      if (target === "preview") {
+        if (!preview && source) return swap(source.input, resource, true, source.group);
+        if (preview && source) await source.group.closeEditor(source.input);
+        return;
+      }
+      if (target === "source") {
+        if (!source && preview) return swap(preview.input, resource, false, preview.group);
+        if (preview && source) {
+          await preview.group.closeEditor(preview.input);
+          source.group.focus();
+        }
+        return;
+      }
+      if (preview && source) return;
+      /**
+       * `openEditor` is overloaded (typed input vs untyped), and `Parameters<typeof …>` resolves to
+       * the *last* overload - which forces the wrong one and rejects the resource form. The cast is
+       * to the shape actually being called, not a widening.
+       */
+      const openBeside = editorService.openEditor as unknown as (
+        editor: { resource: URI; options?: Record<string, unknown> },
+        group?: number,
+      ) => Promise<unknown>;
+      const activate = groupsService.activateGroup as unknown as (group: GroupLike) => void;
+
+      if (preview) {
+        // `SIDE_GROUP` is resolved against the *active* group, so the anchor has to be the group
+        // the preview is in - otherwise the second half lands beside whatever the user last used.
+        activate(preview.group);
+        await openBeside(
+          { resource, options: { override: MARKDOWN_EDITOR_TYPE_ID, pinned: true } },
+          SIDE_GROUP,
+        );
+        await swap(preview.input, resource, false, preview.group);
+        return;
+      }
+      if (source) {
+        activate(source.group);
+        await openBeside(
+          { resource, options: { override: MARKDOWN_EDITOR_TYPE_ID, pinned: true } },
+          SIDE_GROUP,
+        );
+      }
+    }
+
+    // -- the pane ------------------------------------------------------------
 
     class MarkdownPreviewPane extends EditorPane {
       private host: HTMLElement | undefined;
@@ -324,19 +814,95 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           return;
         }
         const model = reference.object.textEditorModel;
-        const render = () => (
+        const existing = panes.get(this);
+        const entry: PaneEntry =
+          existing ??
+          ({
+            host,
+            mode: "preview",
+            repaint: () => {},
+          } as unknown as PaneEntry);
+        entry.host = host;
+        entry.input = typed as unknown as EditorInputLike;
+        entry.resource = resource;
+        entry.group = this.group as unknown as GroupLike;
+        // `ownHalf()` rather than the resource alone: a mode button acts on **this** pane's pair.
+        // Two independent previews of one file have two Source buttons, and the second must not
+        // close the first pair's preview - see `applyViewMode`.
+        const body = () => (
           <MarkdownDocument
             name={markdownFileName(resource)}
             text={model.getValue()}
-            onShowSource={() => void swap(typed, resource, false, this.group)}
+            mode={entry.mode}
+            onSetMode={(next) => void setViewMode(resource, next, ownHalf(entry))}
+            baseUri={resource.toString()}
+            loadImage={loadDocumentImage}
           />
         );
-        const existing = panes.get(this);
-        if (existing) existing.portal.update(render());
-        else panes.set(this, { portal: addPortal(host, render()) });
-        const entry = panes.get(this)!;
+        entry.repaint = () => entry.portal.update(body());
+        if (existing) entry.repaint();
+        else {
+          entry.portal = addPortal(host, body());
+          panes.set(this, entry);
+        }
         entry.modelRef = reference;
-        entry.contentListener = model.onDidChangeContent(() => entry.portal.update(render()));
+        entry.contentListener = model.onDidChangeContent(() => {
+          entry.repaint();
+          // The document changed under the map; every anchor below the edit has moved.
+          entry.sync?.invalidate();
+        });
+        this.installReveal(entry, resource);
+        refreshPairs();
+      }
+
+      /**
+       * Double-click in the preview reveals the source, as VS Code's preview does.
+       *
+       * It transitions to **side by side** rather than replacing the preview: a reader who
+       * double-clicks a paragraph wants to see the text that produced it, and silently swapping the
+       * pane away takes the thing they were reading off the screen to show them the thing they
+       * asked about.
+       *
+       * Delegated on the pane host, which outlives every repaint, so this is installed once.
+       */
+      private installReveal(entry: PaneEntry, resource: URI): void {
+        if (entry.revealListener) return;
+        const onDoubleClick = (event: MouseEvent) => {
+          const container = entry.host.querySelector<HTMLElement>("[data-markdown-scroll]");
+          const content = container?.querySelector<HTMLElement>("[data-markdown]");
+          if (!container || !content) return;
+          // Anchors are excluded for the same reason VS Code excludes them: double-clicking a link
+          // is a click, and turning it into a navigation *and* a mode change is two surprises.
+          for (let node = event.target as HTMLElement | null; node; node = node.parentElement) {
+            if (node.tagName === "A") return;
+          }
+          const geometry = previewGeometry(container);
+          const offset = event.clientY - geometry.containerTop + geometry.scrollTop;
+          /**
+           * The map is built from the DOM here, **not** taken from `entry.sync`.
+           *
+           * In Preview mode there is no sync - that is the whole point of the gesture - so reading
+           * the map through it would make `line` null in exactly the case this exists for. And the
+           * line is the *clicked* one: handing off to `syncEditorToPreview()` instead would reveal
+           * whatever is at the top of the pane, which is not what the reader pointed at.
+           */
+          const line = lineAtOffset(offset, collectCodeLines(content), geometry);
+          void (async () => {
+            await setViewMode(resource, "sideBySide", ownHalf(entry));
+            if (line === null) return;
+            // The transition's own group events have run `refreshPairs`, but running it again is
+            // free and makes this independent of that ordering.
+            refreshPairs();
+            const source = entry.source;
+            const control = source ? codeEditorIn(source.group, resource.toString()) : undefined;
+            // The editor's own scroll event then carries the preview to the same line, which is
+            // what VS Code does too: the reader asked to see this paragraph's source, and the two
+            // panes agreeing about where that is is the point of the mode they just entered.
+            if (control) editorSideOf(control).revealLine(line);
+          })();
+        };
+        entry.host.addEventListener("dblclick", onDoubleClick);
+        entry.revealListener = () => entry.host.removeEventListener("dblclick", onDoubleClick);
       }
 
       override clearInput(): void {
@@ -349,11 +915,14 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         if (!this.host) return;
         this.host.style.width = `${dimension.width}px`;
         this.host.style.height = `${dimension.height}px`;
+        // A resize changes every anchor's box. The observer inside the sync covers this too; doing
+        // it here as well costs nothing and covers the frame before the observer fires.
+        panes.get(this)?.sync?.invalidate();
       }
 
       override focus(): void {
         super.focus();
-        this.host?.querySelector<HTMLElement>("[data-markdown-show-source]")?.focus();
+        this.host?.querySelector<HTMLElement>("[data-markdown-mode-button]")?.focus();
       }
 
       override dispose(): void {
@@ -375,8 +944,13 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         const entry = panes.get(this);
         if (!entry) return;
         this.releaseModel();
+        detachSync(entry);
+        entry.revealListener?.();
+        entry.revealListener = undefined;
         entry.portal.dispose();
         panes.delete(this);
+        // The other half of a dissolved pair has to notice: its mode falls back to `preview`.
+        refreshPairs();
       }
     }
 
@@ -409,7 +983,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
             // Reuse the live input when this file is already previewed somewhere: `matches()`
             // would de-duplicate a second instance anyway, but reusing keeps the editor part
             // from constructing and immediately discarding one on every reveal.
-            editor: findInput(resource) ?? new MarkdownPreviewInput(resource),
+            editor: findPreviewInput(resource) ?? new MarkdownPreviewInput(resource),
           }),
         } as unknown as Parameters<typeof registerEditor>[3],
       ),
@@ -427,6 +1001,10 @@ export function registerMarkdownEditor(): Promise<Disposable> {
            * Anything this build cannot read exactly is declined (`undefined`), which drops that one
            * tab and restores the rest - the same rollback contract `sessionEditorInput.ts` spells
            * out at length.
+           *
+           * No mode is persisted here, and that is the design rather than an omission: the mode is
+           * derived from which tabs came back, so restore adopts the layout instead of arguing
+           * with it. See the file header.
            */
           deserialize(_instantiationService: unknown, raw: string) {
             let parsed: unknown;
@@ -447,33 +1025,87 @@ export function registerMarkdownEditor(): Promise<Disposable> {
     let disposed = false;
 
     /**
-     * The title-bar toggle, registered on the slow path.
+     * Everything with no restore deadline: the title-bar toggle, the mode command, the settings
+     * subscription and the group supervisor.
      *
-     * It needs three more modules and the editor service, and none of that has a deadline: an
-     * action that appears a few milliseconds into the boot is invisible to a user, whereas the
-     * registrations above have to beat the editor part's layout restore. Nothing else in this
-     * file may move down here - a restored tab depends on all three of them.
+     * None of it has to beat the editor part's layout restore, and all of it needs services or
+     * further modules. Nothing above may move down here - a restored tab depends on all three
+     * registrations landing off the first await.
      */
     void (async () => {
-      const [{ MenuRegistry, MenuId }, { CommandsRegistry }, { ContextKeyExpr }, { editorService, groupsService }] =
-        await Promise.all([
-          import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
-          import("@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"),
-          import("@codingame/monaco-vscode-api/vscode/vs/platform/contextkey/common/contextkey"),
-          services,
-        ]);
+      const [
+        { MenuRegistry, MenuId },
+        { CommandsRegistry },
+        { ContextKeyExpr },
+        { Registry },
+        configuration,
+        ready,
+      ] = await Promise.all([
+        import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
+        import("@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"),
+        import("@codingame/monaco-vscode-api/vscode/vs/platform/contextkey/common/contextkey"),
+        import("@codingame/monaco-vscode-api/vscode/vs/platform/registry/common/platform"),
+        import("@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry"),
+        services,
+      ]);
+      const { editorService, groupsService, configurationService } = ready;
       // Before anything is registered, not after. `dispose()` may have run while those imports
       // were in flight, and registering into a torn-down workbench only to unregister a tick
       // later fires registry events and can collide with the next registration's command id.
       if (disposed) return;
-      const late = [
+
+      /**
+       * Declare the two sync settings, so they are real settings rather than constants with an
+       * aspirational name: registering the schema is what puts them in the Settings editor, gives
+       * them their defaults, and makes `getValue` return `true` before anyone has touched them.
+       * The ids are VS Code's own, so a user who knows one product can guess the other.
+       */
+      Registry.as<{ registerConfiguration(node: unknown): void }>(configuration.Extensions.Configuration)
+        .registerConfiguration({
+          id: "markdown",
+          order: 20,
+          title: "Markdown",
+          type: "object",
+          properties: {
+            [SYNC_SETTING_KEYS.previewFollowsEditor]: {
+              type: "boolean",
+              default: true,
+              description: "Scroll the markdown preview to follow the source editor.",
+            },
+            [SYNC_SETTING_KEYS.editorFollowsPreview]: {
+              type: "boolean",
+              default: true,
+              description: "Scroll the source editor to follow the markdown preview.",
+            },
+          },
+        });
+
+      const readConfiguration = () => {
+        const read = (key: string): boolean => {
+          const value = (configurationService as unknown as { getValue(key: string): unknown }).getValue(key);
+          return value === undefined ? true : value !== false;
+        };
+        syncSettings = {
+          previewFollowsEditor: read(SYNC_SETTING_KEYS.previewFollowsEditor),
+          editorFollowsPreview: read(SYNC_SETTING_KEYS.editorFollowsPreview),
+        };
+      };
+      readConfiguration();
+
+      const late: Disposable[] = [
+        configurationService.onDidChangeConfiguration(readConfiguration),
         CommandsRegistry.registerCommand(MARKDOWN_TOGGLE_COMMAND, () => {
           const active = editorService.activeEditor as { typeId?: string; resource?: URI } | undefined;
           const resource = active?.resource;
           if (!active || !resource || !canPreviewMarkdown(resource)) return;
-          // `activeGroup`, because the command can also arrive from the palette, where there is no
-          // group in the arguments and the active one is the only defensible answer.
-          void swap(active, resource, active.typeId !== MARKDOWN_EDITOR_TYPE_ID, groupsService.activeGroup);
+          void setViewMode(resource, active.typeId === MARKDOWN_EDITOR_TYPE_ID ? "source" : "preview");
+        }),
+        CommandsRegistry.registerCommand(MARKDOWN_SET_MODE_COMMAND, (_accessor: unknown, mode: unknown) => {
+          const active = editorService.activeEditor as { resource?: URI } | undefined;
+          const resource = active?.resource;
+          if (!resource || !canPreviewMarkdown(resource)) return;
+          if (mode !== "source" && mode !== "preview" && mode !== "sideBySide") return;
+          void setViewMode(resource, mode);
         }),
         MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
           group: "navigation",
@@ -488,24 +1120,65 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           when: ContextKeyExpr.equals("resourceExtname", ".md"),
         }),
       ];
-      // And again, because registering is not instantaneous either.
-      if (disposed) for (const item of late) item.dispose();
-      else registrations.push(...late);
+
+      /**
+       * Re-derive every pair whenever the workbench moves a tab.
+       *
+       * Subscribed per group and refreshed as groups come and go, because `onDidModelChange` is a
+       * group-level event: a tab dragged into a group added after boot would otherwise never be
+       * noticed, and that is exactly the "either tab moved to another group" case.
+       */
+      const groupListeners = new Map<GroupLike, Disposable[]>();
+      const watchGroups = () => {
+        const live = new Set(groups());
+        for (const [group, subscriptions] of groupListeners) {
+          if (live.has(group)) continue;
+          for (const subscription of subscriptions) subscription.dispose();
+          groupListeners.delete(group);
+        }
+        for (const group of live) {
+          if (groupListeners.has(group)) continue;
+          groupListeners.set(group, [
+            group.onDidModelChange(() => refreshPairs()),
+            group.onDidActiveEditorChange(() => refreshPairs()),
+          ]);
+        }
+        refreshPairs();
+      };
+      late.push(
+        groupsService.onDidAddGroup(watchGroups),
+        groupsService.onDidRemoveGroup(watchGroups),
+        { dispose: () => {
+          for (const subscriptions of groupListeners.values()) {
+            for (const subscription of subscriptions) subscription.dispose();
+          }
+          groupListeners.clear();
+        } },
+      );
+      // After the layout restore, so the first pass adopts the tabs the workbench recreated
+      // rather than running against an empty editor part.
+      await groupsService.mainPart.whenRestored;
+      if (disposed) {
+        for (const item of late) item.dispose();
+        return;
+      }
+      watchGroups();
+      registrations.push(...late);
     })().catch((err: unknown) => {
-      // The toggle is an affordance; losing it must not surface as an unhandled rejection with no
+      // These are affordances; losing them must not surface as an unhandled rejection with no
       // context. The pane, the resolver and the serializer are already registered by here, so the
-      // feature still works - the title-bar button is what is missing.
-      console.error("[cadre] could not register the markdown preview toggle", err);
+      // preview still works - the toggle and the sync are what is missing.
+      console.error("[cadre] could not register the markdown preview view modes", err);
     });
 
     /**
-     * The live input for this file, when there is one.
+     * The live preview input for this file, when there is one.
      *
      * Returns `undefined` before the services land, which is a real state now that registration no
      * longer waits for them: the caller then constructs an input the editor part de-duplicates
      * through `matches()`, so the answer is a wasted allocation rather than a second tab.
      */
-    function findInput(resource: URI): MarkdownPreviewInput | undefined {
+    function findPreviewInput(resource: URI): MarkdownPreviewInput | undefined {
       const wanted = resource.toString();
       for (const group of resolved?.groupsService.groups ?? []) {
         for (const editor of group.editors) {

@@ -894,7 +894,8 @@ test.describe("markdown editor", () => {
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("h1", { hasText: "Bundle budgets" })).toBeVisible();
     await expect(pane.locator("table tbody tr")).toHaveCount(2);
-    await expect(pane.locator("pre code")).toContainText("largestChunkMiB");
+    // `.first()`: the fixture has two fences now, and a bare locator is a strict-mode violation.
+    await expect(pane.locator("pre code").first()).toContainText("largestChunkMiB");
     // Rendered, so no text editor for this file and no markdown source on screen.
     await expect(page.locator(".monaco-editor")).toHaveCount(0);
     await expect(pane.getByText("# Bundle budgets")).toHaveCount(0);
@@ -993,5 +994,280 @@ test.describe("markdown editor", () => {
     const tabs = page.locator(".tabs-container .tab");
     await expect(tabs.filter({ hasText: "BUDGETS.md" })).toHaveCount(1);
     await expect(tabs.filter({ hasText: "sample.ts" })).toHaveCount(1);
+  });
+});
+
+/**
+ * View modes and scroll sync - the half of markdown parity that only exists in a real workbench.
+ *
+ * Every assertion here is about something jsdom cannot show: that side by side is **two editor
+ * groups holding the real text editor** rather than a second implementation inside our pane, that
+ * the two halves move together through Monaco's own scroll events, that they then stop moving, and
+ * that a reload adopts whatever came back instead of reopening a half the user closed.
+ */
+test.describe("markdown view modes", () => {
+  const PREVIEW_TYPE = "cadre.markdownPreview";
+  const pane = (page: Page) => page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+  const previewScrollTop = (page: Page) =>
+    page.evaluate(() => document.querySelector("[data-markdown-scroll]")!.scrollTop);
+  const editorScrollTop = (page: Page) =>
+    page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll());
+  const scrollPreview = (page: Page, top: number) =>
+    page.evaluate((value) => {
+      const scroller = document.querySelector("[data-markdown-scroll]")!;
+      scroller.scrollTop = value;
+      // jsdom aside, a real browser fires this asynchronously; dispatching it makes the test
+      // deterministic without changing which listener runs.
+      scroller.dispatchEvent(new Event("scroll"));
+    }, top);
+
+  async function goSideBySide(page: Page): Promise<void> {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    await page.locator('[data-markdown-mode-button="sideBySide"]').click();
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+    await expect(pane(page)).toHaveCount(1);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+  }
+
+  /**
+   * The composition, asserted at the editor-part level rather than by counting DOM nodes: two
+   * groups, the text editor in the first and the preview in the second. One group holding both
+   * would satisfy "there is an editor and there is a preview" and be the wrong thing entirely.
+   */
+  test("side by side is two groups, source left and preview right", async ({ page }) => {
+    await goSideBySide(page);
+    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const previewGroup = layout.findIndex((group) => group.typeIds.includes(PREVIEW_TYPE));
+    const sourceGroup = layout.findIndex((group) =>
+      group.typeIds.some((id) => id !== PREVIEW_TYPE && id.toLowerCase().includes("file")),
+    );
+    expect(sourceGroup).toBeGreaterThanOrEqual(0);
+    expect(previewGroup).toBeGreaterThan(sourceGroup);
+  });
+
+  /**
+   * Editing survives, which is the whole reason side by side uses the real editor. A parallel
+   * editor inside our pane would pass every layout assertion above and lose this.
+   */
+  test("the source half is the real editor, with real dirty state and undo", async ({ page }) => {
+    await goSideBySide(page);
+    await page.locator(".monaco-editor .view-lines").click();
+    // At the *end* of the heading line, not the start: typing before the `#` would stop it being a
+    // heading at all, and the assertion below would then be about markdown rather than about the
+    // edit reaching the preview.
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" edited");
+    await expect(page.locator(".tab.dirty")).toHaveCount(1);
+    // Repainted from the same model, so the edit is visible on both sides at once.
+    await expect(pane(page).locator("h1")).toContainText("edited");
+    await page.keyboard.press("Control+Z");
+    await expect(page.locator(".tab.dirty")).toHaveCount(0);
+    await expect(pane(page).locator("h1")).toHaveText("Bundle budgets");
+  });
+
+  test("scrolling the source carries the preview with it", async ({ page }) => {
+    await goSideBySide(page);
+    expect(await previewScrollTop(page)).toBe(0);
+    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test("scrolling the preview carries the source with it", async ({ page }) => {
+    await goSideBySide(page);
+    expect(await editorScrollTop(page)).toBe(0);
+    await scrollPreview(page, 500);
+    await expect.poll(() => editorScrollTop(page)).toBeGreaterThan(0);
+  });
+
+  /**
+   * The oscillation test, and the one that has to be given time rather than a single sample.
+   *
+   * A loop guard released too early, or a clamped scroll read back as truth, produces motion
+   * *after* the far side has settled - which any assertion taken immediately would miss. So both
+   * sides are sampled a second apart, an order of magnitude longer than the 50 ms guard window, at
+   * 1px tolerance.
+   */
+  test("neither side keeps moving after the other has settled", async ({ page }) => {
+    await goSideBySide(page);
+    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
+    const settled = await previewScrollTop(page);
+    await page.waitForTimeout(1000);
+    expect(Math.abs((await previewScrollTop(page)) - settled)).toBeLessThanOrEqual(1);
+    expect(Math.abs(((await editorScrollTop(page)) ?? -1) - 600)).toBeLessThanOrEqual(1);
+  });
+
+  /**
+   * The end of the document, which is where the clamp lives. Asking for the last line pins the
+   * preview against `scrollHeight - clientHeight`; reading that clamped value back as a line would
+   * drag the editor up, whose own scroll would then drag the preview - the oscillation that only
+   * ever appears at the bottom, where nobody looks.
+   */
+  test("does not oscillate at the bottom of the document", async ({ page }) => {
+    await goSideBySide(page);
+    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(100_000));
+    await page.waitForTimeout(300);
+    const editorSettled = (await editorScrollTop(page)) ?? -1;
+    const previewSettled = await previewScrollTop(page);
+    // Both sides actually got there first: "nothing moved" is also true of a pair that never
+    // synced at all, and that is not what this test is for.
+    expect(editorSettled).toBeGreaterThan(0);
+    expect(previewSettled).toBeGreaterThan(0);
+    await page.waitForTimeout(1000);
+    expect(Math.abs(((await editorScrollTop(page)) ?? -1) - editorSettled)).toBeLessThanOrEqual(1);
+    expect(Math.abs((await previewScrollTop(page)) - previewSettled)).toBeLessThanOrEqual(1);
+  });
+
+  /**
+   * A setting nobody can turn off is not a setting - and one that turns *both* directions off is
+   * not two settings. Each half is therefore asserted twice: the direction it governs stops, and
+   * the direction it does not governs keeps working. Both sides are reset to zero between the two
+   * halves, because "the editor is scrolled" is trivially true straight after scrolling it, and an
+   * assertion satisfied by the setup proves nothing.
+   */
+  test("each sync direction can be turned off on its own", async ({ page }) => {
+    await goSideBySide(page);
+    const reset = async () => {
+      await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(0));
+      await scrollPreview(page, 0);
+      await page.waitForTimeout(200);
+    };
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", false),
+    );
+    await reset();
+    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await page.waitForTimeout(300);
+    expect(await previewScrollTop(page)).toBe(0);
+    // …while the direction this setting does not govern is untouched.
+    await reset();
+    await scrollPreview(page, 500);
+    await expect.poll(() => editorScrollTop(page)).toBeGreaterThan(0);
+
+    await page.evaluate(async () => {
+      await window.__cadreWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", true);
+      await window.__cadreWorkbench!.setSetting("markdown.preview.scrollEditorWithPreview", false);
+    });
+    await reset();
+    await scrollPreview(page, 500);
+    await page.waitForTimeout(300);
+    expect(await editorScrollTop(page)).toBe(0);
+    await reset();
+    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
+  });
+
+  /** Closing one half must dissolve the pair, not leave a preview claiming to be side by side. */
+  test("closing the source half leaves the preview alone, in Preview mode", async ({ page }) => {
+    await goSideBySide(page);
+    await page.locator(".monaco-editor .view-lines").click();
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+  });
+
+  test("choosing Source from side by side closes the preview half", async ({ page }) => {
+    await goSideBySide(page);
+    await page.locator('[data-markdown-mode-button="source"]').click();
+    await expect(pane(page)).toHaveCount(0);
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+  });
+
+  /**
+   * Restore, through the boot that **opens nothing**. The scenario reopening its fixture would
+   * recreate a dropped half a moment later and make this pass against a layout that never
+   * restored - which is the failure `?restore` exists to expose.
+   */
+  test("a side-by-side pair is adopted from a restored layout", async ({ page }) => {
+    await goSideBySide(page);
+    await reloadWorkbenchForRestore(page);
+
+    await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(2);
+    await expect(pane(page)).toHaveCount(1);
+    // Adopted from the tabs, not replayed from a stored mode - nothing persists "side by side".
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+  });
+
+  /**
+   * A restored pair has to stay *live*, not merely be recognised once.
+   *
+   * The groups a restore recreates exist before anything subscribes to them, so they fire no
+   * "group added" event - a build that only wires its listeners from that event derives the mode
+   * correctly on the way up and then never notices anything again. Closing a half after a reload is
+   * the cheapest way to tell the two apart, and without the post-restore pass this is the only
+   * assertion in the file that fails.
+   */
+  test("a restored pair still notices a half being closed", async ({ page }) => {
+    await goSideBySide(page);
+    await reloadWorkbenchForRestore(page);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+
+    // The source half comes back *inactive* - `AppShell` puts the active session's tab in front on
+    // every boot - so it has to be activated before it can be closed. That it is inactive and the
+    // mode is still `sideBySide` is itself the point: the pair is bound to an input in a group, not
+    // to whichever editor happens to hold focus.
+    await page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" }).first().click();
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+  });
+
+  /**
+   * The other half of adoption, and the one a stored mode would get wrong: a half the user closed
+   * on purpose must stay closed. A build that persisted "this document was side by side" would
+   * reopen the source here and look like it had restored *more* faithfully.
+   */
+  test("a deliberately closed half stays closed across a restore", async ({ page }) => {
+    await goSideBySide(page);
+    await page.locator('[data-markdown-mode-button="preview"]').click();
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+
+    await reloadWorkbenchForRestore(page);
+
+    const tab = page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" });
+    await expect(tab).toHaveCount(1);
+    await tab.click();
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+  });
+
+  /**
+   * The cost of widening the provider's read from UTF-8 text to raw bytes, measured rather than
+   * argued about.
+   *
+   * Before the widening a binary file failed at the seam with `EILSEQ` and the tab showed that
+   * error. Now the bytes reach VS Code, and what stops a PNG being edited as mojibake has to be
+   * VS Code's own binary detection. If that ever stops holding, this is where it shows: a text
+   * editor full of replacement characters that can be saved over the original file.
+   */
+  test("a binary file does not open as an editable text buffer", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    const failure = await page.evaluate(async () => {
+      try {
+        await window.__cadreWorkbench!.openFile("C:/work/cadre/docs/img/budget.png");
+        return null;
+      } catch (err) {
+        return String(err);
+      }
+    });
+    // VS Code's own detection, not the seam's `EILSEQ` any more - which is exactly the guarantee
+    // this test exists to pin, since the seam no longer provides one.
+    expect(failure).toMatch(/binary/i);
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
+  });
+
+  /** The document's own image, read through the provider rather than through a scenario loader. */
+  test("a relative image in the file is read off disk and painted", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    const image = pane(page).locator('img[data-markdown-image="painted"]');
+    await expect(image).toHaveCount(1);
+    await expect(image).toHaveAttribute("data-markdown-image-source", "local");
+    // From a `data:` URL, never a `cadre://` one: the shipped CSP is `img-src 'self' data:`, so an
+    // `<img>` pointed at the provider would be refused and `csp.spec.ts` would fail.
+    expect(await image.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
   });
 });

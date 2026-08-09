@@ -31,6 +31,22 @@ export interface FileSystem {
   /** Immediate children of a directory (lazy; not recursive). */
   readDir(path: string): Promise<DirEntry[]>;
   readFile(path: string): Promise<string>;
+  /**
+   * The file's **bytes**, undecoded.
+   *
+   * Optional, and the reason it exists is images: a `.md` file that draws its own diagrams needs
+   * PNG and JPEG, and `readFile` above refuses them with `EILSEQ` by design - text that is not
+   * UTF-8 must fail rather than arrive as mojibake and be written back over the original. Bytes
+   * have no such failure mode, so a seam that can produce them says so here and
+   * `workbench/fsProvider.ts` prefers it.
+   *
+   * A seam that omits this stays text-only: the provider falls back to `readFile` and a binary
+   * file goes on failing exactly as it did.
+   *
+   * **Reads only.** `writeFile` is still text, because the seam has no way to express bytes going
+   * the other way and a half-widened seam would be worse than a narrow one.
+   */
+  readFileBytes?(path: string): Promise<Uint8Array>;
   writeFile(path: string, contents: string): Promise<void>;
   stat(path: string): Promise<FileStat>;
   /**
