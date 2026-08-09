@@ -738,7 +738,10 @@ function seedSidebar(store: StoreApi<SessionState>): void {
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the relay drop frames after a reconnect?" } },
   ]);
   seedSession(store, inCadre("chat-untitled", { startedAt: minutesAgo(190), status: "ended" }));
-  seedSession(store, inCadre("chat-mirror", { vendor: "codex", class: "human-started", startedAt: minutesAgo(41), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  // A mirror the client has never attached to: started 41 minutes ago, still being typed into 9
+  // minutes ago. Only the daemon's `modifiedAt` can say so - there is no transcript here to guess
+  // from - and the row dates and sorts by it.
+  seedSession(store, inCadre("chat-mirror", { vendor: "codex", class: "human-started", startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
   seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
   // in the chat list are for.

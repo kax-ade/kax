@@ -44,6 +44,48 @@ describe("SessionManager lifecycle", () => {
     expect(mgr.listSessions()).toEqual([]);
   });
 
+  // The roster's "last worked on" for a session cadred itself runs. Kept on the in-memory summary
+  // and published on the messages the daemon already sends - `session.list.result` and any
+  // `session.lifecycle` - rather than broadcast per event, which would put the whole roster on the
+  // wire at the rate an agent talks.
+  it("advances modifiedAt with each emitted event of an app-managed session", async () => {
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    const registry = new AdapterRegistry();
+    registry.register({
+      id: "chatty", vendor: "claude", capabilities: { interactiveApprovals: true },
+      async start() {
+        return { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } };
+      },
+    });
+    let clock = "2026-06-15T09:00:00.000Z";
+    const mgr = new SessionManager({ registry, newId: () => "s-1", now: () => clock });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: { adapterId: "chatty" } }, { connectionId: "test", reply: () => {} });
+    await flush();
+
+    const summary = () => mgr.listSessionSummaries()[0];
+    // Spawning is itself work, so a session with no events yet is dated, not left blank.
+    expect(summary()?.modifiedAt).toBe("2026-06-15T09:00:00.000Z");
+
+    clock = "2026-06-15T09:04:00.000Z";
+    queue.push({ kind: "assistant_text", data: { text: "hi" } });
+    await flush();
+    expect(summary()?.modifiedAt).toBe("2026-06-15T09:04:00.000Z");
+
+    clock = "2026-06-15T09:09:00.000Z";
+    queue.push({ kind: "assistant_text", data: { text: "again" } });
+    await flush();
+    expect(summary()?.modifiedAt).toBe("2026-06-15T09:09:00.000Z");
+
+    // The daemon's clock is a wall clock and can step back under NTP; the row must not.
+    clock = "2026-06-15T09:06:00.000Z";
+    queue.push({ kind: "assistant_text", data: { text: "after a clock step" } });
+    await flush();
+    expect(summary()?.modifiedAt).toBe("2026-06-15T09:09:00.000Z");
+
+    expect(summary()?.startedAt).toBe("2026-06-15T09:00:00.000Z");
+    await mgr.stopAll();
+  });
+
   it("stopAll() tears down every session", async () => {
     const { adapter, stops } = stopTrackingAdapter();
     const registry = new AdapterRegistry();

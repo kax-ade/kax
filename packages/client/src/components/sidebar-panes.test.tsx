@@ -249,7 +249,7 @@ describe("project switcher", () => {
 });
 
 describe("chat list rows", () => {
-  it("groups by host and marks mirrored sessions read-only", () => {
+  it("groups by host and keeps the vendor icon", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
@@ -257,8 +257,29 @@ describe("chat list rows", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).getByText("Studio")).toBeDefined();
     expect(within(chats).getByText("Laptop")).toBeDefined();
-    expect(within(chats).getAllByLabelText("read-only")).toHaveLength(1);
     expect(within(chats).getByLabelText("codex session")).toBeDefined();
+  });
+
+  // The row is one line: icon, title, time, status dot - in that order, and nothing else. The
+  // read-only badge that used to sit on a second line is gone; the vendor icon and the class-free
+  // title already say what the row is, and a second line halved how many chats the sidebar shows.
+  it("puts title, time and status dot on one line, time before the dot, with no badge", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-06-15T09:02:00.000Z"));
+      const store = createSessionStore();
+      seed(store);
+      renderSidebar(store);
+
+      const chats = screen.getByLabelText("chats");
+      expect(within(chats).queryByLabelText("read-only")).toBeNull();
+
+      const row = within(chats).getByLabelText("open session Fix the transport race");
+      const cells = [...row.children].map((child) => child.getAttribute("aria-label") ?? child.textContent);
+      expect(cells).toEqual(["claude session", "Fix the transport race", "2m ago", "running session"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a session from its row", () => {
@@ -301,6 +322,35 @@ describe("chat list rows", () => {
 
       expect(row.textContent).toContain("1m ago");
       expect(JSON.stringify(store.getState().sessions.get("s-1"))).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The point of the daemon-supplied field: a mirrored session this client has never attached to
+  // was started days ago and worked on minutes ago, and the row must say the latter.
+  it("dates a row from the daemon's modifiedAt, and from startedAt when an older daemon omits it", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-06-15T09:05:00.000Z"));
+      const store = createSessionStore();
+      seed(store);
+      store.getState().applyEvent({
+        type: "session.list.result",
+        sessions: [
+          session("s-modern", {
+            projectId: "p-1", name: "Worked on recently",
+            startedAt: "2026-06-12T09:00:00.000Z", modifiedAt: "2026-06-15T09:02:00.000Z",
+          }),
+          session("s-legacy", {
+            projectId: "p-1", name: "Older daemon", startedAt: "2026-06-15T08:05:00.000Z",
+          }),
+        ],
+      });
+      renderSidebar(store);
+
+      expect(screen.getByLabelText("open session Worked on recently").textContent).toContain("3m ago");
+      expect(screen.getByLabelText("open session Older daemon").textContent).toContain("1h ago");
     } finally {
       vi.useRealTimers();
     }
