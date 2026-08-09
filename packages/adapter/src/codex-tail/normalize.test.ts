@@ -158,7 +158,7 @@ describe("normalizeCodexRollout", () => {
     expect(normalizeCodexRollout(line)).toEqual([]);
   });
 
-  it("falls back to transcript_line for a non-assistant response_item.message (user)", () => {
+  it("drops a response_item.message with role user (the event_msg twin carries the turn)", () => {
     const parsed = {
       type: "response_item",
       payload: {
@@ -167,30 +167,223 @@ describe("normalizeCodexRollout", () => {
         content: [{ type: "input_text", text: "Reply with the single word: pong" }],
       },
     };
-    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([
-      { kind: "transcript_line", data: { raw: JSON.stringify(parsed), parsed } },
+    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([]);
+  });
+
+  it("maps a user_message event_msg to user_message", () => {
+    const line = JSON.stringify({
+      timestamp: "2026-08-05T21:27:24.198Z",
+      type: "event_msg",
+      payload: { type: "user_message", message: "Give a concrete verdict on one design question." },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "user_message",
+        data: { userId: "human", name: "human", text: "Give a concrete verdict on one design question." },
+      },
     ]);
   });
 
-  it("falls back to transcript_line for an unrecognized record (reasoning)", () => {
-    const parsed = { type: "response_item", payload: { type: "reasoning", summary: [], encrypted_content: "..." } };
-    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([
-      { kind: "transcript_line", data: { raw: JSON.stringify(parsed), parsed } },
+  it("drops an encrypted reasoning record instead of dumping the blob", () => {
+    // summary: [] in all 3,994 reasoning records of a 670-rollout sample.
+    const parsed = {
+      type: "response_item",
+      payload: { type: "reasoning", summary: [], encrypted_content: "gAAAAABqdDsHPrtRcl_g..." },
+    };
+    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([]);
+  });
+
+  it("maps a reasoning record that does carry a summary to a thinking status", () => {
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: { type: "reasoning", summary: [{ type: "summary_text", text: "Checking the config" }], encrypted_content: "..." },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      { kind: "status", data: { phase: "thinking", detail: "Checking the config" } },
     ]);
   });
 
-  it("falls back to transcript_line {raw} (no parsed) on JSON parse failure", () => {
-    const line = "{not json";
-    expect(normalizeCodexRollout(line)).toEqual([{ kind: "transcript_line", data: { raw: line } }]);
+  it("drops an unparseable line instead of emitting raw JSON", () => {
+    expect(normalizeCodexRollout("{not json")).toEqual([]);
   });
 
-  it("falls back to transcript_line when assistant content has no extractable text", () => {
+  it("drops an assistant message with no extractable text", () => {
     const parsed = {
       type: "response_item",
       payload: { type: "message", role: "assistant", content: [{ type: "input_image", image_url: "data:..." }] },
     };
-    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([
-      { kind: "transcript_line", data: { raw: JSON.stringify(parsed), parsed } },
+    expect(normalizeCodexRollout(JSON.stringify(parsed))).toEqual([]);
+  });
+
+  it("reports an unclassified record once, and keeps it raw only under rawUnknownLines", () => {
+    const parsed = { type: "cadre_unknown_record", payload: { type: "wat" } };
+    const line = JSON.stringify(parsed);
+    const seen: string[] = [];
+    expect(normalizeCodexRollout(line, { onUnknown: (t) => seen.push(t) })).toEqual([]);
+    expect(seen).toEqual(["cadre_unknown_record"]);
+    expect(normalizeCodexRollout(line, { onUnknown: () => {}, rawUnknownLines: true })).toEqual([
+      { kind: "transcript_line", data: { raw: line, parsed } },
+    ]);
+  });
+
+  it("joins an array-shaped tool output into tool_result text", () => {
+    // 891 of 3,891 observed outputs are arrays of input_text parts (apply_patch, MCP).
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call_output",
+        id: "ctco_019fe1d6",
+        call_id: "call_Q52LOFSlalBmJlLfibG54gFG",
+        output: [
+          { type: "input_text", text: "Script failed\nWall time 1.7 seconds\nOutput:\n" },
+          { type: "input_text", text: "Script error:\nExit code: 1" },
+        ],
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "tool_result",
+        data: {
+          toolCallId: "call_Q52LOFSlalBmJlLfibG54gFG",
+          output: "Script failed\nWall time 1.7 seconds\nOutput:\n\nScript error:\nExit code: 1",
+          isError: false,
+        },
+      },
+    ]);
+  });
+
+  it("replaces image parts of a tool output with a marker instead of the data URL", () => {
+    // 792 real outputs are nothing but an input_image part holding a base64 PNG.
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "call_Jk2g4wNt",
+        output: [
+          { type: "input_text", text: "screenshot taken" },
+          { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABOY" },
+        ],
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "tool_result",
+        data: { toolCallId: "call_Jk2g4wNt", output: "screenshot taken\n[input_image]", isError: false },
+      },
+    ]);
+  });
+
+  it("drops an event_msg with no payload type rather than emitting [status] undefined", () => {
+    const seen: string[] = [];
+    expect(normalizeCodexRollout(JSON.stringify({ type: "event_msg", payload: { message: "x" } }), { onUnknown: (t) => seen.push(t) })).toEqual([]);
+    expect(seen).toEqual(["event_msg/<no-type>"]);
+  });
+
+  it("maps a web_search_call to a tool_call carrying the query", () => {
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "web_search_call",
+        status: "completed",
+        action: { type: "search", query: "rust-socketio reconnect", queries: ["rust-socketio reconnect"] },
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "tool_call",
+        data: {
+          name: "web_search",
+          input: { type: "search", query: "rust-socketio reconnect", queries: ["rust-socketio reconnect"] },
+        },
+      },
+    ]);
+  });
+
+  it("maps tool_search_call / tool_search_output to a paired tool_call and tool_result", () => {
+    const call = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "tool_search_call",
+        call_id: "call_r10RqDqM",
+        status: "completed",
+        execution: "client",
+        arguments: { query: "use-workflow workflow tool" },
+      },
+    });
+    const output = JSON.stringify({
+      type: "response_item",
+      payload: { type: "tool_search_output", call_id: "call_r10RqDqM", status: "completed", tools: [] },
+    });
+    expect(normalizeCodexRollout(call)).toEqual([
+      { kind: "tool_call", data: { toolCallId: "call_r10RqDqM", name: "tool_search", input: { query: "use-workflow workflow tool" } } },
+    ]);
+    expect(normalizeCodexRollout(output)).toEqual([
+      { kind: "tool_result", data: { toolCallId: "call_r10RqDqM", output: "[]", isError: false } },
+    ]);
+  });
+
+  it("maps a sub-agent's message (multi-agent mode) to assistant_text", () => {
+    const persisted = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "agent_message",
+        author: "/root/workflow_skill_baseline",
+        recipient: "/root",
+        content: [{ type: "input_text", text: "Message Type: FINAL_ANSWER\nPayload:\ndone" }],
+      },
+    });
+    const live = JSON.stringify({
+      type: "inter_agent_communication",
+      payload: {
+        author: "/root/noop",
+        recipient: "/root",
+        content: "Message Type: FINAL_ANSWER\nPayload:\ndone",
+        trigger_turn: false,
+      },
+    });
+    const metadata = JSON.stringify({ type: "inter_agent_communication_metadata", payload: { trigger_turn: false } });
+    const expected = [{ kind: "assistant_text", data: { text: "Message Type: FINAL_ANSWER\nPayload:\ndone" } }];
+    expect(normalizeCodexRollout(persisted)).toEqual(expected);
+    expect(normalizeCodexRollout(live)).toEqual(expected);
+    expect(normalizeCodexRollout(metadata)).toEqual([]);
+  });
+
+  it("maps an image_generation_call to a tool_call without the image bytes", () => {
+    const line = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "image_generation_call",
+        id: "ig_0d2f5883",
+        status: "generating",
+        revised_prompt: "Create a 512x512 PNG game sprite…",
+        result: "iVBORw0KGgoAAAANSUhEUgAA…",
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([
+      {
+        kind: "tool_call",
+        data: { toolCallId: "ig_0d2f5883", name: "image_generation", input: { prompt: "Create a 512x512 PNG game sprite…" } },
+      },
+    ]);
+  });
+
+  it("drops turn_context and world_state, and maps compacted to a status", () => {
+    const turnContext = JSON.stringify({
+      type: "turn_context",
+      payload: { turn_id: "6", cwd: "E:\\x", model: "gpt-5.6-sol", approval_policy: "never" },
+    });
+    const worldState = JSON.stringify({
+      type: "world_state",
+      payload: { full: true, state: { agents_md: { text: "# Global Codex Instructions" } } },
+    });
+    const compacted = JSON.stringify({
+      type: "compacted",
+      payload: { message: "Another language model started to solve this problem…" },
+    });
+    expect(normalizeCodexRollout(turnContext)).toEqual([]);
+    expect(normalizeCodexRollout(worldState)).toEqual([]);
+    expect(normalizeCodexRollout(compacted)).toEqual([
+      { kind: "status", data: { phase: "compacted", detail: "Another language model started to solve this problem…" } },
     ]);
   });
 

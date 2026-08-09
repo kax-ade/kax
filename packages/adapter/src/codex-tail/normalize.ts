@@ -1,47 +1,94 @@
+import { MIRROR_AUTHOR, unclassifiedRecord, type TranscriptNormalizeOptions } from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
 
 /**
  * Maps one line of a Codex rollout JSONL file to zero or more normalized
- * events for read-only mirroring. Pure.
+ * events for read-only mirroring. A function of its input alone, except that it
+ * reports anything it had to drop through `opts.onUnknown`.
  *
- * Record shapes confirmed against a real ~/.codex rollout (Codex CLI 0.133.0):
- * each line is `{ timestamp, type, payload }`.
- *   - `session_meta` -> metadata (dropped; locate handles it)
- *   - `event_msg` with `payload.type` in { agent_message, task_started,
- *     task_complete, error, ... } -> the live event stream
- *   - `response_item` with `payload.type` in { message, function_call,
- *     function_call_output, custom_tool_call, custom_tool_call_output,
- *     reasoning, ... } -> the persisted model I/O
- * Unrecognized records and parse failures fall back to `transcript_line`.
+ * Each line is `{ timestamp, type, payload }`. Shapes confirmed against 670 real
+ * `~/.codex/sessions` rollouts (Codex CLI 0.133.0 - 0.147.0). As with the Claude
+ * transcript normalizer, an unclassified record is **dropped** rather than dumped
+ * into the conversation as raw JSONL: the old fallback rendered 26% of the lines
+ * of a real 20,440-line sample as raw JSON, four fifths of that being `reasoning`
+ * records whose payload is an opaque encrypted blob.
+ *
+ *   session_meta                       -> dropped (locate handles it)
+ *   turn_context                       -> dropped: per-turn model/sandbox config
+ *   world_state                        -> dropped: a re-dump of AGENTS.md and
+ *                                        friends back into the model's prompt
+ *   inter_agent_communication_metadata -> dropped: `{ trigger_turn }` and nothing else
+ *   inter_agent_communication          -> assistant_text: a sub-agent reporting back
+ *   compacted                          -> status, with the handoff summary in `detail`
+ *   event_msg                          -> the live event stream (see eventMsg)
+ *   response_item                      -> the persisted model I/O (see responseItem)
  */
-export function normalizeCodexRollout(line: string): NormalizedEvent[] {
+export function normalizeCodexRollout(
+  line: string,
+  opts: TranscriptNormalizeOptions = {},
+): NormalizedEvent[] {
   let parsed: any;
   try {
     parsed = JSON.parse(line);
   } catch {
-    return [{ kind: "transcript_line", data: { raw: line } }];
+    return unclassified(line, "<unparseable>", opts);
   }
-  const fallback: NormalizedEvent[] = [{ kind: "transcript_line", data: { raw: line, parsed } }];
-  if (!parsed || typeof parsed !== "object") return fallback;
+  if (!parsed || typeof parsed !== "object") return unclassified(line, "<non-object>", opts, parsed);
 
   switch (parsed.type) {
     case "session_meta":
+    case "turn_context":
+    case "world_state":
+    case "inter_agent_communication_metadata":
       return [];
+    case "inter_agent_communication": {
+      // Codex's multi-agent mode: a sub-agent reporting back to its parent. The
+      // text is what the parent conversation shows, so it reads as assistant output.
+      const text = textOfContent(parsed.payload?.content);
+      return text ? [{ kind: "assistant_text", data: { text } }] : [];
+    }
+    case "compacted":
+      return [{ kind: "status", data: detailed("compacted", parsed.payload?.message) }];
     case "event_msg":
-      return eventMsg(parsed.payload, fallback);
+      return eventMsg(parsed.payload, line, opts, parsed);
     case "response_item":
-      return responseItem(parsed.payload, fallback);
+      return responseItem(parsed.payload, line, opts, parsed);
     default:
-      return fallback;
+      return unclassified(line, String(parsed.type), opts, parsed);
   }
 }
 
-function eventMsg(payload: any, fallback: NormalizedEvent[]): NormalizedEvent[] {
-  if (!payload || typeof payload !== "object") return fallback;
+function unclassified(
+  line: string,
+  type: string,
+  opts: TranscriptNormalizeOptions,
+  parsed?: unknown,
+): NormalizedEvent[] {
+  return unclassifiedRecord("codex-tail", line, type, opts, parsed);
+}
+
+function detailed(phase: string, detail: unknown): { phase: string; detail?: unknown } {
+  return typeof detail === "string" && detail.length > 0 ? { phase, detail } : { phase };
+}
+
+function eventMsg(
+  payload: any,
+  line: string,
+  opts: TranscriptNormalizeOptions,
+  parsed: unknown,
+): NormalizedEvent[] {
+  if (!payload || typeof payload !== "object") return unclassified(line, "event_msg/<no-payload>", opts, parsed);
   switch (payload.type) {
     case "agent_message": {
       const text = typeof payload.message === "string" ? payload.message : "";
-      return text ? [{ kind: "assistant_text", data: { text } }] : fallback;
+      return text ? [{ kind: "assistant_text", data: { text } }] : [];
+    }
+    case "user_message": {
+      // What the human typed. The persisted `response_item` twin of this message
+      // is dropped instead (see responseItem) because it also carries the
+      // AGENTS.md / environment context Codex injects under the user role.
+      const text = typeof payload.message === "string" ? payload.message : "";
+      return text.trim() ? [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text } }] : [];
     }
     case "error":
       return [{ kind: "error", data: { message: messageOf(payload) } }];
@@ -51,21 +98,57 @@ function eventMsg(payload: any, fallback: NormalizedEvent[]): NormalizedEvent[] 
       return [];
     default:
       // Lifecycle and other event types (task_started, task_complete,
-      // turn_aborted, user_message, ...): surface as status.
-      return [{ kind: "status", data: { phase: String(payload.type) } }];
+      // turn_aborted, thread_goal_updated, ...): surface as status, which keeps a
+      // type this build has never seen visible as a named marker instead of
+      // vanishing. A payload with no `type` at all names nothing, so it is not a
+      // status — it is a record we failed to read.
+      return typeof payload.type === "string"
+        ? [{ kind: "status", data: { phase: payload.type } }]
+        : unclassified(line, "event_msg/<no-type>", opts, parsed);
   }
 }
 
-function responseItem(payload: any, fallback: NormalizedEvent[]): NormalizedEvent[] {
-  if (!payload || typeof payload !== "object") return fallback;
+function responseItem(
+  payload: any,
+  line: string,
+  opts: TranscriptNormalizeOptions,
+  parsed: unknown,
+): NormalizedEvent[] {
+  if (!payload || typeof payload !== "object") return unclassified(line, "response_item/<no-payload>", opts, parsed);
   switch (payload.type) {
     case "message": {
-      if (payload.role !== "assistant") return fallback;
+      // Only the assistant role renders. `developer` is the sandbox/skills preamble,
+      // and `user` is either the AGENTS.md injection or a verbatim duplicate of an
+      // `event_msg`/`user_message` (2,403 of 6,930 matched exactly across 670 real
+      // rollouts; every rollout without the event_msg twin had exactly one, and it
+      // was the AGENTS.md dump). Dropping it keeps human turns un-duplicated.
+      if (payload.role !== "assistant") return [];
       const text = textOfContent(payload.content);
-      return text ? [{ kind: "assistant_text", data: { text } }] : fallback;
+      return text ? [{ kind: "assistant_text", data: { text } }] : [];
+    }
+    case "agent_message": {
+      // The persisted twin of `inter_agent_communication`: a sub-agent's message,
+      // with the text in an input_text content array.
+      const text = textOfContent(payload.content);
+      return text ? [{ kind: "assistant_text", data: { text } }] : [];
+    }
+    case "image_generation_call": {
+      // `result` is the generated image itself; it is deliberately not forwarded -
+      // a base64 PNG in a transcript event is megabytes the reader cannot use.
+      const id = typeof payload.id === "string" ? { toolCallId: payload.id } : {};
+      return [{ kind: "tool_call", data: { ...id, name: "image_generation", input: { prompt: payload.revised_prompt } } }];
+    }
+    case "reasoning": {
+      // `summary` was empty and `encrypted_content` opaque in all 3,994 observed
+      // records — 20% of the sample's lines, every one of them previously a wall
+      // of base64 in the transcript. An opaque record says nothing a reader can
+      // use, so it is dropped; a summary, when the model is configured to emit
+      // one, becomes the same `thinking` status the Claude normalizer produces.
+      const text = textOfContent(payload.summary);
+      return text ? [{ kind: "status", data: { phase: "thinking", detail: text } }] : [];
     }
     case "function_call": {
-      if (typeof payload.call_id !== "string") return fallback;
+      if (typeof payload.call_id !== "string") return unclassified(line, "response_item/function_call", opts, parsed);
       return [
         {
           kind: "tool_call",
@@ -74,7 +157,8 @@ function responseItem(payload: any, fallback: NormalizedEvent[]): NormalizedEven
       ];
     }
     case "custom_tool_call": {
-      if (typeof payload.call_id !== "string") return fallback;
+      if (typeof payload.call_id !== "string")
+        return unclassified(line, "response_item/custom_tool_call", opts, parsed);
       // custom_tool_call carries a raw string body (e.g. an apply_patch diff),
       // unlike function_call whose arguments is a JSON string parsed into an
       // object directly — so the two shapes intentionally differ.
@@ -85,18 +169,62 @@ function responseItem(payload: any, fallback: NormalizedEvent[]): NormalizedEven
         },
       ];
     }
+    case "tool_search_call":
+      if (typeof payload.call_id !== "string") return unclassified(line, "response_item/tool_search_call", opts, parsed);
+      return [
+        {
+          kind: "tool_call",
+          data: { toolCallId: payload.call_id, name: "tool_search", input: payload.arguments },
+        },
+      ];
+    case "web_search_call":
+      // No call_id in any observed record, so there is no result to pair with;
+      // the converter synthesizes an id for an id-less call.
+      return [{ kind: "tool_call", data: { name: "web_search", input: payload.action } }];
     case "function_call_output":
     case "custom_tool_call_output": {
-      if (typeof payload.call_id !== "string") return fallback;
-      const out = payload.output;
-      if (typeof out !== "string") return fallback; // e.g. input_image arrays
+      if (typeof payload.call_id !== "string") return unclassified(line, `response_item/${payload.type}`, opts, parsed);
       // isError is conservatively false: rollout output records don't expose an
       // exit code, unlike the codex-sdk/app-server normalizers which derive it.
-      return [{ kind: "tool_result", data: { toolCallId: payload.call_id, output: out, isError: false } }];
+      return [{ kind: "tool_result", data: { toolCallId: payload.call_id, output: outputText(payload.output), isError: false } }];
+    }
+    case "tool_search_output": {
+      if (typeof payload.call_id !== "string")
+        return unclassified(line, "response_item/tool_search_output", opts, parsed);
+      return [
+        {
+          kind: "tool_result",
+          data: { toolCallId: payload.call_id, output: jsonOf(payload.tools), isError: false },
+        },
+      ];
     }
     default:
-      return fallback;
+      return unclassified(line, `response_item/${String(payload.type)}`, opts, parsed);
   }
+}
+
+/**
+ * A tool output is a plain string (57,069 of 66,564 observed) or an array of
+ * parts (9,495): `input_text` parts carrying the text, and `input_image` parts
+ * carrying a base64 data URL — 792 outputs are *nothing but* images. The array
+ * form used to fall through to raw JSON, so those data URLs already reached the
+ * transcript; they are now replaced by a `[input_image]` marker rather than
+ * copied into an event, while the text parts render normally.
+ */
+function outputText(output: unknown): string {
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) return output.map(partText).join("\n");
+  // No non-string, non-array output was observed. JSON is the right rendering for
+  // one if it appears: `tool_result.output` is a tool payload, where structured
+  // data belongs — unlike the conversation, where raw JSON was the bug.
+  return jsonOf(output);
+}
+
+function partText(part: unknown): string {
+  if (!part || typeof part !== "object") return String(part);
+  const text = (part as any).text;
+  if (typeof text === "string") return text;
+  return `[${String((part as any).type ?? "part")}]`;
 }
 
 /** Joins the text from a Codex message `content` array. Real assistant
@@ -109,6 +237,14 @@ function textOfContent(content: unknown): string {
     .filter((p) => p && typeof p === "object" && typeof (p as any).text === "string")
     .map((p) => (p as any).text as string)
     .join("\n");
+}
+
+function jsonOf(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 /** function_call `arguments` is a JSON string; parse it, else keep raw. */

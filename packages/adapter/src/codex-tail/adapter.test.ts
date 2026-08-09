@@ -27,9 +27,23 @@ describe("CodexTailAdapter", () => {
     await session.stop();
   });
 
-  it("falls back to transcript_line for an unrecognized line", async () => {
-    const path = await tmpFile(JSON.stringify({ type: "response_item", payload: { type: "reasoning" } }) + "\n");
+  it("drops an unclassifiable line instead of emitting raw JSON", async () => {
+    const path = await tmpFile(
+      JSON.stringify({ type: "cadre_unknown_record", payload: { type: "wat" } }) + "\n" +
+        JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: "hi" } }) + "\n",
+    );
     const session = await new CodexTailAdapter().start({ cwd: "/x", args: { transcriptPath: path, pollMs: 10 } });
+    const [ev] = await take(session.events, 1);
+    expect(ev).toEqual({ kind: "assistant_text", data: { text: "hi" } });
+    await session.stop();
+  });
+
+  it("keeps the raw line under args.rawUnknownLines (debug escape hatch)", async () => {
+    const path = await tmpFile(JSON.stringify({ type: "cadre_unknown_record", payload: { type: "wat" } }) + "\n");
+    const session = await new CodexTailAdapter().start({
+      cwd: "/x",
+      args: { transcriptPath: path, pollMs: 10, rawUnknownLines: true },
+    });
     const [ev] = await take(session.events, 1);
     expect(ev.kind).toBe("transcript_line");
     await session.stop();
