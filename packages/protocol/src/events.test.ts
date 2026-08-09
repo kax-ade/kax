@@ -88,6 +88,25 @@ describe("SessionSummary.class", () => {
   });
 });
 
+describe("SessionSummary.modifiedAt", () => {
+  // Additive: a daemon older than the field still parses, and a client must be able to tell
+  // "not sent" from a real timestamp rather than being handed a default it would show as fact.
+  it("is absent, not defaulted, when an older daemon omits it", () => {
+    const parsed = SessionSummary.parse({
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
+      status: "running", startedAt: "2026-06-08T10:00:00Z", lastSeq: -1,
+    });
+    expect(parsed.modifiedAt).toBeUndefined();
+    expect("modifiedAt" in parsed).toBe(false);
+  });
+
+  it("round-trips a timestamp and rejects a non-timestamp", () => {
+    const parsed = SessionSummary.parse({ ...summary, modifiedAt: "2026-06-09T11:30:00Z" });
+    expect(parsed.modifiedAt).toBe("2026-06-09T11:30:00Z");
+    expect(SessionSummary.safeParse({ ...summary, modifiedAt: 17 }).success).toBe(false);
+  });
+});
+
 describe("SessionLifecycle", () => {
   it("accepts session.lifecycle", () => {
     const parsed = DaemonEvent.parse({

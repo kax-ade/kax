@@ -30,16 +30,38 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   // Host headings, and most-recent-first inside the busy one.
   await expect(chats.getByText("Studio Workstation")).toBeVisible();
   await expect(chats.getByText("Travel Laptop")).toBeVisible();
-  const titles = await chats.locator("li button[aria-label^='open session']").allInnerTexts();
+  const rows = chats.locator("li button[aria-label^='open session']");
+  const titles = await rows.allInnerTexts();
   expect(titles[0]).toContain("Fix the transport race");
   expect(titles[0]).toContain("2m ago");
+
+  // One line, in order: vendor icon, title, time, status dot - and no badge of any kind.
+  const first = rows.first();
+  await expect(first.locator("> *")).toHaveCount(4);
+  const box = await first.boundingBox();
+  expect(box!.height).toBeLessThan(36);
+  const timeBox = (await first.locator("> *").nth(2).boundingBox())!;
+  const dot = first.locator("> *").nth(3);
+  const dotBox = (await dot.boundingBox())!;
+  expect(timeBox.x).toBeLessThan(dotBox.x);
+  await expect(dot).toHaveAttribute("aria-label", "running session");
+  await expect(chats.getByLabel("read-only")).toHaveCount(0);
+
+  // Neither the time nor the dot is pushed out of the row: a `time.x < dot.x` check alone passes
+  // just as happily when both have overflowed off the end of a narrow sidebar.
+  expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(box!.x + box!.width);
+  expect(timeBox.y).toBeGreaterThanOrEqual(box!.y);
+  expect(timeBox.y + timeBox.height).toBeLessThanOrEqual(box!.y + box!.height);
+
+  // ...because the title is the one cell that gives way. The long one really is clipped.
+  const longTitle = chats.getByText("Why does the relay drop frames after a reconnect?");
+  expect(await longTitle.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
   // The complaint this redesign fixes: the checkout path belongs to the project title only.
   await expect(page.getByLabel("active project")).toContainText("C:/work/cadre");
   await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
 
-  // A mirrored session is badged, and one with neither a name nor a user message still reads.
-  await expect(chats.getByLabel("read-only")).toHaveCount(1);
+  // A session with neither a name nor a user message still reads.
   await expect(chats.getByText("Untitled session").first()).toBeVisible();
   await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
 });

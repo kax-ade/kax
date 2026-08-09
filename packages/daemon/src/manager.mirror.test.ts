@@ -32,6 +32,42 @@ describe("SessionManager mirror adoption + read-only guard", () => {
     expect(created?.summary.class).toBe("human-started");
   });
 
+  // A mirror's events are stamped when the tailer *reads* the line, so replaying a week-old
+  // transcript on first attach must not re-date the session to "just now". Only the file's mtime,
+  // which discovery feeds through markModified(), may move it.
+  it("keeps a mirror's modifiedAt on the file mtime, not on the clock its replayed events carry", async () => {
+    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "2026-06-15T12:00:00.000Z" });
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    mgr.registerDeferredMirror({
+      sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/x",
+      modifiedAt: "2026-06-08T09:00:00.000Z",
+      factory: async () => ({
+        events: queue,
+        async send() { throw new Error("read-only"); },
+        async respondPermission() { throw new Error("read-only"); },
+        async stop() { queue.close(); },
+      }),
+    });
+    const summary = () => mgr.listSessionSummaries().find((s) => s.sessionId === "m-1");
+    expect(summary()?.modifiedAt).toBe("2026-06-08T09:00:00.000Z");
+
+    mgr.handle({ type: "session.attach", sessionId: "m-1", fromSeq: 0 }, { connectionId: "c1", reply: () => {} });
+    await flush();
+    queue.push({ kind: "transcript_line", data: { line: "replayed" } });
+    await flush();
+
+    expect(summary()?.lastSeq).toBeGreaterThanOrEqual(0);
+    expect(summary()?.modifiedAt).toBe("2026-06-08T09:00:00.000Z");
+
+    // The file itself moving is the one thing that does re-date it.
+    mgr.markModified("m-1", "2026-06-15T11:59:00.000Z");
+    expect(summary()?.modifiedAt).toBe("2026-06-15T11:59:00.000Z");
+    // ...and never backwards, so a stat racing a newer one cannot undo it.
+    mgr.markModified("m-1", "2026-06-10T00:00:00.000Z");
+    expect(summary()?.modifiedAt).toBe("2026-06-15T11:59:00.000Z");
+    await mgr.stopAll();
+  });
+
   it("rejects session.input on a human-started session with an error event", async () => {
     const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
     const events: DaemonEventMsg[] = [];

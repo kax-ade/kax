@@ -48,6 +48,16 @@ export const SessionSummary = z.object({
   worktreeId: WorktreeId.optional(),
   status: SessionStatus,
   startedAt: Timestamp,
+  /**
+   * When the session was last *worked on* - the thing `claude --resume` and `codex resume` show.
+   * For an app-managed session that is the daemon's clock at its last emitted event; for a
+   * human-started mirror it is the transcript file's mtime, which is the only witness the daemon
+   * has for work done outside it.
+   *
+   * Optional on purpose: a daemon older than this field omits it, and a client must fall back to
+   * `startedAt` (plus whatever transcript it happens to hold) rather than showing nothing.
+   */
+  modifiedAt: Timestamp.optional(),
   lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
   class: SessionClass.default("app-managed"),
 });

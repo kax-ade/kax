@@ -166,6 +166,50 @@ describe("MirrorDiscovery", () => {
     await disc.stop();
   });
 
+  // The roster's answer to "when was this last worked on". `startedAt` is only when this daemon
+  // first saw the file, which for a session a human has been in for hours is off by hours.
+  it("dates a mirror from its transcript mtime, and advances it as the file grows", async () => {
+    const root = await tmpRoot();
+    const path = await writeTranscript(root, "mtime-1", "/x");
+    const anHourAgo = new Date(Date.now() - 1000 * 60 * 60);
+    await utimes(path, anHourAgo, anHourAgo);
+    const { mgr } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr, machineId: "local", nowMs: () => Date.now(), pollMs: 5,
+      sources: [claudeSource([root])],
+    });
+    await disc.scanOnce();
+    await flush();
+
+    const summary = () => mgr.listSessionSummaries().find((s) => s.sessionId === "mtime-1");
+    // Not the manager's clock, which these tests pin to the string "T".
+    expect(summary()?.startedAt).toBe("T");
+    expect(summary()?.modifiedAt).toBe(anHourAgo.toISOString());
+
+    const aMinuteAgo = new Date(Date.now() - 1000 * 60);
+    await appendFile(path, JSON.stringify({ type: "user", cwd: "/x", sessionId: "mtime-1" }) + "\n");
+    await utimes(path, aMinuteAgo, aMinuteAgo);
+    await disc.scanOnce();
+    await flush();
+
+    expect(summary()?.modifiedAt).toBe(aMinuteAgo.toISOString());
+
+    // A rewrite that does not grow the file is still work; and a timestamp that goes backwards
+    // (a restore, a clock correction) must not walk the row back.
+    const halfAMinuteAgo = new Date(Date.now() - 1000 * 30);
+    await utimes(path, halfAMinuteAgo, halfAMinuteAgo);
+    await disc.scanOnce();
+    await flush();
+    expect(summary()?.modifiedAt).toBe(halfAMinuteAgo.toISOString());
+
+    const longAgo = new Date(Date.now() - 1000 * 60 * 10);
+    await utimes(path, longAgo, longAgo);
+    await disc.scanOnce();
+    await flush();
+    expect(summary()?.modifiedAt).toBe(halfAMinuteAgo.toISOString());
+    await disc.stop();
+  });
+
   it("flips a mirror to ended after the idle window with no growth", async () => {
     const root = await tmpRoot();
     await writeTranscript(root, "idle-1", "/x");

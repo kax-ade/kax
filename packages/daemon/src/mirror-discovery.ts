@@ -57,6 +57,12 @@ interface Tracked {
   path: string;
   lastSize: number;
   lastActivityMs: number;
+  /**
+   * The transcript file's mtime as of the last stat. Distinct from `lastActivityMs`, which is this
+   * daemon's clock at the moment it *noticed*: the file may have been written while the daemon was
+   * down, and "when was this session last worked on" is a question only the file can answer.
+   */
+  modifiedMs: number;
   status: "running" | "ended";
   /** False once the summary was dropped to stay under maxListedMirrors. The entry
    * stays tracked so the next sweep does not re-adopt it and thrash the roster. */
@@ -155,6 +161,14 @@ export class MirrorDiscovery {
         this.claimedPaths.add(path);
         return;
       }
+      // Outside the growth branch below, and monotonic. Growth is what says a session is *live*
+      // (and drives the idle flip), but "when was it last written" is a question the mtime answers
+      // on its own - a rewrite that does not grow the file is still work. Kept on the entry as
+      // well as on the summary because an unlisted mirror has no summary to hold it.
+      if (info.mtimeMs > existing.modifiedMs) {
+        existing.modifiedMs = info.mtimeMs;
+        this.opts.manager.markModified(existing.sessionId, new Date(info.mtimeMs).toISOString());
+      }
       if (info.size > existing.lastSize) {
         existing.lastSize = info.size;
         existing.lastActivityMs = now;
@@ -167,7 +181,7 @@ export class MirrorDiscovery {
       return;
     }
     if (now - info.mtimeMs > this.freshnessMs) return; // stale
-    await this.adopt(source, path, info.size, now);
+    await this.adopt(source, path, info.size, info.mtimeMs, now);
   }
 
   /** Flip mirrors with no growth within idleMs to ended. */
@@ -243,7 +257,7 @@ export class MirrorDiscovery {
     void this.scanPaths(paths);
   }
 
-  private async adopt(source: MirrorSource, path: string, size: number, now: number): Promise<void> {
+  private async adopt(source: MirrorSource, path: string, size: number, modifiedMs: number, now: number): Promise<void> {
     const loc = await source.locate(path);
     if (!loc) return;
     if (this.tracked.has(path)) return;
@@ -251,7 +265,7 @@ export class MirrorDiscovery {
       this.claimedPaths.add(path);
       return;
     }
-    const entry: Tracked = { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, status: "running", listed: false };
+    const entry: Tracked = { sessionId: loc.sessionId, path, lastSize: size, lastActivityMs: now, modifiedMs, status: "running", listed: false };
     this.tracked.set(path, entry);
     if (!(await this.makeRoom(now))) return; // every listed mirror is more recent than this one
     this.list(source, entry, loc);
@@ -286,6 +300,7 @@ export class MirrorDiscovery {
       sessionClass: "human-started",
       resumeId: loc.resumeId,
       bindingId: this.opts.bindingId,
+      modifiedAt: new Date(entry.modifiedMs).toISOString(),
     });
   }
 

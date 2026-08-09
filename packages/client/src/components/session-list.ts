@@ -55,7 +55,7 @@ export interface ChatListInput {
   machines: MachineInfo[];
   sessions: SessionSummary[];
   projects: ProjectInfo[];
-  /** Used only to date sessions; a session with no transcript falls back to `startedAt`. */
+  /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
   transcripts: Map<string, SessionEventMsg[]>;
   activeKey?: string;
   /**
@@ -69,18 +69,31 @@ export interface ChatListInput {
 }
 
 /**
- * When a session was last heard from.
+ * When a session was last worked on - the reference point `claude --resume` and `codex resume` use.
  *
- * `SessionSummary` carries `startedAt` and `lastSeq` but no last-activity timestamp, so this is
- * recovered from the transcript the client already holds: the newest event's `ts`. That only works
- * for sessions this client has attached to - everything else dates from its start, which is why the
- * ordering below is "most recent *known* activity first" rather than a true recency sort.
+ * The daemon's `modifiedAt` is the answer whenever it is there: it is the transcript file's mtime
+ * for a human-started mirror and the last emitted event for an app-managed session, so it holds for
+ * sessions this client has never attached to. A daemon older than that field omits it, which is
+ * why the two local candidates remain: the newest event of whatever transcript this client happens
+ * to hold, and `startedAt` as the floor.
+ *
+ * `modifiedAt` *supersedes* `startedAt` rather than competing with it. For a discovered mirror
+ * `startedAt` is when this daemon first saw the transcript, which is newer than the file's mtime -
+ * so taking the newest of the two would re-date every mirror to the moment the daemon booted and
+ * throw away the whole point of the field.
+ *
+ * A locally-observed event may still win, because `modifiedAt` only reaches the client on a roster
+ * message (`session.list.result`, or the `session.lifecycle` a status change emits): for a session
+ * this client is streaming, its own transcript is the fresher of the two, and saying otherwise
+ * would make an attached session look staler than an unattached one.
  */
 export function lastActivityAt(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
   const events = transcripts.get(session.sessionId);
+  // The last element, not a scan for the maximum: events arrive in seq order, so the last one is
+  // by definition the last thing that happened.
   const newest = events && events.length > 0 ? events[events.length - 1]!.ts : undefined;
-  if (!newest) return session.startedAt;
-  return time(newest) > time(session.startedAt) ? newest : session.startedAt;
+  const base = session.modifiedAt ?? session.startedAt;
+  return newest && time(newest) > time(base) ? newest : base;
 }
 
 function time(iso: string): number {
@@ -115,7 +128,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** "2m ago" - short enough for the second line of a two-line row. */
+/** "2m ago" - short enough to sit on the row beside a title that still has room to read. */
 export function relativeTime(iso: string, now: number = Date.now()): string {
   const at = time(iso);
   if (at === 0) return "";

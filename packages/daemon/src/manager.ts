@@ -387,9 +387,12 @@ export class SessionManager {
           void this.stop(agentSession.vendorSessionId);
         }
       }
+      const startedAt = this.now();
       const summary: SessionSummary = {
         sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
-        status: "running", startedAt: this.now(), lastSeq: -1, class: "app-managed",
+        // Spawning is work: a session with no events yet was last touched when it started. The
+        // first status event overwrites this a moment later anyway.
+        status: "running", startedAt, modifiedAt: startedAt, lastSeq: -1, class: "app-managed",
         name: p.name ?? basename(p.cwd),
         projectId: p.projectId,
         worktreeId: p.worktreeId,
@@ -432,6 +435,8 @@ export class SessionManager {
     sessionClass?: SessionClass;
     resumeId?: string;
     bindingId?: string;
+    /** The transcript file's mtime. Defaults to now, i.e. "first seen". */
+    modifiedAt?: string;
   }): void {
     if (this.sessions.has(params.sessionId) || this.deferredMirrors.has(params.sessionId)) return;
     if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
@@ -559,6 +564,20 @@ export class SessionManager {
     this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
   }
 
+  /**
+   * Record when a session's underlying transcript was last written. Used by discovery, which is
+   * the only thing that can see a human-started session being worked on.
+   *
+   * Deliberately silent: no lifecycle event, no roster push. The value rides the messages the
+   * daemon already sends - every `session.list.result`, and the `session.lifecycle` that a status
+   * flip emits - because a broadcast per write would put the whole roster on the wire at the rate
+   * an agent appends to a file. Monotonic, so a stat racing a newer one cannot walk it backwards.
+   */
+  markModified(sessionId: string, modifiedAt: string): void {
+    const summary = this.summaries.get(sessionId);
+    if (summary) advanceModified(summary, modifiedAt);
+  }
+
   private rename(command: Extract<ClientCommandMsg, { type: "session.rename" }>, ctx: ReplyContext): void {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
@@ -595,6 +614,11 @@ export class SessionManager {
       (e) => {
         if (e.type === "session.event" && e.sessionId === sessionId) {
           summary.lastSeq = e.seq;
+          // App-managed only. A mirror's events are stamped with the clock at the moment the
+          // tailer *reads* the line, so backfilling a week-old transcript on first attach would
+          // date it "just now". The file's mtime is the honest witness there, and discovery
+          // feeds it through markModified().
+          if (summary.class === "app-managed") advanceModified(summary, e.ts);
           if (this.contactChannel && summary.class === "app-managed" && e.event.kind === "permission_request") {
             const data = (e.event.data ?? {}) as { requestId?: string; tool?: string };
             if (data.requestId) this.scheduleEscalation(sessionId, data.requestId, data.tool, summary.cwd, summary.vendor);
@@ -1160,8 +1184,26 @@ export class SessionManager {
   }
 }
 
+/**
+ * Move a summary's "last worked on" forward, never backwards.
+ *
+ * Both feeds are wall clocks that can step: the daemon's own `now()` stamps app-managed events, and
+ * a transcript's mtime can be restored or corrected under it. A row that walks backwards is worse
+ * than one that is a minute stale, so the later value always wins.
+ */
+function advanceModified(summary: SessionSummary, modifiedAt: string): void {
+  const at = Date.parse(modifiedAt);
+  if (Number.isNaN(at)) return;
+  const current = summary.modifiedAt;
+  if (current !== undefined && at <= Date.parse(current)) return;
+  summary.modifiedAt = modifiedAt;
+}
+
 function mirrorSummary(
-  params: { sessionId: string; machineId: string; vendor: Vendor; cwd: string; sessionClass?: SessionClass },
+  params: {
+    sessionId: string; machineId: string; vendor: Vendor; cwd: string; sessionClass?: SessionClass;
+    modifiedAt?: string;
+  },
   startedAt: string,
 ): SessionSummary {
   return {
@@ -1170,7 +1212,10 @@ function mirrorSummary(
     vendor: params.vendor,
     cwd: params.cwd,
     status: "running",
+    // `startedAt` is when *this daemon* first saw the transcript, not when the human started it,
+    // so it is the worst of the two candidates; the file's mtime is the real answer.
     startedAt,
+    modifiedAt: params.modifiedAt ?? startedAt,
     lastSeq: -1,
     class: params.sessionClass ?? "human-started",
     name: basename(params.cwd),

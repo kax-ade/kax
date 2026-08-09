@@ -420,7 +420,7 @@ describe("buildChatListModel hosts", () => {
 });
 
 describe("lastActivityAt", () => {
-  it("uses startedAt when no transcript has arrived", () => {
+  it("uses startedAt when an older daemon sends no modifiedAt and no transcript has arrived", () => {
     expect(lastActivityAt(session("s-1"), new Map())).toBe("2026-06-15T09:00:00.000Z");
   });
 
@@ -429,6 +429,43 @@ describe("lastActivityAt", () => {
       transcript("s-1", [{ kind: "status", data: {}, ts: "2026-06-15T08:00:00.000Z" }]),
     ]);
     expect(lastActivityAt(session("s-1"), transcripts)).toBe("2026-06-15T09:00:00.000Z");
+  });
+
+  // The case the local guess cannot reach: a mirror started days ago, worked on minutes ago, and
+  // never attached to, so this client holds not one event of it.
+  it("prefers the daemon's modifiedAt over startedAt for a session with no transcript", () => {
+    const summary = session("s-1", { startedAt: "2026-06-12T09:00:00.000Z", modifiedAt: "2026-06-15T09:20:00.000Z" });
+    expect(lastActivityAt(summary, new Map())).toBe("2026-06-15T09:20:00.000Z");
+  });
+
+  // The shape a discovered mirror actually arrives in: `startedAt` is when the *daemon* first saw
+  // the transcript, so it is newer than the file's mtime. Letting it compete would re-date every
+  // mirror to the moment the daemon booted, which is the bug this field exists to remove.
+  it("lets modifiedAt supersede a startedAt that is newer than it", () => {
+    const summary = session("s-1", { startedAt: "2026-06-15T09:00:00.000Z", modifiedAt: "2026-06-14T17:30:00.000Z" });
+    expect(lastActivityAt(summary, new Map())).toBe("2026-06-14T17:30:00.000Z");
+  });
+
+  it("keeps the newer local event when the roster's modifiedAt has fallen behind", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [{ kind: "assistant_text", data: {}, ts: "2026-06-15T09:30:00.000Z" }]),
+    ]);
+    const summary = session("s-1", { modifiedAt: "2026-06-15T09:10:00.000Z" });
+    expect(lastActivityAt(summary, transcripts)).toBe("2026-06-15T09:30:00.000Z");
+  });
+
+  it("orders a host's sessions by modifiedAt, not by the start time", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-started-first", { startedAt: "2026-06-12T09:00:00.000Z", modifiedAt: "2026-06-15T09:20:00.000Z" }),
+        session("s-started-last", { startedAt: "2026-06-15T09:00:00.000Z", modifiedAt: "2026-06-15T09:01:00.000Z" }),
+      ],
+      projects: [],
+      transcripts: new Map(),
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-started-first", "s-started-last"]);
   });
 });
 

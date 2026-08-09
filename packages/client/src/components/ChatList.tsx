@@ -41,9 +41,10 @@ function useClock(intervalMs: number = CLOCK_INTERVAL_MS): number {
  * The conversation list, scoped to the project the switcher above it selects and grouped by the
  * machine each session runs on.
  *
- * Deliberately two lines and no path: within one project every session shares the checkout, so a
+ * Deliberately one line and no path: within one project every session shares the checkout, so a
  * path on the row is a column of identical text. What differs is what the session is about and when
- * it last moved.
+ * it last moved, and both fit on one line - which doubles how many conversations the sidebar shows
+ * without scrolling.
  */
 export function ChatList({
   onOpenSession,
@@ -144,37 +145,24 @@ function SessionRow({
       <button
         type="button"
         aria-label={`open session ${title}`}
-        className="flex w-full min-w-0 items-start gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
+        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
-        <VendorIcon vendor={session.vendor} className="mt-0.5" />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
-            <span
-              aria-label={`${session.status} session`}
-              className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
-            />
-          </span>
-          <span className="flex items-center gap-2 text-[10px] text-muted-foreground">
-            <span className="shrink-0">{when}</span>
-            {session.class === "human-started" ? (
-              <span
-                role="img"
-                aria-label="read-only"
-                className="ml-auto shrink-0 rounded border border-border px-1 text-[9px] uppercase tracking-wide"
-              >
-                read-only
-              </span>
-            ) : null}
-          </span>
-        </span>
+        <VendorIcon vendor={session.vendor} />
+        {/* The only elastic cell on the row: everything to its right is `shrink-0`, so a long title
+            is truncated rather than pushing the time and the dot off the end of a narrow sidebar. */}
+        <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+        <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
+        <span
+          aria-label={`${session.status} session`}
+          className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
+        />
       </button>
       <button
         type="button"
         aria-label={`rename session ${title}`}
         title="Rename"
-        className="absolute right-1 top-1 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+        className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
         onClick={() => setDraft(session.name)}
       >
         <Pencil className="h-3 w-3" aria-hidden />
