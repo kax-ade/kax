@@ -154,6 +154,34 @@ interface TextModelReference {
 }
 
 /**
+ * The three services this pane needs, none of them at registration time.
+ *
+ * A function rather than a hand-written interface so the services keep their real types: naming
+ * them structurally would mean this file no longer typechecks against the API it calls. The
+ * dynamic `import()` inside is what keeps that free - `typeof import(...)` in a type position
+ * would drag VS Code's CSS into every jsdom test that reaches this module.
+ */
+async function resolveServices() {
+  const { getService, IEditorService, IEditorGroupsService, ITextModelService } = await import(
+    "@codingame/monaco-vscode-api"
+  );
+  const [editorService, groupsService, textModelService] = await Promise.all([
+    getService(IEditorService),
+    getService(IEditorGroupsService),
+    getService(ITextModelService),
+  ]);
+  return {
+    editorService,
+    groupsService,
+    textModelService: textModelService as unknown as {
+      createModelReference(resource: URI): Promise<TextModelReference>;
+    },
+  };
+}
+
+type MarkdownServices = Awaited<ReturnType<typeof resolveServices>>;
+
+/**
  * Register the markdown preview editor, its input, its serializer and the title-bar toggle.
  *
  * Must run after `initialize()` and **before anything opens a file**, which is why `panes.tsx`
@@ -162,36 +190,43 @@ interface TextModelReference {
  *
  * Resolves to an inert handle with no workbench, so a jsdom unit test that imports this module
  * never reaches the VS Code service graph.
+ *
+ * ## Why the registrations come before the services
+ *
+ * "Before anything opens a file" is not the only deadline. The editor part restores its persisted
+ * layout on its own schedule, and a serializer that is not registered when it does **drops that
+ * tab** - silently, with no error, and looking exactly like a tab the user closed. So everything
+ * needed to restore a tab (the pane, the resolver, the serializer) is registered off the *first*
+ * await, one dynamic import deep, and the three services are resolved on a promise nothing here
+ * blocks on.
+ *
+ * That ordering is the same one `panes.tsx` spells out for the session serializer and for the same
+ * reason - it starts this function and only awaits it at the bottom, so any await added above these
+ * registrations would push them behind the restore it is trying to beat. The services are used by
+ * `setInput`, by `swap` and by the toggle command, all of which run in response to something a user
+ * or the workbench did, i.e. long after this resolves. `findInput` is the one caller that cannot
+ * wait, and it degrades to "no live input found", which costs a duplicate construction that
+ * `matches()` then de-duplicates.
  */
 export function registerMarkdownEditor(): Promise<Disposable> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
   registration ??= (async () => {
-    const [
-      {
-        EditorPane,
-        SimpleEditorInput,
-        RegisteredEditorPriority,
-        registerEditor,
-        registerEditorPane,
-        registerEditorSerializer,
-      },
-      { getService, IEditorService, IEditorGroupsService, ITextModelService },
-      { MenuRegistry, MenuId },
-      { CommandsRegistry },
-      { ContextKeyExpr },
-    ] = await Promise.all([
-      import("@codingame/monaco-vscode-views-service-override"),
-      import("@codingame/monaco-vscode-api"),
-      import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
-      import("@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"),
-      import("@codingame/monaco-vscode-api/vscode/vs/platform/contextkey/common/contextkey"),
-    ]);
+    const {
+      EditorPane,
+      SimpleEditorInput,
+      RegisteredEditorPriority,
+      registerEditor,
+      registerEditorPane,
+      registerEditorSerializer,
+    } = await import("@codingame/monaco-vscode-views-service-override");
 
-    const editorService = await getService(IEditorService);
-    const groupsService = await getService(IEditorGroupsService);
-    const textModelService = (await getService(ITextModelService)) as unknown as {
-      createModelReference(resource: URI): Promise<TextModelReference>;
-    };
+    /** Resolved once, off to the side; see the header. `undefined` until it lands. */
+    let resolved: MarkdownServices | undefined;
+    const services = resolveServices().then((ready) => (resolved = ready));
+    // Nothing awaits `services` until a user does something, so a rejection would otherwise be
+    // an unhandled one - reported with no stack that names this file. Attaching a handler here
+    // marks it handled; every real `await services` below still rejects and still reports.
+    services.catch(() => {});
 
     /**
      * Identity is `(typeId, resource)`. The text editor's own input for the same file has a
@@ -227,6 +262,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
 
     /** Swap one editor for the other view of the same file, in place, in its own group. */
     async function swap(editor: unknown, resource: URI, toPreview: boolean, group: unknown): Promise<void> {
+      const { editorService } = await services;
       await editorService.replaceEditors(
         [
           {
@@ -275,6 +311,11 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         // listener below would keep repainting this pane from a document it no longer shows.
         this.releaseModel();
 
+        const { textModelService } = await services;
+        // Checked before the model load as well as after it. The service wait is a second place
+        // this method can be overtaken - a pane disposed or retargeted during it would otherwise
+        // go on to load a file for an input nobody is showing.
+        if (token.isCancellationRequested || this.host !== host) return;
         const reference = await textModelService.createModelReference(resource);
         // The pane can be disposed or retargeted while that resolves. Releasing the reference we
         // just took is the whole cleanup: a leaked model reference keeps a file loaded forever.
@@ -340,16 +381,6 @@ export function registerMarkdownEditor(): Promise<Disposable> {
     }
 
     const registrations: Disposable[] = [
-      CommandsRegistry.registerCommand(MARKDOWN_TOGGLE_COMMAND, () => {
-        const active = editorService.activeEditor as unknown as
-          | { typeId?: string; resource?: URI }
-          | undefined;
-        const resource = active?.resource;
-        if (!active || !resource || !canPreviewMarkdown(resource)) return;
-        // `activeGroup`, because the command can also arrive from the palette, where there is no
-        // group in the arguments and the active one is the only defensible answer.
-        void swap(active, resource, active.typeId !== MARKDOWN_EDITOR_TYPE_ID, groupsService.activeGroup);
-      }),
       registerEditorPane(MARKDOWN_EDITOR_TYPE_ID, "Markdown Preview", MarkdownPreviewPane, [MarkdownPreviewInput]),
       registerEditor(
         MARKDOWN_GLOB,
@@ -411,23 +442,72 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           }
         } as unknown as Parameters<typeof registerEditorSerializer>[1],
       ),
-      MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
-        group: "navigation",
-        order: 100,
-        command: {
-          id: MARKDOWN_TOGGLE_COMMAND,
-          title: "Toggle Markdown Preview",
-          icon: { id: "preview" },
-        },
-        // `resourceExtname` is filled in per active editor by the workbench; it is the one key
-        // that is true for *both* views of the file, which is what a single toggle needs.
-        when: ContextKeyExpr.equals("resourceExtname", ".md"),
-      }),
     ];
 
+    let disposed = false;
+
+    /**
+     * The title-bar toggle, registered on the slow path.
+     *
+     * It needs three more modules and the editor service, and none of that has a deadline: an
+     * action that appears a few milliseconds into the boot is invisible to a user, whereas the
+     * registrations above have to beat the editor part's layout restore. Nothing else in this
+     * file may move down here - a restored tab depends on all three of them.
+     */
+    void (async () => {
+      const [{ MenuRegistry, MenuId }, { CommandsRegistry }, { ContextKeyExpr }, { editorService, groupsService }] =
+        await Promise.all([
+          import("@codingame/monaco-vscode-api/vscode/vs/platform/actions/common/actions"),
+          import("@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"),
+          import("@codingame/monaco-vscode-api/vscode/vs/platform/contextkey/common/contextkey"),
+          services,
+        ]);
+      // Before anything is registered, not after. `dispose()` may have run while those imports
+      // were in flight, and registering into a torn-down workbench only to unregister a tick
+      // later fires registry events and can collide with the next registration's command id.
+      if (disposed) return;
+      const late = [
+        CommandsRegistry.registerCommand(MARKDOWN_TOGGLE_COMMAND, () => {
+          const active = editorService.activeEditor as { typeId?: string; resource?: URI } | undefined;
+          const resource = active?.resource;
+          if (!active || !resource || !canPreviewMarkdown(resource)) return;
+          // `activeGroup`, because the command can also arrive from the palette, where there is no
+          // group in the arguments and the active one is the only defensible answer.
+          void swap(active, resource, active.typeId !== MARKDOWN_EDITOR_TYPE_ID, groupsService.activeGroup);
+        }),
+        MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
+          group: "navigation",
+          order: 100,
+          command: {
+            id: MARKDOWN_TOGGLE_COMMAND,
+            title: "Toggle Markdown Preview",
+            icon: { id: "preview" },
+          },
+          // `resourceExtname` is filled in per active editor by the workbench; it is the one key
+          // that is true for *both* views of the file, which is what a single toggle needs.
+          when: ContextKeyExpr.equals("resourceExtname", ".md"),
+        }),
+      ];
+      // And again, because registering is not instantaneous either.
+      if (disposed) for (const item of late) item.dispose();
+      else registrations.push(...late);
+    })().catch((err: unknown) => {
+      // The toggle is an affordance; losing it must not surface as an unhandled rejection with no
+      // context. The pane, the resolver and the serializer are already registered by here, so the
+      // feature still works - the title-bar button is what is missing.
+      console.error("[cadre] could not register the markdown preview toggle", err);
+    });
+
+    /**
+     * The live input for this file, when there is one.
+     *
+     * Returns `undefined` before the services land, which is a real state now that registration no
+     * longer waits for them: the caller then constructs an input the editor part de-duplicates
+     * through `matches()`, so the answer is a wasted allocation rather than a second tab.
+     */
     function findInput(resource: URI): MarkdownPreviewInput | undefined {
       const wanted = resource.toString();
-      for (const group of groupsService.groups) {
+      for (const group of resolved?.groupsService.groups ?? []) {
         for (const editor of group.editors) {
           if (editor instanceof MarkdownPreviewInput && editor.resource?.toString() === wanted) return editor;
         }
@@ -437,6 +517,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
 
     return {
       dispose() {
+        disposed = true;
         for (const item of registrations) item.dispose();
         registration = undefined;
       },

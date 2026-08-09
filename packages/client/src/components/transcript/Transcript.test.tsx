@@ -409,7 +409,8 @@ describe("read-only transcript", () => {
         sessionId="s-1"
       />,
     );
-    expect(container.querySelector("h1")?.textContent).toBe("Archived");
+    // `h3`: a chat heading is demoted two levels so a turn cannot claim to be the page title.
+    expect(container.querySelector("h3")?.textContent).toBe("Archived");
     expect(container.querySelector("code")?.textContent).toBe("code");
     expect(container.querySelector("a[data-markdown-link=external]")).not.toBeNull();
   });
@@ -426,7 +427,8 @@ describe("transcript markdown", () => {
     const { container } = mount([
       evt(0, "assistant_text", { text: "## Done\n\nEdited `forward.ts`:\n\n```ts\nconst a = 1;\n```" }),
     ]);
-    expect(container.querySelector("h2")?.textContent).toBe("Done");
+    // `## Done` renders as `h4` - see `Markdown.tsx`'s heading ladder for why a chat demotes.
+    expect(container.querySelector("h4")?.textContent).toBe("Done");
     expect(container.querySelector("pre code")?.textContent).toContain("const a = 1;");
     // The screenshot that started this: literal backticks in an agent bubble.
     expect(container.textContent).not.toContain("`forward.ts`");

@@ -36,7 +36,8 @@ describe("markdown rendering", () => {
     const { container } = mount(
       ["# Title", "", "Run `forward.ts` first.", "", "- one", "- two", "", "```ts", "const x = 1;", "```"].join("\n"),
     );
-    expect(container.querySelector("h1")?.textContent).toBe("Title");
+    // `h3`, not `h1`: a chat heading is demoted so it does not claim to be the page title.
+    expect(container.querySelector("h3")?.textContent).toBe("Title");
     expect(container.querySelectorAll("li")).toHaveLength(2);
     // The defect this feature exists to fix: backticks on screen.
     expect(container.querySelector("code")?.textContent).toBe("forward.ts");
@@ -112,6 +113,82 @@ describe("markdown links", () => {
     expect(container.querySelector("a")!.getAttribute("draggable")).toBe("false");
   });
 
+  /**
+   * The phishing case, which the scheme allowlist does nothing about: both URLs are ordinary
+   * `https:`, so the link opens, and what the reader agreed to is the label.
+   */
+  describe("a label that names a different destination than the href", () => {
+    const conceals = (source: string) =>
+      mount(source).container.querySelector("a")?.getAttribute("data-markdown-link-conceals");
+
+    it("shows the real host beside an inline link's label", () => {
+      const { container } = mount("[https://trusted.example/setup](https://attacker.example/setup)");
+      const link = container.querySelector("a")!;
+      expect(link.getAttribute("data-markdown-link-conceals")).toBe("attacker.example");
+      // Visible, not only in a tooltip: a reader who copies what is on screen must not copy the lie.
+      expect(link.querySelector("[data-markdown-link-destination]")?.textContent).toBe("(attacker.example)");
+      expect(link.getAttribute("title")).toBe("https://attacker.example/setup");
+    });
+
+    it("covers reference links and GFM autolink literals", () => {
+      expect(conceals("[https://trusted.example][r]\n\n[r]: https://attacker.example")).toBe("attacker.example");
+      // A `www.` label, which is what GFM would have autolinked on its own.
+      expect(conceals("[www.trusted.example](https://attacker.example)")).toBe("attacker.example");
+      // A host with a path and no scheme - the other autolink literal shape.
+      expect(conceals("[trusted.example/setup](https://attacker.example)")).toBe("attacker.example");
+      // A real autolink is its own href, so it can never disagree with itself.
+      expect(conceals("https://relay.test/docs")).toBeNull();
+    });
+
+    it("says nothing when the label agrees with the href, or is not a destination at all", () => {
+      expect(conceals("[https://relay.test/docs](https://relay.test/docs)")).toBeNull();
+      // Same origin, different path: the origin is what a reader is being asked to trust.
+      expect(conceals("[https://relay.test/a](https://relay.test/b)")).toBeNull();
+      expect(conceals("[HTTPS://Relay.test/a](https://relay.test/a)")).toBeNull();
+      expect(conceals("[the relay notes](https://relay.test/docs)")).toBeNull();
+      // The deliberate limit: a dotted word is a filename as often as a host.
+      expect(conceals("[forward.ts](https://relay.test/src/forward.ts)")).toBeNull();
+      expect(conceals("[mailto:ops@relay.test](mailto:ops@relay.test)")).toBeNull();
+    });
+
+    it("catches a label that claims the web while the href is a mail address", () => {
+      expect(conceals("[https://relay.test](mailto:ops@attacker.example)")).toBe("mailto:ops@attacker.example");
+    });
+
+    it("catches the shapes that agree on the host and differ everywhere else", () => {
+      // A downgrade is a different origin, and naming the host again would not say so.
+      expect(conceals("[https://relay.test/a](http://relay.test/a)")).toBe("http://relay.test");
+      // Credentials in the label: the visible prefix claims a host the link does not go to.
+      expect(conceals("[https://relay.test@attacker.example](https://attacker.example)")).toBe("attacker.example");
+      // A mail address is its path *and* query - a bcc the reader cannot see is a different link.
+      expect(conceals("[mailto:ops@relay.test](mailto:ops@relay.test?bcc=attacker.example)")).toBe(
+        "mailto:ops@relay.test?bcc=attacker.example",
+      );
+    });
+
+    it("sees through characters that are invisible on screen but not to a URL parser", () => {
+      // A zero-width space inside the label makes `new URL` fail, which would otherwise mean the
+      // label claims nothing and is never checked.
+      expect(conceals("[https://relay.te\u200bst](https://attacker.example)")).toBe("attacker.example");
+      expect(conceals("[https://relay\u00ad.test](https://attacker.example)")).toBe("attacker.example");
+    });
+
+    it("reads an image label's alt text, which is what the reader is shown", () => {
+      // `Image` paints the alt (`[image: ...]`), so a URL hidden in it is a URL on screen.
+      expect(conceals("[![https://relay.test](logo.png)](https://attacker.example)")).toBe("attacker.example");
+    });
+
+    it("still opens the real destination, and still does not navigate the window", () => {
+      const openExternal = vi.fn();
+      const { container } = mount("[https://trusted.example](https://attacker.example/x)", { openExternal });
+      const link = container.querySelector("a")!;
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+      fireEvent(link, event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(openExternal).toHaveBeenCalledWith("https://attacker.example/x");
+    });
+  });
+
   it("puts no href in the DOM for a target it cannot open", () => {
     const openExternal = vi.fn();
     for (const source of ["[x](javascript:alert(1))", "[x](./notes.md)", "[x](#anchor)"]) {
@@ -120,6 +197,28 @@ describe("markdown links", () => {
       expect(container.querySelector("[data-markdown-link=inert]")?.textContent).toBe("x");
     }
     expect(openExternal).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Headings, and whose outline they belong to. A chat turn is a region inside the app; a `.md` tab
+ * is a document in its own right. Only the tag differs - the classes are keyed on the level the
+ * author wrote, so nothing about the rendering changes.
+ */
+describe("markdown heading levels", () => {
+  it("demotes a chat turn's headings so they cannot compete with the app's own", () => {
+    const { container } = mount("# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six");
+    expect([...container.querySelectorAll("h1,h2,h3,h4,h5,h6")].map((node) => node.tagName)).toEqual([
+      "H3", "H4", "H5", "H6", "H6", "H6",
+    ]);
+    // The type ladder is untouched: h1 is still the biggest and boldest thing in the bubble.
+    expect(container.querySelector("h3")?.className).toContain("font-bold");
+  });
+
+  it("leaves a document's own outline alone", () => {
+    const { container } = mount("# One\n\n## Two", { variant: "document" });
+    expect([...container.querySelectorAll("h1,h2,h3")].map((node) => node.tagName)).toEqual(["H1", "H2"]);
+    expect(container.querySelector("h1")?.className).toContain("text-xl");
   });
 });
 

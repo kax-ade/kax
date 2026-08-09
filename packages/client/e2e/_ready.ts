@@ -20,8 +20,31 @@ export async function gotoScenario(page: Page, id: string): Promise<void> {
  * sends you looking at the serializer instead of at the clock.
  */
 export async function reloadWorkbench(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-  await page.evaluate(() => window.__cadreWorkbench!.flush());
+  await persistWorkbenchState(page);
   await page.reload();
   await page.waitForSelector("html[data-scenario-ready=true]");
+}
+
+/**
+ * Reload into a boot that **opens nothing**, so only the persisted layout can put
+ * a tab on screen.
+ *
+ * `reloadWorkbench` is not enough for a restore assertion: the scenario re-opens
+ * its fixture on the way up, so a tab the editor part dropped is recreated a
+ * moment later and the test passes either way. `?restore` suppresses that (see
+ * `WorkbenchBoot`), which is what makes "the layout restored" and "the scenario
+ * opened it again" distinguishable. Same URL otherwise - the memento is keyed on
+ * the workspace, and the workspace is the same page's.
+ */
+export async function reloadWorkbenchForRestore(page: Page): Promise<void> {
+  const url = new URL(page.url());
+  url.searchParams.set("restore", "1");
+  await persistWorkbenchState(page);
+  await page.goto(url.toString());
+  await page.waitForSelector("html[data-scenario-ready=true]");
+}
+
+async function persistWorkbenchState(page: Page): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await page.evaluate(() => window.__cadreWorkbench!.flush());
 }

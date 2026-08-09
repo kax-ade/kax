@@ -77,6 +77,15 @@ declare global {
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
     __cadreDaemonCalls?: string[];
+    /**
+     * Every URL the scenario platform was asked to open externally, in order.
+     *
+     * The link gate needs this to be a *record* rather than a no-op: "the page did not navigate"
+     * is satisfied by a handler that calls `preventDefault()` and then forwards nothing at all,
+     * which is a link that silently does nothing - so the assertion that matters is which URL
+     * reached the platform, and there is no other way to see it from outside the page.
+     */
+    __cadreOpenExternal?: string[];
     /** Workbench handle for e2e/workbench.spec.ts; see `WorkbenchBoot`. */
     __cadreWorkbench?: {
       panes: {
@@ -326,7 +335,11 @@ function scenarioPlatform(): Platform {
     async getAppVersion() { return "scenario"; },
     themeReader() { return null; },
     async exportTheme() {},
-    openExternal() {},
+    // Recorded, not swallowed - see `__cadreOpenExternal`. Still opens nothing, so a link that
+    // navigated would be the only thing that could change the page under test.
+    openExternal(url) {
+      (window.__cadreOpenExternal ??= []).push(url);
+    },
   };
 }
 
@@ -498,6 +511,20 @@ function markdownPaneBody(): HTMLElement | null {
  *
  * The component's whole job is to hold `data-scenario-loading` until the thing
  * being screenshotted actually exists, so a shot is never taken mid-boot.
+ *
+ * ## `?restore` - the boot that opens nothing
+ *
+ * A restore test that re-opens the fixture on the way up cannot fail. Reload the
+ * page and this component opens `BUDGETS.md` again, so a tab the editor part
+ * *dropped* is silently recreated and the assertion passes against a layout that
+ * was never restored - which is exactly how a broken serializer, or one
+ * registered too late, would go unnoticed. With `?restore` in the URL the boot
+ * opens nothing at all, so the only thing that can put a tab on screen is the
+ * persisted layout.
+ *
+ * A URL parameter rather than a scenario variant because the two pages have to be
+ * the *same* scenario: the editor part's memento is keyed on the workspace, and a
+ * second scenario id would be a second fixture writing the same key.
  */
 function WorkbenchBoot({
   machineId,
@@ -520,7 +547,13 @@ function WorkbenchBoot({
     void (async () => {
       const workbench = await import("../workbench/services.js");
       await workbench.workbenchReady();
-      if (openPath && markdown) {
+      // Restore-only: see the header. Everything below the open branches still
+      // runs, so the handle exists and the page still settles.
+      const restoreOnly = new URLSearchParams(window.location.search).has("restore");
+      if (restoreOnly) {
+        // Nothing to wait for that this boot caused - the layout restore is the
+        // subject, and the test's own assertions poll for it.
+      } else if (openPath && markdown) {
         await workbench.openFileEditor(machineId, openPath);
         // Twice, for the same reason the text-editor branch below does it: `AppShell` opens the
         // active session's tab from its own effect, which lands *after* this one and pushes the

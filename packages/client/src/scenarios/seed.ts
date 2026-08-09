@@ -307,6 +307,25 @@ export function markdownTranscriptSample(): SeedTranscriptEvent[] {
       kind: "assistant_text",
       data: { text: "The daemon's own log line is emitted as <b>markup</b>, which is worth knowing about." },
     },
+    /**
+     * Every link shape the renderer has to answer for, in one turn, because they are answered by
+     * one component and the differences between them are exactly where it can go wrong: a
+     * reference link and an inline link reach `Link` identically, an autolink is its own label, a
+     * label that *names another destination* is the phishing case, and the last three are targets
+     * this app will not open at all and must not leave an `href` in the DOM for.
+     */
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "Further reading, and a couple of things I could not link:\n\n"
+          + "- [the wire format][wire] (a reference link)\n"
+          + "- https://example.test/autolink\n"
+          + "- [https://example.test/relay](https://relay-notes.test/relay) - the label is not where this goes\n"
+          + "- [run this](javascript:alert(1)), [the local notes](./notes.md), [further up](#what-i-found)\n\n"
+          + "[wire]: https://example.test/wire",
+      },
+    },
     {
       kind: "user_message",
       data: {
