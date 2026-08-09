@@ -32,10 +32,26 @@ export interface TranscriptNormalizeOptions {
 
 /**
  * A mirrored transcript names no principal for the human who typed: the vendor
- * files record no identity for them. `UserMessageData` requires a non-empty
- * `userId`/`name`, so mirrored turns carry this placeholder rather than "".
+ * files record no identity for them.
+ *
+ * So a mirrored `user_message` carries **no `userId` and no `name` at all**. This
+ * used to stamp a `{ userId: "human", name: "human" }` placeholder, and that
+ * fabricated id was worse than the gap it filled: a client decides which side of
+ * the transcript a turn belongs on by comparing the author against the reader's
+ * own id, an invented id matches nobody, and so the reader's *own* words - typed
+ * into their *own* terminal, moments earlier - came back drawn as a stranger's,
+ * labelled "human".
+ *
+ * The absence is the truth, and it is a fact a client can act on: an unattributed
+ * turn in a `human-started` session on the machine the GUI runs on was typed by
+ * the person reading it, and one mirrored from another machine was not. Neither
+ * conclusion is available once an identity has been made up.
+ *
+ * `UserMessageData` types `userId`/`name` as required, which is why this is
+ * spelled out rather than merely omitted in passing: `NormalizedEvent.data` is
+ * `unknown`, nothing on the wire validates the shape, and a client reads a
+ * missing author as "unattributed" (`convert.ts` coerces it to `""`).
  */
-export const MIRROR_AUTHOR = { userId: "human", name: "human" } as const;
 
 /**
  * Turns one user-turn payload into the event it should actually be.
@@ -67,8 +83,8 @@ export function humanTurn(full: string, extract: (full: string) => HumanInput): 
   // `text === full` rather than an empty `injected`: a slash command is *rewritten* to the line the
   // human typed without any of it being injected context, and the markup it replaced still has to
   // reach the wire.
-  if (text === full) return [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text } }];
-  return [{ kind: "user_message", data: { ...MIRROR_AUTHOR, text, fullText: full, injected } }];
+  if (text === full) return [{ kind: "user_message", data: { text } }];
+  return [{ kind: "user_message", data: { text, fullText: full, injected } }];
 }
 
 const warned = new Set<string>();

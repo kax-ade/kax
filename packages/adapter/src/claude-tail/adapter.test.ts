@@ -66,7 +66,7 @@ describe("ClaudeTailAdapter", () => {
     );
     const session = await new ClaudeTailAdapter().start({ cwd: "/x", args: { transcriptPath: path, pollMs: 10 } });
     const [ev] = await take(session.events, 1);
-    expect(ev).toEqual({ kind: "user_message", data: { userId: "human", name: "human", text: "ok" } });
+    expect(ev).toEqual({ kind: "user_message", data: { text: "ok" } });
     await session.stop();
   });
 

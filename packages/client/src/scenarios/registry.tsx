@@ -14,10 +14,12 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
-import { resetWorkbenchFileSystems, setWorkbenchFileSystems } from "../workbench/services.js";
+import { resetWorkbenchFileSystems, setWorkbenchFileSystems, syncWorkspaceRoots } from "../workbench/services.js";
+import { isWorkbenchStarted } from "../workbench/host.js";
 import type { Platform } from "../platform/types.js";
 import type { RoutableSession } from "../workbench/services.js";
-import { explorerRoots, type WorkspaceRootSpec } from "../workbench/roots.js";
+import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
+import { buildChatListModel } from "../components/session-list.js";
 import { detectWindows } from "../workbench/fsProvider.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -51,7 +53,9 @@ import {
   machine,
   memoryFileSystem,
   minutesAgo,
+  longPromptTranscriptSample,
   mirrorSession,
+  mirrorTranscriptSample,
   multiHumanTranscriptSample,
   permissionRequestEvent,
   seedMachines,
@@ -232,11 +236,50 @@ let activeScenarioStore: StoreApi<SessionState> | undefined;
 /**
  * The scenario page's half of the production seam.
  *
- * It derives roots through the same `explorerRoots` the app does rather than
- * listing them by hand, so a scenario that seeds a project and its worktrees gets
- * exactly the tree the app would build from the same store - which is what makes
- * a workbench screenshot evidence about the app rather than about the fixture.
+ * It derives roots through the same `explorerRoots` the app does - and narrows
+ * the store to the selected project through the same `explorerScope` and
+ * `buildChatListModel` - rather than listing them by hand, so a scenario that
+ * seeds a project and its worktrees gets exactly the tree the app would build
+ * from the same store, which is what makes a workbench screenshot evidence about
+ * the app rather than about the fixture.
  */
+/**
+ * Set once a test drives the folder list directly through `setWorkspace`, so the
+ * store-driven resync below stops fighting it: pinning exists precisely to move
+ * roots without moving the store.
+ */
+let workspacePinned = false;
+
+/**
+ * The actionable worktree set, scoped exactly like the tree is.
+ *
+ * Same pairing `src/main.tsx` maintains: what the Explorer shows and what its
+ * context menu offers are computed from one scope, so a menu can never offer to
+ * merge a worktree belonging to a project the window is not on.
+ */
+function publishWorktreeRoots(store: StoreApi<SessionState>): void {
+  setWorktreeRoots(
+    worktreeRootEntries({
+      projects: scenarioScope(store.getState()).projects,
+      worktrees: store.getState().worktrees,
+    }),
+  );
+}
+
+function scenarioScope(state: SessionState | undefined): ReturnType<typeof explorerScope> {
+  return explorerScope(
+    buildChatListModel({
+      machines: [...(state?.machines.values() ?? [])],
+      sessions: [...(state?.sessions.values() ?? [])],
+      projects: [...(state?.projects.values() ?? [])],
+      transcripts: state?.transcripts ?? new Map(),
+      activeKey: state?.activeProjectKey,
+      org: state?.org,
+      workspaceId: state?.active.workspaceId,
+    }),
+  );
+}
+
 export function scenarioWorkspaceSource(): {
   roots: WorkspaceRootSpec[];
   sessions: RoutableSession[];
@@ -246,10 +289,11 @@ export function scenarioWorkspaceSource(): {
   const sessions = [...(state?.sessions.values() ?? [])].map((session) => ({
     sessionId: session.sessionId, cwd: session.cwd, machineId: session.machineId,
   }));
+  const scope = scenarioScope(state);
   const roots = explorerRoots({
-    projects: [...(state?.projects.values() ?? [])],
+    projects: scope.projects,
     worktrees: state?.worktrees ?? new Map(),
-    sessions,
+    sessions: scope.sessions,
     machineNames: new Map([...(state?.machines ?? [])].map(([id, machine]) => [id, machine.name])),
     windows: detectWindows(),
   });
@@ -477,7 +521,9 @@ function WorkbenchBoot({
         async setWorkspace(next) {
           // Accumulated, not re-derived: once a test has pinned the workspace it
           // must stay pinned, or changing only the roots would quietly restore
-          // the sessions from the store underneath it.
+          // the sessions from the store underneath it. The store subscription
+          // that re-scopes the tree stands down for the same reason.
+          workspacePinned = true;
           pinned = {
             roots: next.roots ?? pinned.roots,
             sessions: next.sessions ?? pinned.sessions,
@@ -555,7 +601,9 @@ async function typeIntoActiveEditor(text: string): Promise<void> {
  * *worktree* of the registered project, so it is a labelled sibling of the
  * primary checkout (`cadre (feat/sidebar)` beside `cadre (main)`); `SIDECAR_CWD`
  * belongs to no project at all and is only there because a session is running in
- * it. Everything the redesign turns on is visible in one screenshot.
+ * it - which since the tree became project-scoped means it is a **separate
+ * switcher entry**, not a third root beside the two above. Selecting it is what
+ * puts it on screen, and `workbench-loose-session` is that selection.
  */
 const WORKTREE_CWD = "C:/work/cadre-sidebar";
 const WORKTREE_FILE_PATH = `${WORKTREE_CWD}/packages/client/src/sample.ts`;
@@ -594,9 +642,12 @@ function workbenchScenario(
     dirty?: boolean;
     secondRoot?: boolean;
     openWorktreeMenu?: boolean;
+    /** Which switcher entry the window is scoped to; the model's own default when absent. */
+    activeProjectKey?: string;
   },
 ): ReactElement {
   const { store, controller } = createScenarioContext(options);
+  workspacePinned = false;
   seedMachines(store, [MACHINES[0]]);
   // The project is what the Explorer's roots come from now, so every workbench
   // scenario seeds one - a shell with sessions and no project would have an empty
@@ -626,7 +677,35 @@ function workbenchScenario(
     seedTranscript(store, "session-sidecar", [
       { kind: "assistant_text", data: { text: "Working in a directory no project claims." } },
     ]);
+    // A session in the *worktree*, declaring the project it belongs to. Opening it
+    // must reveal `cadre (feat/sidebar)` inside the tree rather than add a root -
+    // and it has to name its project, because `projectIdForCwd` matches the
+    // project's own path and a worktree lives outside it.
+    seedSession(
+      store,
+      claudeSession("session-worktree", WORKTREE_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar", lastSeq: 1,
+      }),
+    );
   }
+  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
+  /**
+   * Re-scope the tree when the store changes, the way `src/main.tsx` does.
+   *
+   * Without it a project switch would move the chat list and leave the file tree
+   * on the previous project - which is the defect this scoping exists to fix, so
+   * the scenario page has to exercise the same reconciliation the app runs.
+   * It stands down once a test pins the workspace through `setWorkspace`, whose
+   * whole purpose is to drive the folder list independently of the store.
+   */
+  store.subscribe(() => {
+    if (workspacePinned) return;
+    publishWorktreeRoots(store);
+    // Guarded, because a store update can land before `scenarios/main.tsx` has called
+    // `initWorkbench`: `syncWorkspaceRoots` would then log a rejected `workbenchReady()` as a
+    // reconciliation failure, which is noise about a workbench that has simply not booted yet.
+    if (isWorkbenchStarted()) void syncWorkspaceRoots();
+  });
   const platform = scenarioPlatform();
   // The same two calls `src/main.tsx` makes, so the Explorer's context menu on a
   // worktree root offers what the app would offer and dispatches through the real
@@ -635,9 +714,7 @@ function workbenchScenario(
     merge: (worktreeId) => controller.mergeWorktree(worktreeId),
     discard: (worktreeId) => controller.removeWorktree(worktreeId),
   });
-  setWorktreeRoots(
-    worktreeRootEntries({ projects: store.getState().projects.values(), worktrees: store.getState().worktrees }),
-  );
+  publishWorktreeRoots(store);
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
   installMemoryFileSystem({
@@ -1585,6 +1662,65 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "mirror-local-turns",
+    title: "Mirror - typed at this machine",
+    description:
+      "A human-started session mirrored from this machine's own terminal: the human turns carry no "
+      + "author (the transcript file records none), and they are the reader's - right, unlabelled.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // One advertised machine in the local context, so `selectLocalMachineId` resolves to it -
+      // the same derivation `src/main.tsx` uses for the workbench.
+      seedMachines(store, [MACHINES[0]]);
+      const session = mirrorSession("session-mirror-local");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, mirrorTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "mirror-remote-turns",
+    title: "Mirror - typed on another machine",
+    description:
+      "The same unattributed transcript, mirrored from a machine the reader is not sitting at: "
+      + "somebody else typed it, so it stays on the left.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // Local context first: this is the machine the GUI runs on. The relay context below then
+      // carries a session on a *different* machine, which is exactly the production shape.
+      seedMachines(store, [MACHINES[0]]);
+      activateRelayAccount(store);
+      seedMachines(store, MACHINES);
+      const session = mirrorSession("session-mirror-remote", {
+        machineId: "machine-laptop",
+        vendor: "codex",
+        cwd: "D:/work/cadre",
+      });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, mirrorTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "long-prompt-clamped",
+    title: "Long prompt clamped",
+    description:
+      "A 384-character typed prompt collapsed to a preview with a control to open it, beside a "
+      + "short turn that is left alone and an even longer agent reply that is never clamped.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-long-prompt";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, longPromptTranscriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "share-panel",
     title: "Share Panel",
     description: "Owner-side machine share panel with current shares and users.",
@@ -2091,10 +2227,25 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-multi-root",
     title: "Workbench - project roots",
     description:
-      "One project's two worktrees as labelled Explorer siblings - cadre (main), cadre (feat/sidebar) - "
-      + "plus the directory a session is running in that no project claims.",
+      "The selected project's two worktrees as labelled Explorer siblings - cadre (main), "
+      + "cadre (feat/sidebar) - and nothing else: a session is also running in a directory no "
+      + "project claims, and that directory is a switcher entry rather than a third root.",
     render() {
       return workbenchScenario({ themeMode: "light", secondRoot: true });
+    },
+  },
+  {
+    id: "workbench-loose-session",
+    title: "Workbench - unregistered directory selected",
+    description:
+      "The same store with the unregistered directory selected in the switcher: the tree holds "
+      + "that one directory, and the project's worktrees are the ones now off screen.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        secondRoot: true,
+        activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
+      });
     },
   },
   {

@@ -20,7 +20,6 @@ export { normalizeAppServerNotification } from "./codex-app-server/normalize.js"
 export { JsonRpcClient } from "./codex-app-server/client.js";
 
 export { FileTailer } from "./mirror/tail.js";
-export { MIRROR_AUTHOR } from "./mirror/transcript.js";
 export type { TranscriptNormalizeOptions } from "./mirror/transcript.js";
 export { ClaudeTailAdapter, ReadOnlySessionError } from "./claude-tail/adapter.js";
 export { normalizeClaudeTranscriptLine } from "./claude-tail/normalize.js";

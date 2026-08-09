@@ -7,7 +7,7 @@ import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { useController, useSessionState } from "../react/context.js";
-import { selectViewerUserId } from "../store/context.js";
+import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
@@ -42,6 +42,23 @@ export function SessionPanel({
   // with. It collapses to the local id whenever there is no relay account.
   const userId = useSessionState(selectViewerUserId);
   const myUserId = userId;
+  /**
+   * Whose the *unattributed* turns are.
+   *
+   * A mirrored transcript records no identity for the person who typed, so its human turns arrive
+   * with no author (`adapter/src/mirror/transcript.ts`). On this machine that person is the reader
+   * - `human-started` means somebody ran `claude`/`codex` in a terminal, and `machineId` says
+   * which machine's terminal. Mirrored from elsewhere, it is somebody else's and stays on the left.
+   * Machine ids are compared case-insensitively, matching how they are folded into `cadre://`
+   * authorities everywhere else. A local machine the client cannot name (`undefined`) claims
+   * nothing: an unknown machine must never match, or the guess it stands in for would be the
+   * thing deciding whose words these are.
+   */
+  const localMachineId = useSessionState(selectLocalMachineId);
+  const typedHere =
+    session?.class === "human-started" &&
+    localMachineId !== undefined &&
+    session.machineId.toLowerCase() === localMachineId.toLowerCase();
   const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
   const amOwner = myRole === "owner";
   const isObserver = myRole === "observer";
@@ -244,6 +261,7 @@ export function SessionPanel({
         onSend={sendInput}
         disabled={status !== "running" || isObserver}
         viewerUserId={userId}
+        ownsUnattributed={typedHere}
       >
         <TranscriptThread />
         {pending?.event.kind === "permission_request" ? (

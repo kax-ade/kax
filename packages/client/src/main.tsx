@@ -7,6 +7,7 @@ import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore, type SessionState } from "./store/store.js";
+import { selectLocalMachineId } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
@@ -18,7 +19,8 @@ import {
   syncWorkspaceRoots,
 } from "./workbench/services.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
-import { explorerRoots } from "./workbench/roots.js";
+import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
+import { buildChatListModel } from "./components/session-list.js";
 import { detectWindows } from "./workbench/fsProvider.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import "./fonts.js";
@@ -32,28 +34,47 @@ const controller = createController(store, engine);
 bootstrapPlatformThemes(store, platform);
 
 /**
- * The machine this GUI runs on. There is no such field in the store, so derive
- * it: the "local" context is the direct daemon connection, i.e. this machine by
- * construction, and cadred names its machine "local" unless started with an
- * explicit id (packages/cli/src/host.ts:118). Prefer the id the daemon actually
- * advertises when it advertises exactly one - that is the id every `fs.*` command
- * has to address.
+ * The store narrowed to the project the window is on, memoized on the state
+ * object it was derived from.
+ *
+ * Two callers read it per store notification (the folder list and the worktree
+ * action set), and `store.subscribe` fires for every transcript line, so the
+ * chat-list model is built once per state rather than once per reader. Zustand
+ * publishes a fresh state object per update, which is what makes identity a
+ * sound cache key.
  */
-function localMachineId(state: SessionState): string {
-  const advertised = [...(state.contexts.get("local")?.machines.keys() ?? [])];
-  return advertised.length === 1 ? advertised[0]! : "local";
+let scopeFor: SessionState | undefined;
+let scopeCache: ExplorerScope = { projects: [], sessions: [] };
+
+function currentScope(s: SessionState): ExplorerScope {
+  if (scopeFor === s) return scopeCache;
+  scopeFor = s;
+  scopeCache = explorerScope(
+    buildChatListModel({
+      machines: [...s.machines.values()],
+      sessions: [...s.sessions.values()],
+      projects: [...s.projects.values()],
+      transcripts: s.transcripts,
+      activeKey: s.activeProjectKey,
+      org: s.org,
+      workspaceId: s.active.workspaceId,
+    }),
+  );
+  return scopeCache;
 }
 
 /**
  * What the workbench reconciles against.
  *
- * The Explorer's roots come from **registered projects and their worktrees**
+ * The Explorer's roots come from **the selected project's worktrees**
  * (`workbench/roots.ts`), not from session cwds - a tree that appears and
- * disappears with agent activity is not a tree anyone can navigate. Sessions are
- * still handed over, for two things that are not the folder list: every session
- * cwd is registered with the `cadre://` provider so its files remain readable,
- * and a session in a directory no project claims contributes a root of its own
- * rather than having its files silently unreachable.
+ * disappears with agent activity is not a tree anyone can navigate, and one
+ * holding every registered project is not the scope the rest of the window is
+ * on. Sessions are handed over twice, for two different jobs: `scope.sessions`
+ * (the selected entry's) can contribute a root when no project claims their
+ * directory, while **every** session cwd is registered with the `cadre://`
+ * provider so a file opened from a chat in an unselected project still reads
+ * rather than failing as `NoPermissions`.
  */
 function workspaceSnapshot() {
   const s = store.getState();
@@ -62,16 +83,21 @@ function workspaceSnapshot() {
     cwd: x.cwd,
     machineId: x.machineId,
   }));
+  const scope = currentScope(s);
   return {
     roots: explorerRoots({
-      projects: [...s.projects.values()],
+      projects: scope.projects,
       worktrees: s.worktrees,
-      sessions,
+      sessions: scope.sessions,
       machineNames: new Map([...s.machines].map(([id, machine]) => [id, machine.name])),
       windows: detectWindows(),
     }),
     sessions,
-    localMachineId: localMachineId(s),
+    // `?? "local"` here and nowhere else: this is an *address* for the filesystem seam, where
+    // cadred's own default is the right thing to fall back to. The authorship rule in
+    // `SessionPanel` takes the bare `undefined` instead, because a default that matches a session
+    // is a guess about who typed it.
+    localMachineId: selectLocalMachineId(s) ?? "local",
   };
 }
 
@@ -95,12 +121,12 @@ setWorktreeActionHost({
  *
  * `roots.ts` decides *what is shown*; `worktreeRootEntries` decides *what is
  * actionable*, and the two are deliberately computed from the same store
- * snapshot so a menu can never offer to merge a worktree the tree no longer
- * holds.
+ * snapshot - and now from the same **scope** - so a menu can never offer to
+ * merge a worktree the tree no longer holds.
  */
 function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
   const s = store.getState();
-  return worktreeRootEntries({ projects: s.projects.values(), worktrees: s.worktrees });
+  return worktreeRootEntries({ projects: currentScope(s).projects, worktrees: s.worktrees });
 }
 
 /**

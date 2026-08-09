@@ -172,6 +172,31 @@ export function selectViewerUserId(state: {
 }
 
 /**
+ * The machine this GUI runs on.
+ *
+ * There is no such field in the store, so it is derived: the "local" context is
+ * the direct daemon connection, i.e. this machine by construction, and cadred
+ * names its machine "local" unless started with an explicit id
+ * (`packages/cli/src/host.ts`). The id the daemon actually advertises is
+ * preferred when it advertises exactly one - that is the id every `fs.*` command
+ * and every `SessionSummary.machineId` is stamped with.
+ *
+ * **`undefined`, never a guess.** A local daemon fronting several machines (the
+ * fan-out transport) cannot say which of them the user is sitting at, and
+ * neither can a client with no local context at all. The answer is then "not
+ * known" rather than the plausible-looking `"local"` a caller could go on to
+ * *match a session against* - cadred names its own machine `"local"` by default
+ * (`packages/cli/src/host.ts`), so a matchable fallback is one id collision away
+ * from attributing somebody else's typing to the reader. Callers that merely
+ * need a default to address the filesystem seam with can supply one; callers
+ * deciding authorship must treat `undefined` as "no".
+ */
+export function selectLocalMachineId(state: { contexts: Map<ContextId, RelayContext> }): string | undefined {
+  const advertised = [...(state.contexts.get("local")?.machines.keys() ?? [])];
+  return advertised.length === 1 ? advertised[0] : undefined;
+}
+
+/**
  * Does the *active context* need a relay login before the app is usable?
  *
  * Deliberately not "is there an active relay account" (`selectActiveRelayAccount`): a local

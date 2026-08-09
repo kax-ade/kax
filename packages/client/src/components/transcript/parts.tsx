@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import type {
   DataMessagePartComponent,
@@ -6,7 +6,7 @@ import type {
   ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { cn } from "../../lib/utils.js";
-import { useViewerUserId } from "./viewer.js";
+import { useViewer } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
@@ -184,19 +184,29 @@ export interface UserTurn {
 /**
  * Multi-human attribution has no first-class assistant-ui concept, so the converter parks the
  * author in `metadata.custom` and this reads it back.
+ *
+ * Two rules, because there are two kinds of turn. An **attributed** one is decided by the id, and
+ * an unknown reader claims nothing. An **unattributed** one - a mirrored transcript, where the
+ * vendor file records no identity for whoever typed - has no id to compare, so ownership comes
+ * from the session instead: see `ViewerIdentity.ownsUnattributed`.
  */
 export function useUserTurn(): UserTurn {
   const authorId = useAuiState(selectAuthorId);
   const authorName = useAuiState(selectAuthorName);
   const grouped = useAuiState(selectGroupedWithPrevious);
-  const viewerUserId = useViewerUserId();
+  const { userId: viewerUserId, ownsUnattributed = false } = useViewer();
+  // Name as well as id: a turn carrying only a display name is still attributed to *somebody*, so
+  // it must not fall through to the session-level rule and be claimed by the reader.
+  const attributed = authorId.length > 0 || authorName.length > 0;
   return {
     // No placeholder: a turn with no attribution at all says nothing, which is the truth. An
     // invented "Unknown" heading over every turn of a mirrored session would be noise, and worse,
     // would look like a participant.
     name: authorName || authorId,
     // An unknown viewer means "not mine" - see `viewer.tsx` for why that is the safe direction.
-    mine: viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId,
+    mine: attributed
+      ? viewerUserId !== undefined && authorId.length > 0 && authorId === viewerUserId
+      : ownsUnattributed,
     grouped,
   };
 }
@@ -218,10 +228,64 @@ const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
 
+/**
+ * Where a typed prompt stops being a chat bubble and starts being a wall.
+ *
+ * Measured, not guessed. Over a real 46-turn transcript the largest human turns *after* injected
+ * material is stripped are 499, 427, 358, 338 and 290 characters - every one of them genuinely
+ * typed, so none carries the payload disclosure below, and every one of them buries the agent's
+ * reply the reader is actually scrolling for. 290 is already too long, so the cutoff has to sit
+ * under it; 240 is also about three lines at the bubble's own `75ch` measure, which is what makes
+ * the collapsed form read as a preview rather than as a truncation artefact.
+ *
+ * Only human turns are clamped. Agent output is the thing people are here to read, and hiding it
+ * behind a control would be a different bug with the same shape.
+ */
+const PROMPT_PREVIEW_LIMIT = 240;
+
+/**
+ * The first ~`PROMPT_PREVIEW_LIMIT` characters, cut at a word boundary when one is near enough.
+ *
+ * Two things it must not do. It must not collapse to a two-word preview when the budget holds no
+ * whitespace at all (a pasted URL, a stack frame), so a boundary is only honoured in the last
+ * third. And it must not cut an astral character in half: `String.prototype.slice` counts UTF-16
+ * code units, so a boundary landing between a surrogate pair leaves a lone half that renders as a
+ * replacement glyph - which is the one way a preview can show something the person did not type.
+ */
+function previewOf(text: string): string {
+  const highSurrogate = text.charCodeAt(PROMPT_PREVIEW_LIMIT - 1);
+  const end = highSurrogate >= 0xd800 && highSurrogate <= 0xdbff ? PROMPT_PREVIEW_LIMIT - 1 : PROMPT_PREVIEW_LIMIT;
+  const slice = text.slice(0, end);
+  const boundary = slice.search(/\s+\S*$/);
+  const cut = boundary > PROMPT_PREVIEW_LIMIT * (2 / 3) ? boundary : end;
+  return `${text.slice(0, cut).trimEnd()}…`;
+}
+
+/**
+ * A human turn's text: a bubble, clamped to a preview when it is long, over the two disclosures
+ * that must never be confused with each other.
+ *
+ * **"What I typed" and "what the model received" are different questions**, so they keep different
+ * controls. The *first* is this component's own show-more: the whole prompt is right there in the
+ * bubble, just folded. The *second* is the `fullText` disclosure below, which appears only when
+ * the payload genuinely differs from the typed text - a slash command expanded, an AGENTS.md
+ * prepended - and which is the only thing that can answer "what was the agent actually sent".
+ * Collapsing the two into one control would re-create the bug where injected machine output reads
+ * as something a person said.
+ *
+ * Both sit *inside* the message's column, so a clamped bubble keeps the alignment and the measure
+ * of an unclamped one: `UserMessage` aligns the column (`items-end` for the reader's own turns)
+ * and every element here is bounded by `MEASURE`, the toggle included. Bounded, not fixed - a
+ * bubble is still as wide as its content, and expanding a preview whose lines all happen to be
+ * short can widen it. Nothing *moves*, which is the property that matters; the alternative (a
+ * hard width on a chat bubble) would make every short turn a full-width slab.
+ */
 export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
   const { mine } = useUserTurn();
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
+  const [expanded, setExpanded] = useState(false);
+  const clampable = text.length > PROMPT_PREVIEW_LIMIT;
   return (
     <>
     <div
@@ -232,8 +296,23 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
           : "rounded-tl-sm border-primary bg-background text-foreground",
       )}
     >
-      {text}
+      {clampable && !expanded ? previewOf(text) : text}
     </div>
+      {clampable ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className={cn(
+            MEASURE,
+            "truncate px-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground",
+          )}
+        >
+          {/* Counted in code points, not UTF-16 units: an emoji is one character to the person
+              who typed it, and `String.length` would report two. */}
+          {expanded ? "Show less" : `Show the whole prompt (${[...text].length.toLocaleString()} characters)`}
+        </button>
+      ) : null}
       {fullText.length > 0 ? (
         <div className={cn(MEASURE, "min-w-0 text-xs text-muted-foreground")}>
           <Disclosure

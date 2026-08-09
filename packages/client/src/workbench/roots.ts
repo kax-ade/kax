@@ -1,6 +1,6 @@
 /**
- * Where the Explorer's roots come from: **registered projects and their
- * worktrees**, not open sessions.
+ * Where the Explorer's roots come from: **the selected project's worktrees**,
+ * not open sessions and not every project at once.
  *
  * ## Why not session cwds
  *
@@ -15,6 +15,17 @@
  * Projects and worktrees are the durable structure: the user registered the
  * project, the daemon enumerates its worktrees, and neither moves because an
  * agent finished a turn.
+ *
+ * ## Why one project and not all of them
+ *
+ * The window is scoped to a single project - the `ProjectSwitcher` selects it and
+ * the chat list is filtered by it - so a file tree holding every registered
+ * project's checkouts is showing the user four other projects they did not ask
+ * about, next to a conversation list that shows one. `explorerScope` narrows the
+ * store to the selected entry *by reusing the chat list's own resolution*
+ * (`buildChatListModel`), rather than re-deriving "the current project" here: two
+ * answers to that question would drift, and the drift would read as the tree and
+ * the chat list disagreeing about which project the window is on.
  *
  * ## Why the label carries the project name
  *
@@ -37,6 +48,11 @@
  * discovered on disk - so the alternative would be an empty Explorer for a large
  * share of users.
  *
+ * That still holds under scoping, because such a directory **is** a selectable
+ * entry: the switcher lists it (marked `unregistered`), and selecting it makes it
+ * the tree's root. What changed is only that it is no longer shown *beside*
+ * another project's checkouts.
+ *
  * Nesting is resolved by shallowest-first: a session inside a directory that is
  * already a root (project or otherwise) adds nothing.
  *
@@ -46,6 +62,7 @@
  */
 
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ChatListModel } from "../components/session-list.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 
 /** One Explorer root: where it is, and what it is called. */
@@ -94,6 +111,46 @@ export interface ExplorerRootsInput {
    * merges two roots differing only in case.
    */
   windows?: boolean;
+}
+
+/** The store, narrowed to the one project entry the window is scoped to. */
+export interface ExplorerScope {
+  /** Every daemon-side checkout the selected entry stands for. Empty unless it is a project. */
+  projects: ProjectInfo[];
+  /** The selected entry's sessions - the only ones allowed to contribute a root. */
+  sessions: RootSession[];
+}
+
+/**
+ * What `explorerRoots` may see, given which project the window is on.
+ *
+ * The selection is not resolved here: it is `buildChatListModel`'s, taken whole.
+ * `model.active` is the entry the switcher shows (with its own fallback applied
+ * when the persisted key names nothing), `active.checkouts` are the daemon
+ * projects that entry stands for - one per machine when a relay tree says a
+ * project is checked out on several - and `model.hosts` is already exactly that
+ * entry's sessions, grouped by host. Reading the model rather than re-deriving
+ * any of it is what keeps the tree and the chat list on the same project.
+ *
+ * The three entry kinds fall out of that without a special case each:
+ *
+ * - a **registered** project contributes its checkouts, so the roots are its
+ *   worktrees (and its sessions add nothing, being inside them);
+ * - an **inferred** `cwd:` directory has no checkout to contribute, so its
+ *   sessions are the only source and the directory becomes the root - which is
+ *   the pre-scoping behaviour for exactly the entry it belonged to;
+ * - **"Not in project"** contributes neither: its sessions have no usable cwd by
+ *   construction, which is what put them there, so the tree is empty and honest
+ *   rather than showing some other project's files under a heading that says
+ *   these sessions are in none.
+ */
+export function explorerScope(model: ChatListModel): ExplorerScope {
+  return {
+    projects: (model.active?.checkouts ?? []).map((checkout) => checkout.project),
+    sessions: model.hosts.flatMap((host) =>
+      host.sessions.map((session) => ({ cwd: session.cwd, machineId: session.machineId })),
+    ),
+  };
 }
 
 /**
