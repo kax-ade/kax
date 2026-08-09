@@ -40,17 +40,41 @@ describe("markdown preview routing", () => {
 });
 
 describe("markdown pane body", () => {
-  it("renders the document and offers the source view", () => {
-    const onShowSource = vi.fn();
+  it("renders the document and offers all three view modes", () => {
+    const onSetMode = vi.fn();
     const { container } = render(
-      <MarkdownDocument name="notes.md" text={"# Sidecar\n\nsome `code`"} onShowSource={onShowSource} />,
+      <MarkdownDocument
+        name="notes.md"
+        text={"# Sidecar\n\nsome `code`"}
+        mode="preview"
+        onSetMode={onSetMode}
+      />,
     );
     expect(container.querySelector("h1")?.textContent).toBe("Sidecar");
     expect(container.querySelector("code")?.textContent).toBe("code");
-    expect(screen.getByText("Rendered")).toBeDefined();
+    // The mode the pane is in is the one marked current, and it is a *button*, not a label: a
+    // reader in side-by-side has to be able to get back to a single pane from either half.
+    expect(container.querySelector("[data-markdown-mode-button=preview]")?.getAttribute("aria-current")).toBe(
+      "true",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    expect(onShowSource).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Side by side" }));
+    expect(onSetMode.mock.calls.map(([mode]) => mode)).toEqual(["source", "sideBySide"]);
+  });
+
+  /** The switch has to say which composition is on screen, or two of the three look identical. */
+  it("marks the current mode and only the current mode", () => {
+    const { container } = render(
+      <MarkdownDocument name="a.md" text="x" mode="sideBySide" onSetMode={() => {}} />,
+    );
+    expect(container.querySelector("[data-markdown-pane]")?.getAttribute("data-markdown-mode")).toBe(
+      "sideBySide",
+    );
+    expect(container.querySelectorAll("[aria-current=true]")).toHaveLength(1);
+    expect(
+      container.querySelector("[data-markdown-mode-button=sideBySide]")?.getAttribute("aria-current"),
+    ).toBe("true");
   });
 
   /**
@@ -58,8 +82,20 @@ describe("markdown pane body", () => {
    * the soft-break plugin the transcript needs must not be applied here.
    */
   it("uses the document variant, so wrapped lines reflow instead of breaking", () => {
-    const { container } = render(<MarkdownDocument name="a.md" text={"one\ntwo"} onShowSource={() => {}} />);
+    const { container } = render(
+      <MarkdownDocument name="a.md" text={"one\ntwo"} mode="preview" onSetMode={() => {}} />,
+    );
     expect(container.querySelector("[data-markdown=document]")).not.toBeNull();
     expect(container.querySelectorAll("br")).toHaveLength(0);
+  });
+
+  /** The sync measures inside this element; without it the pane has no scroll container to bind. */
+  it("names the scroll container the sync binds to", () => {
+    const { container } = render(
+      <MarkdownDocument name="a.md" text="# x" mode="preview" onSetMode={() => {}} />,
+    );
+    const scroller = container.querySelector("[data-markdown-scroll]");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.querySelector("[data-markdown=document]")).not.toBeNull();
   });
 });

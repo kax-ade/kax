@@ -384,6 +384,12 @@ export function describe(budget: Budget): string {
 
 /** The markdown file the `.md` editor scenarios open, absolute and under EDITOR_CWD. */
 export const EDITOR_MARKDOWN_PATH = `${EDITOR_CWD}/docs/BUDGETS.md`;
+/**
+ * A PNG the fixture document points at **relatively**, so the pane's own image wiring is under
+ * test rather than a scenario-supplied loader: the resolution is the renderer's, the read goes
+ * through the `cadre://` provider, and a text-only filesystem seam would fail it with `EILSEQ`.
+ */
+export const EDITOR_MARKDOWN_IMAGE_PATH = `${EDITOR_CWD}/docs/img/budget.png`;
 
 /**
  * Every construct the renderer has to style, in a document short enough to fit one screenshot:
@@ -423,6 +429,42 @@ const BUDGET = { totalMiB: 15.5, largestChunkMiB: 4.0 };
 ---
 
 <aside>Raw HTML is shown, never rendered.</aside>
+
+![the budget bands](./img/budget.png)
+
+## Why a ceiling and not a graph
+
+A graph of the bundle over time is a thing to look at. A ceiling is a thing that
+fails. Only the second one changes what gets merged, which is the entire point of
+measuring: a number nobody is accountable to is a number nobody reads.
+
+### What raising it should cost
+
+Raising the ceiling is normal - a feature can genuinely need the bytes. What it
+must never be is *quiet*. The edit is visible in the diff, it carries the split
+per feature, and the reviewer gets to disagree with the trade rather than
+discover it a release later.
+
+1. measure the built output, not an estimate
+2. write down which feature spent which bytes
+3. raise the number in the same commit that spends them
+
+- KaTeX is fonts, and fonts are on-demand assets rather than parse cost
+- highlighting reuses a graph the editor already ships, so it is nearly free
+- an image decoder would be neither, which is why there is not one
+
+> The budget is a conversation with the next person to add something, held in
+> advance and in writing.
+
+\`\`\`json
+{
+  "totalMiB": 16.0,
+  "largestChunkMiB": 4.0
+}
+\`\`\`
+
+The last paragraph exists so that the document is taller than any pane that shows
+it, which is what makes scroll position a thing worth synchronising at all.
 `;
 
 /**
@@ -503,15 +545,25 @@ export const MARKDOWN_DOCUMENT_PNG_B64 =
  * panel without a daemon or a Tauri host. Writes are kept so an edited buffer
  * still saves.
  */
-export function memoryFileSystem(files: Record<string, string>): FileSystem {
+export function memoryFileSystem(
+  files: Record<string, string>,
+  /**
+   * Files whose bytes are not text. Kept separate rather than encoded into `files`, because the
+   * point of having them is that `readFile` **refuses** them exactly as the daemon seam does - a
+   * fixture where a PNG reads back as a string would let a broken binary path pass.
+   */
+  binary: Record<string, Uint8Array> = {},
+): FileSystem {
   const contents = new Map(Object.entries(files));
+  const bytes = new Map(Object.entries(binary));
+  const encoder = new TextEncoder();
   return {
     async readDir(dir) {
       // Immediate children only, with the intermediate directories synthesized,
       // because FileSystem.readDir is documented lazy and not recursive.
       const prefix = dir.endsWith("/") ? dir : `${dir}/`;
       const children = new Map<string, DirEntry>();
-      for (const path of contents.keys()) {
+      for (const path of [...contents.keys(), ...bytes.keys()]) {
         if (!path.startsWith(prefix)) continue;
         const rest = path.slice(prefix.length);
         const slash = rest.indexOf("/");
@@ -522,11 +574,27 @@ export function memoryFileSystem(files: Record<string, string>): FileSystem {
     },
     async readFile(path) {
       const found = contents.get(path);
-      if (found === undefined) throw new Error(`ENOENT: ${path}`);
+      if (found === undefined) {
+        if (bytes.has(path)) {
+          throw new Error(`EILSEQ: '${path}' is not valid UTF-8 and this filesystem is text-only`);
+        }
+        throw new Error(`ENOENT: ${path}`);
+      }
       return found;
+    },
+    async readFileBytes(path) {
+      const raw = bytes.get(path);
+      if (raw) return raw;
+      const found = contents.get(path);
+      if (found === undefined) throw new Error(`ENOENT: ${path}`);
+      return encoder.encode(found);
     },
     async writeFile(path, next) { contents.set(path, next); },
     async stat(path) {
+      const raw = bytes.get(path);
+      if (raw) {
+        return { size: raw.byteLength, isDir: false, mtime: 1_760_000_000_000, ctime: 1_760_000_000_000 };
+      }
       const found = contents.get(path);
       if (found !== undefined) {
         return { size: found.length, isDir: false, mtime: 1_760_000_000_000, ctime: 1_760_000_000_000 };
@@ -535,7 +603,7 @@ export function memoryFileSystem(files: Record<string, string>): FileSystem {
       // one of them: without this the Explorer stats its own root, gets ENOENT,
       // and paints the folder as unresolvable.
       const prefix = path.endsWith("/") ? path : `${path}/`;
-      for (const key of contents.keys()) {
+      for (const key of [...contents.keys(), ...bytes.keys()]) {
         if (key.startsWith(prefix)) {
           return { size: 0, isDir: true, mtime: 1_760_000_000_000, ctime: 1_760_000_000_000 };
         }

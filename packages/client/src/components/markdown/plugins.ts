@@ -16,6 +16,13 @@ interface MdNode {
   type: string;
   value?: string;
   children?: MdNode[];
+  /**
+   * Where the node came from in the source. Neither plugin reads it, but
+   * {@link remarkHtmlAsText} must **carry it across** the node it replaces: `lineMap.ts` stamps
+   * `data-line` from `position` and runs after this, so an html block rewritten without one would
+   * silently stop being a scroll anchor.
+   */
+  position?: unknown;
 }
 
 /** A remark plugin: a factory returning a tree transformer. */
@@ -58,8 +65,13 @@ export const remarkHtmlAsText: MdPlugin = () => (tree) => {
     for (let index = 0; index < children.length; index += 1) {
       const child = children[index]!;
       if (child.type === "html") {
-        const text: MdNode = { type: "text", value: child.value ?? "" };
-        children[index] = BLOCK_PARENTS.has(node.type) ? { type: "paragraph", children: [text] } : text;
+        // `position` is copied onto both the replacement and the text inside it: the block form is
+        // what `remarkSourceLines` stamps, and losing it would drop every raw-HTML block out of the
+        // scroll map - invisibly, since the text still renders.
+        const text: MdNode = { type: "text", value: child.value ?? "", position: child.position };
+        children[index] = BLOCK_PARENTS.has(node.type)
+          ? { type: "paragraph", children: [text], position: child.position }
+          : text;
       } else {
         walk(child);
       }

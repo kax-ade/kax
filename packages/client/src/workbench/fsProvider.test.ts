@@ -319,6 +319,48 @@ describe("CadreFileSystemProvider - reads and writes", () => {
     expect(new TextDecoder().decode(await ctx.provider.readFile(uri(`${POSIX_ROOT}/u.txt`)))).toBe("héllo ✓");
   });
 
+  /**
+   * The binary read a markdown preview needs to draw a PNG.
+   *
+   * The fake's `readFileBytes` returns bytes the text `readFile` would refuse, so a provider that
+   * still went through the text path fails here rather than merely being slower - which is what
+   * makes this about the seam being *preferred*, not about a PNG happening to be valid UTF-8.
+   */
+  it("prefers the byte read when the seam offers one", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe]);
+    const resolve: MachineResolver = () => ({
+      fs: {
+        readDir: async () => [],
+        readFile: async () => {
+          throw new Error("EILSEQ: text-only");
+        },
+        readFileBytes: async () => png,
+        writeFile: async () => {},
+        stat: async () => ({ size: png.byteLength, isDir: false }),
+      } as unknown as FileSystem,
+      roots: [POSIX_ROOT],
+    });
+    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    expect(await provider.readFile(uri(`${POSIX_ROOT}/logo.png`))).toEqual(png);
+  });
+
+  /** A seam without the byte read keeps the old behaviour, refusal included. */
+  it("falls back to the text read, and to its refusal, when the seam has no byte read", async () => {
+    const resolve: MachineResolver = () => ({
+      fs: {
+        readDir: async () => [],
+        readFile: async () => {
+          throw Object.assign(new Error("EILSEQ: not valid UTF-8"), { code: "EILSEQ" });
+        },
+        writeFile: async () => {},
+        stat: async () => ({ size: 4, isDir: false }),
+      } as unknown as FileSystem,
+      roots: [POSIX_ROOT],
+    });
+    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    await expect(provider.readFile(uri(`${POSIX_ROOT}/logo.png`))).rejects.toThrow(/EILSEQ/);
+  });
+
   it("refuses to write bytes that are not UTF-8 rather than mangling them", async () => {
     const binary = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
     expect(await codeFrom(ctx.provider.writeFile(uri(`${POSIX_ROOT}/bin`), binary, WRITE))).toBe(

@@ -43,9 +43,12 @@
  * - `watch()` is a no-op. The protocol carries no watch operation, so the tree
  *   does not live-update on **external** writes. Events for *our own* writes are
  *   synthesized and are not optional.
- * - Text only, UTF-8. The seam is string-based, so binary files cannot be
- *   represented. Reads of non-UTF-8 files fail at the seam; writes of non-UTF-8
- *   bytes are refused rather than silently mangled.
+ * - **Reads carry bytes; writes are still text, UTF-8.** A seam that implements
+ *   `readFileBytes` (the daemon one does) serves reads undecoded, which is what
+ *   lets a markdown preview draw a PNG. A seam without it falls back to the text
+ *   read and non-UTF-8 files go on failing at the seam. Writes of non-UTF-8 bytes
+ *   are refused in either case rather than silently mangled - widening that half
+ *   needs a protocol change, not a cast.
  * - `mtime`/`ctime` are 0 unless the seam supplies them. The daemon seam does
  *   (`fs.stat` reports both, and `fs.listDir` folds `mtime` into every entry), so
  *   the etag VS Code derives from mtime+size is real; a seam that omits them
@@ -587,15 +590,41 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     return entries.map((e) => [e.name, e.isDir ? FileType.Directory : FileType.File]);
   }
 
+  /**
+   * The file's bytes.
+   *
+   * Prefers the seam's `readFileBytes` when it has one, and that is not a micro-optimisation: the
+   * text path decodes UTF-8 strictly and **refuses** anything that is not, which is right for a
+   * file that will be edited and written back, and wrong for a PNG a markdown preview wants to
+   * draw. A seam without `readFileBytes` keeps the old behaviour exactly, including the refusal.
+   *
+   * ## What that costs, stated rather than discovered later
+   *
+   * The strict decode was doing two jobs and only one of them is replaced.
+   *
+   * - **Binary files still cannot be edited as text.** VS Code's own `ITextFileService` sniffs the
+   *   bytes and throws "File seems to be binary and cannot be opened as text" before any model
+   *   exists. Measured, not assumed - `e2e/workbench.spec.ts` opens the fixture PNG and asserts
+   *   that rejection, because it is now the *only* thing standing between a user and a buffer full
+   *   of replacement characters.
+   * - **A mostly-text file with a stray invalid byte is no longer refused.** A `.md` containing one
+   *   lone `0x80` used to fail `EILSEQ`; it now opens, that byte renders as `U+FFFD`, and saving
+   *   writes the replacement character over it. That is a real regression in strictness and it is
+   *   the price of local images. It is also exactly what VS Code does with the same file on local
+   *   disk, so it is a loss of a guarantee we had rather than of one a user would expect.
+   *
+   * Writes are untouched: {@link writeFile} still refuses bytes that are not UTF-8, so the seam
+   * cannot be made to carry arbitrary bytes in the other direction.
+   */
   async readFile(resource: URI): Promise<Uint8Array> {
     const { fs, path, windows } = await this.locate(resource);
-    let text: string;
+    const bytes = fs.readFileBytes;
     try {
-      text = await fs.readFile(path);
+      if (typeof bytes === "function") return await bytes.call(fs, path);
+      return new TextEncoder().encode(await fs.readFile(path));
     } catch (err) {
       throw await this.explainReadFailure(err, fs, path, windows);
     }
-    return new TextEncoder().encode(text);
   }
 
   /**
