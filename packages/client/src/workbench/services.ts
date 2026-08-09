@@ -30,7 +30,9 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
 import type { FileSystem } from "../fs/types.js";
 import { normalize } from "../fs/sandbox.js";
-import { CADRE_SCHEME, CadreFileSystemProvider, detectWindows, toCadreUri } from "./fsProvider.js";
+import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
+import type { WorkspaceRootSpec } from "./roots.js";
+import { registerExplorerActions } from "./explorerActions.js";
 import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
 import { initSessionPanes } from "./panes.js";
 import { registerCadreThemes } from "./theme.js";
@@ -58,11 +60,27 @@ export interface RoutableSession {
   machineId: string;
 }
 
-/** Session snapshot supplier, injected so this module never imports the store. */
-export type SessionSource = () => { sessions: RoutableSession[]; localMachineId: string };
-let readSessions: SessionSource = () => ({ sessions: [], localMachineId: "" });
-export function setSessionSource(source: SessionSource): void {
-  readSessions = source;
+/**
+ * What the workbench needs to know about the app's state, injected so this module
+ * never imports the store.
+ *
+ * The two lists are deliberately separate, because **what is readable and what is
+ * shown are not the same set**. `roots` is the Explorer's folder list, derived
+ * from registered projects and their worktrees (see `roots.ts`). `sessions` is
+ * every open session's cwd, and every one of them is registered with the
+ * `cadre://` provider whether or not it is a root - otherwise opening a file from
+ * a chat in a directory nobody registered fails with `NoPermissions`, which looks
+ * like a broken link rather than a missing folder.
+ */
+export type WorkspaceSource = () => {
+  roots: WorkspaceRootSpec[];
+  sessions: RoutableSession[];
+  localMachineId: string;
+};
+
+let readWorkspace: WorkspaceSource = () => ({ roots: [], sessions: [], localMachineId: "" });
+export function setWorkspaceSource(source: WorkspaceSource): void {
+  readWorkspace = source;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,13 +207,24 @@ export const WORKSPACE_CONFIG_URI = URI.from({
   path: "/User/Files.code-workspace",
 });
 
+/** One resolved Explorer folder: the URI to add, and the name to show on it. */
+interface WorkspaceFolderSpec {
+  uri: URI;
+  name: string;
+}
+
 /**
- * Every distinct local session root, registered with the `cadre://` provider.
+ * The Explorer's folders, with every readable path registered on the way.
  *
- * "Distinct" is by `(machine, normalized cwd)`: several sessions in one checkout
- * are one Explorer root, not one root per session.
+ * Two registrations happen here, and they are not the same set. Every **root**
+ * is registered because the Explorer is about to browse it. Every **session
+ * cwd** is registered too, root or not, because `registerWorkspaceRoot` is what
+ * governs what the `cadre://` provider will *read* - and a file opened from a
+ * chat whose checkout nobody registered would otherwise fail as `NoPermissions`.
+ * Showing fewer folders than we can read is a deliberate asymmetry; reading
+ * fewer than we show would be a bug.
  *
- * **Remote sessions are included.** They were skipped only while the fan-out
+ * **Remote machines are included.** They were skipped only while the fan-out
  * transport dropped inbound binary frames, which would have given a tree that
  * browses and cannot open a file; the pool now carries them, so the seam really
  * is the same for every machine.
@@ -206,32 +235,30 @@ export const WORKSPACE_CONFIG_URI = URI.from({
  * cannot deliver bytes still fails fast - `Engine.canReceiveBinary` is checked
  * before a read - rather than waiting for chunks that cannot arrive.
  */
-async function sessionRoots(): Promise<URI[]> {
-  const { sessions, localMachineId } = readSessions();
-  const seen = new Set<string>();
-  const roots: URI[] = [];
-  // Path case is folded only on Windows, matching `fsProvider`'s single
-  // case-folding policy. Folding everywhere would silently merge `/work/Foo` and
-  // `/work/foo` - two different checkouts on a case-sensitive filesystem - into
-  // one Explorer root, and the second session's tree would simply never appear.
-  const windows = detectWindows();
+async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
+  const { roots, sessions } = readWorkspace();
   for (const session of sessions) {
-    if (!session.cwd) continue;
-    const root = normalize(session.cwd);
-    // The machine id folds unconditionally: it becomes a URI authority, which
-    // `URI.toString()` lower-cases, so two ids differing only in case are one
-    // machine by construction (see `fsProvider.toAuthority`).
-    const key = `${session.machineId.toLowerCase()}|${windows ? root.toLowerCase() : root}`;
-    if (!root || seen.has(key)) continue;
-    seen.add(key);
-    if (!(await registerWorkspaceRoot(session.machineId, root))) continue;
-    roots.push(toCadreUri(session.machineId, root));
+    if (session.cwd) await registerWorkspaceRoot(session.machineId, session.cwd);
   }
-  return roots;
+  const seen = new Set<string>();
+  const folders: WorkspaceFolderSpec[] = [];
+  for (const root of roots) {
+    const path = normalize(root.path);
+    if (!path) continue;
+    if (!(await registerWorkspaceRoot(root.machineId, path))) continue;
+    const uri = toCadreUri(root.machineId, path);
+    // The final say on identity is the URI string, not the spec: that is what
+    // VS Code compares folders by, and it lower-cases the authority.
+    const key = uri.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    folders.push({ uri, name: root.label });
+  }
+  return folders;
 }
 
 /**
- * Reconcile the Explorer's roots with the open local sessions.
+ * Reconcile the Explorer's roots with the registered projects and their worktrees.
  *
  * Multi-root works here only because the workspace is bootstrapped in
  * `WorkbenchState.WORKSPACE` (a `workspaceUri`, not a `folderUri`). In
@@ -276,7 +303,7 @@ export function syncWorkspaceRoots(): Promise<boolean> {
 async function reconcileWorkspaceRoots(): Promise<boolean> {
   try {
     await workbenchReady();
-    const desired = await sessionRoots();
+    const desired = await desiredFolders();
     const [{ getService, IWorkspaceContextService }, { IWorkspaceEditingService }] = await Promise.all([
       import("@codingame/monaco-vscode-api"),
       import(
@@ -286,26 +313,98 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
     const contextService = await getService(IWorkspaceContextService);
     // Only our own roots are reconciled. Anything else in the folder list was put
     // there by something that is not this function, and removing it would be a
-    // surprise rather than a cleanup.
+    // surprise rather than a cleanup. The index is kept because relabelling a
+    // folder is an in-place replacement at that index (see below).
     const current = contextService
       .getWorkspace()
-      .folders.map((folder) => folder.uri)
-      .filter((uri) => uri.scheme === CADRE_SCHEME);
+      .folders.map((folder, index) => ({ uri: folder.uri, name: folder.name, index }))
+      .filter((folder) => folder.uri.scheme === CADRE_SCHEME);
 
-    const wanted = new Set(desired.map((uri) => uri.toString()));
-    const held = new Set(current.map((uri) => uri.toString()));
-    const toAdd = desired.filter((uri) => !held.has(uri.toString()));
-    const toRemove = current.filter((uri) => !wanted.has(uri.toString()));
-    if (toAdd.length === 0 && toRemove.length === 0) return true;
+    const wanted = new Map(desired.map((folder) => [folder.uri.toString(), folder]));
+    const held = new Map(current.map((folder) => [folder.uri.toString(), folder]));
+    const toAdd = desired.filter((folder) => !held.has(folder.uri.toString()));
+    const toRemove = current.filter((folder) => !wanted.has(folder.uri.toString()));
+    /**
+     * Same folder, different name - a worktree list arriving after its project
+     * (`cadre` becoming `cadre (main)`), a branch renamed, a project renamed.
+     *
+     * This needs its own path because `WorkspaceService.doUpdateFolders` skips
+     * any folder whose URI it already holds, so `addFolders` on a folder that is
+     * present is a silent no-op and the stale label would never be corrected.
+     */
+    const toRelabel = current.filter((folder) => {
+      const next = wanted.get(folder.uri.toString());
+      return next !== undefined && next.name !== folder.name;
+    });
+    if (toAdd.length === 0 && toRemove.length === 0 && toRelabel.length === 0) return true;
 
     const editingService = (await getService(IWorkspaceEditingService)) as unknown as {
-      addFolders(folders: { uri: URI }[], donotNotifyError?: boolean): Promise<void>;
+      addFolders(folders: WorkspaceFolderSpec[], donotNotifyError?: boolean): Promise<void>;
       removeFolders(folders: URI[], donotNotifyError?: boolean): Promise<void>;
+      updateFolders(
+        index: number,
+        deleteCount?: number,
+        foldersToAdd?: WorkspaceFolderSpec[],
+        donotNotifyError?: boolean,
+      ): Promise<void>;
     };
-    // Add before remove: removing the last folder leaves a workspace with none,
-    // which collapses the Explorer to an empty tree for the frame in between.
-    if (toAdd.length > 0) await editingService.addFolders(toAdd.map((uri) => ({ uri })), true);
-    if (toRemove.length > 0) await editingService.removeFolders(toRemove, true);
+    /**
+     * Each new folder is inserted **at its position in the desired list**, one
+     * call at a time, rather than appended in a batch.
+     *
+     * `addFolders` has no index parameter and always appends, which would leave
+     * the tree in arrival order: register `zeta` then `cadre` and the tree reads
+     * `zeta, cadre` forever, and worse, a worktree list arriving after another
+     * project was added puts `cadre (feat/x)` at the bottom, nowhere near the
+     * `cadre (main)` it is meant to read as a sibling of. Nothing else recomputes
+     * the order, so "the order is wrong" would be permanent rather than transient.
+     *
+     * Ascending desired order matters: each insert lengthens the list, so by the
+     * time folder *i* is inserted every desired folder before it that is going to
+     * exist already does, and *i* is its final index.
+     */
+    const insert = async () => {
+      for (const folder of toAdd) {
+        await editingService.updateFolders(desired.indexOf(folder), 0, [folder], true);
+      }
+    };
+    const remove = async () => {
+      if (toRemove.length > 0) await editingService.removeFolders(toRemove.map((folder) => folder.uri), true);
+    };
+    /**
+     * Which of the two goes first is not a style choice - each order is wrong in
+     * the case the other handles.
+     *
+     * Removing *everything* while adding (a context or workspace switch) has to
+     * add first, or the Explorer collapses to an empty tree for the frame in
+     * between. That is safe here precisely because every old folder is leaving:
+     * the survivors are exactly the inserted ones, already in desired order.
+     *
+     * Removing *some* has to remove first, or an insert index computed against
+     * the desired list lands in a list that still contains folders which are
+     * about to disappear - putting the new root at the wrong position, where it
+     * then stays.
+     */
+    if (toRemove.length > 0 && toRemove.length === current.length) {
+      await insert();
+      await remove();
+    } else {
+      await remove();
+      await insert();
+    }
+    // One `updateFolders(index, 1, [folder])` per relabel: it deletes and
+    // re-inserts at the *same* index in a single write, so a renamed root keeps
+    // its position instead of jumping to the end of the list. Re-read the
+    // positions after the add/remove above, which moved them.
+    for (const folder of toRelabel) {
+      const next = wanted.get(folder.uri.toString());
+      if (!next) continue;
+      const at = contextService
+        .getWorkspace()
+        .folders.findIndex((held) => held.uri.toString() === folder.uri.toString());
+      if (at === -1) continue;
+      await editingService.updateFolders(at, 1, [next], true);
+    }
     return true;
   } catch (err) {
     // Logged, not thrown: the Explorer showing the wrong roots is a degradation,
@@ -315,12 +414,56 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
   }
 }
 
+/**
+ * Reveal a path inside the Explorer, expanding whichever root contains it.
+ *
+ * This is what "opening a session" does to the file tree now: it selects the
+ * session's directory **inside** the project root it belongs to, rather than
+ * adding a root for it. `IExplorerService.select` resolves the closest root
+ * itself and returns quietly when there is none, so a session in a directory the
+ * tree does not cover costs nothing here.
+ */
+export async function revealInExplorer(machineId: string, path: string): Promise<void> {
+  if (!machineId || !path) return;
+  try {
+    await workbenchReady();
+    // Behind whatever reconciliation is in flight. On a cold start the session
+    // that triggers this arrives in the same store notification that schedules
+    // the sync which creates its root, and `select` on a resource no root covers
+    // returns quietly - so revealing first would silently do nothing exactly
+    // once, for the first session a user opens.
+    await syncing.catch(() => undefined);
+    const { getService, IExplorerService } = await import("@codingame/monaco-vscode-api");
+    const explorer = (await getService(IExplorerService)) as unknown as {
+      select(resource: URI, reveal?: boolean | string): Promise<void>;
+    };
+    await explorer.select(toCadreUri(machineId, normalize(path)), true);
+  } catch (err) {
+    // A reveal is an affordance, not an operation: failing it must not break
+    // opening the session that asked for it.
+    console.warn("[cadre] could not reveal the session directory", err);
+  }
+}
+
 /** Test/inspection seam: the Explorer roots, as `cadre://` URI strings. */
 export async function workspaceRoots(): Promise<string[]> {
+  return (await workspaceFolders()).map((folder) => folder.uri);
+}
+
+/**
+ * Test/inspection seam: the Explorer roots *with their labels*.
+ *
+ * Separate from `workspaceRoots` because the label is the half a URI list cannot
+ * show, and it is the half this design turns on.
+ */
+export async function workspaceFolders(): Promise<{ uri: string; name: string }[]> {
   await workbenchReady();
   const { getService, IWorkspaceContextService } = await import("@codingame/monaco-vscode-api");
   const contextService = await getService(IWorkspaceContextService);
-  return contextService.getWorkspace().folders.map((folder) => folder.uri.toString());
+  return contextService.getWorkspace().folders.map((folder) => ({
+    uri: folder.uri.toString(),
+    name: folder.name,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -403,14 +546,19 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
      * restores from.
      *
      * The config file is seeded with whatever roots exist right now, which in the
-     * real app is usually none: sessions arrive after `bootConnect`, and each one
-     * adds its root through `syncWorkspaceRoots`. Seeding still matters for the
+     * real app is usually none: projects arrive after `bootConnect`, and each one
+     * adds its roots through `syncWorkspaceRoots`. Seeding still matters for the
      * scenarios page, where the store is already populated before `initialize`.
+     *
+     * `name` is part of the stored folder (`IRawUriWorkspaceFolder`), and
+     * `toWorkspaceFolders` prefers it over the URI's basename - which is what
+     * makes `cadre (main)` and `cadre (feat/x)` legible siblings rather than two
+     * folders called `cadre` and `cadre-feat-x`.
      */
-    const folders = await sessionRoots();
+    const folders = await desiredFolders();
     await initFile(
       WORKSPACE_CONFIG_URI,
-      JSON.stringify({ folders: folders.map((uri) => ({ uri: uri.toString() })) }),
+      JSON.stringify({ folders: folders.map(({ uri, name }) => ({ uri: uri.toString(), name })) }),
       { overwrite: true },
     );
 
@@ -479,6 +627,9 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // what makes a restored session tab come back as a session rather than an
     // unknown editor.
     await registerSidebarViews();
+    // The worktree actions live on the Explorer's own context menu now that a
+    // worktree is a root, so they register with the other contributions.
+    await registerExplorerActions();
     await initSessionPanes();
   })();
   return started;

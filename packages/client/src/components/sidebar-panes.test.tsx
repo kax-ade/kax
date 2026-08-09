@@ -9,7 +9,6 @@ import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ChatList } from "./ChatList.js";
-import { ExplorerSection } from "./ExplorerSection.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { useSessionState } from "../react/context.js";
 import { TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
@@ -42,7 +41,6 @@ function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) =>
           </p>
         )}
         {sections.chat ? <ChatList onOpenSession={onOpenSession} /> : null}
-        {sections.explorer ? <ExplorerSection onOpenSession={onOpenSession} /> : null}
       </div>
     </div>
   );
@@ -125,44 +123,44 @@ function renderSidebar(store = createSessionStore(), controller = stubController
 beforeEach(() => localStorage.clear());
 
 describe("sidebar sections", () => {
-  it("shows the chat list and the projects tree by default", () => {
+  // The Projects pane is retired: it browsed sessions the chat list already shows, projects the
+  // switcher already selects between, and worktrees the file tree now takes its roots from.
+  it("shows the chat list, and no projects tree", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     expect(screen.getByLabelText("chats")).toBeDefined();
-    expect(screen.getByLabelText("projects")).toBeDefined();
+    expect(screen.queryByLabelText("projects")).toBeNull();
     expect(screen.queryByLabelText("explorer")).toBeNull();
   });
 
-  // §10.1: the label is "Projects" while the persisted id stays "explorer". Both halves matter -
-  // the rail must say Projects, and an existing user's stored preference must keep resolving.
-  it("labels the section Projects on the rail while persisting it under the explorer key", async () => {
-    const user = userEvent.setup();
+  it("offers no Projects toggle on the rail", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
-    const toggle = screen.getByLabelText("toggle projects");
-    expect(toggle.getAttribute("title")).toBe("Projects");
+    expect(screen.queryByLabelText("toggle projects")).toBeNull();
     expect(screen.queryByLabelText("toggle explorer")).toBeNull();
-
-    await user.click(toggle);
-
-    expect(screen.queryByLabelText("projects")).toBeNull();
-    expect(store.getState().sidebarSections.explorer).toBe(false);
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: true, explorer: false });
+    expect(screen.getByLabelText("toggle chats")).toBeDefined();
   });
 
-  // §10.2: a preference persisted under the old key still hides the renamed section.
-  it("honours a persisted explorer:false written before the rename", () => {
+  // The `explorer` id is a persisted settings key. Nothing toggles it any more, but dropping it
+  // from the record would rewrite every existing user's stored preferences on the next save, and
+  // a settings file that loses keys silently is not a settings file anyone can trust.
+  it("keeps a persisted explorer preference intact though nothing reads it", async () => {
+    const user = userEvent.setup();
     localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: true, explorer: false } }));
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
-    expect(screen.queryByLabelText("projects")).toBeNull();
     expect(screen.getByLabelText("chats")).toBeDefined();
+    expect(store.getState().sidebarSections.explorer).toBe(false);
+
+    await user.click(screen.getByLabelText("toggle chats"));
+
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: false });
   });
 
   // §10.2: settings moved out of the sidebar footer and onto the rail. The aria-label is unchanged
@@ -191,6 +189,7 @@ describe("sidebar sections", () => {
     expect(screen.queryByLabelText("chats")).toBeNull();
     expect(store.getState().sidebarSections.chat).toBe(false);
     expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: true });
+    expect(screen.getByText(/Every section is hidden/)).toBeDefined();
 
     await user.click(screen.getByLabelText("toggle chats"));
     expect(screen.getByLabelText("chats")).toBeDefined();

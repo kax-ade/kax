@@ -21,6 +21,7 @@ import {
   setSessionLabelSource,
 } from "../workbench/panes.js";
 import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
+import { isWorkbenchStarted } from "../workbench/host.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { sessionTitle } from "./session-list.js";
 import { useState } from "react";
@@ -84,6 +85,31 @@ export function AppShell() {
     publish();
     return store.subscribe(publish);
   }, [store]);
+
+  /**
+   * Opening a session **reveals** its directory in the Explorer; it does not add
+   * a root for it.
+   *
+   * That is the whole point of taking roots from projects instead of sessions: a
+   * session lives inside a checkout the tree already shows, so the tree should
+   * move to it rather than grow for it. A session in a directory no project
+   * claims does have a root of its own (see `workbench/roots.ts`), and this
+   * reveals it there just the same.
+   *
+   * Fire-and-forget, and silent on failure: `IExplorerService.select` returns
+   * quietly when no root contains the resource, and a reveal that did not happen
+   * must not stop the session from opening. The import is dynamic and gated on
+   * `isWorkbenchStarted`, so a shell rendered in jsdom never reaches the service
+   * graph.
+   */
+  useEffect(() => {
+    if (!activeId || !isWorkbenchStarted()) return;
+    const session = store.getState().sessions.get(activeId);
+    if (!session?.cwd) return;
+    void import("../workbench/services.js").then(({ revealInExplorer }) =>
+      revealInExplorer(session.machineId, session.cwd),
+    );
+  }, [activeId, store]);
 
   // Open or focus the active session's editor tab whenever the active session
   // changes, and mirror the other direction: clicking a session tab makes that

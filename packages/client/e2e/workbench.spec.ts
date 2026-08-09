@@ -28,15 +28,15 @@ const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
  * the DOM offers, and it is also what a user reads.
  */
 const CHAT_PANE = "Chats";
-const PROJECTS_PANE = "Projects";
 /**
  * The file explorer pane is titled `ILabelService.getWorkspaceLabel()`, which for
  * the multi-root workspace this app always boots is the config file's basename
  * plus " (Workspace)" - see `WORKSPACE_CONFIG_URI`. It is deliberately *not* a
- * checkout name: the tree holds every open session's root, not one project's.
+ * checkout name: the tree holds every registered project's roots, not one
+ * project's.
  */
 const FILE_PANE = "Files (Workspace)";
-const PANES = [CHAT_PANE, PROJECTS_PANE, FILE_PANE];
+const PANES = [CHAT_PANE, FILE_PANE];
 
 test.describe("layout contracts", () => {
   test("every mounted part has a non-zero box", async ({ page }) => {
@@ -91,15 +91,17 @@ test.describe("layout contracts", () => {
    * make opening one hide the other - and the requirement that chat and files be
    * simultaneously visible and resizable would fail with no error.
    */
-  test("chat, projects and the file explorer are visible at the same time", async ({ page }) => {
+  test("chat and the file explorer are visible at the same time", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
     const heights = await paneHeights(page);
     for (const title of PANES) {
       expect(heights[title], `${title} should be on screen with a real height`).toBeGreaterThan(20);
     }
+    // The retired Projects pane is not merely hidden - it is not registered.
+    await expect(page.locator(".pane-header .title", { hasText: "Projects" })).toHaveCount(0);
 
-    // All three in **one** composite, i.e. one view container - which is the
+    // Both in **one** composite, i.e. one view container - which is the
     // whole reason they can be on screen together.
     const composites = await page.evaluate(
       (titles) =>
@@ -121,8 +123,8 @@ test.describe("layout contracts", () => {
     await gotoScenario(page, "workbench-shell");
 
     const heightsBefore = await paneHeights(page);
-    // The topmost sash is the one between Chats and Projects; DOM order is not
-    // visual order here, so pick by position rather than by index.
+    // The topmost sash is the one between Chats and the file tree; DOM order is
+    // not visual order here, so pick by position rather than by index.
     const boxes = await page.locator(".monaco-sash.horizontal").evaluateAll((nodes) =>
       nodes.map((node) => node.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number }),
     );
@@ -140,7 +142,7 @@ test.describe("layout contracts", () => {
     );
     // Something below gave up the space - the panes share one split view, which
     // is exactly what "independently resizable, both visible" requires.
-    const shrank = [PROJECTS_PANE, FILE_PANE].some((title) => heightsAfter[title]! < heightsBefore[title]!);
+    const shrank = [FILE_PANE].some((title) => heightsAfter[title]! < heightsBefore[title]!);
     expect(shrank, "a neighbouring pane should have shrunk").toBe(true);
   });
 
@@ -158,61 +160,219 @@ test.describe("layout contracts", () => {
 });
 
 /**
- * Multi-root, and the constraint that makes it possible.
+ * Where the Explorer's roots come from, and the constraint that makes multi-root
+ * possible at all.
  *
  * VS Code has one workspace per page and only a `WorkbenchState.WORKSPACE` one
  * accepts folders afterwards: on a single-folder workspace `addFolders` routes
  * through `createAndEnterWorkspace` -> `enterWorkspace`, which monaco-vscode-api
  * marks `unsupported` and which would re-key the storage the editor layout
  * restores from even if it worked. So the app boots multi-root from the first
- * frame, against a **constant** workspace file, and roots are added and removed
- * inside it. The last test here is the one that matters: roots moving must not
- * cost the tab restore.
+ * frame, against a **constant** workspace file, and roots are added, removed and
+ * renamed inside it. The tab-restore test here is the one that matters: roots
+ * moving must not cost the editor layout.
+ *
+ * The fixture is one registered project with two worktrees plus a session in a
+ * directory no project claims, which is every case the design has to answer.
  */
-test.describe("multi-root explorer", () => {
+test.describe("project roots in the explorer", () => {
   const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
+  const WORKTREE_ROOT = "cadre://machine-studio/c%3A/work/cadre-sidebar";
   const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
 
-  test("every distinct local session root is an Explorer root", async ({ page }) => {
+  test("a project's worktrees are the roots, labelled project (ref)", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
-      CADRE_ROOT,
-      SIDECAR_ROOT,
+    // The primary checkout leads, whether or not anything is running in it, and
+    // the sibling worktree is beside it rather than nested: VS Code roots are
+    // flat, and `~/.cadre/worktrees` is outside the project directory anyway.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre (main)" },
+      { uri: WORKTREE_ROOT, name: "cadre (feat/sidebar)" },
+      { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
-    // Both trees, in one pane, at the same time - which is what the single-root
-    // Explorer could not do however many sessions were open.
+
+    // And the labels really reach the tree - two folders whose basenames differ
+    // by a suffix are indistinguishable without them.
     const roots = page.locator(".explorer-folders-view .monaco-list-row .label-name");
-    await expect(roots.filter({ hasText: "cadre" }).first()).toBeVisible();
+    await expect(roots.filter({ hasText: "cadre (main)" }).first()).toBeVisible();
+    await expect(roots.filter({ hasText: "cadre (feat/sidebar)" }).first()).toBeVisible();
     await expect(roots.filter({ hasText: "sidecar" }).first()).toBeVisible();
   });
 
   /**
-   * "Added and removed as sessions come and go." Removal is the half that is easy
-   * to skip and easy to get wrong: a root left behind after its last session ends
-   * is a tree the user cannot explain and whose files may no longer be readable.
+   * What opening a session does to the tree now: it **reveals** the session's
+   * directory inside the root that already contains it, instead of adding a root
+   * for it. Without this the tree would be correct and useless - it would hold
+   * every checkout and never move to the one being worked in.
    */
-  test("a root leaves when its last session does", async ({ page }) => {
+  test("opening a session reveals its directory inside an existing root", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    const selected = page.locator(".explorer-folders-view .monaco-list-row.selected");
+    // The shell opens the active session on boot, and that session lives in the
+    // primary checkout.
+    await expect(selected).toContainText("cadre (main)");
+
+    // Opened through the pane API rather than the chat row: the chat list is scoped
+    // to the selected *project*, and this session deliberately belongs to none - so
+    // clicking it would test the switcher on the way to testing the reveal.
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-sidecar"));
+
+    await expect(selected).toContainText("sidecar");
+    // Revealing did not grow the folder list - that is the whole distinction.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toHaveLength(3);
+  });
+
+  /**
+   * The churn this redesign exists to stop. Sessions come and go constantly, and
+   * under the old rule each arrival and departure edited the folder list.
+   */
+  test("sessions coming and going inside a project do not move the roots", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    const before = await page.evaluate(() => window.__cadreWorkbench!.roots());
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setWorkspace({
+        sessions: [
+          { sessionId: "a", cwd: "C:/work/cadre/packages/client", machineId: "machine-studio" },
+          { sessionId: "b", cwd: "C:/work/cadre-sidebar", machineId: "machine-studio" },
+        ],
+      }),
+    );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
+
+    await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ sessions: [] }));
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
+  });
+
+  /**
+   * The decision this design had to make explicitly: a session whose cwd is under
+   * no project **shows as its own root**. Silently hiding its files would leave
+   * the tree unable to show the checkout the user is looking at, with nothing on
+   * screen saying why - and that is the normal state of a machine whose sessions
+   * were all discovered on disk rather than registered.
+   */
+  test("a session outside every project root becomes a browsable root of its own", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+    // `sidecar` is in the fixture for exactly this reason: no project names it.
+    // The root is derived here by the same `explorerRoots` the app runs, from a
+    // store the scenario seeded - so this is the real rule, not a hand-written list.
+    const folders = await page.evaluate(() => window.__cadreWorkbench!.folders());
+    expect(folders.at(-1)).toEqual({ uri: SIDECAR_ROOT, name: "sidecar" });
+
+    // And its files are actually reachable, which is the whole reason it is a root:
+    // a session whose directory the tree cannot browse is the outcome this rejected.
+    await expect(
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "notes.md" }).first(),
+    ).toBeVisible();
+  });
+
+  /**
+   * Removal is the half that is easy to skip and easy to get wrong: a root left
+   * behind after its project is removed is a tree the user cannot explain and
+   * whose files may no longer be readable.
+   */
+  test("a root leaves when its project does, and comes back", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setSessions([
-        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
-      ]),
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
+      }),
     );
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT]);
 
-    // And comes back, so this is a reconciliation rather than a one-way drop.
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setSessions([
-        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
-        { sessionId: "session-sidecar", cwd: "C:/work/sidecar", machineId: "machine-studio" },
-      ]),
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [
+          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/cadre-sidebar", label: "cadre (feat/sidebar)" },
+        ],
+      }),
     );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+  });
+
+  /**
+   * A root that arrives late still lands in its place.
+   *
+   * `addFolders` has no index and always appends, so without an indexed insert a
+   * worktree list arriving after another project was registered would put
+   * `cadre (feat/sidebar)` at the bottom of the tree, nowhere near the
+   * `cadre (main)` it is meant to read as a sibling of - and nothing recomputes
+   * the order afterwards, so it would stay there.
+   */
+  test("a root added later is inserted at its place, not appended", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [
+          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
+        ],
+      }),
+    );
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [
+          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/cadre-sidebar", label: "cadre (feat/sidebar)" },
+          { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
+        ],
+      }),
+    );
+
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
       CADRE_ROOT,
+      WORKTREE_ROOT,
       SIDECAR_ROOT,
     ]);
+  });
+
+  /**
+   * The rename nobody would think to test, and the one that happens on every cold
+   * start: `project.list.result` arrives first and the root is called `cadre`,
+   * then `worktree.list.result` lands and it has to become `cadre (main)`.
+   *
+   * `WorkspaceService.doUpdateFolders` skips any folder whose URI it already
+   * holds, so a plain `addFolders` here is a silent no-op and the stale label
+   * would never be corrected.
+   */
+  test("a root is relabelled in place when its worktree list arrives", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [
+          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre" },
+          { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
+        ],
+      }),
+    );
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre" },
+      { uri: SIDECAR_ROOT, name: "sidecar" },
+    ]);
+
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [
+          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
+        ],
+      }),
+    );
+    // Renamed, and still first: the relabel is an in-place replacement, not a
+    // remove-and-append that would shuffle the tree under the user.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre (main)" },
+      { uri: SIDECAR_ROOT, name: "sidecar" },
+    ]);
+    await expect(
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
+    ).toBeVisible();
   });
 
   /**
@@ -229,73 +389,115 @@ test.describe("multi-root explorer", () => {
     const fileTree = page.locator(".explorer-folders-view");
     await expect(fileTree).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setSessions([]));
+    await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ roots: [], sessions: [] }));
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([]);
     // No roots, no file tree - and no "Open Folder" button either, which is the
     // affordance `views.tsx` deregistered because this app cannot honour it.
     await expect(fileTree).toHaveCount(0);
     await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
-    // The CADRE panes are untouched by the workspace being empty.
-    await expect(page.locator(".pane-header .title", { hasText: "Chats" })).toBeVisible();
+    // The chat list is untouched by the workspace being empty. Its *pane header*
+    // is not asserted: with the file tree gone Chats is the container's only
+    // view, and VS Code merges a lone view's header into the container title -
+    // so the header is hidden while the content is very much on screen.
+    await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setSessions([
-        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
-      ]),
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
+      }),
     );
     await expect(fileTree).toHaveCount(1);
     await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre" }).first(),
+      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
     ).toBeVisible();
   });
 
-  /** Several sessions in one checkout are one root, not one root each. */
-  test("sessions sharing a checkout share its root", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-
-    await page.evaluate(() =>
-      window.__cadreWorkbench!.setSessions([
-        { sessionId: "a", cwd: "C:/work/cadre", machineId: "machine-studio" },
-        { sessionId: "b", cwd: "C:/work/cadre", machineId: "machine-studio" },
-        { sessionId: "c", cwd: "C:/work/sidecar", machineId: "machine-studio" },
-      ]),
-    );
-
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
-      CADRE_ROOT,
-      SIDECAR_ROOT,
-    ]);
-  });
-
   /**
-   * The trade this migration was told not to make: a second root must not cost
-   * the tab restore. Roots are edited *inside* a workspace whose identity is a
-   * constant, so the storage scope the editor part restores from never moves -
-   * this reloads after adding and removing roots and expects both tabs back.
+   * The trade this migration was told not to make: roots moving must not cost the
+   * tab restore. Roots are edited *inside* a workspace whose identity is a
+   * constant, so the storage scope the editor layout restores from never moves -
+   * this reloads after adding, removing **and relabelling** roots and expects both
+   * tabs back.
    */
-  test("tabs still restore after roots have been added and removed", async ({ page }) => {
+  test("tabs still restore after roots have been added, removed and relabelled", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
     await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setSessions([
-        { sessionId: "session-editor", cwd: "C:/work/cadre", machineId: "machine-studio" },
-      ]),
+      window.__cadreWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre" }],
+        sessions: [],
+      }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT]);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre" },
+    ]);
 
     await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
     expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
-    // And the roots are back, rebuilt from the sessions rather than from a stale
+    // And the roots are back, rebuilt from the store rather than from a stale
     // workspace file: the config lives in an in-memory provider on purpose.
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
       CADRE_ROOT,
+      WORKTREE_ROOT,
       SIDECAR_ROOT,
     ]);
+  });
+
+  /**
+   * Merge and discard, on the root that *is* the worktree - the two actions the
+   * retired Projects pane owned and the only ones that did not fit on the
+   * switcher.
+   *
+   * The menu items are gated by `resource in cadre.mergeableWorktrees`, the only
+   * per-resource predicate a VS Code menu contribution can express, so this is
+   * also the test that the published URI strings match the ones the Explorer puts
+   * in `ResourceContextKey`. A mismatch there shows up as an empty context menu
+   * and nothing else.
+   */
+  test("a worktree root's context menu merges and discards it", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page
+      .locator(".explorer-folders-view .monaco-list-row")
+      .filter({ hasText: "cadre (feat/sidebar)" })
+      .first()
+      .click({ button: "right" });
+
+    const merge = page.getByRole("menuitem", { name: "Merge worktree" });
+    await expect(merge).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toBeVisible();
+    // A VS Code menu arms its mouse-up handler on a 100 ms `RunOnceScheduler`, so
+    // that the click which *opened* the menu cannot immediately activate an item.
+    // Clicking sooner than that is silently ignored - no error, no dispatch.
+    await page.waitForTimeout(250);
+    await merge.click();
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (window.__cadreScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""),
+        ),
+      )
+      .toContain("worktree.merge");
+  });
+
+  /** The primary checkout is not discardable - `WorktreeManager.remove` rejects it outright. */
+  test("the primary worktree root offers no discard", async ({ page }) => {
+    await gotoScenario(page, "workbench-multi-root");
+
+    await page
+      .locator(".explorer-folders-view .monaco-list-row")
+      .filter({ hasText: "cadre (main)" })
+      .first()
+      .click({ button: "right" });
+
+    await expect(page.getByRole("menuitem", { name: "Merge worktree" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toHaveCount(0);
   });
 });
 

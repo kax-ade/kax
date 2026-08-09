@@ -80,14 +80,15 @@ test("the rail sign-in opens a dismissible login modal without hiding the shell"
   await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });
 
-test("worktree overflow menu triggers merge", async ({ page }) => {
+// The worktree actions moved from the retired Projects pane's overflow menu to the Explorer
+// context menu on the root that *is* the worktree. This is the reachability half - that the menu
+// really opens on the right row; `workbench.spec.ts` covers what selecting an item dispatches.
+test("the worktree root's context menu offers merge and discard", async ({ page }) => {
   await gotoScenario(page, "worktree-actions");
-  await page.getByRole("button", { name: "worktree actions feat/x" }).click();
-  const merge = page.getByRole("menuitem", { name: "merge feat/x" });
-  await expect(merge).toBeVisible();
-  await merge.click();
-  // selecting the item dispatches through the controller and closes the menu
-  await expect(page.getByRole("menuitem", { name: "merge feat/x" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Merge worktree" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toBeVisible();
+  // Scoped to the worktree, not offered on everything: the file beside it is not a worktree.
+  await expect(page.getByRole("menuitem", { name: "New File..." })).toBeVisible();
 });
 
 test("Start daemon runs the engine's start and then reconnects through the controller", async ({ page }) => {
@@ -141,10 +142,10 @@ test("the rail toggles a sidebar section off and persists the choice", async ({ 
   await page.getByRole("button", { name: "toggle chats" }).click();
 
   await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
-  // Still `explorer` on disk though the section reads "Projects": the id is a persisted settings
-  // key, and renaming it would silently reset every existing user's choice.
+  // `explorer` is still written, untouched, though nothing toggles it any more: the id is a
+  // persisted settings key and dropping it from the record would rewrite every existing user's
+  // stored preference on the next save.
   expect(persisted).toEqual({ chat: false, explorer: true });
 
   await page.getByRole("button", { name: "toggle chats" }).click();

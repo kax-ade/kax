@@ -1,4 +1,13 @@
-import type { MachineInfo, OrgTree, ProjectInfo, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type {
+  MachineInfo,
+  OrgCheckoutInfo,
+  OrgProjectNode,
+  OrgTree,
+  ProjectInfo,
+  SessionEventMsg,
+  SessionSummary,
+  VcsHealth,
+} from "@cadre/protocol";
 import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath, type ProjectGroup } from "./machine-overview.js";
 
 /**
@@ -21,6 +30,19 @@ export type ProjectEntryKind =
   /** The catch-all for sessions with no usable cwd. */
   | "none";
 
+/**
+ * One daemon-side checkout of an entry: the project a command addresses, and the
+ * org record that scopes it when a relay tree named it.
+ *
+ * An entry has several of these exactly when one org project is checked out on
+ * several machines - which is why the actions on the switcher have to be able to
+ * ask *which* checkout rather than assuming one.
+ */
+export interface ProjectCheckout {
+  project: ProjectInfo;
+  checkout?: OrgCheckoutInfo;
+}
+
 export interface ProjectEntry {
   /** Stable across renders: a project id, a `cwd:` directory key, or `NO_PROJECT_KEY`. */
   key: string;
@@ -29,6 +51,17 @@ export interface ProjectEntry {
   path?: string;
   kind: ProjectEntryKind;
   sessionCount: number;
+  /**
+   * Every daemon project this entry stands for, so the switcher can spawn into
+   * it, share its machine or reconnect it. Empty for an inferred directory and
+   * for "Not in project": there is no project record to act on, and offering a
+   * disabled control that can never enable is worse than offering none.
+   */
+  checkouts: ProjectCheckout[];
+  /** The org project this entry *is*, when a relay tree named it. What "Add checkout" needs. */
+  orgProject?: OrgProjectNode;
+  /** The first non-`ok` health among the checkouts - what a "Reconnect" affordance keys on. */
+  health: VcsHealth;
 }
 
 export interface HostGroup {
@@ -141,7 +174,26 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
 }
 
 function entryFor(key: string, name: string, path: string | undefined, kind: ProjectEntryKind): ProjectEntry {
-  return { key, name, path, kind, sessionCount: 0 };
+  return { key, name, path, kind, sessionCount: 0, checkouts: [], health: "ok" };
+}
+
+/**
+ * Attach a daemon project to an entry, keeping the entry's health the worst of
+ * its checkouts.
+ *
+ * "Worst" is first-non-ok rather than a ranking: both `unreachable` and
+ * `unauthenticated` need the same "this project cannot be driven right now"
+ * treatment, and the button text keys on whichever one is reported.
+ */
+function attachCheckout(entry: ProjectEntry, checkout: ProjectCheckout): void {
+  const already = entry.checkouts.some(
+    (held) =>
+      held.project.projectId === checkout.project.projectId &&
+      held.project.machineId === checkout.project.machineId,
+  );
+  if (already) return;
+  entry.checkouts.push(checkout);
+  if (entry.health === "ok" && checkout.project.health !== "ok") entry.health = checkout.project.health;
 }
 
 /**
@@ -187,7 +239,12 @@ function claim(index: Map<string, OrgMatch>, key: string, entry: OrgMatch): void
   if (!index.has(key) || (entry && index.get(key) === null)) index.set(key, entry);
 }
 
-function indexOrg(org: OrgTree, workspaceId: string | undefined): OrgIndex {
+function indexOrg(
+  org: OrgTree,
+  workspaceId: string | undefined,
+  /** Every daemon project, keyed `machineId:projectId` - what a checkout resolves to. */
+  daemonProjects: Map<string, ProjectInfo>,
+): OrgIndex {
   const active = org.workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? org.workspaces[0];
   const entries: ProjectEntry[] = [];
   const byDaemonProject = new Map<string, OrgMatch>();
@@ -201,9 +258,19 @@ function indexOrg(org: OrgTree, workspaceId: string | undefined): OrgIndex {
       const entry: OrgMatch = listed
         ? entryFor(`${ORG_PROJECT_PREFIX}${project.projectId}`, project.name, project.checkouts[0]?.path, "registered")
         : null;
-      if (entry) entries.push(entry);
+      if (entry) {
+        entry.orgProject = project;
+        entries.push(entry);
+      }
       for (const checkout of project.checkouts) {
-        if (checkout.daemonProjectId) claim(byDaemonProject, `${checkout.machineId}:${checkout.daemonProjectId}`, entry);
+        if (checkout.daemonProjectId) {
+          claim(byDaemonProject, `${checkout.machineId}:${checkout.daemonProjectId}`, entry);
+          const daemon = daemonProjects.get(`${checkout.machineId}:${checkout.daemonProjectId}`);
+          // A checkout whose machine has not registered the directory yet resolves to no daemon
+          // project, so it carries no action. That is the honest state: `session.spawn` needs a
+          // daemon project id, and there is not one to send.
+          if (entry && daemon) attachCheckout(entry, { project: daemon, checkout });
+        }
         const path = normalizePath(checkout.path);
         if (path) claim(byPath, path, entry);
       }
@@ -263,7 +330,12 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const { machines, sessions, projects, transcripts, activeKey, org, workspaceId } = input;
   const groups = groupSessionsByMachine(machines, sessions, projects);
-  const index = org ? indexOrg(org, workspaceId) : undefined;
+
+  /** Every daemon project, so an org checkout can resolve to the record its actions address. */
+  const daemonProjects = new Map<string, ProjectInfo>();
+  for (const project of projects) daemonProjects.set(`${project.machineId}:${project.projectId}`, project);
+
+  const index = org ? indexOrg(org, workspaceId, daemonProjects) : undefined;
 
   /** Where each daemon project is, so an org checkout can be matched by path when it has no id. */
   const daemonPaths = new Map<string, string>();
@@ -284,6 +356,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     if (index && orgMatchForPath(index, project.path) !== undefined) continue;
     if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
     const entry = entryFor(project.projectId, project.name, project.path, "registered");
+    attachCheckout(entry, { project });
     registered.set(project.projectId, entry);
     const path = normalizePath(project.path);
     if (path && !byPath.has(path)) byPath.set(path, entry);

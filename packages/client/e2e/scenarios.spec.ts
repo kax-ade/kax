@@ -25,7 +25,9 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible();
-  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
+  // The Projects pane is retired: its browsing was duplicated here, in the switcher and in the
+  // file tree, and its actions moved rather than being dropped.
+  await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
 
   // Host headings, and most-recent-first inside the busy one.
   await expect(chats.getByText("Studio Workstation")).toBeVisible();
@@ -66,32 +68,61 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
 });
 
-test("sidebar sections are hidden one at a time", async ({ page }) => {
-  await gotoScenario(page, "sidebar-projects-collapsed");
-  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "toggle projects" })).toHaveAttribute("aria-pressed", "false");
-
+test("the chat section is hidden from the rail, and the retired Projects toggle is gone with it", async ({ page }) => {
   await gotoScenario(page, "sidebar-chat-collapsed");
-  await expect(page.getByRole("region", { name: "projects" })).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
+  // The rail toggled two views; the file tree is VS Code's own and is registered
+  // `canToggleVisibility: false`, so there is nothing left for a second button to do.
+  await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
+  // The switcher survives the section being hidden - it is not one of the panes.
+  await expect(page.getByLabel("active project")).toBeVisible();
 });
 
 // One entry point for adding a project, plus a pointer to it. An empty sidebar that says nothing
 // leaves a first-run user with no way to guess where projects come from; a second button would
-// undo the correction that moved the action into the menu.
-test("an empty projects list points at the project menu rather than offering a second control", async ({ page }) => {
+// undo the correction that moved the action into the menu. The pointer moved to the chat list when
+// the Projects pane that used to carry it was retired.
+test("an empty sidebar points at the project menu rather than offering a second control", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
-  const projects = page.getByRole("region", { name: "projects" });
-  await expect(projects).toContainText("No projects yet");
-  await expect(projects).toContainText("project menu");
-  await expect(projects.getByRole("button", { name: /add project/i })).toHaveCount(0);
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats).toContainText("No projects yet");
+  await expect(chats).toContainText("project menu");
+  await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
   // The entry point it names is really there.
   await page.getByLabel("active project").click();
   await expect(page.getByRole("menuitem", { name: "add project" })).toBeVisible();
+});
+
+/**
+ * Every action the Projects pane owned has a new home, and this is the half that
+ * landed on the switcher. Merge and discard are the other half; they are on the
+ * worktree root's Explorer context menu and gated in `workbench.spec.ts`.
+ */
+test("the switcher carries spawn, and marks a project whose VCS cannot be reached", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+
+  // Spawn: one click from the switcher row, scoped to the selected project.
+  await page.getByRole("button", { name: "new session in cadre" }).click();
+  await expect(page.getByText("Spawn in cadre")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await gotoScenario(page, "sidebar-project-unhealthy");
+  await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();
+  await page.getByLabel("active project").click();
+  await expect(page.getByRole("menuitem", { name: "select project cadre" })).toContainText("offline");
+});
+
+test("the switcher carries share, add checkout and new workspace in a relay workspace", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project-menu");
+
+  // One org project checked out on two machines, so sharing names the machine rather than guessing.
+  await expect(page.getByRole("menuitem", { name: "share Studio Workstation" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "share Travel Laptop" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "add checkout" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "new workspace" })).toBeVisible();
 });
 
 test("project switcher offers registered, inferred and pathless projects", async ({ page }) => {
@@ -161,7 +192,6 @@ test("workspace rail switches between pinned relay workspaces", async ({ page })
 
   await page.getByRole("button", { name: "Side" }).click();
 
-  await expect(page.getByLabel("projects", { exact: true }).getByText("Side Project")).toBeVisible();
   // The switcher is scoped to the active workspace, so switching workspace re-scopes the window.
   await expect(page.getByLabel("active project")).toContainText("Side Project");
 });
