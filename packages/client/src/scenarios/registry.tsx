@@ -50,6 +50,7 @@ import {
   memoryFileSystem,
   minutesAgo,
   mirrorSession,
+  multiHumanTranscriptSample,
   permissionRequestEvent,
   seedMachines,
   seedPresence,
@@ -1365,6 +1366,46 @@ export const SCENARIOS: Scenario[] = [
         { userId: "user-cal", name: "Cal", role: "observer", verified: true },
       ]);
       seedTurn(store, sessionId, { userId: "user-bea", name: "Bea" }, "2026-06-15T09:35:00.000Z");
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "multi-human-chat",
+    title: "Multi-Human Chat",
+    description: "Two people and an agent in one session: own turns right, the other human's left.",
+    render() {
+      // Light on purpose: every other transcript scenario defaults to dark, and the three bubble
+      // treatments have to be told apart under both palettes.
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const sessionId = "session-two-humans";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 9 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, multiHumanTranscriptSample());
+      seedPresence(store, sessionId, [
+        { userId: "gui-scenario", name: "Scenario User", role: "owner", verified: true },
+        { userId: "user-bea", name: "Bea", role: "collaborator", verified: true },
+      ]);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "multi-human-chat-dark",
+    title: "Multi-Human Chat (dark)",
+    description: "The two-human conversation under the dark theme tokens.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = "session-two-humans-dark";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(
+        store,
+        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 9 }),
+        { active: true },
+      );
+      seedTranscript(store, sessionId, multiHumanTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

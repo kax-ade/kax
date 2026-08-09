@@ -7,13 +7,29 @@ function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown)
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
 }
 
-function mount(events: SessionEventMsg[], props: { onSend?: (text: string) => void; disabled?: boolean } = {}) {
+function mount(
+  events: SessionEventMsg[],
+  props: { onSend?: (text: string) => void; disabled?: boolean; viewerUserId?: string } = {},
+) {
   return render(
     <TranscriptRuntimeProvider events={events} sessionId="s-1" {...props}>
       <TranscriptThread />
       <TranscriptComposer />
     </TranscriptRuntimeProvider>,
   );
+}
+
+/** The bubble a turn is drawn in: the element carrying the text, not the alignment wrapper. */
+function bubbleFor(text: string): HTMLElement {
+  const node = screen.getByText(text);
+  return node as HTMLElement;
+}
+
+/** The `MessagePrimitive.Root` a part belongs to - the element that decides the side. */
+function turnFor(text: string): HTMLElement {
+  const root = bubbleFor(text).closest<HTMLElement>("[class*='items-']");
+  if (!root) throw new Error(`no aligned turn wrapper around ${text}`);
+  return root;
 }
 
 describe("transcript rendering", () => {
@@ -69,9 +85,108 @@ describe("transcript rendering", () => {
     expect(screen.getByText("Ada approved: r-1")).toBeDefined();
   });
 
-  it("attributes a user message to its author from metadata.custom", () => {
+  /**
+   * Multi-human sessions are the case a chat layout is most likely to get wrong: the reader's own
+   * turns go right and filled, everybody else's go left, named, and in a different bubble. The
+   * author itself still comes from `metadata.custom`, which nothing but this renderer reads.
+   */
+  it("puts the reader's own turn on the right with no name label", () => {
+    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })], { viewerUserId: "u-2" });
+    expect(screen.getByText("ship it")).toBeDefined();
+    expect(turnFor("ship it").className).toContain("items-end");
+    expect(bubbleFor("ship it").className).toContain("bg-primary");
+    expect(screen.queryByText("Grace")).toBeNull();
+  });
+
+  it("puts another human's turn on the left, named, in a bubble that is not the agent's", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
+        evt(1, "assistant_text", { text: "shipping" }),
+      ],
+      { viewerUserId: "u-9" },
+    );
+    expect(turnFor("ship it").className).toContain("items-start");
+    expect(screen.getByText("Grace")).toBeDefined();
+    // Distinct from the agent's, or "left" would be the only thing saying they are different.
+    expect(bubbleFor("ship it").className).not.toBe(bubbleFor("shipping").className);
+  });
+
+  /**
+   * An unknown reader must not have someone else's words attributed to them; the fallback is
+   * "somebody else", which keeps the name visible rather than silently claiming the turn.
+   */
+  it("treats a turn as another human's when the reader is unknown", () => {
     mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" })]);
-    expect(screen.getByText("Grace: ship it")).toBeDefined();
+    expect(turnFor("ship it").className).toContain("items-start");
+    expect(screen.getByText("Grace")).toBeDefined();
+  });
+
+  it("names a run of turns by one person once", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
+        evt(1, "user_message", { userId: "u-2", name: "Grace", text: "please" }),
+      ],
+      { viewerUserId: "u-9" },
+    );
+    // Both turns really are on screen; one label between them, and the continuation sits tight
+    // against the turn it continues rather than opening a new block.
+    expect(screen.getByText("ship it")).toBeDefined();
+    expect(screen.getByText("please")).toBeDefined();
+    expect(screen.getAllByText("Grace")).toHaveLength(1);
+    expect(turnFor("ship it").className).toContain("mt-4");
+    expect(turnFor("please").className).toContain("mt-1");
+  });
+
+  /**
+   * `convert.ts` coerces a missing `userId`/`name` to `""`, so an id-only comparison would fold
+   * two anonymous-but-differently-named people into one block and hide the second name.
+   */
+  it("does not group two different people who both arrive without an id", () => {
+    mount(
+      [
+        evt(0, "user_message", { name: "Grace", text: "ship it" }),
+        evt(1, "user_message", { name: "Alan", text: "not yet" }),
+      ],
+      { viewerUserId: "u-9" },
+    );
+    expect(screen.getByText("Grace")).toBeDefined();
+    expect(screen.getByText("Alan")).toBeDefined();
+    expect(turnFor("not yet").className).toContain("mt-4");
+  });
+
+  /** No attribution at all means there is nothing to label - and no invented name to label with. */
+  it("labels an unattributed turn with nothing rather than a placeholder", () => {
+    mount([evt(0, "user_message", { text: "ship it" })], { viewerUserId: "u-9" });
+    expect(screen.getByText("ship it")).toBeDefined();
+    expect(screen.queryByText(/unknown/i)).toBeNull();
+  });
+
+  /** A user turn after an agent turn is a new block, whoever spoke last. */
+  it("does not group a turn that follows the agent", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
+        evt(1, "assistant_text", { text: "shipping" }),
+        evt(2, "user_message", { userId: "u-2", name: "Grace", text: "please" }),
+      ],
+      { viewerUserId: "u-9" },
+    );
+    expect(screen.getAllByText("Grace")).toHaveLength(2);
+    expect(turnFor("please").className).toContain("mt-4");
+  });
+
+  it("names both people when two humans alternate", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-2", name: "Grace", text: "ship it" }),
+        evt(1, "user_message", { userId: "u-3", name: "Alan", text: "not yet" }),
+      ],
+      { viewerUserId: "u-9" },
+    );
+    expect(screen.getByText("Grace")).toBeDefined();
+    expect(screen.getByText("Alan")).toBeDefined();
   });
 
   it("folds a tool result onto its call and expands the payload", () => {
