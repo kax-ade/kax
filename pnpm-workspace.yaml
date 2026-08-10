@@ -19,6 +19,7 @@ allowBuilds:
   '@prisma/engines': true
   esbuild: true
   node-datachannel: true
+  node-pty: true
   prisma: true
 minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.168'

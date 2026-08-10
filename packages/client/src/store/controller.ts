@@ -8,10 +8,13 @@ import type {
   OrgProjectNode,
   OrgWorkspaceNode,
   ProjectInfo,
+  PtyOutputMsg,
+  PtySnapshotMsg,
   Role,
   SpawnTargetMsg,
   Vendor,
 } from "@cadre/protocol";
+import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
@@ -40,6 +43,33 @@ export interface Controller {
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, text: string): void;
+  /**
+   * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
+   *
+   * Separate from {@link Controller.attach} because the two streams are separate on the wire and for
+   * a reason: `pty.output` is only sent to connections that asked, so a chat-only view is not made
+   * to carry a TUI's redraws. The frames are handed straight to the caller and **never written to
+   * the store** - invariant I4 keeps PTY bytes out of the normalized log, and a zustand write per
+   * output chunk would put a React render on every redraw of the agent's screen.
+   */
+  ptyAttach(sessionId: string, listener: (frame: PtySnapshotMsg | PtyOutputMsg) => void): () => void;
+  /**
+   * Ask for a fresh snapshot on an existing subscription - what a client does when it sees a gap in
+   * `pty.output.seq`, since the byte channel has no `fromSeq` to resume from. Re-attaching is
+   * idempotent on the daemon (`PtyBridge.attach` is keyed by connection), so this costs one snapshot
+   * and does not disturb the subscription.
+   */
+  ptyResync(sessionId: string): void;
+  /** Keystrokes for a session's terminal. `dataB64` is base64 of the raw bytes. */
+  sendPtyInput(sessionId: string, dataB64: string): void;
+  /**
+   * Move a conversation into `pty` mode: the T1 rebind that **restarts the agent process** (§4.1).
+   *
+   * `acceptTier: "T1"` is not a formality. The daemon computes the real tier and refuses anything
+   * above what the caller consented to, so sending it is the client asserting that it has told the
+   * user their agent is about to restart. Never call this without having done so.
+   */
+  enterPtyMode(sessionId: string, size?: { cols: number; rows: number }): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
   takeover(sessionId: string): void;
   grantRole(sessionId: string, userId: string, role: Role): void;
@@ -153,6 +183,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const attachCounts = new Map<string, number>();
 
   /**
+   * The same bookkeeping for the **terminal** channel, and kept apart from {@link attachCounts} on
+   * purpose: `session.attach` and `pty.attach` are independent subscriptions, so a chat tab closing
+   * must not stop the bytes a terminal tab beside it is still rendering, and vice versa. Counted for
+   * the reason the other one is - two terminal panes on one session are legitimate.
+   */
+  const ptyAttachCounts = new Map<string, number>();
+  /**
+   * Terminals waiting to be re-subscribed after a drop.
+   *
+   * The daemon forgets every `pty.attach` when a connection closes, and a byte channel gives the
+   * client no signal that it has: no gap arrives, because no frames arrive at all. Without this a
+   * terminal view survives a reconnect looking perfectly alive and is permanently dead. Drained by
+   * {@link resumeAttachments} for exactly the reason the transcript's set is - a list result is the
+   * one event that proves this connection can route this session.
+   */
+  const pendingPtyResume = new Set<string>();
+
+  /**
    * Sessions waiting to be re-attached, and the reason this is not simply done on `connected`.
    *
    * A fan-out reports "connected" the instant `MultiMachineTransport.connect()` resolves, which is
@@ -207,9 +255,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function resumeAttachments(sessionIds: Iterable<string>): void {
     for (const sessionId of sessionIds) {
-      if (!pendingResume.has(sessionId)) continue;
-      if (engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
+      if (pendingResume.has(sessionId)
+        && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
+      }
+      // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
+      // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
+      // fragment that happens to arrive next.
+      if (pendingPtyResume.has(sessionId) && engine.send({ type: "pty.attach", sessionId })) {
+        pendingPtyResume.delete(sessionId);
       }
     }
   }
@@ -281,6 +335,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     // The pool the engine has just let go must stop being fed. `reconcileFanout` is driven by a
     // store subscription, so without this a machine coming online during the backoff would be
     // added to a transport nothing is reading from - a second, invisible fan-out alongside the one
@@ -449,13 +504,46 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "project.lifecycle" && event.change === "added") {
       requestWorktrees(event.project);
     }
+    /**
+     * A refusal from the terminal channel, surfaced where a dismissable notice can render it.
+     *
+     * §7.2 R3 enforces every PTY write in `cadred`, and it refuses **by name** - "Alice holds the
+     * turn", "observer role is read-only". Those arrive as ordinary `session.event` errors, which is
+     * fine for a chat view (the transcript renders them) and useless for a terminal, which shows no
+     * transcript at all. So a keystroke that reached nothing would be perfectly silent.
+     *
+     * Read here rather than out of the store, because the store cannot keep them: `replyError` stamps
+     * every refusal `seq: 0`, and `insertBySeq` de-duplicates on (seq, kind) - so the *second* time
+     * somebody types into a session they do not hold, the transcript already holds a seq-0 error and
+     * drops the new one. Only the wire sees each refusal.
+     *
+     * Gated on `ptyAttachCounts`: this client has a terminal open on that session, so the notice has
+     * somewhere to render. A session with no terminal here keeps today's behaviour exactly - the error
+     * goes to the transcript and nowhere else.
+     *
+     * The wording is deliberately about **the daemon**, not about a keystroke. The gate proves a
+     * terminal is open, not that a `pty.input` caused this: a refused `session.rebind`, a refused
+     * takeover and a refused approval all reach the same connection, and calling one of those "the
+     * terminal refused that" would be a confident mis-attribution. The daemon's own message says which
+     * it was, and it is written to be read.
+     */
+    if (event.type === "session.event" && event.event.kind === "error" && ptyAttachCounts.has(event.sessionId)) {
+      const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
+      if (message !== "") {
+        store.getState().setSendFailure(event.sessionId, {
+          sessionId: event.sessionId,
+          what: "The daemon refused that",
+          reason: message,
+        });
+      }
+    }
     if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
       selectOnNextCreate = false;
       openSession(event.sessionId);
     }
     // The connection has proved it can route these sessions - see `pendingResume`. Under fan-out
     // one result speaks for one machine, so this runs per result rather than once per connect.
-    if (event.type === "session.list.result" && pendingResume.size > 0) {
+    if (event.type === "session.list.result" && (pendingResume.size > 0 || pendingPtyResume.size > 0)) {
       resumeAttachments(event.sessions.map((session) => session.sessionId));
     }
   });
@@ -594,6 +682,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // a second later.
     lastConnect = undefined;
     pendingResume.clear();
+    pendingPtyResume.clear();
     store.getState().clearSendFailures();
     disposeFanoutReconciler();
     fanoutTransport = undefined;
@@ -667,6 +756,65 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { type: "session.input", sessionId, userId, text, clientMsgId: `${userId}-${++msgCounter}` },
         { sessionId, failure: () => ({ sessionId, what: "Your message was not sent", draft: text }) },
       );
+    },
+    ptyAttach(sessionId, listener) {
+      // Its own engine subscription rather than a shared registry: `engine.onEvent` already
+      // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.
+      const unsubscribe = engine.onEvent((event) => {
+        if (event.type !== "pty.snapshot" && event.type !== "pty.output") return;
+        if (event.sessionId !== sessionId) return;
+        listener(event);
+      });
+      ptyAttachCounts.set(sessionId, (ptyAttachCounts.get(sessionId) ?? 0) + 1);
+      // A subscribe that could not be delivered is one the next live connection owes us. Attaching
+      // while the socket is down is normal: a restored terminal tab mounts before boot connects.
+      if (!engine.send({ type: "pty.attach", sessionId })) pendingPtyResume.add(sessionId);
+      let released = false;
+      return () => {
+        // Idempotent: React calls an effect's cleanup twice under StrictMode, and a second
+        // decrement would take the count below the panes that are still open.
+        if (released) return;
+        released = true;
+        unsubscribe();
+        const remaining = (ptyAttachCounts.get(sessionId) ?? 0) - 1;
+        if (remaining > 0) {
+          // `pty.detach` is per *connection*, so sending it now would stop the bytes reaching the
+          // terminal pane that stayed open.
+          ptyAttachCounts.set(sessionId, remaining);
+          return;
+        }
+        ptyAttachCounts.delete(sessionId);
+        pendingPtyResume.delete(sessionId);
+        engine.send({ type: "pty.detach", sessionId });
+      };
+    },
+    ptyResync(sessionId) {
+      if (!engine.send({ type: "pty.attach", sessionId })) pendingPtyResume.add(sessionId);
+    },
+    sendPtyInput(sessionId, dataB64) {
+      send(
+        { type: "pty.input", sessionId, dataB64 },
+        // No draft: these are keystrokes, and the terminal has not echoed them (the echo comes back
+        // from the PTY), so there is no text of the user's to hand back. What matters is that a
+        // keystroke which reached nothing does not look like one that was typed.
+        { sessionId, failure: () => ({ sessionId, what: "Your keystrokes were not sent" }) },
+      );
+    },
+    enterPtyMode(sessionId, size) {
+      engine.send({
+        type: "session.rebind",
+        sessionId,
+        to: {
+          mode: "pty",
+          cols: size?.cols ?? DEFAULT_PTY_COLS,
+          rows: size?.rows ?? DEFAULT_PTY_ROWS,
+        },
+        acceptTier: "T1",
+        // Deliberately not `interrupt`: §4.2 makes a rebind require idle, and interrupting a turn
+        // the agent is in the middle of is a second destructive act that needs its own consent.
+        // The daemon refuses with a reason, which the transcript shows.
+        interrupt: false,
+      });
     },
     decide(sessionId, requestId, decision) {
       const { userId } = store.getState();
@@ -772,6 +920,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       unsubscribeStatus?.();
       lastConnect = undefined;
       pendingResume.clear();
+      pendingPtyResume.clear();
       disposeFanoutReconciler();
       ownedFsClient?.dispose();
     },

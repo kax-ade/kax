@@ -32,4 +32,15 @@ if (typeof Element !== "undefined") {
   if (!Element.prototype.scrollIntoView) {
     Element.prototype.scrollIntoView = () => {};
   }
+  /**
+   * jsdom implements no scrolling at all, and assistant-ui's viewport auto-scroll calls this from a
+   * `requestAnimationFrame` - *after* the test that caused it has finished. That makes it an
+   * **unhandled error** rather than a failure: vitest reports "1 error" beside a green suite and warns
+   * that it might be causing false positives, which is exactly as much use as it sounds. Stubbed here
+   * with the rest of the jsdom gaps; nothing in this repo asserts on scroll offsets in jsdom, and the
+   * scrolling that is worth asserting is asserted in Chromium.
+   */
+  if (!Element.prototype.scrollTo) {
+    Element.prototype.scrollTo = () => {};
+  }
 }

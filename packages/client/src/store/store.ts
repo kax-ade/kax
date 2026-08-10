@@ -33,12 +33,19 @@ export type { ConnectionState } from "./context.js";
 export interface KeyBindings { navBack: string; navForward: string }
 
 /**
- * A command that never left the client.
+ * A command of this session's that did not take effect.
  *
- * `engine.send` reports non-delivery now, and this is where that report is kept so a human can see
- * it. It carries the **draft** for the one case that matters most: assistant-ui clears its composer
- * on submit, so without the text here a message typed into a dead connection is gone with no copy
- * anywhere - which is the failure this exists to stop.
+ * Two causes, one slot. It began as "a command that never left the client" - `engine.send` reports
+ * non-delivery, and this is where that report is kept so a human can see it - and PTY mode adds the
+ * other half: a write the daemon **received and refused**. §7.2 R3 puts lease enforcement in
+ * `cadred`, so a keystroke sent while somebody else holds the turn is answered by name and reaches
+ * no process. Both are "you did something and nothing happened", both need the same dismissable
+ * notice in the same place, and splitting them would mean two mechanisms for one sentence.
+ *
+ * It carries the **draft** for the case that matters most: assistant-ui clears its composer on
+ * submit, so without the text here a message typed into a dead connection is gone with no copy
+ * anywhere - which is the failure this exists to stop. A refusal carries a `reason` instead: the
+ * daemon's own words, which are written to be read.
  *
  * Held **per session**, and that is not tidiness. A single slot makes one session's successful send
  * erase another's only surviving draft, and one session's failure overwrite another's - so the
@@ -46,10 +53,15 @@ export interface KeyBindings { navBack: string; navForward: string }
  */
 export interface SendFailure {
   sessionId: string;
-  /** What did not reach the daemon, in the user's terms ("Your message", "Your approval"). */
+  /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
   what: string;
   /** The exact text that was typed, when there was one. */
   draft?: string;
+  /**
+   * Why, when the daemon said. Present exactly for a command that *was* delivered and refused;
+   * absent means it never left, which is the only case the connection can be blamed for.
+   */
+  reason?: string;
 }
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };

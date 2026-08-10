@@ -427,4 +427,93 @@ describe("controller send delivery", () => {
 
     expect(store.getState().sendFailures.size).toBe(0);
   });
+
+  it("reports keystrokes a dead connection could not carry", async () => {
+    // No draft: the PTY echoes keystrokes rather than the client, so there is no text of the user's
+    // to hand back. What must not happen is silence - a keystroke that reached nothing looks exactly
+    // like one the agent chose to ignore.
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.die();
+
+    controller.sendPtyInput("s-1", "aGk=");
+
+    expect(store.getState().sendFailures.get("s-1")).toEqual({
+      sessionId: "s-1",
+      what: "Your keystrokes were not sent",
+    });
+  });
+});
+
+/**
+ * The terminal channel across a drop.
+ *
+ * A byte stream gives a client no way to notice that its subscription is gone: the daemon forgets
+ * every `pty.attach` when the connection closes, and no gap arrives because no frames arrive at all.
+ * So a terminal view survives a reconnect looking perfectly alive and is permanently dead, which is
+ * the same class of defect the transcript's resume path was written for.
+ */
+describe("controller pty reconnect", () => {
+  it("re-attaches every open terminal once the connection can route it again", async () => {
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    controller.ptyAttach("s-1", () => {});
+    engine.sent.length = 0;
+
+    engine.die();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connected"));
+    // Before the list result there is nothing to prove the connection routes this session - see the
+    // transcript's version of this test.
+    expect(engine.sent.some((c) => c.type === "pty.attach")).toBe(false);
+
+    engine.fire(listResult("s-1"));
+
+    // No `fromSeq`: the byte channel has none, and the snapshot this answers with *is* the recovery.
+    expect(engine.sent.filter((c) => c.type === "pty.attach")).toEqual([
+      { type: "pty.attach", sessionId: "s-1" },
+    ]);
+  });
+
+  it("does not re-attach a terminal whose pane has been closed", async () => {
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    const release = controller.ptyAttach("s-1", () => {});
+    release();
+    engine.sent.length = 0;
+
+    engine.die();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connected"));
+    engine.fire(listResult("s-1"));
+
+    expect(engine.sent.some((c) => c.type === "pty.attach")).toBe(false);
+  });
+
+  it("resumes a terminal even when no transcript was open on that session", async () => {
+    // The two subscriptions are independent, so the pty set cannot be derived from the transcript's.
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    controller.ptyAttach("s-1", () => {});
+    engine.sent.length = 0;
+
+    engine.die();
+    await vi.waitFor(() => expect(store.getState().connection).toBe("connected"));
+    engine.fire(listResult("s-1"));
+
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(0);
+    expect(engine.sent.filter((c) => c.type === "pty.attach")).toHaveLength(1);
+  });
+
+  it("subscribes for real on the next live connection when it mounted into a dead one", async () => {
+    // A restored terminal tab mounts before boot has connected, which is the ordinary case rather
+    // than an edge one.
+    const { store, engine, controller } = setup({ enabled: false });
+    controller.ptyAttach("s-1", () => {});
+    expect(engine.sent.some((c) => c.type === "pty.attach")).toBe(false);
+
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+
+    expect(engine.sent.filter((c) => c.type === "pty.attach")).toHaveLength(1);
+    expect(store.getState().connection).toBe("connected");
+  });
 });

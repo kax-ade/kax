@@ -153,8 +153,33 @@ const PROJECT: ProjectInfo = {
   health: "ok",
 };
 
+/**
+ * A second session, running in a terminal, so the PTY view is exercised on the entry that ships.
+ *
+ * `mode: "pty"` is what gates the terminal entry in the view switch, exactly as a worktree gates the
+ * diff. Its own session rather than a rebind of the first: this spec is about the app coming up and
+ * rendering, not about the rebind path, which `e2e/terminal.spec.ts` drives.
+ */
+const PTY_SESSION: SessionSummary = {
+  sessionId: "boot-terminal",
+  machineId: "local",
+  vendor: "claude",
+  cwd: "C:/work/cadre",
+  name: "Run it in a terminal",
+  projectId: "project-boot",
+  status: "running",
+  startedAt: "2026-08-10T12:05:00.000Z",
+  modifiedAt: "2026-08-10T12:31:00.000Z",
+  lastSeq: 0,
+  class: "app-managed",
+  mode: "pty",
+};
+
 /** One line of agent output, so "the pane opened" and "the pane has content" stay distinguishable. */
 const TRANSCRIPT_LINE = "The ordering invariant is restored.";
+
+/** The same, for the byte channel: text that can only be on screen if the snapshot was rendered. */
+const TERMINAL_LINE = "42 passed";
 
 /**
  * The smallest daemon that can answer a boot: a roster, a project list, and a transcript on attach.
@@ -162,15 +187,39 @@ const TRANSCRIPT_LINE = "The ordering invariant is restored.";
  * Deliberately the real `TransportServer` rather than a hand-rolled socket, so the frame encoding,
  * the protocol-version handshake and the reply routing are the ones cadred uses.
  */
-function stubDaemonHost(): SessionHost {
+function stubDaemonHost(received: ClientCommandMsg[] = []): SessionHost {
   return {
     handle(command: ClientCommandMsg, ctx: ReplyContext) {
+      received.push(command);
       if (command.type === "session.list") {
-        ctx.reply({ type: "session.list.result", sessions: [SESSION] });
+        ctx.reply({ type: "session.list.result", sessions: [SESSION, PTY_SESSION] });
         return;
       }
       if (command.type === "project.list") {
         ctx.reply({ type: "project.list.result", projects: [PROJECT] });
+        return;
+      }
+      /**
+       * The terminal channel, answered the way `PtyBridge` answers it: exactly one snapshot, then
+       * deltas. `seq: -1` on the snapshot is what a bridge reports for a ring with nothing in it yet,
+       * so the first chunk is seq 0 - the off-by-one this client has to get right.
+       */
+      if (command.type === "pty.attach") {
+        ctx.reply({
+          type: "pty.snapshot",
+          sessionId: command.sessionId,
+          cols: 80,
+          rows: 24,
+          seq: -1,
+          dataB64: Buffer.from("$ pnpm test\r\n").toString("base64"),
+          truncated: false,
+        } satisfies DaemonEventMsg);
+        ctx.reply({
+          type: "pty.output",
+          sessionId: command.sessionId,
+          seq: 0,
+          dataB64: Buffer.from(`${TERMINAL_LINE}\r\n`).toString("base64"),
+        } satisfies DaemonEventMsg);
         return;
       }
       if (command.type === "session.attach") {
@@ -190,10 +239,13 @@ function stubDaemonHost(): SessionHost {
 }
 
 let daemon: TransportServer | undefined;
+/** Every command the stub received, so a keystroke's journey out of the app can be asserted. */
+let received: ClientCommandMsg[] = [];
 
 /** Point the app's persisted `daemonUrl` at the stub, before any of its own scripts run. */
 async function bootAgainstStubDaemon(page: Page): Promise<void> {
-  daemon = new TransportServer(stubDaemonHost(), { port: 0 });
+  received = [];
+  daemon = new TransportServer(stubDaemonHost(received), { port: 0 });
   await daemon.start();
   const settings = {
     daemonUrl: `ws://127.0.0.1:${daemon.port}`,
@@ -252,6 +304,73 @@ test("the real entry shows the daemon's conversations, and opens one", async ({ 
     page.locator(`[data-cadre-session-pane][data-session-id='${SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
   await expect(page.getByText(TRANSCRIPT_LINE)).toBeVisible({ timeout: 15_000 });
+
+  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
+});
+
+/**
+ * The terminal, on the entry that ships.
+ *
+ * Every other terminal gate loads `scenarios.html`, whose entry starts the workbench *before* it
+ * renders. A view that works there and not in the app is precisely the failure this repo has already
+ * shipped once - the parts came up empty because an effect sampled "is the workbench started" a single
+ * time - so the terminal is opened here the way a user opens it: click the session, click Terminal in
+ * the view switch, and let the editor part build the pane.
+ */
+test("the real entry opens a terminal tab and renders the daemon's bytes into it", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  await bootAgainstStubDaemon(page);
+
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats, "the CHATS view never rendered - did the workbench start?").toBeVisible({
+    timeout: 30_000,
+  });
+  await chats.getByRole("button", { name: /^open session Run it in a terminal/ }).click();
+  await expect(
+    page.locator(`[data-cadre-session-pane][data-session-id='${PTY_SESSION.sessionId}']`),
+  ).toHaveCount(1, { timeout: 15_000 });
+
+  // The switch offers the terminal because the *binding* is a PTY, and clicking it opens a second tab
+  // for the same session - which only works because view kind is part of editor identity.
+  await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
+  await expect(
+    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
+  ).toHaveCount(1, { timeout: 15_000 });
+
+  // The bytes are on screen: the snapshot, and the delta that followed it.
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText("pnpm test", { timeout: 15_000 });
+  await expect(rows).toContainText(TERMINAL_LINE);
+
+  /**
+   * Activating the tab puts the keyboard *in the terminal*, with nothing focusing it by hand.
+   *
+   * The editor pane focuses one opted-in element (`workbench/panes.tsx`), and until this increment the
+   * only marker it knew was the transcript composer - so a terminal tab would have taken focus on the
+   * container and typed nowhere. Switching away and back is what makes this the pane's `focus()` rather
+   * than the click landing on the textarea.
+   */
+  await page.locator(".tabs-container .tab", { hasText: PTY_SESSION.name! }).first().click();
+  // The transcript tab really did take the keyboard, so the terminal has genuinely lost it.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Message");
+
+  await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-cadre-terminal")))
+    .toBe("");
+
+  // And typing into it reaches the daemon as `pty.input` - the half a screenshot cannot show.
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => received.filter((command) => command.type === "pty.input").length)
+    .toBeGreaterThan(0);
+  expect(received.find((command) => command.type === "pty.input")).toMatchObject({
+    sessionId: PTY_SESSION.sessionId,
+    // base64 of CR: the raw byte a terminal sends for Enter.
+    dataB64: "DQ==",
+  });
 
   expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
 });

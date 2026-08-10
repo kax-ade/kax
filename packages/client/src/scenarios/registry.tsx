@@ -105,7 +105,7 @@ declare global {
     __cadreWorkbench?: {
       panes: {
         /** `kind` defaults to the transcript, exactly as it does in the app. */
-        openSession(sessionId: string, kind?: "chat" | "diff"): Promise<void>;
+        openSession(sessionId: string, kind?: "chat" | "terminal" | "diff"): Promise<void>;
         closeSession(sessionId: string): Promise<void>;
         activeSessionId(): string | undefined;
         setSessionDirty(sessionId: string, dirty: boolean): void;
@@ -519,6 +519,170 @@ function seedActiveTranscript(store: StoreApi<SessionState>, sessionId = "sessio
   );
   seedTranscript(store, sessionId, transcriptSample());
   return sessionId;
+}
+
+/**
+ * A session running in a terminal, with real bytes coming down the real channel.
+ *
+ * The frames go out through `MockSessionTransport`, so they travel the production path -
+ * `engine.onEvent` -> `controller.ptyAttach` -> `ptyAction` -> `xterm.write()` - rather than being
+ * poured into the renderer from the side. That is what makes the screenshot evidence of anything: a
+ * terminal painted from a fixture string would look identical and prove nothing.
+ *
+ * The `data-scenario-loading` sentinel is load-bearing. `markReady` waits for it to disappear, and
+ * xterm is loaded on demand, so without it a shot is taken of an empty pane while the module is still
+ * in flight - and the Playwright assertions on the same page pass anyway, because they auto-retry.
+ * That disagreement between the shot and the gate is exactly what this framework exists to prevent.
+ */
+function ScenarioTerminal({
+  mock,
+  sessionId,
+  chunks,
+  settleOn,
+  kind = "terminal",
+}: {
+  mock: MockSessionTransport;
+  sessionId: string;
+  /** The screen, in the order the daemon would have produced it. The first entry is the snapshot. */
+  chunks: string[];
+  /** Text that only appears once the bytes have been rendered. */
+  settleOn: string;
+  kind?: "chat" | "terminal" | "diff";
+}) {
+  const [painted, setPainted] = useState(false);
+
+  useEffect(() => {
+    const [screen, ...rest] = chunks;
+    mock.emit({
+      type: "pty.snapshot",
+      sessionId,
+      cols: 80,
+      rows: 24,
+      // -1 is what a bridge reports for a ring with nothing in it yet, so the first chunk is seq 0.
+      seq: -1,
+      dataB64: b64(new TextEncoder().encode(screen ?? "")),
+      truncated: false,
+    });
+    rest.forEach((chunk, index) => {
+      mock.emit({ type: "pty.output", sessionId, seq: index, dataB64: b64(new TextEncoder().encode(chunk)) });
+    });
+  }, [mock, sessionId, chunks]);
+
+  useEffect(() => {
+    if (painted) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (document.querySelector(".xterm-rows")?.textContent?.includes(settleOn)) {
+        setPainted(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [painted, settleOn]);
+
+  return (
+    <>
+      {painted ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} kind={kind} onOpenView={() => {}} />
+    </>
+  );
+}
+
+/**
+ * A plausible agent screen, as the bytes a PTY actually emits.
+ *
+ * Split into a snapshot plus deltas so the scenario exercises both halves of the channel: the first
+ * entry is what a late joiner is handed, the rest arrive as `pty.output` and must land in order.
+ */
+const TERMINAL_SCREEN: string[] = [
+  "\u001b[1m\u001b[38;5;208m*\u001b[39m Claude Code\u001b[0m \u001b[2mv2.1.0\u001b[0m\r\n"
+  + "\u001b[2m  C:/work/cadre  -  claude-opus-4\u001b[0m\r\n\r\n"
+  + "\u001b[32m>\u001b[0m run the transport tests\r\n\r\n",
+  "\u001b[36m*\u001b[0m \u001b[1mBash\u001b[0m(pnpm --filter @cadre/transport test)\r\n",
+  "\u001b[2m  |\u001b[0m \u001b[32mv\u001b[0m src/relay.test.ts \u001b[2m(18)\u001b[0m\r\n",
+  "\u001b[2m  |\u001b[0m \u001b[32mv\u001b[0m src/webrtc.test.ts \u001b[2m(24)\u001b[0m\r\n",
+  "\u001b[2m  +\u001b[0m \u001b[1m\u001b[32m42 passed\u001b[0m\r\n\r\n",
+  "\u001b[36m*\u001b[0m All three suites are green.\r\n\r\n\u001b[32m>\u001b[0m \u001b[7m \u001b[0m",
+];
+
+/** The line that only exists once the deltas have been written, not just the snapshot. */
+const TERMINAL_SETTLE = "42 passed";
+
+/** A session whose live binding is a PTY, which is what gates the terminal view. */
+function seedPtySession(store: StoreApi<SessionState>, sessionId = "session-pty"): string {
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(
+    store,
+    claudeSession(sessionId, "C:/work/cadre", {
+      machineId: "machine-studio",
+      name: "run the transport tests",
+      lastSeq: 5,
+      mode: "pty",
+      model: "claude-opus-4",
+      projectId: "project-cadre",
+      worktreeId: "wt-terminal",
+    }),
+    { active: true },
+  );
+  seedTranscript(store, sessionId, transcriptSample());
+  return sessionId;
+}
+
+/**
+ * The other half of what the `diff` entry is gated on: a worktree, a VCS that reports file status,
+ * and some files to report. Without all three the switch is right to hide it, which would make a
+ * screenshot of "all three states" impossible to take.
+ */
+function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string): void {
+  const session = store.getState().sessions.get(sessionId);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  store.getState().applyEvent({
+    type: "worktree.list.result",
+    projectId: "project-cadre",
+    worktrees: [{
+      worktreeId: session?.worktreeId ?? "wt-terminal",
+      projectId: "project-cadre",
+      ref: "feat/pty-mode",
+      path: "C:/work/cadre-pty",
+      isPrimary: false,
+      status: { state: "dirty", changedFiles: 2 },
+      lastActivityAt: "2026-06-15T09:20:00.000Z",
+    }],
+  });
+  store.getState().applyEvent({
+    type: "worktree.status",
+    worktreeId: session?.worktreeId ?? "wt-terminal",
+    status: { state: "dirty", changedFiles: 2 },
+    files: [
+      { path: "packages/client/src/components/terminal/TerminalView.tsx", status: "added" },
+      { path: "packages/client/src/components/SessionPanel.tsx", status: "modified" },
+    ],
+  });
+}
+
+/**
+ * The consent dialog, already open.
+ *
+ * Through the button a user would press rather than by rendering the dialog directly: the pairing of
+ * action and consent is the rule §7.1 states, so a screenshot that bypassed the button would not be
+ * evidence that the button asks.
+ */
+function OpenEnterTerminalDialog({ sessionId }: { sessionId: string }) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const buttons = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    buttons.find((button) => button.textContent?.startsWith("Run in a terminal"))?.click();
+  }, []);
+
+  return (
+    <div ref={host} className="h-full">
+      <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />
+    </div>
+  );
 }
 
 function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
@@ -1994,6 +2158,133 @@ export const SCENARIOS: Scenario[] = [
         draft: "rebase onto main and rerun the transport tests",
       });
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-terminal",
+    title: "Session - running in a terminal",
+    description:
+      "PTY mode: the vendor CLI under a daemon-owned pseudo-terminal, its bytes rendered here. The "
+      + "screen is fixed at the binding's 80x24 and letterboxed (§7.3) - there is no resize path, "
+      + "because changing the size is a T1 rebind.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTerminal mock={mock} sessionId={sessionId} chunks={TERMINAL_SCREEN} settleOn={TERMINAL_SETTLE} />,
+      );
+    },
+  },
+  {
+    id: "session-terminal-light",
+    title: "Session - running in a terminal (light)",
+    description:
+      "The same terminal on a light theme. xterm's own default palette is black-on-white-text, so "
+      + "this is the shot that catches a terminal that ignored the app's colours.",
+    render() {
+      const { store, controller, mock } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      const sessionId = seedPtySession(store);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTerminal mock={mock} sessionId={sessionId} chunks={TERMINAL_SCREEN} settleOn={TERMINAL_SETTLE} />,
+      );
+    },
+  },
+  {
+    id: "session-terminal-refused",
+    title: "Session - a keystroke the daemon refused",
+    description:
+      "Every PTY write is lease-gated in cadred and refused by name (§7.2 R3). A terminal renders no "
+      + "transcript for that error to land in, so without this notice a keystroke that reached no "
+      + "process would be indistinguishable from one the agent ignored.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      store.getState().setSendFailure(sessionId, {
+        sessionId,
+        what: "The daemon refused that",
+        reason: "Dana holds the turn; acquire it before writing to this session",
+      });
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioTerminal mock={mock} sessionId={sessionId} chunks={TERMINAL_SCREEN} settleOn={TERMINAL_SETTLE} />,
+      );
+    },
+  },
+  {
+    id: "session-views-terminal",
+    title: "Session views - the transcript of a PTY session",
+    description:
+      "The chat | terminal | diff switch with all three available, on the transcript. The status line "
+      + "is §7.2 R1: PTY events are turn-granular, so the terminal runs ahead of this view and saying "
+      + "so is what keeps side-by-side viewing from reading as broken.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "session-views-terminal-light",
+    title: "Session views - the transcript of a PTY session (light)",
+    description: "The same switch on a light theme.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "session-views-diff",
+    title: "Session views - the diff of a PTY session",
+    description:
+      "The third state of the switch. The entry the reader is on is marked rather than disabled, so it "
+      + "stays in the tab order.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="diff" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "session-enter-terminal",
+    title: "Session - the consent that entering PTY mode needs",
+    description:
+      "Entering PTY mode is a T1 rebind: it restarts the agent process, so §7.1 says it cannot be a "
+      + "silent toggle. The dialog names the three consequences a user cannot discover afterwards.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-sdk");
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId,
+        change: "created",
+        summary: { ...store.getState().sessions.get(sessionId)!, mode: "sdk" },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <OpenEnterTerminalDialog sessionId={sessionId} />,
+      );
     },
   },
   {

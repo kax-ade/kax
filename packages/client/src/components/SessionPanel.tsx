@@ -6,6 +6,9 @@ import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
+import { SendFailureNotice } from "./SendFailureNotice.js";
+import { EnterTerminalAction, SessionViewSwitch } from "./SessionViewSwitch.js";
+import { TerminalView } from "./terminal/TerminalView.js";
 import { useController, useSessionState } from "../react/context.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
@@ -50,11 +53,10 @@ export function SessionPanel({
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
   const connection = useSessionState((s) => s.connection);
-  // The one command of this session's that never left the client, if there is one. Kept out of the
-  // transcript deliberately: it is not something the agent said, and a synthetic transcript line
-  // would be indistinguishable from one after a reload.
-  const sendFailure = useSessionState((s) => s.sendFailures.get(sessionId));
-  const setSendFailure = useSessionState((s) => s.setSendFailure);
+  // A command of this session's that did not take effect is rendered by `SendFailureNotice`, which
+  // subscribes to the store itself and which the terminal view shares. Kept out of the transcript
+  // deliberately: it is not something the agent said, and a synthetic transcript line would be
+  // indistinguishable from one after a reload.
   // The id the daemon knows this client by, so presence, the turn lock and the transcript all
   // agree on who "I" am. In a relay context that is the relay account, not the per-install local
   // id - which is what `client.hello` announces there, and what a shared session stamps a turn
@@ -87,6 +89,25 @@ export function SessionPanel({
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
   const leaseSuffix = holder && turn?.expiresAt ? ` - lease until ${formatLease(turn.expiresAt)}` : "";
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
+  /**
+   * The terminal view exists exactly while the live binding is a PTY (§7.1), which is the same shape
+   * of condition `canDiff` is: a view is offered when there is something behind it, not always.
+   *
+   * `mode` is optional on the summary because a daemon older than the conversation/binding split
+   * omits it - so an absent mode is "this daemon has no PTY mode", not "maybe".
+   */
+  const isPty = session?.mode === "pty";
+  /**
+   * Whether *entering* PTY mode is on offer. A mirror is not ours to rebind (its process belongs to
+   * whoever started it - take over first), an ended session has nothing to restart, and an observer
+   * may not change the binding; the daemon enforces all three, and hiding the button keeps it from
+   * being an invitation to be refused.
+   */
+  const canEnterPty = !readOnly && !isObserver && status === "running" && session?.mode !== undefined && !isPty;
+  // The current kind is always present - see `SessionViewSwitch`.
+  const viewKinds: SessionViewKind[] = ["chat"];
+  if (isPty || kind === "terminal") viewKinds.push("terminal");
+  if (canDiff || kind === "diff") viewKinds.push("diff");
 
   const resolvedIds = new Set(
     events
@@ -153,6 +174,55 @@ export function SessionPanel({
   }
 
   /**
+   * The `chat | terminal | diff` switch, and the one action that is not a view change.
+   *
+   * Rendered in every kind of tab, because a reader who has opened a terminal needs the way back as
+   * much as a reader in the transcript needs the way out. `onOpenView` is what makes it work at all -
+   * it is injected (see the component header), and without it there is nothing to render.
+   */
+  const viewBar = onOpenView && (viewKinds.length > 1 || canEnterPty) ? (
+    <div className="flex items-center gap-2 border-b border-border px-3 py-0.5 text-[10px]">
+      {/*
+        A switch with one entry is noise, not orientation: it offers no destination and says nothing
+        the tab title does not. It appears when there is somewhere to go.
+      */}
+      {viewKinds.length > 1 ? (
+        <SessionViewSwitch current={kind} kinds={viewKinds} onOpenView={onOpenView} />
+      ) : null}
+      {canEnterPty && session ? (
+        <EnterTerminalAction
+          vendor={session.vendor}
+          onConfirm={() => {
+            // Both halves, in the order §7.1 sets out: the rebind (T1, restarts the process) and the
+            // view switch (free). The terminal tab opens straight away and waits for its snapshot -
+            // it is the surface that will show the daemon's refusal if the rebind is declined.
+            controller.enterPtyMode(sessionId);
+            onOpenView("terminal");
+          }}
+        />
+      ) : null}
+    </div>
+  ) : null;
+
+  /**
+   * A terminal tab renders only the terminal.
+   *
+   * No composer, for a sharper reason than the diff tab's: in PTY mode the *terminal* is the input
+   * channel (§7.2 R2), so a second text box beside it would be a second way to write to one process
+   * with no echo of its own. Keyed on the session, because the view holds a screen and a sequence
+   * cursor that mean nothing for another one - see `TerminalView`.
+   */
+  if (kind === "terminal") {
+    return (
+      <div className="flex h-full min-w-0 flex-col bg-background">
+        {session ? <SessionHeader session={session} /> : null}
+        {viewBar}
+        <TerminalView key={sessionId} sessionId={sessionId} onOpenChat={() => onOpenView?.("chat")} />
+      </div>
+    );
+  }
+
+  /**
    * A diff tab renders only the diff.
    *
    * Deliberately no composer and no approval prompt: those belong to the
@@ -168,13 +238,7 @@ export function SessionPanel({
     return (
       <div className="flex h-full min-w-0 flex-col bg-background">
         {session ? <SessionHeader session={session} /> : null}
-        {onOpenView ? (
-          <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
-            <button type="button" className="rounded px-2 hover:bg-accent" onClick={() => onOpenView("chat")}>
-              Open transcript
-            </button>
-          </div>
-        ) : null}
+        {viewBar}
         {canDiff && session?.worktreeId ? (
           <DiffSummary worktreeId={session.worktreeId} />
         ) : (
@@ -200,13 +264,37 @@ export function SessionPanel({
     */
     <div {...{ [PROMPT_SCOPE_ATTR]: sessionId }} className="flex h-full min-w-0 flex-col bg-background">
       {session ? <SessionHeader session={session} /> : null}
-      {canDiff && onOpenView ? (
-        <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
-          {/* Its own tab rather than a toggle, so the diff can sit beside the transcript. */}
-          <button type="button" className="rounded px-2 hover:bg-accent" onClick={() => onOpenView("diff")}>
-            Open diff
-          </button>
-        </div>
+      {viewBar}
+      {/*
+        §7.2 R1, "terminal leads chat", stated where it can be read.
+
+        In PTY mode structured events are turn-granular and in SDK mode they are token-granular
+        (§3.2), and the design is explicit that this "is inherent and cannot be closed": an
+        interactive TUI and `--output-format stream-json` are mutually exclusive. So a reader who
+        flipped a conversation to a terminal finds their transcript *less* live than it was, and
+        without saying so, side-by-side viewing reads as broken.
+
+        This is the standing fact, not the per-turn indicator §7.2 R1 also asks for. A live
+        "turn in progress" light has to be driven by PTY activity, and the only sources of that are a
+        second subscription to the byte stream from a view that would discard every byte, or a
+        daemon-side activity signal that does not exist yet. Neither is worth a render per redraw of
+        the agent's screen, so the affordance here is honest about the lag rather than animated about
+        it, and the gap is recorded instead of quietly dropped.
+      */}
+      {isPty ? (
+        <p
+          role="status"
+          aria-label="turn granularity"
+          className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+        >
+          Running in a terminal - this transcript arrives a whole turn at a time, so the terminal is
+          ahead of it.{" "}
+          {onOpenView ? (
+            <button type="button" className="underline hover:text-foreground" onClick={() => onOpenView("terminal")}>
+              Open the terminal
+            </button>
+          ) : null}
+        </p>
       ) : null}
       {/*
         `role="status"`: who else is in the session changes without the reader doing anything, and a
@@ -337,31 +425,7 @@ export function SessionPanel({
           Above the composer, not in the transcript: what the user typed is *still theirs*, and the
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
-        {sendFailure ? (
-          <div
-            role="alert"
-            aria-label="message not sent"
-            className="m-2 rounded-md border border-destructive/50 px-3 py-2 text-sm"
-          >
-            <div className="flex items-start gap-2">
-              <p className="min-w-0 flex-1 text-destructive">
-                {sendFailure.what} - there is no connection to the daemon. Reconnect and send it again.
-              </p>
-              <button
-                type="button"
-                className="shrink-0 rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
-                onClick={() => setSendFailure(sessionId)}
-              >
-                Dismiss
-              </button>
-            </div>
-            {sendFailure.draft ? (
-              <p className="mt-1 whitespace-pre-wrap break-words rounded bg-muted px-2 py-1 text-xs text-foreground">
-                {sendFailure.draft}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+        <SendFailureNotice sessionId={sessionId} />
         {readOnly && status === "running" ? (
           <div className="m-2 rounded-md border border-border px-3 py-2">
             <button
