@@ -10,6 +10,8 @@ import {
   ArchiveClient,
   RelayForwarder,
   SessionKeyStore,
+  type ConversationStore,
+  type LiveSessionRecord,
   // Imported rather than re-declared here: this file used to keep its own two-entry copy of the
   // filesystem command list, so every operation added to the daemon after `fs.listDir` fell
   // through to the session host and was answered by nobody.
@@ -133,6 +135,16 @@ export async function startDaemon(
     startedBy?: DaemonInfoResultMsg["startedBy"];
     token?: string;
     nonce?: string;
+    /**
+     * Conversation/binding metadata store (§2.2). Defaults to SQLite under the state dir.
+     *
+     * Forwarded from here and not only from `createSessionHostHandle`, which already took it,
+     * because `startDaemon` is the composition root that owns the boot-time `live_session`
+     * reconciliation below — and a reconciliation whose store cannot be substituted is a
+     * reconciliation whose *ordering* cannot be tested. It was asserted in a comment and nowhere
+     * else, which is exactly how the `options.host` hole below survived.
+     */
+    conversations?: ConversationStore;
   } = {},
 ): Promise<DaemonHandle> {
   let discovery: MirrorDiscovery | undefined;
@@ -170,6 +182,7 @@ export async function startDaemon(
         stateDir: options.stateDir,
         worktreeRoot: options.worktreeRoot,
         adapterRegistry: options.adapterRegistry,
+        ...(options.conversations === undefined ? {} : { conversations: options.conversations }),
         sessionKeyStore,
         onSessionKeyRotated: (sessionId, newKey) => {
           for (const forwarder of forwarders) void forwarder.republishSessionKey(sessionId, newKey);
@@ -228,20 +241,14 @@ export async function startDaemon(
     // Rows only survive a daemon that *died*, so each is either a PTY whose process went with it —
     // reaped here — or one somehow still running, which this daemon cannot adopt (a PTY master is not
     // inheritable). Non-fatal: a metadata read must not stop a daemon from serving.
-    if (manager !== undefined) {
-      try {
-        const foreign = await manager.reconcileLiveSessions();
-        for (const row of foreign) {
-          console.warn(
-            `[cadre] ${row.nativeSessionId} is still running as pid ${row.pid} in ${row.cwd}, from a `
-            + `terminal an earlier daemon owned. CADRE cannot drive it; resuming that conversation is `
-            + `refused until it exits.`,
-          );
-        }
-      } catch (err) {
-        console.warn("[cadre] reconciling live terminal sessions failed:", err);
-      }
-    }
+    //
+    // Taken from the **composed host**, not from the locally-built `manager`. Reading the local one
+    // meant a caller supplying `options.host` reconciled nothing at all: the port came up with the
+    // guard empty, and one-live-binding across a daemon restart quietly stopped holding for every
+    // embedder — the desktop app, the wrapper's own tests, anything driving `startDaemon` with its
+    // own `SessionManager`. The hole was invisible because it had no symptom until two CLIs were
+    // writing one transcript.
+    await reconcileLiveSessionsOn(host);
     await server.start();
     boundPort = server.port;
     // The lock record and the log banner are written only once the server is answering, so a client
@@ -317,6 +324,34 @@ export async function startDaemon(
   } catch (err) {
     lock?.release();
     throw err;
+  }
+}
+
+/**
+ * Reconcile `live_session` against what is actually running, for whatever host this daemon was given.
+ *
+ * Structural rather than a `manager !== undefined` check, because the property that matters is "this
+ * host can answer for the terminals a previous daemon left behind", and that is true of a
+ * `SessionManager` however it arrived — built here, or handed in by an embedder. A host that is not
+ * one (a test double, a future remote host) simply has nothing to reconcile, which is the honest
+ * answer rather than a silent skip for the case that does.
+ *
+ * Never throws: a metadata read must not stop a daemon from serving, and the in-process half of
+ * invariant I1 (`conversationOf`) is unaffected either way.
+ */
+async function reconcileLiveSessionsOn(host: SessionHost): Promise<void> {
+  const reconcile = (host as { reconcileLiveSessions?: () => Promise<LiveSessionRecord[]> }).reconcileLiveSessions;
+  if (typeof reconcile !== "function") return;
+  try {
+    for (const row of await reconcile.call(host)) {
+      console.warn(
+        `[cadre] ${row.nativeSessionId} is still running as pid ${row.pid} in ${row.cwd}, from a `
+        + `terminal an earlier daemon owned. CADRE cannot drive it; resuming that conversation is `
+        + `refused until it exits.`,
+      );
+    }
+  } catch (err) {
+    console.warn("[cadre] reconciling live terminal sessions failed:", err);
   }
 }
 

@@ -938,3 +938,249 @@ describe("reading live_session back (§2.2)", () => {
     await second.mgr.stopAll();
   });
 });
+
+/**
+ * The reserved vendor-flag namespace, enforced by the **daemon** rather than by one client (§3.1).
+ *
+ * `cadre run` already refused these in its own `--` passthrough, which binds `cadre run` and nothing
+ * else: `args.cliArgs` reaches the vendor command line from any caller — the desktop app, a script, a
+ * relay peer — and the pty adapter appends it *after* the identity the daemon minted, so the last
+ * `--resume` on the line wins. Every test here spawns through `SessionManager.handle`, which is the
+ * surface those other callers use; a CLI-only test passing is exactly the hole being closed.
+ */
+describe("the daemon owns the identity-flag namespace, not one client (§3.1)", () => {
+  const ctx = { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: () => {} };
+
+  function managerFor(adapters: AgentAdapter[]): { mgr: SessionManager; events: DaemonEventMsg[] } {
+    const registry = new AdapterRegistry();
+    for (const adapter of adapters) registry.register(adapter);
+    const events: DaemonEventMsg[] = [];
+    const mgr = new SessionManager({
+      registry, newId: () => "s-1", newConversationId: () => "c-1", now: () => "T",
+    });
+    mgr.onEvent((event) => events.push(event));
+    return { mgr, events };
+  }
+
+  const errorsIn = (events: DaemonEventMsg[]): string =>
+    events
+      .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "error")
+      .map((e) => JSON.stringify(e.event.data)).join();
+
+  it("refuses every reserved claude flag in cliArgs, whichever spelling a caller uses", async () => {
+    // `--from-pr` is here because a *measured* probe found it: under a PTY, `claude --session-id
+    // <uuid> --from-pr 999999` ignored the pinned id and opened the interactive Resume picker. The
+    // hand-written CLI list never had it, which is what a client-side allowlist costs.
+    for (const cliArgs of [
+      ["--session-id", "x"], ["--resume", "x"], ["-r", "x"], ["--continue"], ["-c"],
+      ["--fork-session"], ["--from-pr", "42"], ["--resume=x"], ["--verbose", "--resume", "x"],
+      // The two forms whole-token matching missed, both measured against the real CLI: a short
+      // option with its value attached, and one inside a cluster.
+      ["-r11111111-2222-4333-8444-555555555555"], ["-pc"],
+    ]) {
+      const { adapter, starts } = ptyAdapter();
+      const { mgr, events } = managerFor([adapter]);
+      mgr.handle(
+        { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty", cliArgs } },
+        ctx,
+      );
+      await flush();
+      expect(starts, cliArgs.join(" ")).toHaveLength(0);
+      expect(errorsIn(events), cliArgs.join(" ")).toMatch(/is reserved by the daemon/);
+      await mgr.stopAll();
+    }
+  });
+
+  it("refuses before the adapter is even resolved, because the request is wrong either way", async () => {
+    // No pty adapter registered at all: the answer must still be about the flag, not about the mode.
+    const { mgr, events } = managerFor([sdkAdapter().adapter]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty", cliArgs: ["--resume", "x"] } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).toMatch(/--resume is reserved by the daemon/);
+    expect(errorsIn(events)).not.toMatch(/no adapter/);
+    await mgr.stopAll();
+  });
+
+  it("lets everything else through untouched — the escape hatch is still an escape hatch", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const { mgr, events } = managerFor([adapter]);
+    const cliArgs = ["--verbose", "--add-dir", "/x", "--dangerously-skip-permissions"];
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty", cliArgs } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).toBe("");
+    expect(latest().opts.args?.cliArgs).toEqual(cliArgs);
+    await mgr.stopAll();
+  });
+
+  it("is per vendor: `-c` is --continue for claude and --config for codex", async () => {
+    // The reason the table is not one flat set. Refusing `codex -c model=o3` as an identity smuggle
+    // would break an ordinary config override to guard a flag codex does not have.
+    const codex: AgentAdapter = {
+      id: "codex-app-server", vendor: "codex", capabilities: { interactiveApprovals: true },
+      async start() {
+        const queue = new AsyncEventQueue<NormalizedEvent>();
+        return {
+          events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); },
+        };
+      },
+    };
+    const { mgr, events } = managerFor([codex]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/work", args: { cliArgs: ["-c", "model=o3"] } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).toBe("");
+    await mgr.stopAll();
+  });
+
+  it("refuses a T1 rebind whose stored args carry one, before it stops the running agent", async () => {
+    // `session.rebind` sends no args: a T1 relaunches `live.args` with the daemon's own `resume`
+    // added, so a smuggled `--resume` would land *after* it on the same command line. The check is
+    // at the rebind too because the rule is about launching a process, not about one command.
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const { mgr, events } = managerFor([sdk.adapter, pty.adapter]);
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: {} }, ctx);
+    await flush();
+    // Planted directly: a spawn can no longer carry one, which is the point — this is a conversation
+    // whose args predate the reservation, or that reached `conversationOf` another way.
+    plantCliArgs(mgr, "s-1", ["--resume", "someone-else"]);
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false },
+      { ...ctx, reply: (e: DaemonEventMsg) => { replies.push(e); } },
+    );
+    await flush();
+    expect(errorsIn(replies)).toMatch(/--resume is reserved by the daemon/);
+    // The running agent survived: a refusal must cost the conversation nothing.
+    expect(pty.starts).toHaveLength(0);
+    expect(mgr.bindingOf("s-1")?.mode).toBe("sdk");
+    expect(errorsIn(events)).toBe("");
+    await mgr.stopAll();
+  });
+
+  it("does not charge a T0 for it: changing a model builds no command line", async () => {
+    const sdk = sdkAdapter();
+    const { mgr } = managerFor([sdk.adapter]);
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { model: "a" } }, ctx);
+    await flush();
+    plantCliArgs(mgr, "s-1", ["--resume", "someone-else"]);
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { model: "b" }, acceptTier: "T0", interrupt: false },
+      { ...ctx, reply: (e: DaemonEventMsg) => { replies.push(e); } },
+    );
+    await flush();
+    expect(errorsIn(replies)).toBe("");
+    expect(mgr.bindingOf("s-1")?.model).toBe("b");
+    await mgr.stopAll();
+  });
+});
+
+/** Reach into a live conversation's stored adapter args, which no command can write any more. */
+function plantCliArgs(mgr: SessionManager, sessionId: string, cliArgs: string[]): void {
+  const live = (mgr as unknown as { conversationOf: Map<string, { args: Record<string, unknown> }> })
+    .conversationOf.get(sessionId);
+  if (live === undefined) throw new Error(`no live conversation for ${sessionId}`);
+  live.args["cliArgs"] = cliArgs;
+}
+
+/**
+ * `session.spawn` correlation (`requestId`), the thing that makes an answer attributable.
+ *
+ * A refusal raised before the session exists is stamped with an id `cadred` mints for the refusal
+ * and never registers, so the session id names nothing any caller has heard of — and every daemon
+ * event is broadcast, so two callers spawning at the same instant cannot tell their answers apart.
+ */
+describe("a spawn's answer names the spawn it answers", () => {
+  const ctx = { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: () => {} };
+
+  function managerFor(adapters: AgentAdapter[], ids: string[]): { mgr: SessionManager; events: DaemonEventMsg[] } {
+    const registry = new AdapterRegistry();
+    for (const adapter of adapters) registry.register(adapter);
+    const events: DaemonEventMsg[] = [];
+    let next = 0;
+    const mgr = new SessionManager({
+      registry, newId: () => ids[next++] ?? `s-${next}`, newConversationId: () => "c-1", now: () => "T",
+    });
+    mgr.onEvent((event) => events.push(event));
+    return { mgr, events };
+  }
+
+  const refusalIn = (events: DaemonEventMsg[]): SessionEventMsg | undefined =>
+    events.find((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "error");
+
+  it("echoes the requestId on a refusal raised before any session exists", async () => {
+    // The unattributable case: no adapter, so nothing was ever registered under this id.
+    const { mgr, events } = managerFor([], ["s-1"]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: {}, requestId: "req-A" },
+      ctx,
+    );
+    await flush();
+    expect(refusalIn(events)?.requestId).toBe("req-A");
+    await mgr.stopAll();
+  });
+
+  it("keeps two concurrent spawns' answers apart, which cwd and vendor cannot", async () => {
+    // Same vendor, same cwd, same instant: the pair the old heuristic could not separate. One is
+    // refused (a reserved flag), one succeeds; each answer names its own request.
+    const { adapter } = ptyAdapter();
+    const { mgr, events } = managerFor([adapter], ["s-good", "s-bad"]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty" }, requestId: "req-good" },
+      ctx,
+    );
+    mgr.handle(
+      {
+        type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work",
+        args: { mode: "pty", cliArgs: ["--resume", "x"] }, requestId: "req-bad",
+      },
+      ctx,
+    );
+    await flush();
+    expect(refusalIn(events)?.requestId).toBe("req-bad");
+    const created = events.find((e) => e.type === "session.lifecycle" && e.change === "created");
+    expect(created).toMatchObject({ sessionId: "s-good", requestId: "req-good" });
+    await mgr.stopAll();
+  });
+
+  it("retires the request with its first answer, so nothing later claims to answer it", async () => {
+    // A session that started has already been answered by its `created`. A refusal on it a minute
+    // later is not the spawn's answer, and stamping it as one would revive a banner the user
+    // dismissed — attributing a live-session error to a dialog long since closed.
+    const { adapter } = ptyAdapter();
+    const { mgr, events } = managerFor([adapter], ["s-1"]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty" }, requestId: "req-A" },
+      ctx,
+    );
+    await flush();
+    expect(events.find((e) => e.type === "session.lifecycle")).toMatchObject({ requestId: "req-A" });
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "mirror" }, acceptTier: "T1", interrupt: false },
+      { ...ctx, reply: (e: DaemonEventMsg) => { replies.push(e); } },
+    );
+    await flush();
+    expect(refusalIn(replies)?.event.data).toMatchObject({ message: expect.stringContaining("mirror") });
+    expect(refusalIn(replies)?.requestId).toBeUndefined();
+    await mgr.stopAll();
+  });
+
+  it("carries nothing when the caller sent no requestId, so an older client is unaffected", async () => {
+    const { adapter } = ptyAdapter();
+    const { mgr, events } = managerFor([adapter], ["s-1"]);
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty" } }, ctx);
+    await flush();
+    expect(events.find((e) => e.type === "session.lifecycle")).not.toHaveProperty("requestId");
+    await mgr.stopAll();
+  });
+});

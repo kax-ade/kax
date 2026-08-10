@@ -38,7 +38,16 @@ interface PtyArgs {
   /** The JSONL to tail for structured events. Absent means bytes only — see {@link PtySession}. */
   transcriptPath?: string;
   pathToClaudeCodeExecutable?: string;
-  /** Escape hatch for CLI flags this layer has not modelled, appended verbatim. */
+  /**
+   * Escape hatch for CLI flags this layer has not modelled, appended verbatim.
+   *
+   * Appended **last**, which is what makes it dangerous as well as useful: a `--resume` in here
+   * lands after the `--session-id` below and wins, silently pointing the CLI at a different
+   * conversation. The identity flags are therefore reserved and refused *upstream*, by the daemon,
+   * for every caller — see `RESERVED_CLI_FLAGS` in `@cadre/protocol`. Nothing is filtered here: an
+   * adapter that quietly dropped arguments would make the process disagree with the request, and
+   * this array's whole contract is that it is passed through untouched.
+   */
   cliArgs?: string[];
   rawUnknownLines?: boolean;
 }

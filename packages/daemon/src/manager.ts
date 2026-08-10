@@ -3,7 +3,7 @@ import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
-import { endpointEnv, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, tierExceeds } from "@cadre/protocol";
+import { endpointEnv, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
@@ -276,6 +276,19 @@ export class SessionManager {
   private readonly defaultRoles = new Map<string, Role>();
   // sessionId -> the durable conversation it executes, plus the ingredients for the next binding.
   private readonly conversationOf = new Map<string, LiveConversation>();
+  /**
+   * sessionId -> the `session.spawn` `requestId` that is still waiting for its answer.
+   *
+   * The id is minted at the top of {@link spawn}, before any refusal can be raised, so a spawn has
+   * an identity from its first instruction rather than only once it succeeds. Whichever answer goes
+   * out first — a refusal through {@link emitError}, or the `created` lifecycle from
+   * {@link register} — stamps itself with the request and **removes the entry**, so exactly one
+   * answer retires one request and nothing later on that session (a refused send, a rebind's own
+   * `created`) can claim to answer a spawn that was answered long ago.
+   *
+   * Only populated for a caller that sent a `requestId`, so an older client costs nothing here.
+   */
+  private readonly spawnRequests = new Map<string, string>();
   // Sessions whose agent is being torn down for a rebind. Like `evicting`, this suppresses the
   // "ended" lifecycle that onClose would otherwise broadcast: the conversation is not ending, it is
   // changing how it runs.
@@ -527,6 +540,7 @@ export class SessionManager {
     for (const pending of this.escalations.values()) pending.cancelTimer();
     this.escalations.clear();
     this.resolved.clear();
+    this.spawnRequests.clear();
     this.pendingRequests.clear();
     this.roles.clear();
     this.connections.clear();
@@ -550,18 +564,54 @@ export class SessionManager {
    * (seq, kind) pair.
    */
   private emitError(sessionId: string, message: string): void {
+    // Correlated when this session is a spawn still waiting for its answer, which is exactly the
+    // case the id alone cannot cover: a pre-session refusal names a session nobody has ever heard
+    // of. Consumed, so the next error on a session that *did* start is not mistaken for its spawn's.
+    const requestId = this.takeSpawnRequest(sessionId);
     this.emit({
       type: "session.event",
       sessionId,
       seq: OUT_OF_BAND_SEQ,
       ts: this.now(),
       event: { kind: "error", data: { message } },
+      ...(requestId === undefined ? {} : { requestId }),
     });
+  }
+
+  /** The pending `session.spawn` request for this session, removed as it is answered. */
+  private takeSpawnRequest(sessionId: string): string | undefined {
+    const requestId = this.spawnRequests.get(sessionId);
+    if (requestId !== undefined) this.spawnRequests.delete(sessionId);
+    return requestId;
   }
 
   private spawn(command: Extract<ClientCommandMsg, { type: "session.spawn" }>, ctx: ReplyContext): void {
     const adapterId = typeof command.args.adapterId === "string" ? command.args.adapterId : undefined;
     const mode = command.args.mode;
+    // Minted before the first refusal, not after the last one. Every answer this method can give —
+    // including "no adapter", which used to invent a throwaway id inline — has to be able to carry
+    // the correlation below, and a refusal stamped with an id that was never associated with the
+    // request is precisely the unattributable answer `requestId` exists to end.
+    const sessionId = this.newId();
+    if (command.requestId !== undefined) this.spawnRequests.set(sessionId, command.requestId);
+    // The reserved vendor-flag namespace (§3.1), enforced here because *here* is where every caller
+    // arrives. `cadre run` refuses these in its own passthrough, which binds only `cadre run`; the
+    // desktop app, a script or a relay peer sending `session.spawn` directly went straight past it.
+    // First of the checks on purpose: it is a statement about the request itself, true whether or
+    // not this daemon happens to have an adapter for the vendor.
+    //
+    // **Two gates cover every command line this daemon builds**, and the list is short enough to
+    // state: `adapter.start` is reached from exactly `startManaged` and `rebindT1`. `startManaged`
+    // is called by this method, by `takeover` and by `handleSessionFork` — and the last two build
+    // `args` themselves out of daemon-owned fields (`resume`, `forkSession`, `sessionId`,
+    // `resumeThreadId`), so no caller `cliArgs` reaches them. `rebindT1` relaunches the stored
+    // `live.args`, which is checked where the tier is decided. **A new caller of `startManaged` that
+    // forwards caller args must add a check, or move both to `startManaged`.**
+    const reserved = reservedCliFlag(command.vendor, command.args);
+    if (reserved !== undefined) {
+      this.emitError(sessionId, reservedCliFlagRefusal(reserved, command.vendor));
+      return;
+    }
     // Resolved by mode when the caller named one. P1 read `mode` straight into the recorded binding
     // while resolving the adapter by vendor alone, so `session.spawn` with `mode: "pty"` started the
     // *sdk* adapter and then recorded `pty` — the same summary-versus-process lie the rebind path
@@ -572,7 +622,7 @@ export class SessionManager {
     if (!adapter) {
       const resolvedId = adapterId ?? defaultIdHint(command.vendor);
       this.emitError(
-        this.newId(),
+        sessionId,
         mode === undefined
           ? `no adapter for vendor ${command.vendor} (id ${resolvedId})`
           : `no adapter for vendor ${command.vendor} in mode ${mode} `
@@ -580,7 +630,6 @@ export class SessionManager {
       );
       return;
     }
-    const sessionId = this.newId();
     // Invariant I1 across a daemon restart. `conversationOf` enforces one live binding per
     // conversation only for conversations *this* process started; a PTY that outlived the daemon
     // that owned it is recorded in `live_session` and in nothing else, so without this check the
@@ -1068,7 +1117,17 @@ export class SessionManager {
       this.ptyBridges.delete(sessionId);
     }
     if (resumed === undefined) {
-      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+      // The success half of the correlation. Consumed here for the same reason a refusal consumes
+      // it: a rebind emits its own `created` for this session later, and that one answers a
+      // `session.rebind`, not the spawn that started the conversation.
+      const requestId = this.takeSpawnRequest(sessionId);
+      this.emit({
+        type: "session.lifecycle",
+        sessionId,
+        change: "created",
+        summary: { ...summary },
+        ...(requestId === undefined ? {} : { requestId }),
+      });
     }
     session.begin();
   }
@@ -1835,6 +1894,26 @@ export class SessionManager {
     if (modeError !== null) {
       this.replyError(ctx, sessionId, modeError);
       return;
+    }
+    // The reserved vendor-flag namespace again, at the other surface that builds a command line.
+    // `session.rebind` carries no args of its own — a T1 relaunches the conversation's stored
+    // `live.args` with the daemon's `resume` added — so this re-checks what a spawn accepted rather
+    // than anything the rebinding caller sent. It is here because the rule is about *launching*, not
+    // about one command: a conversation whose args predate the reservation, or one that reached
+    // `conversationOf` through a path other than `spawn`, must not have its identity flags reach the
+    // CLI on the next restart, where `--resume <nativeId>` and a smuggled `--resume <other>` would
+    // be on the same command line with the smuggled one last and therefore winning.
+    //
+    // T1 only. A T0 changes the model in place and starts no process, so refusing one would be a
+    // rule about command lines applied where there is no command line. Refused before the running
+    // agent is stopped, so the refusal costs the conversation nothing.
+    if (tier === "T1") {
+      const vendor = to.vendor ?? live.binding.vendor;
+      const reserved = reservedCliFlag(vendor, live.args);
+      if (reserved !== undefined) {
+        this.replyError(ctx, sessionId, reservedCliFlagRefusal(reserved, vendor));
+        return;
+      }
     }
     if (tierExceeds(tier, acceptTier)) {
       // The rule that a restart is never a silent toggle (§4.2), enforced server-side rather than

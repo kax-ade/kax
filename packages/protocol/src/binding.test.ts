@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  BindingChangedData, McpServerConfig, SpawnArgs, endpointEnv, maxTier, mcpNames, rebindTier,
-  redactEndpoint, tierExceeds, type BindingSpec,
+  BindingChangedData, McpServerConfig, RESERVED_CLI_FLAGS, SpawnArgs, endpointEnv, maxTier, mcpNames,
+  rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds, type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
 import { EventKind, SessionSummary } from "./events.js";
@@ -173,5 +173,80 @@ describe("SessionSummary", () => {
     expect(SessionSummary.parse(base).mode).toBeUndefined();
     const full = SessionSummary.parse({ ...base, conversationId: "c-1", mode: "pty", model: "opus", endpoint: "https://p.test" });
     expect(full).toMatchObject({ conversationId: "c-1", mode: "pty", model: "opus", endpoint: "https://p.test" });
+  });
+});
+
+describe("reservedCliFlag", () => {
+  it("names the identity flags claude actually has, including the one a hand-written list missed", () => {
+    // Every entry checked against `claude --help` (2.1.218) rather than remembered. `--from-pr` is
+    // the one the CLI-side list never had, and a PTY probe showed why it matters: with a pinned
+    // `--session-id` also on the command line it ignored the pin and opened the Resume picker.
+    expect([...RESERVED_CLI_FLAGS.claude].sort()).toEqual(
+      ["--continue", "--fork-session", "--from-pr", "--resume", "--session-id", "-c", "-r"],
+    );
+  });
+
+  it("finds a reserved flag wherever it sits, and treats `--flag=value` as the flag", () => {
+    expect(reservedCliFlag("claude", { cliArgs: ["--resume", "x"] })).toBe("--resume");
+    expect(reservedCliFlag("claude", { cliArgs: ["--verbose", "--from-pr", "7"] })).toBe("--from-pr");
+    expect(reservedCliFlag("claude", { cliArgs: ["--resume=abc"] })).toBe("--resume");
+    expect(reservedCliFlag("claude", { cliArgs: ["-r"] })).toBe("-r");
+  });
+
+  it("sees a short flag with its value attached, which whole-token matching let straight through", () => {
+    // Measured, not assumed: `claude --session-id <uuid> -r<uuid>` refused to start with
+    // "--session-id can only be used with --continue or --resume if --fork-session is also
+    // specified" — so `-r<value>` really is `--resume <value>`, and the token equals neither `-r`
+    // nor `-r=…`. On a T1 rebind the daemon passes `--resume <nativeId>` and *no* `--session-id`,
+    // so there is no error to save anyone: the smuggled one is last and simply wins.
+    expect(reservedCliFlag("claude", { cliArgs: ["-r99999999-2222-4333-8444-555555555555"] })).toBe("-r");
+  });
+
+  it("sees a short flag inside a cluster, and stops where the cluster stops being flags", () => {
+    // `-pc` produced the same refusal from the real CLI, so shorts do cluster.
+    expect(reservedCliFlag("claude", { cliArgs: ["-pc"] })).toBe("-c");
+    expect(reservedCliFlag("claude", { cliArgs: ["-hvpc"] })).toBe("-c");
+    // ...and `-dc` / `-wcr` both started normally, so a value-taking short swallows the rest of its
+    // token. Scanning past one would refuse `--worktree cache` for containing a `c`.
+    expect(reservedCliFlag("claude", { cliArgs: ["-dc"] })).toBeUndefined();
+    expect(reservedCliFlag("claude", { cliArgs: ["-wcache"] })).toBeUndefined();
+    expect(reservedCliFlag("claude", { cliArgs: ["-ncritical-run"] })).toBeUndefined();
+    // A bare value that happens to start with a letter is not a cluster at all.
+    expect(reservedCliFlag("claude", { cliArgs: ["--add-dir", "create"] })).toBeUndefined();
+  });
+
+  it("passes everything else through, because cliArgs is still the escape hatch", () => {
+    expect(reservedCliFlag("claude", { cliArgs: ["--verbose", "--add-dir", "/x"] })).toBeUndefined();
+    expect(reservedCliFlag("claude", {})).toBeUndefined();
+    expect(reservedCliFlag("claude", undefined)).toBeUndefined();
+    // Not an array of strings: nothing to scan, and this must not throw on a hostile record.
+    expect(reservedCliFlag("claude", { cliArgs: "--resume" })).toBeUndefined();
+    expect(reservedCliFlag("claude", { cliArgs: [1, null] })).toBeUndefined();
+  });
+
+  it("is per vendor: codex's `-c` is --config, and codex names no identity flag at all", () => {
+    // The reason this is not one flat set. codex (0.147.0) resumes and forks through *subcommands*
+    // (`codex resume`, `codex fork`), and its interactive flag list carries no identity flag — so
+    // reserving bare words there would refuse a legal prompt to guard a path no adapter uses.
+    expect(RESERVED_CLI_FLAGS.codex).toEqual([]);
+    expect(reservedCliFlag("codex", { cliArgs: ["-c", "model=o3"] })).toBeUndefined();
+    expect(reservedCliFlag("codex", { cliArgs: ["--resume", "x"] })).toBeUndefined();
+  });
+
+  it("explains the refusal by naming the modelled door instead of only closing this one", () => {
+    const claude = reservedCliFlagRefusal("--resume", "claude");
+    expect(claude).toContain("--resume is reserved by the daemon");
+    expect(claude).toContain("args.resume");
+    expect(claude).toContain("conversationId");
+    expect(reservedCliFlagRefusal("--resume", "codex")).toContain("args.resumeThreadId");
+  });
+});
+
+describe("session.spawn correlation", () => {
+  it("accepts a requestId and stays valid without one", () => {
+    const base = { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} };
+    const withId = ClientCommand.parse({ ...base, requestId: "req-1" });
+    expect(withId).toMatchObject({ type: "session.spawn", requestId: "req-1" });
+    expect(ClientCommand.parse(base)).not.toHaveProperty("requestId");
   });
 });

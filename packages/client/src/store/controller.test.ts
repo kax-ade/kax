@@ -174,7 +174,9 @@ describe("controller", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
     controller.spawn("m-9", "claude", "/work");
-    expect(engine.sent).toContainEqual({
+    // See `spawnTo` below: the frame also carries a `requestId`, so this matches the fields the test
+    // is about rather than pinning the whole envelope.
+    expect(engine.sent[0]).toMatchObject({
       type: "session.spawn",
       machineId: "m-9",
       vendor: "claude",
@@ -343,7 +345,10 @@ describe("controller", () => {
     const engine = fakeEngine();
     const controller = createController(store, engine);
     controller.spawnTo({ kind: "worktree.new", projectId: "p-1", ref: "feat/x", base: "main" }, "claude", {});
-    expect(engine.sent).toContainEqual({
+    // `toMatchObject`, because every spawn also carries a `requestId` the daemon echoes on its
+    // answer; asserting the exact frame here would make this test the reason a correlation cannot
+    // be added.
+    expect(engine.sent[0]).toMatchObject({
       type: "session.spawn",
       machineId: "local",
       vendor: "claude",
@@ -1280,5 +1285,149 @@ describe("a spawn the daemon refuses before a session exists", () => {
     engine.fire(refusal("app-7", "spawn requires cwd or target"));
     engine.fire(created("someone-elses-session"));
     expect(store.getState().activeSessionId).toBeUndefined();
+  });
+});
+
+/**
+ * Which spawn a refusal answers — the residual the notice's own comment recorded.
+ *
+ * The count-based gate knows only that *a* spawn is outstanding, so with two in flight the banner
+ * showed whichever reason arrived. `session.spawn` now carries a `requestId` the daemon echoes on
+ * the refusal, so the pairing is a lookup instead of a guess.
+ */
+describe("SpawnFailureNotice is shown against the spawn that caused it", () => {
+  const requestIds = (engine: { sent: ClientCommandMsg[] }): string[] =>
+    engine.sent
+      .filter((c): c is Extract<ClientCommandMsg, { type: "session.spawn" }> => c.type === "session.spawn")
+      .map((c) => c.requestId as string);
+
+  const refusalFor = (requestId: string, sessionId: string, message: string): DaemonEventMsg => ({
+    type: "session.event", sessionId, seq: -1, ts: "2026-06-15T09:30:00.000Z", requestId,
+    event: { kind: "error", data: { message } },
+  });
+
+  const createdFor = (requestId: string | undefined, sessionId: string): DaemonEventMsg => ({
+    type: "session.lifecycle", sessionId, change: "created",
+    ...(requestId === undefined ? {} : { requestId }),
+    summary: {
+      sessionId, machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running",
+      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, class: "app-managed",
+    },
+  });
+
+  it("sends a requestId with every spawn, and mints a fresh one each time", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawn("local", "claude", "/x");
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    const ids = requestIds(engine);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).not.toBe(ids[0]);
+  });
+
+  it("still answers our spawn after a colleague's spawn lands inside its window", () => {
+    // The count could not tell whose `created` it was, so somebody else's session appearing over the
+    // relay drained our wait — and the refusal we were actually waiting for was then dropped as
+    // unattributable. That is the silence this surface exists to end, restored by an unrelated
+    // client. Naming the request settles both halves: their `created` is not our answer, and our
+    // refusal is ours whatever the count says.
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-ours" }, "claude", {});
+    const [ours] = requestIds(engine);
+
+    engine.fire(createdFor("someone-elses-request", "app-theirs"));
+    engine.fire(refusalFor(ours as string, "app-ours", "p-ours: cwd does not exist"));
+
+    expect(store.getState().spawnFailure).toEqual({
+      sessionId: "app-ours",
+      reason: "p-ours: cwd does not exist",
+    });
+  });
+
+  it("ignores a correlated refusal that answers somebody else's spawn", () => {
+    // Every daemon event is broadcast. A colleague's refusal over the relay used to be
+    // indistinguishable from ours whenever a spawn of ours was in flight; naming the request settles
+    // it, and the banner stays quiet about a failure that is not ours.
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+
+    engine.fire(refusalFor("someone-elses-request", "app-stranger", "their cwd does not exist"));
+    expect(store.getState().spawnFailure).toBeUndefined();
+
+    // Ours still lands.
+    engine.fire(refusalFor(requestIds(engine)[0] as string, "app-ours", "our cwd does not exist"));
+    expect(store.getState().spawnFailure?.reason).toBe("our cwd does not exist");
+  });
+
+  it("retires a request when its spawn succeeds, so a later echo of it answers nothing", () => {
+    // A *second* spawn is deliberately left outstanding, so the count alone would happily raise this
+    // banner: the session id is one the store has never seen and a spawn is still waiting. Only the
+    // request id knows that this particular one was already answered by its `created`.
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    controller.spawnTo({ kind: "project", projectId: "p-2" }, "claude", {});
+    const [first] = requestIds(engine);
+
+    engine.fire(createdFor(first as string, "app-7"));
+    engine.fire(refusalFor(first as string, "app-9", "no such session"));
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  it("does not hand our focus to a session the daemon says is somebody else's", () => {
+    // `selectOnNextCreate` opened whatever appeared next. Once the event says outright that it
+    // answers another client's request, obeying it means their session takes the editor our spawn
+    // asked for — and disarms the flag, so ours arrives unfocused a moment later.
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    const [ours] = requestIds(engine);
+
+    engine.fire(createdFor("someone-elses-request", "app-theirs"));
+    expect(store.getState().activeSessionId).toBeUndefined();
+
+    engine.fire(createdFor(ours as string, "app-ours"));
+    expect(store.getState().activeSessionId).toBe("app-ours");
+  });
+
+  it("does not accumulate requests against a daemon that never echoes one", () => {
+    // The two trackers have to stay in step. Deleting from the set only on a match leaves one entry
+    // per successful spawn for the life of the connection against an older daemon — and then a
+    // colliding id much later reads as an outstanding request. Observable through the behaviour it
+    // causes: after two answered spawns, an echo of the *first* id must answer nothing.
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    controller.spawnTo({ kind: "project", projectId: "p-2" }, "claude", {});
+    const [first] = requestIds(engine);
+
+    // An old daemon: `created` twice, neither carrying an id.
+    engine.fire(createdFor(undefined, "app-1"));
+    engine.fire(createdFor(undefined, "app-2"));
+    engine.fire(refusalFor(first as string, "app-9", "no such session"));
+
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  it("still reports an uncorrelated refusal, for a daemon that echoes nothing", () => {
+    // The fallback path, unchanged: the count plus "the store has never seen this session".
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    engine.fire({
+      type: "session.event", sessionId: "app-7", seq: -1, ts: "2026-06-15T09:30:00.000Z",
+      event: { kind: "error", data: { message: "spawn requires cwd or target" } },
+    });
+    expect(store.getState().spawnFailure?.reason).toBe("spawn requires cwd or target");
   });
 });

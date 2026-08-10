@@ -68,7 +68,12 @@ describe("parseCliArgs", () => {
     // `cliArgs` is appended *after* the `--session-id <uuid>` the daemon minted, so these would win
     // at the CLI: the transcript tail would watch a file nobody writes, and the guard that refuses a
     // second CLI on one transcript reads the structured args, not this array.
-    for (const flag of ["--session-id", "--resume", "-r", "--continue", "-c", "--fork-session"]) {
+    //
+    // The list is no longer written here — it is `RESERVED_CLI_FLAGS` in `@cadre/protocol`, which the
+    // daemon enforces for every caller. This check survives as the early, local half: a refusal
+    // before the socket is dialled. `--from-pr` is in the shared table and was never in the copy
+    // this file used to own, which is the drift a second list guarantees.
+    for (const flag of ["--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr"]) {
       const parsed = parseCliArgs(["run", "claude", "--", flag, "x"]);
       expect(parsed.cmd, flag).toBe("error");
       expect(parsed, flag).toMatchObject({ message: expect.stringContaining(flag) });

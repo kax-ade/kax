@@ -77,6 +77,142 @@ export const SpawnArgs = z
 export type SpawnArgs = z.infer<typeof SpawnArgs>;
 
 /**
+ * Vendor CLI flags a caller may not smuggle through `args.cliArgs`.
+ *
+ * `cliArgs` is the raw argv escape hatch: the `pty` adapter appends it **verbatim, last** to the
+ * command line it builds (`claudePtyArgv`), after the `--session-id <uuid>` the daemon minted. So a
+ * caller-supplied identity flag wins at the vendor CLI and silently decouples the running process
+ * from the conversation CADRE believes it is executing — the transcript path is derived for one id
+ * while the CLI writes another, the structure channel tails a file nobody writes, and
+ * `pinnedNativeId` (the guard that refuses a second CLI on a transcript a surviving terminal still
+ * holds) never sees it, because it reads the *structured* args and not this array.
+ *
+ * Here rather than in the CLI, and that is the whole point of this table: `cadre run` refusing these
+ * only binds `cadre run`. The daemon is where `session.spawn` arrives from every caller — the desktop
+ * app, a script, a relay peer, a front-end not written yet — so the namespace has to be reserved at
+ * the surface that launches the process. It lives in `@cadre/protocol` beside {@link SpawnArgs},
+ * whose contract it qualifies ("an open record, except these"), next to {@link endpointEnv}, which is
+ * the existing precedent for vendor-CLI knowledge in this package.
+ *
+ * **Per vendor, not one flat set**, because the same spelling means different things: `-c` is
+ * `--continue` for `claude` and `--config <key=value>` for `codex` (`codex --help`, 0.147.0), so a
+ * shared list would refuse an ordinary Codex config override as an identity smuggle.
+ *
+ * The claude entries, each verified against `claude --help` (2.1.218) rather than assumed:
+ *
+ * - `--session-id` — names the conversation outright; the daemon mints this one itself (§3.1).
+ * - `--resume` / `-r`, `--continue` / `-c` — join a *different* conversation.
+ * - `--fork-session` — branches to a new id the daemon is never told; §3.3 measured that forking
+ *   also discards file-history/undo state, which is why a rebind never does it.
+ * - `--from-pr` — measured, not read off the help text: under a PTY, `claude --session-id <uuid>
+ *   --from-pr 999999` ignored the pinned id and opened the interactive **Resume session** picker. It
+ *   is the same capability as `--resume` under a name the CLI-side list did not know about, which is
+ *   exactly the hole a client-side allowlist leaves.
+ *
+ * Deliberately **not** reserved, having been examined:
+ *
+ * - `--no-session-persistence`, which would disable the transcript that `pty` mode depends on as its
+ *   only structured channel (invariant I4). The same PTY probe answered it: the CLI exits with
+ *   *"--no-session-persistence can only be used with --print mode."* — a loud failure at launch, not
+ *   a session that runs with a silently empty event stream, so there is nothing here to hide.
+ * - The structured `continue` / `forkSession` / `sessionId` **args keys**. The `pty` adapter ignores
+ *   every key it has not modelled, and the SDK adapter's own option intake rejects `sessionId`
+ *   together with `continue` or `resume`. `resume` and `resumeThreadId` stay caller-supplied on
+ *   purpose: they are the *modelled* resume path, and `pinnedNativeId` is the guard written for them.
+ *
+ * Codex is empty, and that is a finding rather than an omission: its identity lives in
+ * **subcommands** (`codex resume`, `codex fork`), its interactive flag set carries none, and no
+ * adapter feeds it `cliArgs` today. Reserving bare words like `resume` there would refuse a legal
+ * prompt (`codex "resume the build"`) to guard a path that does not exist yet.
+ */
+export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
+  claude: ["--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr"],
+  codex: [],
+};
+
+/**
+ * Short options whose value may be **attached to the same token**, so everything after them in a
+ * cluster is a value rather than more flags.
+ *
+ * This table exists because comparing whole tokens is not enough, and that is measured rather than
+ * reasoned: `claude --session-id <uuid> -r<uuid>` refused to start with *"--session-id can only be
+ * used with --continue or --resume if --fork-session is also specified"* — proof that `-r<value>`
+ * is `--resume <value>` even though the token equals neither `-r` nor `-r=…`. `-pc` produced the
+ * same refusal, proving short options **cluster**. A whole-token comparison therefore had two live
+ * bypasses of the reservation above, both of which repoint the conversation.
+ *
+ * Scanning a cluster has to stop somewhere, or `-wcache` (`--worktree cache`) would be refused for
+ * containing a `c`. Measured again: `-dc` and `-wcr` both started normally, so a value-taking short
+ * really does swallow the rest of its token. Every claude short is listed here by its `<value>` /
+ * `[value]` marker in `claude --help` (2.1.218): `-d`, `-n`, `-r`, `-w`. The booleans — `-c`, `-h`,
+ * `-p`, `-v` — are not, so scanning continues past them.
+ *
+ * Codex has no entry because it has no reserved short to find.
+ */
+const VALUE_ATTACHING_SHORTS: Record<Vendor, string> = { claude: "dnrw", codex: "" };
+
+/**
+ * The first reserved flag in a spawn's `cliArgs`, or undefined when there is none.
+ *
+ * Three token shapes, because the vendor's parser accepts three:
+ *
+ * - `--flag` and `--flag=value` — compared on the part before the `=`.
+ * - `-abc` — a **cluster** of short flags, scanned left to right and stopped at the first one that
+ *   attaches its value (see {@link VALUE_ATTACHING_SHORTS}), because everything after that is the
+ *   value and not a flag.
+ * - anything else (a bare value, a positional, `--`) — not a flag, and skipped.
+ *
+ * Deliberately over-eager in two places, both costing a caller an argument they can rephrase rather
+ * than costing a conversation: a reserved spelling sitting in another flag's *value position*
+ * (`--model --resume`) is refused, and so is one after a standalone `--`, which the vendor's parser
+ * would treat as a positional. Honouring `--` here would mean this function and the vendor's parser
+ * had to agree about end-of-options for the refusal to be sound, and the one that is wrong is the
+ * one that lets a `--resume` through.
+ */
+export function reservedCliFlag(vendor: Vendor, args: Record<string, unknown> | undefined): string | undefined {
+  const cliArgs = args?.["cliArgs"];
+  if (!Array.isArray(cliArgs)) return undefined;
+  const reserved = new Set(RESERVED_CLI_FLAGS[vendor]);
+  const attaching = VALUE_ATTACHING_SHORTS[vendor];
+  for (const arg of cliArgs) {
+    if (typeof arg !== "string" || !arg.startsWith("-")) continue;
+    if (arg.startsWith("--")) {
+      const flag = arg.split("=")[0] ?? arg;
+      if (reserved.has(flag)) return flag;
+      continue;
+    }
+    for (const character of arg.slice(1)) {
+      if (reserved.has(`-${character}`)) return `-${character}`;
+      if (attaching.includes(character)) break;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Why the flag was refused, in one sentence every caller gets — the desktop app, a script, `cadre
+ * run`, a relay peer.
+ *
+ * A **refusal**, not a silent strip, and the choice is deliberate. Stripping would run a command
+ * line the caller did not ask for: `--resume X` removed does not mean "resume nothing", it means
+ * "start a different conversation", so a strip trades a visible error for an invisible wrong answer
+ * — the same lie the reservation exists to prevent, arrived at from the other side. A strip is also
+ * only honest if it announces itself, and an announcement plus a session that does not match the
+ * request is a refusal with extra steps. And nothing legitimate is blocked: every capability behind
+ * these flags has a modelled door (`args.resume` / `args.resumeThreadId` for a resume,
+ * `conversationId` to continue a durable conversation, `session.rebind` to move one), which the
+ * message names so a refused caller is redirected rather than stopped.
+ */
+export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
+  return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which `
+    + `${vendor} conversation the process joins, and cliArgs is appended after the identity the `
+    + `daemon minted — so the CLI would silently write a different transcript than the one CADRE is `
+    + `tracking, past the guard that refuses two CLIs on one transcript. Resume through `
+    + `args.${vendor === "claude" ? "resume" : "resumeThreadId"}, continue a durable conversation `
+    + `with session.spawn's conversationId, or fork it.`;
+}
+
+/**
  * The ephemeral half of the split (design §2): how a conversation is *currently* executed.
  *
  * At most one is live per conversation (invariant I1). `vendor` is here rather than on the
