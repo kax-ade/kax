@@ -118,6 +118,15 @@ export class TransportServer {
       : setTimeout(() => { if (!authenticated) socket.close(); }, AUTH_DEADLINE_MS);
     // Set once the version gate has refused: everything after is ignored while the close lands.
     let refused = false;
+    // Distinct from `authenticated`, which starts true when nothing is required — this one answers
+    // "has this connection introduced itself yet", which is what tells a handshake from a rename.
+    let helloSeen = false;
+    // Whether the host has already been told about this connection. With no token required,
+    // `authenticated` starts true and commands flow before any hello — so a connection can attach
+    // (the host caching `anon-…` as its identity) and only introduce itself afterwards. That hello is
+    // the first, but it is not a handshake as far as the host is concerned: there is a stale cached
+    // identity to correct, and skipping it would leave the wrong name in everybody else's roster.
+    let dispatchedAny = false;
 
     /** Say both versions and the remedy, then close with a code no network failure produces. */
     const refuse = (clientVersion: string): void => {
@@ -166,13 +175,22 @@ export class TransportServer {
           refuse(clientVersion);
           return;
         }
+        const isHandshake = !helloSeen;
+        helloSeen = true;
         authenticated = true;
         if (authTimer) clearTimeout(authTimer);
         // Transport owns socket->identity; the daemon reads it off ctx.
         ctx.identity = { userId: command.userId, name: command.name };
+        // Handed on unless it is a pure handshake — the opening hello of a connection the host has
+        // never heard of. There is no cached identity to correct in that case, and every host treats
+        // it as a no-op. Anything else is a *rename*: either a repeat hello, or a first hello from a
+        // connection whose earlier commands already made the host cache an identity for it. Both need
+        // to reach the host, or the rest of the room keeps seeing the stale name until the next attach.
+        if (!isHandshake || dispatchedAny) this.host.handle(command, ctx);
         return;
       }
       if (!authenticated && !PRE_AUTH_COMMANDS.has(command.type)) return;
+      dispatchedAny = true;
       this.host.handle(command, ctx);
     });
     socket.on("close", () => {

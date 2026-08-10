@@ -143,6 +143,25 @@ export const MachineFencedEvent = z.object({
 });
 export type MachineFencedEvent = z.infer<typeof MachineFencedEvent>;
 
+/**
+ * A relay-attached viewer stopped watching a session: they sent `session.leave`, or their socket
+ * closed.
+ *
+ * The relay is the only party that can see this. A relay attach registers a daemon-side connection
+ * keyed `relay:<machineId>:<userId>`, but `manager.onDisconnect` only ever fires for local
+ * WebSocket clients — so without this signal a relay viewer is never retired. That is not merely a
+ * stale name in a presence list: the daemon's "is anyone watching?" test is what decides whether an
+ * unanswered permission prompt escalates to an out-of-band channel, so one ghost viewer silently
+ * disables escalation for that session for as long as the daemon runs.
+ */
+export const RelayViewerLeft = z.object({
+  type: z.literal("relay.viewer.left"),
+  machineId: MachineId,
+  sessionId: SessionId,
+  userId: UserId,
+});
+export type RelayViewerLeft = z.infer<typeof RelayViewerLeft>;
+
 // ---- daemon uplink (socket, machine -> relay) ----
 export const UplinkHello = z.object({
   type: z.literal("uplink.hello"),

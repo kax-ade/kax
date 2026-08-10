@@ -247,6 +247,7 @@ export async function startDaemon(
           listLocalPresence: () => relayManager.listLocalPresence(),
           emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
           setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
+          releaseRelayViewer: (connectionId, sessionId) => relayManager.releaseRelayViewer(connectionId, sessionId),
           handleSessionFork: (event) => {
             void relayManager.handleSessionFork(event, {
               machineId: binding.machineId,

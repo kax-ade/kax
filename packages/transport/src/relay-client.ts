@@ -34,6 +34,22 @@ export interface RelayTransportClientOptions {
   dataPathRetry?: { baseMs?: number; maxMs?: number };
   /** 4c: structured telemetry sink. Default: console.error. */
   log?: (line: string) => void;
+  /**
+   * The machine's ed25519 public key, learned **out of band** — at pair time (it is written into
+   * `relay.json`) or alongside a share code. Set it and every key grant must be sealed by that key.
+   *
+   * This is what closes the 0b trust boundary. `KeyGrant.senderPublicKey` is asserted by the relay
+   * and nothing else, so a relay that wanted to read the traffic it forwards has only to substitute
+   * its own keypair on the grants it serves: the client would then unbox a key the relay chose,
+   * encrypt everything to it, and never notice — the whole E2E guarantee rests on this one field
+   * being the real machine's. With a pin, a substituted grant is discarded and the session simply
+   * never becomes readable, which is the correct failure.
+   *
+   * Left unset the client trusts the relay's assertion, i.e. 0b behaviour, because a client with no
+   * out-of-band copy of the key has nothing to check against and refusing to work at all would be
+   * worse than the boundary it documents.
+   */
+  pinnedMachinePublicKey?: string;
 }
 
 const MACHINE_SCOPE_COMMANDS = new Set(["client.hello", "session.list", "session.spawn"]);
@@ -368,6 +384,20 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   private acceptGrant(grant: KeyGrant): void {
+    const pinned = this.options.pinnedMachinePublicKey;
+    if (pinned !== undefined && grant.senderPublicKey !== pinned) {
+      // Loud, not silent. Every other drop in this file is an ordinary race — a grant still in
+      // flight, a frame that arrived before its key. This one is not recoverable by retrying and
+      // means either a misconfigured pin or a relay attempting to interpose, and a session that
+      // simply never renders with no line anywhere is indistinguishable from a bug in the transport.
+      const log = this.options.log ?? ((line: string) => console.error(line));
+      log(
+        `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
+        `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
+        `not pinned. Either the pinned machine key is stale (re-pair) or the relay substituted its own.`,
+      );
+      return;
+    }
     const senderCurve = convertPublicKey(grant.senderPublicKey);
     if (!senderCurve) return;
     const key = boxOpen(

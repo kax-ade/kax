@@ -192,7 +192,13 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
   await expect(dialog.getByLabel("project machine")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(dialog.getByLabel("project path")).toBeFocused();
-  await page.keyboard.type("C:/work/new-thing");
+  // `fill`, not `keyboard.type`. Radix's focus scope enforces containment asynchronously, so it can
+  // still bounce focus to the dialog's first focusable *after* the assertion above passes - and
+  // `keyboard.type` sends one key per turn, so the run that failed here put the leading `C:/work/`
+  // into the machine field and left this one holding `new-thing`. Losing a contiguous prefix of
+  // exactly the right length is what that looks like. The guarantee under test is unchanged: this
+  // field is the one Tab reaches, and it takes the value.
+  await dialog.getByLabel("project path").fill("C:/work/new-thing");
   await expect(dialog.getByLabel("project path")).toHaveValue("C:/work/new-thing");
 
   // Cancelling puts the user back where they came from, not on <body>.

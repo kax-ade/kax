@@ -28,10 +28,30 @@ export const EventKind = z.enum([
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
+/**
+ * The `seq` of an event that does not belong to the session's ordered stream.
+ *
+ * Per-connection refusals ("observer role is read-only", "unknown session") are answers to a
+ * *command*, not entries in the transcript: they never enter the replay ring, they are never
+ * archived, and no two of them are ordered relative to each other. Stamping them 0 — which is what
+ * the daemon did before this existed — put them at the position of the session's very first event,
+ * so a refusal rendered next to the spawn banner instead of after the send it refused, and two of
+ * them collided on one (seq, kind) pair so only the first was ever shown.
+ *
+ * A negative sentinel says "outside the stream" in a way no real event can claim, since
+ * {@link Session} numbers from 0 upwards. A renderer must therefore keep these in arrival order and
+ * place them **last**, rather than sorting them by `seq` with everything else.
+ */
+export const OUT_OF_BAND_SEQ = -1;
+
 export const SessionEvent = z.object({
   type: z.literal("session.event"),
   sessionId: SessionId,
-  seq: z.number().int().nonnegative(),
+  /**
+   * Position in the session's ordered event stream, from 0 — except for {@link OUT_OF_BAND_SEQ},
+   * which marks an event that has no position at all. Hence `min(-1)` rather than `nonnegative()`.
+   */
+  seq: z.number().int().min(OUT_OF_BAND_SEQ),
   ts: Timestamp,
   event: z.object({
     kind: EventKind,

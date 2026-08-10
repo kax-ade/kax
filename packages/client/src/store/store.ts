@@ -374,9 +374,24 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
   const last = list[list.length - 1];
   if (last !== undefined && event.seq > last.seq) return [...list, event];
 
-  // Dedupe by seq AND kind: real stream events have unique seqs, but out-of-band per-connection
-  // errors (replyError/emitError) reuse seq 0, which must not collide with the seq-0 status event.
-  if (list.some((e) => e.seq === event.seq && e.event.kind === event.event.kind)) return list;
+  /**
+   * Out-of-band, and therefore not in the numbered stream at all.
+   *
+   * The daemon stamps per-connection replies (`replyError`/`emitError`) with a negative `seq`,
+   * because they are answers to *this* connection rather than facts about the session - they are in
+   * no replay ring and no archive, and two of them are genuinely two events.
+   *
+   * So they append and are never deduplicated. Both of the alternatives are wrong in ways that were
+   * shipped: **deduplicating** on `(seq, kind)` drops every refusal after the first, so a user who
+   * is refused twice is told once; and **sorting** by `seq` puts a negative one at the *front* of
+   * the transcript, above the first message, which reads as though the session opened with an
+   * error. The sort below is only reachable for real stream events now, where `seq` is a position.
+   */
+  if (event.seq < 0) return [...list, event];
+
+  // A real event arriving out of order. Dedupe on `seq` alone: within the numbered stream it is
+  // unique by construction, so a match is a replay of something already held.
+  if (list.some((e) => e.seq === event.seq)) return list;
   const next = [...list, event];
   next.sort((a, b) => a.seq - b.seq);
   return next;

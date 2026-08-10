@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
 import { type Server } from "socket.io";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
@@ -45,6 +45,39 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   const emitPresence = async (sessionId: string, machineId: string): Promise<void> => {
     const viewers = await deps.presence.listViewers(sessionId);
     io.to(`session:${sessionId}`).to(`uplink:${machineId}`).emit("presence", { type: "presence", sessionId, viewers });
+  };
+
+  /**
+   * Tell the owning machine that a relay viewer is gone.
+   *
+   * The merged presence list this relay computes is not enough. The daemon keeps its *own* 3a viewer
+   * registry, into which a relay attach inserts a connection keyed `relay:<machineId>:<userId>`, and
+   * nothing local ever retires it — `manager.onDisconnect` fires for local WebSocket clients only.
+   * So the relay is the only party that can close that entry, and until it does the daemon believes
+   * someone is still watching, which is the condition it uses to decide *not* to escalate an
+   * unanswered permission prompt out of band.
+   */
+  const notifyViewerLeft = (machineId: string, sessionId: string, userId: string): void => {
+    const event: RelayViewerLeft = { type: "relay.viewer.left", machineId, sessionId, userId };
+    io.to(`uplink:${machineId}`).emit("viewer.left", event);
+  };
+
+  /**
+   * Retire a relay viewer's presence entry, and tell the machine **only when their last socket for
+   * this session has gone**.
+   *
+   * The distinction is the whole point. Relay presence counts per socket, but the daemon knows this
+   * viewer by one connection id per *user* (`relay:<machineId>:<userId>`), so a per-socket departure
+   * would retire the daemon's attachment — and release the turn it was holding — while another tab of
+   * the same person is still watching. `removeRelayViewer` returns the merged list, and a surviving
+   * `verified` entry for this user is exactly the evidence that another socket remains.
+   */
+  const retireRelayViewer = async (sessionId: string, userId: string, machineId: string | undefined): Promise<void> => {
+    const viewers = await deps.presence.removeRelayViewer(sessionId, userId);
+    if (machineId === undefined) return;
+    const stillWatching = viewers.some((viewer) => viewer.userId === userId && viewer.verified === true);
+    if (!stillWatching) notifyViewerLeft(machineId, sessionId, userId);
+    await emitPresence(sessionId, machineId);
   };
 
   const upsertSession = async (machineId: string, session: RegistrySession): Promise<void> => {
@@ -160,9 +193,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
           if (request.type === "session.leave") {
             void socket.leave(`session:${request.sessionId}`);
             if (joinedSessions.delete(request.sessionId)) {
-              const sessionMachineId = sessionMachines.get(request.sessionId);
-              await deps.presence.removeRelayViewer(request.sessionId, principal.id);
-              if (sessionMachineId) await emitPresence(request.sessionId, sessionMachineId);
+              await retireRelayViewer(request.sessionId, principal.id, sessionMachines.get(request.sessionId));
             }
             return ack?.({ ok: true });
           }
@@ -179,9 +210,21 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
           void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
           if (request.type === "session.join") {
             await ready;
-            joinedSessions.add(request.sessionId);
+            // The authorization lookups above are all awaits, so this socket may have disconnected
+            // while they ran — and the disconnect handler has already walked `joinedSessions`, which
+            // did not yet contain this one. Registering a viewer now would create one nothing will
+            // ever clean up: the ghost this whole path exists to prevent.
+            if (!socket.connected) return ack?.({ ok: false });
             sessionMachines.set(request.sessionId, machine.id);
-            await deps.presence.addRelayViewer(request.sessionId, { userId: principal.id, name: displayName });
+            // Idempotent per (socket, session). `addRelayViewer` counts, and a disconnect decrements
+            // once per entry in `joinedSessions` — a Set — so a retried join (an attach retry loop is
+            // the ordinary case) inflated the count past what any departure could ever undo. The
+            // Redis TTL eventually healed it; the in-memory tracker ghosted the viewer forever.
+            if (!joinedSessions.has(request.sessionId)) {
+              joinedSessions.add(request.sessionId);
+              await deps.presence.addRelayViewer(request.sessionId, { userId: principal.id, name: displayName });
+            }
+            // Emitted either way: a retried join still wants to be told who is watching.
             await emitPresence(request.sessionId, machine.id);
           }
           return ack?.({ ok: true });
@@ -210,9 +253,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         clearInterval(touchTimer);
         void (async () => {
           for (const sessionId of joinedSessions) {
-            await deps.presence.removeRelayViewer(sessionId, principal.id);
-            const sessionMachineId = sessionMachines.get(sessionId);
-            if (sessionMachineId) await emitPresence(sessionId, sessionMachineId);
+            await retireRelayViewer(sessionId, principal.id, sessionMachines.get(sessionId));
           }
           if (await deps.presence.removeOnline(principal.id)) {
             broadcast({ type: "registry.user.offline", userId: principal.id });

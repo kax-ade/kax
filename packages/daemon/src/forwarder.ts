@@ -6,7 +6,7 @@ import {
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
 import type { WriterLease } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
@@ -40,6 +40,13 @@ export interface RelayForwarderOptions {
   emitExternalPresence?: (msg: PresenceMsg) => void;
   /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
   setDefaultRole?: (userId: string, role: ShareRole) => void;
+  /**
+   * A relay viewer stopped watching a session (manager.releaseRelayViewer).
+   *
+   * Takes the *connection id* rather than the userId because that is the handle the manager knows
+   * this viewer by - the same one {@link replyContextFor} minted when their commands arrived.
+   */
+  releaseRelayViewer?: (connectionId: string, sessionId: string) => void;
   /** T5: relay-pushed fork-resume event for this machine. */
   handleSessionFork?: (event: SessionForkEvent) => void;
   /** T7: relay-pushed archive key rotation event for a local session. */
@@ -221,6 +228,16 @@ export class RelayForwarder {
       const parsed = SessionRotateKeyEvent.safeParse(raw);
       if (!parsed.success) return;
       this.options.handleSessionRotateKey?.(parsed.data);
+    });
+    socket.on("viewer.left", (raw: unknown) => {
+      const parsed = RelayViewerLeft.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+      if (!this.ownsSession(parsed.data.sessionId)) return;
+      // Only the session attachment goes. The cached `identities` entry deliberately stays: it is
+      // per-user, not per-session, so dropping it here would strip the display name from this user's
+      // *other* attached sessions — and a departure that raced a reconnect would delete an identity
+      // the new socket had just established.
+      this.options.releaseRelayViewer?.(this.connectionIdFor(parsed.data.userId), parsed.data.sessionId);
     });
     socket.on("fenced", (raw: unknown) => this.onFenced(raw));
 
@@ -584,11 +601,17 @@ export class RelayForwarder {
     this.options.handle(command, ctx);
   }
 
+  /** The manager's handle for one relay sender. Must match {@link replyContextFor} exactly, or a
+   *  departure would retire nothing. */
+  private connectionIdFor(sender: string): string {
+    return `relay:${this.options.machineId}:${sender}`;
+  }
+
   /** Reply channel for one relay sender (or the legacy unstamped single slot). */
   private replyContextFor(sender: string | undefined): ReplyContext {
     if (sender !== undefined) {
       return {
-        connectionId: `relay:${this.options.machineId}:${sender}`,
+        connectionId: this.connectionIdFor(sender),
         bindingId: this.options.bindingId,
         identity: this.identities.get(sender) ?? { userId: sender, name: sender },
         reply: (event: DaemonEventMsg) => this.sendEvent(event, sender),

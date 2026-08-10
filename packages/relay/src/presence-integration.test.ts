@@ -93,6 +93,115 @@ describe("relay presence", () => {
     expect(await presence.listViewers("s-1")).toHaveLength(0);
   });
 
+  /**
+   * `addRelayViewer` counts and a departure decrements once per (socket, session), so a retried join
+   * — which is what an attach retry loop produces — left a count no disconnect could ever undo.
+   */
+  it("counts a repeated session.join from one socket once", async () => {
+    const viewer = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+    await once(viewer, "connect");
+    await joinRoom(viewer, { type: "session.join", sessionId: "s-1" });
+    await joinRoom(viewer, { type: "session.join", sessionId: "s-1" });
+    await joinRoom(viewer, { type: "session.join", sessionId: "s-1" });
+    await settle();
+    expect(await presence.listViewers("s-1")).toHaveLength(1);
+
+    viewer.disconnect();
+    await settle();
+    // The retries left nothing behind: without the idempotence guard the count stood at 3 and one
+    // decrement left a ghost that only a Redis TTL could clear (and nothing at all in memory).
+    expect(await presence.listViewers("s-1")).toHaveLength(0);
+  });
+
+  it("still counts two separate sockets for one user as two viewers", async () => {
+    const a = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+    const b = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+    await once(a, "connect");
+    await once(b, "connect");
+    await joinRoom(a, { type: "session.join", sessionId: "s-1" });
+    await joinRoom(b, { type: "session.join", sessionId: "s-1" });
+    await settle();
+    a.disconnect();
+    await settle();
+    // Deduped by userId in the *rendered* list, but b is still watching, so the entry must survive.
+    expect(await presence.listViewers("s-1")).toHaveLength(1);
+    b.disconnect();
+    await settle();
+    expect(await presence.listViewers("s-1")).toHaveLength(0);
+  });
+
+  /**
+   * The daemon keeps its own viewer registry and cannot see a relay socket close, so this signal is
+   * the only thing that retires a relay viewer there — and a viewer left behind keeps the daemon
+   * believing somebody is watching, which suppresses out-of-band escalation of a stuck prompt.
+   */
+  describe("viewer.left to the owning uplink", () => {
+    it("is sent on session.leave and on disconnect, once each", async () => {
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      const left: unknown[] = [];
+      machine.on("viewer.left", (event: unknown) => left.push(event));
+
+      const viewer = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+      await once(viewer, "connect");
+      await joinRoom(viewer, { type: "session.join", sessionId: "s-1" });
+      await settle();
+      expect(left).toEqual([]);
+
+      await joinRoom(viewer, { type: "session.leave", sessionId: "s-1" });
+      await settle();
+      expect(left).toEqual([{ type: "relay.viewer.left", machineId, sessionId: "s-1", userId: ownerId }]);
+
+      // A second leave is a no-op, and the later disconnect has nothing left to report either.
+      await joinRoom(viewer, { type: "session.leave", sessionId: "s-1" });
+      viewer.disconnect();
+      await settle();
+      expect(left).toHaveLength(1);
+    });
+
+    /**
+     * The daemon knows a relay viewer by one connection id per *user*, not per socket. So a
+     * per-socket departure would retire the daemon's attachment — and release the turn it held —
+     * while another tab of the same person is still watching.
+     */
+    it("waits for the user's last socket on that session", async () => {
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      const left: unknown[] = [];
+      machine.on("viewer.left", (event: unknown) => left.push(event));
+
+      const a = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+      const b = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+      await once(a, "connect");
+      await once(b, "connect");
+      await joinRoom(a, { type: "session.join", sessionId: "s-1" });
+      await joinRoom(b, { type: "session.join", sessionId: "s-1" });
+      await settle();
+
+      a.disconnect();
+      await settle();
+      expect(left).toEqual([]); // b is still watching
+
+      b.disconnect();
+      await settle();
+      expect(left).toEqual([{ type: "relay.viewer.left", machineId, sessionId: "s-1", userId: ownerId }]);
+    });
+
+    it("is sent on a disconnect that never left explicitly", async () => {
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      const left: unknown[] = [];
+      machine.on("viewer.left", (event: unknown) => left.push(event));
+      const viewer = connect(await auth.issueToken({ kind: "user", id: ownerId }));
+      await once(viewer, "connect");
+      await joinRoom(viewer, { type: "session.join", sessionId: "s-1" });
+      await settle();
+      viewer.disconnect();
+      await settle();
+      expect(left).toEqual([{ type: "relay.viewer.left", machineId, sessionId: "s-1", userId: ownerId }]);
+    });
+  });
+
   it("merges daemon-local viewers from uplink.presence and clears them on machine disconnect", async () => {
     const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
     await once(machine, "connect");

@@ -1,13 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { FakeAdapter } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function spawnOne() {
-  const fake = new FakeAdapter({ scripted: [] });
+async function spawnOne(scripted: ConstructorParameters<typeof FakeAdapter>[0]["scripted"] = []) {
+  const fake = new FakeAdapter({ scripted });
   const registry = new AdapterRegistry();
   registry.register(fake);
   const out: DaemonEventMsg[] = [];
@@ -28,7 +29,8 @@ describe("SessionManager routing", () => {
   });
 
   it("routes permission.decision to the adapter session", async () => {
-    const { fake, mgr } = await spawnOne();
+    // The agent has to have *asked*: a decision only reaches the adapter for an outstanding request.
+    const { fake, mgr } = await spawnOne([{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }]);
     mgr.handle({ type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u-1", decision: "allow", scope: "once" });
     await flush();
     expect(fake.decisions).toEqual([{ requestId: "r-1", decision: "allow", scope: "once" }]);
@@ -40,7 +42,8 @@ describe("SessionManager routing", () => {
     mgr.handle({ type: "session.input", sessionId: "ghost", userId: "u-1", text: "hi", clientMsgId: "c-2" });
     await flush();
     expect(out).toEqual([
-      { type: "session.event", sessionId: "ghost", seq: 0, ts: "T", event: { kind: "error", data: { message: "unknown session ghost" } } },
+      // OUT_OF_BAND_SEQ, not 0: a refusal has no position in the session's numbered stream.
+      { type: "session.event", sessionId: "ghost", seq: OUT_OF_BAND_SEQ, ts: "T", event: { kind: "error", data: { message: "unknown session ghost" } } },
     ]);
   });
 

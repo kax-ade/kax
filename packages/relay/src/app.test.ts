@@ -160,6 +160,63 @@ describe("relay app", () => {
     expect(res.statusCode).toBe(401);
   });
 
+  /**
+   * The registry used to list every machine on the relay to any enrolled user, and serve any
+   * machine's session list to them too. On a shared deployment that hands one tenant the names,
+   * liveness and session inventory of every other tenant's hosts.
+   */
+  it("hides machines and their sessions from a user with no relationship to them", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machine = await store.createMachine("pk-private", "private-box", admin.id);
+    await store.upsertSession({
+      sessionId: "s-secret", machineId: machine.id, class: "app-managed", status: "running",
+      encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+    });
+
+    const strangerKp = nacl.sign.keyPair();
+    await store.createUser(b64(strangerKp.publicKey), "Stranger");
+    const strangerToken = await authenticate(app, strangerKp);
+
+    const ownerList = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${adminToken}` } });
+    expect(ownerList.json().map((m: { machineId: string }) => m.machineId)).toEqual([machine.id]);
+
+    const strangerList = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${strangerToken}` } });
+    expect(strangerList.statusCode).toBe(200);
+    expect(strangerList.json()).toEqual([]);
+
+    // Uniform 401, not 403: "exists but not yours" must not be distinguishable from "no such machine".
+    const strangerSessions = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/sessions`, headers: { authorization: `Bearer ${strangerToken}` },
+    });
+    expect(strangerSessions.statusCode).toBe(401);
+    const ownerSessions = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/sessions`, headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(ownerSessions.json().map((s: { sessionId: string }) => s.sessionId)).toEqual(["s-secret"]);
+  });
+
+  it("shows a machine to a user it is shared with, and to the machine itself", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machineKp = nacl.sign.keyPair();
+    const machine = await store.createMachine(b64(machineKp.publicKey), "shared-box", admin.id);
+    const shareeKp = nacl.sign.keyPair();
+    const sharee = await store.createUser(b64(shareeKp.publicKey), "Sharee");
+    await store.upsertShare(machine.id, sharee.id, "observer");
+    const shareeToken = await authenticate(app, shareeKp);
+    void adminToken;
+
+    const shareeList = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${shareeToken}` } });
+    expect(shareeList.json().map((m: { machineId: string }) => m.machineId)).toEqual([machine.id]);
+
+    // A machine principal sees itself and nothing else — it holds no user role anywhere.
+    await store.createMachine("pk-unrelated", "someone-elses-box", sharee.id);
+    const machineToken = await authenticate(app, machineKp);
+    const selfList = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${machineToken}` } });
+    expect(selfList.json().map((m: { machineId: string }) => m.machineId)).toEqual([machine.id]);
+  });
+
   it("serves key grants to the machine owner only", async () => {
     const adminToken = await authenticate(app, adminKp);
     const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent, SessionClass, SessionSummary, Presence, PresenceViewer } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionClass, SessionSummary, Presence, PresenceViewer } from "./events.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -20,15 +20,31 @@ describe("SessionEvent", () => {
     expect(SessionEvent.parse(msg)).toEqual(msg);
   });
 
-  it("rejects a negative seq", () => {
-    const r = SessionEvent.safeParse({
-      type: "session.event",
+  // -1 is OUT_OF_BAND_SEQ: a refusal that answers a command rather than taking a place in the
+  // session's stream. It is the *only* negative value, so a renderer can tell "no position" from a
+  // corrupt one.
+  it("accepts the out-of-band sentinel seq", () => {
+    const msg = {
+      type: "session.event" as const,
       sessionId: "s-1",
-      seq: -1,
+      seq: OUT_OF_BAND_SEQ,
       ts: "2026-06-07T10:00:00Z",
-      event: { kind: "status", data: null },
-    });
-    expect(r.success).toBe(false);
+      event: { kind: "error" as const, data: { message: "observer role is read-only" } },
+    };
+    expect(SessionEvent.parse(msg)).toEqual(msg);
+  });
+
+  it("rejects any other negative seq", () => {
+    for (const seq of [-2, -100]) {
+      const r = SessionEvent.safeParse({
+        type: "session.event",
+        sessionId: "s-1",
+        seq,
+        ts: "2026-06-07T10:00:00Z",
+        event: { kind: "status", data: null },
+      });
+      expect(r.success).toBe(false);
+    }
   });
 });
 

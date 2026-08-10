@@ -34,6 +34,7 @@ import {
   ArchiveKeyWrapPostRequest,
   ArchiveStatusPatch,
   MachineFencedEvent,
+  RelayViewerLeft,
   WriterLease,
   MachineShareInfo,
   ShareCreateRequest,
@@ -134,6 +135,17 @@ describe("relay schemas", () => {
     const event = { type: "machine.fenced", machineId: "m-1", reason: "identity-fenced", fenceEpoch: 9 };
     expect(MachineFencedEvent.parse(event)).toEqual(event);
     expect(MachineFencedEvent.safeParse({ ...event, reason: "whatever" }).success).toBe(false);
+  });
+
+  it("accepts a relay viewer departure and requires all three ids", () => {
+    const event = { type: "relay.viewer.left", machineId: "m-1", sessionId: "s-1", userId: "u-1" };
+    expect(RelayViewerLeft.parse(event)).toEqual(event);
+    // Each id is load-bearing: the daemon derives the connection handle it retires from machineId +
+    // userId, and retires it for exactly one session.
+    for (const missing of ["machineId", "sessionId", "userId"] as const) {
+      const { [missing]: _dropped, ...rest } = event;
+      expect(RelayViewerLeft.safeParse(rest).success).toBe(false);
+    }
   });
 
   it("accepts relay frames with sender/target user ids (3R)", () => {

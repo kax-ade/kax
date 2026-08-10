@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { FakeAdapter } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 
@@ -41,7 +42,8 @@ describe("SessionManager spawn", () => {
     await flush();
 
     expect(out).toEqual([
-      { type: "session.event", sessionId: "err-1", seq: 0, ts: "T", event: { kind: "error", data: { message: "no adapter for vendor codex (id codex-app-server)" } } },
+      // OUT_OF_BAND_SEQ, not 0: this failure belongs to no session's event stream at all.
+      { type: "session.event", sessionId: "err-1", seq: OUT_OF_BAND_SEQ, ts: "T", event: { kind: "error", data: { message: "no adapter for vendor codex (id codex-app-server)" } } },
     ]);
     expect(mgr.listSessions()).toEqual([]);
   });

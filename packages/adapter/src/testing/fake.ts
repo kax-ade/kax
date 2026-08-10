@@ -8,6 +8,14 @@ import type {
 
 export interface FakeAdapterOptions {
   scripted: NormalizedEvent[];
+  /**
+   * Make `respondPermission` reject with this message.
+   *
+   * The daemon records an audit entry and emits `approval_resolved` *before* the agent has confirmed
+   * anything, so "the agent refused the decision" is a path with observable consequences — and one no
+   * real adapter offers a way to provoke.
+   */
+  respondPermissionError?: string;
 }
 
 export class FakeAdapter implements AgentAdapter {
@@ -30,6 +38,7 @@ export class FakeAdapter implements AgentAdapter {
         self.sent.push(text);
       },
       async respondPermission(requestId, decision, scope) {
+        if (self.options.respondPermissionError !== undefined) throw new Error(self.options.respondPermissionError);
         self.decisions.push({ requestId, decision, scope });
       },
       async stop() {},
