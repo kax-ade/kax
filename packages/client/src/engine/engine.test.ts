@@ -52,6 +52,12 @@ class ReplayableTransport implements SessionTransport {
    * When set, unsubscribing does nothing - the shape of a transport that still delivers a callback
    * queued before release. Without it the engine's `detach()` alone makes a superseded transport
    * silent, so a test of the generation guard would pass whether or not the guard exists.
+   *
+   * Only `onClose` honours it, and that is why only the close guard is under test: no transport
+   * here can deliver a late *event* or *binary* frame, so those two generation checks can both be
+   * deleted with the whole suite still green (measured). They are kept as defence in depth and the
+   * redundancy is stated where they live, in `engine.ts` beside `let generation` - a fact on the
+   * record rather than a gap, the same way `syncDriver.ts` states its own.
    */
   lazyUnsubscribe = false;
 

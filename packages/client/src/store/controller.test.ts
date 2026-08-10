@@ -607,6 +607,37 @@ describe("superseded connection attempts", () => {
     return { engine: { ...engine, connect: () => pending }, settle };
   }
 
+  /**
+   * The same, for the two dials that go through `connectWith` rather than `connect`.
+   *
+   * `connectRelayMachine` and `connectRelayFanoutActive` carry their own copies of the generation
+   * guard, and copies are exactly what goes untested: driving `connectLocal` alone leaves all four
+   * `isCurrent()` calls in the relay paths deletable with the suite still green, which is a
+   * connected app that a superseded relay dial can flip to `error` - or a disconnected one it can
+   * report `connected` over, with a transport pool nothing owns left running behind it.
+   */
+  function deferredRelayEngine() {
+    let settle!: { resolve: () => void; reject: (e: unknown) => void };
+    const pending = new Promise<void>((resolve, reject) => { settle = { resolve, reject }; });
+    const engine = fakeEngine();
+    return {
+      engine: {
+        ...engine,
+        async connectWith(transport: SessionTransport) {
+          engine.connectWithCalls.push(transport);
+          await pending;
+        },
+      },
+      settle,
+      sent: engine.sent,
+    };
+  }
+
+  /** No relay is reachable from a unit test; `refreshOrgTree` swallows the rejection by design. */
+  const offlineFetch = (async () => {
+    throw new Error("no network in this test");
+  }) as unknown as typeof fetch;
+
   /** `switchContext` awaits a real disconnect first, so "connecting" is several ticks away. */
   async function untilConnecting(store: ReturnType<typeof createSessionStore>): Promise<void> {
     for (let i = 0; i < 50 && store.getState().connection !== "connecting"; i += 1) {
@@ -655,6 +686,87 @@ describe("superseded connection attempts", () => {
     expect(store.getState().machines.size).toBe(0);
   });
 
+  it("does not let an abandoned relay-machine attempt overwrite the context that replaced it", async () => {
+    const { engine, settle } = deferredRelayEngine();
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    const controller = createController(store, engine as unknown as Engine, { fetchImpl: offlineFetch });
+
+    const boot = controller.connectRelay("m-1");
+    await untilConnecting(store);
+
+    // The user gives up on the relay and goes back to the daemon, which connects.
+    await controller.switchContext({ contextId: "local" });
+    expect(store.getState().connection).toBe("connected");
+
+    settle.reject(new Error("relay unreachable"));
+    await boot;
+
+    // `setConnection` writes to whichever context is *active*, so an unguarded failure lands on
+    // the local one: a working daemon connection reporting the relay's error.
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().connection).toBe("connected");
+    expect(store.getState().connectionError).toBeUndefined();
+  });
+
+  it("does not let an abandoned relay-machine attempt report success after a disconnect", async () => {
+    const { engine, settle, sent } = deferredRelayEngine();
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    const controller = createController(store, engine as unknown as Engine, { fetchImpl: offlineFetch });
+
+    const boot = controller.connectRelay("m-1");
+    await untilConnecting(store);
+    await controller.disconnect();
+    expect(store.getState().connection).toBe("disconnected");
+
+    settle.resolve();
+    await boot;
+
+    expect(store.getState().connection).toBe("disconnected");
+    // And nothing was sent down the socket the user asked to be rid of.
+    expect(sent).toEqual([]);
+  });
+
+  it("does not let an abandoned fan-out attempt overwrite the context that replaced it", async () => {
+    const { engine, settle } = deferredRelayEngine();
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    const controller = createController(store, engine as unknown as Engine, { fetchImpl: offlineFetch });
+
+    const boot = controller.connectRelayFanout();
+    await untilConnecting(store);
+
+    await controller.switchContext({ contextId: "local" });
+    expect(store.getState().connection).toBe("connected");
+
+    settle.reject(new Error("relay unreachable"));
+    await boot;
+
+    expect(store.getState().active.contextId).toBe("local");
+    expect(store.getState().connection).toBe("connected");
+    expect(store.getState().connectionError).toBeUndefined();
+  });
+
+  it("does not let an abandoned fan-out attempt report success after a disconnect", async () => {
+    const { engine, settle } = deferredRelayEngine();
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    const controller = createController(store, engine as unknown as Engine, { fetchImpl: offlineFetch });
+
+    const boot = controller.connectRelayFanout();
+    await untilConnecting(store);
+    await controller.disconnect();
+    expect(store.getState().connection).toBe("disconnected");
+
+    settle.resolve();
+    await boot;
+
+    // Not merely the dot: an unguarded success also re-subscribes the fan-out reconciler to the
+    // store, so the pool `disconnectEngine` let go would start adding machines again.
+    expect(store.getState().connection).toBe("disconnected");
+  });
+
   // `setOrgTree` defaults to whichever context is active when it is *called*, and the fetch it
   // follows is awaited - so a context switch in flight files a relay's workspaces under the local
   // context, where nothing else can correct them.
@@ -692,5 +804,49 @@ describe("superseded connection attempts", () => {
 
     expect(store.getState().contexts.get(account.relayUrl)?.org?.workspaces.map((w) => w.workspaceId)).toEqual(["ws-1"]);
     expect(store.getState().contexts.get("local")?.org).toBeUndefined();
+  });
+});
+
+/**
+ * What one inbound frame costs the store.
+ *
+ * `engine.onEvent` writes twice per event - `applyEvent`, then `setTransportMode` with whatever
+ * `engine.transportInfo()` answered - and all three transports answer with a fresh object literal.
+ * So a streamed token published two zustand notifications, the second of them carrying a
+ * `transportMode` identity nothing had changed, which re-rendered every selector reading it
+ * (`ConnectionBar` among them) on every token.
+ */
+describe("store notifications per inbound event", () => {
+  it("publishes once per session.event, not once per write", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    // A fresh object every call, exactly as `client.ts`, `relay-client.ts` and `multi-machine.ts` do.
+    engine.transportInfo = () => ({ mode: "direct" });
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "s-1",
+      seq: 0,
+      ts: "2026-06-08T10:00:00Z",
+      event: { kind: "assistant_text", data: { text: "warm up" } },
+    });
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => { notifications += 1; });
+    for (let seq = 1; seq <= 10; seq += 1) {
+      engine.fire({
+        type: "session.event",
+        sessionId: "s-1",
+        seq,
+        ts: "2026-06-08T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: `token ${seq}` } },
+      });
+    }
+    unsubscribe();
+    controller.dispose?.();
+
+    expect(notifications).toBe(10);
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(11);
   });
 });

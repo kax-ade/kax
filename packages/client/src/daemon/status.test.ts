@@ -93,6 +93,26 @@ describe("daemon status helpers", () => {
     it("survives a non-Error rejection", () => {
       expect(daemonStatusFromError("nope", URL).error?.message).toBe("nope");
     });
+
+    /**
+     * JSON that parses but is not the contract - which is the shape a *different* failure takes,
+     * not a hypothetical: anything that prints an `{ error }` object of its own reaches here.
+     *
+     * The test above only covers text that is not JSON at all, so both shape checks in
+     * `describedFailure` can be deleted with the suite green. The consequence is not an exception
+     * the next layer would catch: `kind` and `message` are simply `undefined`, `DaemonUnavailable`
+     * renders a failure with a blank reason, and the raw text that *did* say something is thrown
+     * away. `{"error": null}` is the third case for the same reason and a worse one - reading
+     * `.kind` off it throws, so the probe rejects instead of rendering anything at all.
+     */
+    it("falls back to the raw text for JSON whose error is not the engine's shape", () => {
+      for (const payload of ['{"error":{}}', '{"error":"boom"}', '{"error":null}']) {
+        const status = daemonStatusFromError(new Error(payload), URL);
+        expect(status.error?.kind, payload).toBe("unknown");
+        // The reason a user reads is the text the engine actually printed, not an empty string.
+        expect(status.error?.message, payload).toBe(payload);
+      }
+    });
   });
 
   describe("what the UI may offer", () => {

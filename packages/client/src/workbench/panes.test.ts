@@ -87,10 +87,22 @@ describe("session identity URI", () => {
     expect(sessionRefFromResource(URI.parse(uri.toString()))).toEqual({ sessionId: "a/b", kind: "diff" });
   });
 
-  /** Anything that is not ours is not ours - notably the `cadre://` file scheme. */
+  /**
+   * Anything that is not ours is not ours - notably the `cadre://` file scheme.
+   *
+   * `file:///chat/s-1` is the one input that isolates the **scheme** check. The
+   * other three are refused for reasons that have nothing to do with the scheme -
+   * an authority, a first segment that is not a view kind, a path with no
+   * separator - so with the scheme check deleted they are all still rejected and
+   * this test stays green while any `file:` path that happens to start `/chat/`
+   * resolves to a session tab. That one does start `/chat/`, has no authority
+   * (`file:///…` parses to an empty one) and a session id after it, so it is
+   * claimed the moment the scheme stops being checked.
+   */
   it("claims only its own scheme", () => {
     expect(sessionRefFromResource(URI.parse("cadre://machine/c:/work/x"))).toBeUndefined();
     expect(sessionRefFromResource(URI.parse("file:///tmp/x"))).toBeUndefined();
+    expect(sessionRefFromResource(URI.parse("file:///chat/s-1"))).toBeUndefined();
     expect(sessionRefFromResource(URI.from({ scheme: SESSION_SCHEME, path: "/" }))).toBeUndefined();
   });
 
@@ -107,6 +119,15 @@ describe("session identity URI", () => {
    * it as the chat tab would alias `cadre-session:/chat/s-1`. Nothing is lost -
    * a resource is derived from a live input and never read back from storage;
    * the state that does outlive a build is the payload, which migrates.
+   *
+   * The last two entries are the ones that hold the *path* guards up, and neither
+   * is redundant with anything above it. `cadre-session:cchat/s-1` is an opaque
+   * path, so without `startsWith("/")` the kind is read from offset 1 and the
+   * resource aliases `cadre-session:/chat/s-1`; `cadre-session:/chatX` has no
+   * second separator, so without the separator guard `indexOf` returns -1, the
+   * negative index slices "chat" back out and the whole path becomes the session
+   * id. Delete either guard with only the earlier entries present and this test
+   * stays green.
    */
   it("accepts only the canonical form, so nothing aliases a tab", () => {
     for (const raw of [
@@ -117,6 +138,8 @@ describe("session identity URI", () => {
       `${SESSION_SCHEME}:/nested/s-1`,
       `${SESSION_SCHEME}:/chat/`,
       `${SESSION_SCHEME}:chat/s-1`,
+      `${SESSION_SCHEME}:cchat/s-1`,
+      `${SESSION_SCHEME}:/chatX`,
     ]) {
       expect(sessionRefFromResource(URI.parse(raw)), raw).toBeUndefined();
     }

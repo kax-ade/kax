@@ -208,6 +208,20 @@ describe("remote fetch, on click", () => {
   });
 
   /**
+   * Nothing said what this is - no `Content-Type`, and a path with no extension to fall back on.
+   *
+   * The two cases above both *have* an answer (a declared type, or a declared non-image), so the
+   * "no answer at all" branch was uncovered, and its failure is silent rather than loud: `mime` is
+   * `undefined`, template interpolation makes that the literal string, and the reader is handed
+   * `data:undefined;base64,...` - an `<img>` that renders as a broken chip with no explanation
+   * instead of the "unavailable" state the refusal produces.
+   */
+  it("refuses a response that says nothing about its type, rather than emitting data:undefined", async () => {
+    stubFetch({});
+    await expect(fetchRemoteImage("https://example.test/i/9f2")).rejects.toThrow(/no content-type and no known extension/);
+  });
+
+  /**
    * The extension does not overrule the server. A `.png` in the path with `Content-Type:
    * text/html` is a server saying "this is not an image", and relabelling it would put whatever it
    * sent into a `data:image/png` URL on the strength of the filename an agent chose.
