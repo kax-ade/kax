@@ -121,6 +121,41 @@ export interface SessionState {
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
   /**
+   * Per session, the last `pty.activity` edge: `false` = the terminal is working now, `true` = quiet.
+   *
+   * **Absent means "never reported", which is not the same as either value** - a daemon that predates
+   * the signal, a session that has produced no edge yet, and a connection that has just come back all
+   * land here, and each must render as *unknown* rather than as a session that is busy forever. See
+   * protocol's `PtyActivity` for the contract and `SessionPanel` for the three-state render.
+   *
+   * Top-level rather than inside {@link RelayContext}, for the reason `sendFailures` is: this is what
+   * *this connection* last heard, not a property of the session the way its transcript or its turn
+   * holder is. The edges are lost when the socket goes - no `idle: true` arrives for a connection that
+   * is already gone - so it is cleared on every disconnect (`controller.ts`), which a per-context map
+   * that survives a reconnect would get wrong.
+   *
+   * **Not context-scoped, and it cannot leak across contexts.** A relay context surfaces the same
+   * `sessionId` a local context does, so an unscoped key would be a real hazard if two contexts' state
+   * could coexist - and it cannot: one engine is connected at a time, `switchContext` goes through
+   * `disconnectEngine` (which clears this), and `applyEvent` has a single production caller that never
+   * passes a `contextId`, so no roster of a background context is ever applied. Both facts are load
+   * bearing; a second live connection writing into a non-active context would have to scope these.
+   */
+  ptyIdle: Map<string, boolean>;
+  /**
+   * Per session, the terminal size the last `pty.snapshot` reported - the *binding's* size (§7.3).
+   *
+   * Not on `SessionSummary`: the daemon flattens `mode`, `model` and `endpoint` onto the roster but
+   * not `cols`/`rows`, so a snapshot is the only place a client learns them. Held because the size
+   * picker has to be able to say which size is the current one; without it a control offering
+   * "80x24 / 100x30 / 120x36" could not mark the one already in effect, and confirming the current
+   * size would restart the agent to change nothing.
+   *
+   * Known only while some pane in this client has a terminal attached, which is why every reader
+   * treats `undefined` as "not known" rather than as the 80x24 default.
+   */
+  ptySize: Map<string, { cols: number; rows: number }>;
+  /**
    * Machines the fan-out cannot reach, keyed by `machineId`.
    *
    * Not part of `MachineInfo` and not per context, for the same reason `sendFailures` is not: this
@@ -146,6 +181,26 @@ export interface SessionState {
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
   clearSendFailures(): void;
+  /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
+  setPtyIdle(sessionId: string, idle: boolean): void;
+  /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
+  setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
+  /**
+   * Forget one session's terminal state - what a rebind does to it.
+   *
+   * A restart replaces the PTY, so the previous binding's activity edge describes a process that no
+   * longer exists and its size describes a screen nobody is looking at. Both have to go together and
+   * without waiting for a closing edge that will never come.
+   */
+  forgetPtySession(sessionId: string): void;
+  /**
+   * Forget every terminal's activity and size - what a connection going away does.
+   *
+   * Both are what one connection reported: an `idle: false` whose matching `idle: true` was lost with
+   * the socket would otherwise leave a session reading "working" for as long as the window stays open,
+   * and a size belongs to a binding that may not survive the daemon that held it.
+   */
+  clearPtyState(): void;
   /** Record (or, with no `failure`, clear) a machine the pool cannot reach. */
   setMachineDialFailure(machineId: string, failure?: MachineDialFailure): void;
   /** Forget every unreachable machine - what tearing the pool down does. */
@@ -328,6 +383,37 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
 }
 
 /**
+ * Drop the terminal state of every session the roster says is not running in a terminal.
+ *
+ * `pty.activity` is **edge-triggered**, so leaving PTY mode produces no closing edge for the binding
+ * that ended: a conversation taken `pty` -> `sdk` -> `pty` would otherwise come up in whatever state
+ * the *previous* terminal was last seen in, and a "working now" light left over from a process that no
+ * longer exists is exactly the busy-forever failure the three-state render exists to avoid. The size
+ * goes for the same reason - it described the old binding, and §7.3 makes size a property of the
+ * binding rather than of the conversation.
+ *
+ * Returns `undefined` when there is nothing to drop, so the caller can skip the write entirely: this
+ * runs on `session.list.result`, which arrives on every connect for every session.
+ */
+function forgetPtyStateForNonPty(
+  state: SessionState,
+  summaries: readonly SessionSummary[],
+): Pick<SessionState, "ptyIdle" | "ptySize"> | undefined {
+  const stale = summaries
+    .filter((summary) => summary.mode !== "pty")
+    .map((summary) => summary.sessionId)
+    .filter((sessionId) => state.ptyIdle.has(sessionId) || state.ptySize.has(sessionId));
+  if (stale.length === 0) return undefined;
+  const ptyIdle = new Map(state.ptyIdle);
+  const ptySize = new Map(state.ptySize);
+  for (const sessionId of stale) {
+    ptyIdle.delete(sessionId);
+    ptySize.delete(sessionId);
+  }
+  return { ptyIdle, ptySize };
+}
+
+/**
  * The context fields that are Maps, and therefore the ones `patchContext` would otherwise copy
  * nine at a time. Declared once so the draft's lazy copying and its materialization cannot drift.
  */
@@ -379,6 +465,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
+    ptyIdle: new Map<string, boolean>(),
+    ptySize: new Map<string, { cols: number; rows: number }>(),
 
     setConnection: (state, error, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
@@ -406,6 +494,34 @@ export function createSessionStore(): StoreApi<SessionState> {
       return { sendFailures };
     }),
     clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
+    setPtyIdle: (sessionId, idle) => set((s) => {
+      // Idempotent: the daemon debounces, but a re-attach or a second daemon reporting the same edge
+      // must not publish a new Map identity - every consumer of `ptyIdle` would re-render for nothing.
+      if (s.ptyIdle.get(sessionId) === idle) return s;
+      const ptyIdle = new Map(s.ptyIdle);
+      ptyIdle.set(sessionId, idle);
+      return { ptyIdle };
+    }),
+    setPtySize: (sessionId, size) => set((s) => {
+      const held = s.ptySize.get(sessionId);
+      // Value equality, not identity: every snapshot carries a size, and the ordinary case is the same
+      // one again - a fresh object per snapshot would re-render every reader of the size on re-attach.
+      if (held?.cols === size.cols && held?.rows === size.rows) return s;
+      const ptySize = new Map(s.ptySize);
+      ptySize.set(sessionId, size);
+      return { ptySize };
+    }),
+    forgetPtySession: (sessionId) => set((s) => {
+      if (!s.ptyIdle.has(sessionId) && !s.ptySize.has(sessionId)) return s;
+      const ptyIdle = new Map(s.ptyIdle);
+      const ptySize = new Map(s.ptySize);
+      ptyIdle.delete(sessionId);
+      ptySize.delete(sessionId);
+      return { ptyIdle, ptySize };
+    }),
+    clearPtyState: () => set((s) => (
+      s.ptyIdle.size === 0 && s.ptySize.size === 0 ? s : { ptyIdle: new Map(), ptySize: new Map() }
+    )),
     setMachineDialFailure: (machineId, failure) => set((s) => {
       // No needless notification: this is written from a transport callback that can repeat, and
       // `store.subscribe` drives the fan-out reconciler - a no-op write would re-enter it.
@@ -629,12 +745,16 @@ export function createSessionStore(): StoreApi<SessionState> {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
           });
+          const dropped = forgetPtyStateForNonPty(get(), event.sessions);
+          if (dropped) set(dropped);
           break;
         }
         case "session.lifecycle": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.sessions.set(event.sessionId, event.summary);
           });
+          const dropped = forgetPtyStateForNonPty(get(), [event.summary]);
+          if (dropped) set(dropped);
           break;
         }
         case "project.list.result": {

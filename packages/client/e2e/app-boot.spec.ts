@@ -230,6 +230,17 @@ function stubDaemonHost(received: ClientCommandMsg[] = []): SessionHost {
           ts: "2026-08-10T12:30:00.000Z",
           event: { kind: "assistant_text", data: { text: TRANSCRIPT_LINE } },
         } satisfies DaemonEventMsg);
+        /**
+         * The activity edge, replayed on attach exactly as `manager.ts` does for a session with a
+         * terminal - and **on `session.attach`**, not on `pty.attach`: `pty.activity` is broadcast
+         * precisely so a chat-only view never has to subscribe to the bytes (§7.2 R1).
+         *
+         * This is the only place in the suite where the signal crosses a real socket and protocol's
+         * own decoder, which is the half a mock transport cannot exercise.
+         */
+        if (command.sessionId === PTY_SESSION.sessionId) {
+          ctx.reply({ type: "pty.activity", sessionId: command.sessionId, idle: false } satisfies DaemonEventMsg);
+        }
       }
     },
     onEvent() {
@@ -355,6 +366,24 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
   await page.locator(".tabs-container .tab", { hasText: PTY_SESSION.name! }).first().click();
   // The transcript tab really did take the keyboard, so the terminal has genuinely lost it.
   await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Message");
+
+  /**
+   * On the transcript tab, two things only the shipping entry can prove, both of them facts that had to
+   * survive a real socket and protocol's own decoder.
+   *
+   * **The binding's size**: `SessionSummary` carries `mode` but not `cols`/`rows`, so the only way this
+   * button can name 80x24 is that the daemon's `pty.snapshot` reached the store through the production
+   * transport. It is the affordance changing the size lives behind, and it reads as a size, not a handle.
+   *
+   * **The live activity light** (§7.2 R1), from the `pty.activity` this stub replays on attach the way
+   * `cadred` does. Turn-granular events mean this transcript lags the terminal, so the standing note
+   * says that and the light says whether the terminal is working *now*. Every other gate for it uses the
+   * mock transport, which skips `decodeDaemonEvent` - so this is the one that would fail if the frame
+   * did not survive the wire.
+   */
+  await expect(page.getByRole("button", { name: "Size: 80 × 24…" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel("turn granularity")).toContainText("a whole turn at a time");
+  await expect(page.getByLabel("terminal activity")).toHaveAttribute("data-pty-activity", "busy");
 
   await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();
   await expect

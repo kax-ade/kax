@@ -685,6 +685,52 @@ function OpenEnterTerminalDialog({ sessionId }: { sessionId: string }) {
   );
 }
 
+/**
+ * The size dialog, already open, reached through the button a user would press.
+ *
+ * Same reasoning as {@link OpenEnterTerminalDialog}: the pairing of action and consent is the rule, so
+ * a shot that rendered the dialog directly would not be evidence that the button asks first.
+ */
+function OpenTerminalSizeDialog({ sessionId }: { sessionId: string }) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const buttons = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    buttons.find((button) => button.textContent?.startsWith("Size:"))?.click();
+  }, []);
+
+  return (
+    <div ref={host} className="h-full">
+      <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />
+    </div>
+  );
+}
+
+/**
+ * A PTY session's transcript with the live activity light in a given state (§7.2 R1).
+ *
+ * The edge goes out through `MockSessionTransport`, so it travels the path a real one will -
+ * `engine.onEvent` -> the store -> this render - rather than being poked into the
+ * store from the side. `idle: undefined` emits nothing at all, which is the third state: a terminal
+ * that has never reported must show no light rather than a stale one.
+ */
+function ScenarioPtyActivity({
+  mock,
+  sessionId,
+  idle,
+}: {
+  mock: MockSessionTransport;
+  sessionId: string;
+  idle?: boolean;
+}) {
+  useEffect(() => {
+    if (idle === undefined) return;
+    mock.emit({ type: "pty.activity", sessionId, idle });
+  }, [mock, sessionId, idle]);
+
+  return <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />;
+}
+
 function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const host = useRef<HTMLDivElement>(null);
 
@@ -2285,6 +2331,76 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <OpenEnterTerminalDialog sessionId={sessionId} />,
       );
+    },
+  },
+  {
+    id: "session-terminal-busy",
+    title: "Session - the terminal is working right now",
+    description:
+      "§7.2 R1's live half. A PTY transcript lags the terminal by a whole turn, so the chat view also "
+      + "says whether the terminal is working at this moment - driven by the daemon's edge-triggered "
+      + "pty.activity, not by a second subscription to the byte stream.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioPtyActivity mock={mock} sessionId={sessionId} idle={false} />,
+      );
+    },
+  },
+  {
+    id: "session-terminal-busy-light",
+    title: "Session - the terminal is working right now (light)",
+    description: "The same indicator on a light theme, where a dot that relied on a dark background would vanish.",
+    render() {
+      const { store, controller, mock } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioPtyActivity mock={mock} sessionId={sessionId} idle={false} />,
+      );
+    },
+  },
+  {
+    id: "session-terminal-idle",
+    title: "Session - the terminal has gone quiet",
+    description:
+      "The other edge: the daemon reports idle after a debounce of silence, so a reader waiting on a "
+      + "turn can tell 'finished' from 'still going'. Compare session-views-terminal, where the "
+      + "terminal has never reported and there is deliberately no light at all.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioPtyActivity mock={mock} sessionId={sessionId} idle />,
+      );
+    },
+  },
+  {
+    id: "session-terminal-size",
+    title: "Session - changing a running terminal's size",
+    description:
+      "Size is a property of the binding (§7.3), so changing it is the same T1 rebind entering PTY mode "
+      + "is: the agent restarts. Hence its own action and its own consent, the current size marked and "
+      + "unconfirmable, and nothing anywhere that looks like a resize handle.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedPtySession(store);
+      seedDiffableWorktree(store, sessionId);
+      // Through the wire, because a snapshot is the only frame that carries the binding's size - the
+      // session summary does not, which is why the button falls back to "Terminal size…" without one.
+      mock.emit({
+        type: "pty.snapshot", sessionId, cols: 100, rows: 30, seq: -1, dataB64: "", truncated: false,
+      });
+      return renderComponent(store, controller, <OpenTerminalSizeDialog sessionId={sessionId} />);
     },
   },
   {

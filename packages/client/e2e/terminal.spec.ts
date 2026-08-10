@@ -132,11 +132,9 @@ test.describe("a session running in a terminal", () => {
   /**
    * The palette is the app's, not xterm's.
    *
-   * Asserted on the **text** colour rather than the background, and measured rather than assumed:
-   * xterm's stock foreground is near-white, so a terminal that ignored `--foreground` would be
-   * white-on-white in light mode - unreadable, and a defect no logic test can see. (The background is
-   * set too; xterm 6 leaves `.xterm-viewport` transparent in practice and the pane's own
-   * `bg-background` shows through, which is why it is the foreground that is worth asserting.)
+   * Asserted on the **text** colour, and measured rather than assumed: xterm's stock foreground is
+   * near-white, so a terminal that ignored `--foreground` would be white-on-white in light mode -
+   * unreadable, and a defect no logic test can see.
    */
   test("takes its text colour from the app, so a light theme is not white-on-white", async ({ page }) => {
     await gotoScenario(page, "session-terminal-light");
@@ -148,6 +146,129 @@ test.describe("a session running in a terminal", () => {
     const dark = await page.locator(".xterm-rows").evaluate((node) => getComputedStyle(node).color);
     const darkChannels = dark.match(/\d+/g)?.map(Number) ?? [0, 0, 0];
     expect(Math.min(...darkChannels.slice(0, 3))).toBeGreaterThan(180);
+  });
+
+  /**
+   * And the **background**, which this file previously said was inert. It is not.
+   *
+   * The claim here used to be that xterm 6 leaves the viewport transparent and the pane's own
+   * `bg-background` shows through - so `theme.background` was passed and nothing asserted it. Measured
+   * in this browser, that is wrong twice over: xterm 6 paints the screen on `.xterm-scrollable-element`
+   * (a VS Code scrollable widget) and writes the theme background there as an inline style, which
+   * computes to exactly the app's `--background` in both themes. The setting is live.
+   *
+   * The thing that misled the earlier reading is asserted too: `.xterm-viewport` survives as a
+   * vestigial element with `background-color: #000` from `xterm.css`, so it measures black under a
+   * light theme - and would be a black rectangle if it were ever on top. It is not; the scrollable
+   * element follows it in the DOM at the same size. Both halves are here so that neither can be
+   * re-derived incorrectly from the other.
+   *
+   * This is the assertion that fails if `themeFromDocument()` stops sending `background`: the light
+   * theme's screen goes to xterm's stock black behind unchanged dark text.
+   */
+  test("paints the app's background under the screen, in both themes", async ({ page }) => {
+    for (const [scenario, expected] of [
+      ["session-terminal-light", "rgb(255, 255, 255)"],
+      ["session-terminal", "rgb(10, 12, 17)"],
+    ] as const) {
+      await gotoScenario(page, scenario);
+      await expect(page.locator(".xterm-rows")).toContainText("42 passed");
+      const measured = await page.evaluate(() => {
+        const themed = document.querySelector(".xterm-scrollable-element") as HTMLElement;
+        const vestigial = document.querySelector(".xterm-viewport") as HTMLElement;
+        const box = themed.getBoundingClientRect();
+        // The middle of the screen, and a point near each corner of it: a viewport peeking out along
+        // one edge would pass a single centre probe.
+        const probes: [number, number][] = [
+          [box.left + box.width / 2, box.top + box.height / 2],
+          [box.left + 2, box.top + 2],
+          [box.right - 2, box.bottom - 2],
+        ];
+        return {
+          painted: getComputedStyle(themed).backgroundColor,
+          // The app's own variable, so this compares the terminal against the theme rather than
+          // against a colour hard-coded in a test.
+          theme: getComputedStyle(document.documentElement).getPropertyValue("--background").trim(),
+          vestigial: getComputedStyle(vestigial).backgroundColor,
+          // Which element is actually on top at each probe - a hit test, not an inference from DOM
+          // order. The black one must be under the themed one everywhere it overlaps.
+          onTop: probes.map(([x, y]) => {
+            const hit = document.elementFromPoint(x, y);
+            return hit === null ? "none" : `${hit.className}`;
+          }),
+          // ...and the themed surface must cover it, not merely sit above part of it.
+          covers: (() => {
+            const under = vestigial.getBoundingClientRect();
+            return box.left <= under.left && box.top <= under.top
+              && box.right >= under.right && box.bottom >= under.bottom;
+          })(),
+        };
+      });
+      expect(measured.painted, `${scenario}: xterm ignored theme.background`).toBe(expected);
+      expect(measured.theme).toBe(expected === "rgb(255, 255, 255)" ? "#ffffff" : "#0a0c11");
+      // xterm.css's leftover, named so a future reader does not mistake it for the painted surface.
+      expect(measured.vestigial).toBe("rgb(0, 0, 0)");
+      // Nothing hit-tests to the black element, at the centre or at either far corner - and each
+      // probe hit *something*, so an empty result cannot pass as "not the viewport".
+      expect(measured.onTop).toHaveLength(3);
+      expect(measured.onTop.filter((className) => className === "none")).toEqual([]);
+      expect(measured.onTop.filter((className) => className.includes("xterm-viewport"))).toEqual([]);
+      expect(measured.covers, `${scenario}: the themed surface does not cover the black one`).toBe(true);
+    }
+  });
+});
+
+/**
+ * §7.2 R1's live half, in a real browser: is the terminal working *right now*?
+ *
+ * The unit tests drive the store; these drive the **wire**. A `pty.activity` frame goes through the
+ * mock transport, so it travels `engine.onEvent` -> the store -> this render. The frame is *broadcast*
+ * by the daemon rather than fanned out to byte subscribers, which is what lets a chat view show this
+ * without a `pty.attach` - and the last test here is the one that would fail if a client ever tried to
+ * derive it from the byte stream instead. The real socket, including protocol decode, is driven in
+ * `app-boot.spec.ts`.
+ */
+test.describe("whether the terminal is working right now", () => {
+  const SESSION = "session-pty";
+
+  async function reportActivity(page: Page, idle: boolean): Promise<void> {
+    await page.evaluate(
+      ([sessionId, isIdle]) => {
+        window.__cadreScenario!.emit({ type: "pty.activity", sessionId: sessionId as string, idle: isIdle as boolean });
+      },
+      [SESSION, idle] as const,
+    );
+  }
+
+  test("shows no light for a terminal that has never reported", async ({ page }) => {
+    // The third state, and a requirement rather than a fallback: a daemon that does not send the signal
+    // must not leave every terminal looking busy for as long as the window is open.
+    await gotoScenario(page, "session-views-terminal");
+    await expect(page.getByLabel("turn granularity")).toContainText("a whole turn at a time");
+    await expect(page.getByLabel("terminal activity")).toHaveCount(0);
+  });
+
+  test("lights up when bytes start, and goes out when they stop", async ({ page }) => {
+    await gotoScenario(page, "session-views-terminal");
+
+    await reportActivity(page, false);
+    const light = page.getByLabel("terminal activity");
+    await expect(light).toHaveAttribute("data-pty-activity", "busy");
+    await expect(light).toContainText("Working now");
+
+    await reportActivity(page, true);
+    await expect(light).toHaveAttribute("data-pty-activity", "idle");
+    await expect(light).toContainText("Idle");
+  });
+
+  test("does not subscribe to the byte stream to find out", async ({ page }) => {
+    // The whole reason the daemon reports edges: a chat view that attached to the PTY would carry a
+    // TUI's every redraw across the wire and throw all of it away to render one dot.
+    await gotoScenario(page, "session-views-terminal");
+    await reportActivity(page, false);
+    await expect(page.getByLabel("terminal activity")).toHaveAttribute("data-pty-activity", "busy");
+
+    expect((await sent(page)).map((command) => command.type)).not.toContain("pty.attach");
   });
 });
 
@@ -187,5 +308,112 @@ test.describe("the chat | terminal | diff switch", () => {
     const rebind = after.find((command) => command.type === "session.rebind");
     // T1 is the client asserting that it has told the user their agent restarts; more is refused.
     expect(rebind).toMatchObject({ acceptTier: "T1", to: { mode: "pty" } });
+  });
+
+  /**
+   * The size, chosen in the dialog that already asks about the restart (§7.3).
+   *
+   * The size is a property of the binding being created and is fixed for its life, so the moment to
+   * choose it is before that binding exists. What must not exist is anything continuous - a handle that
+   * restarted the agent per drag frame - which is why the choice is a short list of named sizes.
+   */
+  test("takes the terminal's size in the same dialog, and sends it with the rebind", async ({ page }) => {
+    await gotoScenario(page, "session-enter-terminal");
+
+    const dialog = page.getByRole("dialog");
+    const sizes = dialog.getByRole("radiogroup", { name: "terminal size" });
+    // The protocol default is pre-selected, so ignoring this choice still yields a valid binding.
+    await expect(sizes.getByRole("radio", { name: /80 × 24/ })).toHaveAttribute("aria-checked", "true");
+    await expect(sizes.getByRole("radio")).toHaveCount(4);
+
+    await sizes.getByRole("radio", { name: /120 × 36/ }).click();
+    await dialog.getByRole("button", { name: "Restart in a terminal at 120 × 36" }).click();
+
+    const after = await page.evaluate(
+      () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
+    );
+    expect(after.find((command) => command.type === "session.rebind")).toMatchObject({
+      acceptTier: "T1",
+      to: { mode: "pty", cols: 120, rows: 36 },
+    });
+  });
+});
+
+/**
+ * Changing the size of a terminal that is **already running** (§7.3, §4.1).
+ *
+ * Its own action and its own consent, because it is the same T1 rebind: the agent process is torn down
+ * and the CLI comes back under a new pseudo-terminal. The current size comes off a `pty.snapshot` - the
+ * only frame that carries one - which is why this scenario emits one.
+ */
+test.describe("changing a running terminal's size", () => {
+  test("asks before restarting, marks the current size, and refuses to restart at it", async ({ page }) => {
+    await gotoScenario(page, "session-terminal-size");
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Restart the terminal at a different size?");
+    await expect(dialog).toContainText("restarts the agent process");
+    // The size the snapshot reported, marked and not confirmable: a rebind to it restarts for nothing.
+    await expect(dialog.getByRole("radio", { name: /100 × 30/ })).toHaveAttribute("aria-checked", "true");
+    await expect(dialog.getByRole("button", { name: "Restart at 100 × 30" })).toBeDisabled();
+    expect((await sent(page)).map((command) => command.type)).not.toContain("session.rebind");
+
+    await dialog.getByRole("radio", { name: /160 × 48/ }).click();
+    await dialog.getByRole("button", { name: "Restart at 160 × 48" }).click();
+
+    const after = await page.evaluate(
+      () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
+    );
+    expect(after.find((command) => command.type === "session.rebind")).toMatchObject({
+      acceptTier: "T1",
+      to: { mode: "pty", cols: 160, rows: 48 },
+    });
+  });
+
+  test("names the size on the button itself, so it reads as a size and not as a handle", async ({ page }) => {
+    await gotoScenario(page, "session-terminal-size");
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("button", { name: "Size: 100 × 30…" })).toBeVisible();
+  });
+
+  /**
+   * Nothing continuous, which §7.3 rules out: a control that tracked a drag would restart the agent
+   * per frame.
+   *
+   * Asserted against the shapes a continuous control actually takes - a range input, a
+   * `draggable` element, a resize-cursor handle, anything with `resize` in a class - rather than
+   * against a marker attribute this codebase does not use, which is what an earlier version of this
+   * did and could not have failed. The positive half is the discrete list: exactly four fixed
+   * choices, each a radio.
+   */
+  test("offers discrete sizes and nothing that can be dragged", async ({ page }) => {
+    await gotoScenario(page, "session-terminal-size");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("radio")).toHaveCount(4);
+
+    const continuous = await page.evaluate(() => {
+      // Scoped to the two surfaces this change owns - the dialog and the view bar it opens from -
+      // because the app at large is full of unrelated controls, and one of them (the composer) is
+      // marked `resize-none`, which a substring match on class names would have flagged as its
+      // opposite. Measured on `cursor` and on the real drag/slider affordances instead.
+      const scopes = [
+        document.querySelector("[role=dialog]"),
+        document.querySelector("[role=group][aria-label='session views']")?.parentElement ?? null,
+      ].filter((node): node is HTMLElement => node !== null);
+      const suspects: string[] = [];
+      for (const scope of scopes) {
+        for (const node of [scope, ...scope.querySelectorAll<HTMLElement>("*")]) {
+          const style = getComputedStyle(node);
+          const dragable = node.getAttribute("draggable") === "true";
+          const slider = node.getAttribute("role") === "slider"
+            || (node instanceof HTMLInputElement && node.type === "range");
+          if (dragable || slider || style.cursor.includes("resize") || style.resize !== "none") {
+            suspects.push(`${node.tagName}.${node.className}`);
+          }
+        }
+      }
+      return suspects;
+    });
+    expect(continuous).toEqual([]);
   });
 });

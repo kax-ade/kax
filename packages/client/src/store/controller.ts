@@ -336,6 +336,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connectionExpected = false;
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
+    /**
+     * The terminal state this connection reported dies with it.
+     *
+     * `pty.activity` is edge-triggered, so a session that was working when the socket went away will
+     * never receive its `idle: true` - the daemon sent it to a connection that no longer exists. Held
+     * across the gap, that last edge would leave the chat view claiming an agent is working for as
+     * long as the window stays open, which is worse than saying nothing. The re-attach in
+     * `resumeAttachments` answers with a fresh snapshot (so the size returns), and the next edge says
+     * what the terminal is doing; until then the honest answer is "not known".
+     */
+    store.getState().clearPtyState();
     // The pool the engine has just let go must stop being fed. `reconcileFanout` is driven by a
     // store subscription, so without this a machine coming online during the backoff would be
     // added to a transport nothing is reading from - a second, invisible fan-out alongside the one
@@ -537,6 +548,79 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         });
       }
     }
+    /**
+     * Whether a terminal is working *right now* (§7.2 R1), which the transcript cannot tell a reader.
+     *
+     * **Not gated on `ptyAttachCounts`, and that is the whole point.** `pty.activity` is broadcast
+     * rather than fanned out to byte subscribers, precisely so a *chat* view can show the affordance
+     * without a `pty.attach` - taking one out to discard every byte would put a TUI's whole redraw
+     * traffic on the wire to render one dot. So this is held per session for any view that wants it.
+     *
+     * Edge-triggered, so it is state and not a stream: `idle: false` when bytes start after quiet,
+     * `idle: true` after the daemon's debounce of silence. The daemon replays the current edge to a
+     * connection that attaches (`manager.ts`, in `attach`), which is what makes clearing it on a drop
+     * safe - see the `onStatusChange` handler.
+     */
+    if (event.type === "pty.activity") store.getState().setPtyIdle(event.sessionId, event.idle);
+    /**
+     * The binding's terminal size, which only a snapshot carries (§7.3).
+     *
+     * The **size**, not the bytes: I4 keeps PTY output out of the store and this respects that - a
+     * snapshot arrives once per attach, and the write is value-equal so a re-attach at the same size
+     * publishes nothing. What it buys is a size picker that can mark the size already in effect;
+     * `SessionSummary` does not carry `cols`/`rows`, so there is no other source.
+     */
+    if (event.type === "pty.snapshot") {
+      store.getState().setPtySize(event.sessionId, { cols: event.cols, rows: event.rows });
+    }
+    /**
+     * A rebind, which invalidates everything this client knows about that session's terminal.
+     *
+     * `cadred` is explicit about whose job this is: it replaces the `PtyBridge` on a rebind and
+     * "subscribers are not carried across either - a client learns of the restart from
+     * `binding_changed` and re-attaches, which is what gets it a snapshot of the *new* terminal"
+     * (`manager.ts`). Nothing did. A size change keeps `mode: "pty"`, so `TerminalView`'s attach
+     * effect - which is keyed on the mode - does not re-run, and the new bridge's `seq` restarts at 0
+     * while the view still expects a high one: `ptyAction` calls that `ignore`, so a terminal would
+     * sit on the old screen, silently dropping every byte of the new one, for the life of the tab.
+     *
+     * Three consequences, in order:
+     *
+     * 1. **The size** comes from `to.cols`/`to.rows`, which the daemon fills in from the PTY it
+     *    actually allocated rather than from what was asked for. This is the only source a *chat*
+     *    view has - `SessionSummary` carries no size and a snapshot only reaches byte subscribers -
+     *    so it is what keeps the size action from naming a size the session left behind.
+     * 2. **The activity edge is dropped** when the process restarted: it described the old one, and
+     *    no closing edge follows a PTY that is gone. Unknown until the new terminal reports, which is
+     *    the honest state and is what the three-state indicator exists for.
+     * 3. **Any terminal open here re-attaches**, which is the daemon's stated contract above. The
+     *    snapshot it answers with resets the view's screen, its sequence cursor and its size in one
+     *    go, so nothing else has to be reset by hand.
+     *
+     * Read structurally because `session.event.data` is `unknown` in protocol - every consumer of an
+     * event payload in this codebase reads it that way.
+     *
+     * There is deliberately no "and if `to` is not a PTY, clear it" branch: every rebind that leaves
+     * PTY mode is a restart (only a T0 model change is not, and that stays in the mode it was in), so
+     * the clear above already covers it - and `session.lifecycle`, which follows every rebind with the
+     * new summary, clears it a second time through `forgetPtyStateForNonPty`. A third path would be
+     * one nothing could distinguish.
+     */
+    if (event.type === "session.event" && event.event.kind === "binding_changed") {
+      const data = (event.event.data ?? {}) as { restarted?: unknown; to?: { mode?: unknown; cols?: unknown; rows?: unknown } };
+      const to = data.to ?? {};
+      if (data.restarted === true) store.getState().forgetPtySession(event.sessionId);
+      if (to.mode === "pty" && typeof to.cols === "number" && typeof to.rows === "number") {
+        store.getState().setPtySize(event.sessionId, { cols: to.cols, rows: to.rows });
+      }
+      // Only for a session this client actually has a terminal on: `pty.attach` for one it is not
+      // watching would subscribe this connection to a byte stream nobody is rendering.
+      if (data.restarted === true && ptyAttachCounts.has(event.sessionId)) {
+        if (!engine.send({ type: "pty.attach", sessionId: event.sessionId })) {
+          pendingPtyResume.add(event.sessionId);
+        }
+      }
+    }
     if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
       selectOnNextCreate = false;
       openSession(event.sessionId);
@@ -684,6 +768,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingResume.clear();
     pendingPtyResume.clear();
     store.getState().clearSendFailures();
+    store.getState().clearPtyState();
     disposeFanoutReconciler();
     fanoutTransport = undefined;
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
