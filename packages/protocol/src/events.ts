@@ -57,6 +57,20 @@ export const SessionEvent = z.object({
     kind: EventKind,
     data: z.unknown(),
   }),
+  /**
+   * The command this event answers, when it answers one — set today only on a spawn refusal, whose
+   * {@link SessionSpawn} carried a `requestId`.
+   *
+   * On the envelope rather than inside `event.data` because it describes the *delivery* and not the
+   * conversation: it is correlation metadata, it only ever appears on an {@link OUT_OF_BAND_SEQ}
+   * event, and it must never reach the archive or a replay as though it were part of the log.
+   *
+   * This is the only thing that makes a pre-session refusal attributable. `sessionId` cannot be:
+   * `cadred` mints one for the refusal and never registers it, so the id names nothing the caller
+   * has ever heard of, and on a broadcast channel it is indistinguishable from another client's
+   * failed spawn.
+   */
+  requestId: RequestId.optional(),
 });
 export type SessionEventMsg = z.infer<typeof SessionEvent>;
 
@@ -118,6 +132,16 @@ export const SessionLifecycle = z.object({
   sessionId: SessionId,
   change: z.enum(["created", "ended", "error"]),
   summary: SessionSummary,
+  /**
+   * The `session.spawn` this `created` answers, when that spawn carried a `requestId`.
+   *
+   * The other half of the correlation: without it a caller matches "the next session created with
+   * my vendor in my cwd", which two callers spawning at the same instant both satisfy — so one
+   * attaches its terminal to a process the other launched. Only ever set on `created`, and only for
+   * a session that came from a correlated spawn; a mirror, a takeover and a rebind's `created` carry
+   * nothing, because no request is waiting on them.
+   */
+  requestId: RequestId.optional(),
 });
 export type SessionLifecycleMsg = z.infer<typeof SessionLifecycle>;
 

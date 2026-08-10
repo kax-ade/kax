@@ -171,6 +171,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * itself. Collapsing them would tie whether a failure is reported to whether focus was asked for.
    */
   let spawnsAwaitingAnswer = 0;
+  /**
+   * The `requestId` of every spawn this controller sent that has not been answered.
+   *
+   * What {@link spawnsAwaitingAnswer} could never supply: *which* spawn a refusal answers. The count
+   * knows only that some spawn is outstanding, so with two in flight the banner showed the reason
+   * belonging to whichever refusal arrived — its own comment recorded that as residual. A daemon
+   * that echoes `requestId` on the refusal turns the guess into a lookup.
+   *
+   * The count stays as the fallback for a daemon too old to echo one. Both are drained by the same
+   * answer, so a mixed pair (one correlated, one not) still retires exactly one request each.
+   *
+   * **Random per request, not a random prefix plus a counter.** The ids are broadcast to every
+   * connection on the daemon, so a predictable one is a value another relay client can *reuse*: seeing
+   * `spawn-abc123-1` tells you `spawn-abc123-2` is next, and a spawn sent under that id makes our
+   * banner report their refusal. A per-request draw removes the prediction, and two draws remove the
+   * accidental collision as well — 12 base-36 characters is ~62 bits, against ~31 for one draw shared
+   * by a whole controller. This is not a security boundary (a peer that can send `session.spawn` can
+   * already spawn); it is about two honest clients never being confused for each other.
+   */
+  const pendingSpawnRequests = new Set<string>();
+  const nextSpawnRequestId = (): string => {
+    const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
+    const requestId = `spawn-${entropy}-${++msgCounter}`;
+    pendingSpawnRequests.add(requestId);
+    return requestId;
+  };
   let fanoutTransport: MultiMachineTransport | undefined;
   let fanoutUnsubscribe: (() => void) | undefined;
   /** Released with {@link fanoutUnsubscribe}: see {@link scheduleFanoutRetry}. */
@@ -570,35 +596,54 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * nothing is watching, and the user sees the Spawn dialog close and then *nothing*, with no clue
      * whether the agent is starting or the request died.
      *
-     * The gate is a pair of facts: **a spawn we sent is still waiting** for an answer, and the id is
-     * one the store has never had a session for. An error on a *known* session is the transcript's
-     * business (and the terminal's, above) - only an orphan id can be a spawn refusal. The count is
-     * decremented either way, so one refusal retires one request rather than one refusal disarming
-     * every outstanding spawn.
+     * **Two gates, the precise one first.** `session.spawn` now carries a `requestId` the daemon
+     * echoes on the refusal (`@cadre/protocol`, `SessionEvent.requestId`), so a refusal that names a
+     * request *this controller* is still waiting on is attributed outright - no guessing from the
+     * session id, which is one the daemon invented for the refusal and never registered. That closes
+     * the residual this comment used to record: with two spawns in flight the banner now shows the
+     * reason belonging to the one that caused it, not to whichever answer landed.
      *
-     * **What this cannot distinguish**, stated rather than implied - an earlier version of this comment
-     * called the gate "unambiguous", which a Codex review was right to reject:
+     * The old gate stays underneath, unchanged, for a daemon that predates the echo: **a spawn we
+     * sent is still waiting** for an answer, and the id is one the store has never had a session for.
+     * An error on a *known* session is the transcript's business (and the terminal's, above) - only
+     * an orphan id can be a spawn refusal. The count is decremented on either path, so one refusal
+     * retires one request rather than one refusal disarming every outstanding spawn.
      *
-     * - *Which* spawn a refusal answers. `session.spawn` carries no `clientMsgId` the daemon echoes
-     *   back, so with two in flight the reason shown may belong to the other one. The banner names no
-     *   project, so the text stays true; only its pairing is a guess. Fixing that properly is the
-     *   protocol change the take-over correlation items in the same follow-up list declined.
-     * - An orphan error that is **not** a spawn refusal. The other producer is a failed archive fork,
-     *   which `cadred` reports on the `newSessionId` the fork dialog minted (`manager.ts`). That path
-     *   is REST rather than this engine and its dialog shows its own error, but the daemon's session
-     *   event still arrives here - so a fork failing inside a spawn's window can be reported as the
-     *   spawn's. Both messages amount to "no session was started", which is true of either.
+     * **What this still cannot distinguish**, stated rather than implied - an earlier version of this
+     * comment called the gate "unambiguous", which a Codex review was right to reject:
      *
-     * Both residuals cost a *wrong pairing* of a true message. Neither invents a failure, and both
-     * were silence before.
+     * - On the fallback path only, an orphan error that is **not** a spawn refusal. The other
+     *   producer is a failed archive fork, which `cadred` reports on the `newSessionId` the fork
+     *   dialog minted (`manager.ts`). That path is REST rather than this engine and its dialog shows
+     *   its own error, but the daemon's session event still arrives here - so a fork failing inside a
+     *   spawn's window can be reported as the spawn's. Both messages amount to "no session was
+     *   started", which is true of either. A correlated refusal cannot be confused with it: the fork
+     *   answers no `session.spawn` and carries no `requestId`.
+     *
+     * The residual costs a *wrong pairing* of a true message. It invents no failure, and it was
+     * silence before.
      */
+    // A refusal that names a request answers *that* request and no other. So an id we hold settles
+    // it as ours, and an id we do not hold settles it as somebody else's - which is the second thing
+    // the correlation buys: a colleague's failed spawn over the relay used to be indistinguishable
+    // from ours whenever a spawn of ours happened to be in flight, and the fallback gate below would
+    // have raised their reason in our banner.
+    const correlation = event.type === "session.event" ? event.requestId : undefined;
+    const answeredRequest = correlation !== undefined && pendingSpawnRequests.has(correlation)
+      ? correlation
+      : undefined;
+    const notOurs = correlation !== undefined && answeredRequest === undefined;
     if (
       event.type === "session.event" &&
       event.event.kind === "error" &&
-      spawnsAwaitingAnswer > 0 &&
-      !store.getState().sessions.has(event.sessionId)
+      !notOurs &&
+      (answeredRequest !== undefined
+        || (spawnsAwaitingAnswer > 0 && !store.getState().sessions.has(event.sessionId)))
     ) {
-      spawnsAwaitingAnswer -= 1;
+      if (answeredRequest !== undefined) pendingSpawnRequests.delete(answeredRequest);
+      // Floored at zero: a correlated refusal is authoritative on its own, so it must not drive the
+      // count negative when the fallback gate would not have fired for it.
+      spawnsAwaitingAnswer = Math.max(0, spawnsAwaitingAnswer - 1);
       // `selectOnNextCreate` is the other half of the same wait: leaving it armed would hand the
       // next session created by *anyone* - a mirror discovered on disk, a colleague's spawn over
       // the relay - the focus this refused spawn asked for.
@@ -689,11 +734,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * **`app-managed` only.** A `human-started` `created` is discovery finding somebody's terminal
        * session on disk, which happens on its own schedule and has nothing to do with our request;
        * letting one retire a pending spawn would swallow the refusal arriving a moment later and put
-       * the silence back. What this still cannot tell apart is another *client's* app-managed spawn on
-       * the same daemon landing inside our window - see the refusal handler below.
+       * the silence back.
+       *
+       * **And only when it is not visibly somebody else's.** The residual this comment used to
+       * record — "another *client's* app-managed spawn landing inside our window" — is now visible
+       * whenever the daemon echoes a `requestId`: an id we do not hold names a request that is not
+       * ours, so it must not retire our wait. Left in, a colleague's spawn landing over the relay
+       * drained the count and the refusal *we* were waiting for was then dropped as unattributable,
+       * which is the exact silence this whole surface exists to end.
        */
-      if (event.summary.class === "app-managed" && spawnsAwaitingAnswer > 0) spawnsAwaitingAnswer -= 1;
-      if (selectOnNextCreate) {
+      const foreignCreated = event.requestId !== undefined && !pendingSpawnRequests.has(event.requestId);
+      if (event.summary.class === "app-managed" && !foreignCreated && spawnsAwaitingAnswer > 0) {
+        spawnsAwaitingAnswer -= 1;
+      }
+      // The success half of the same correlation: the daemon echoes the `requestId` on the `created`
+      // that answers a spawn, so the request is retired by the answer it actually got.
+      //
+      // Retired **by position** when it carries no id, so the two trackers cannot drift apart: an
+      // older daemon echoes nothing, and deleting only on a match would leave one entry per
+      // successful spawn in the set for the life of the connection. A `Set` iterates in insertion
+      // order, so the oldest outstanding request is the one this answer belongs to as far as
+      // anything here can tell — which is exactly the accuracy the fallback path has.
+      if (event.requestId !== undefined) pendingSpawnRequests.delete(event.requestId);
+      else if (event.summary.class === "app-managed") {
+        const oldest = pendingSpawnRequests.values().next();
+        if (oldest.done !== true) pendingSpawnRequests.delete(oldest.value);
+      }
+      // Focus follows the same rule as the wait. Left unconditional, a `created` that *names another
+      // client's request* — one we have just established is not ours — opened their session in our
+      // editor and disarmed the flag, so our own session arrived a moment later unfocused.
+      if (selectOnNextCreate && !foreignCreated) {
         selectOnNextCreate = false;
         openSession(event.sessionId);
       }
@@ -851,6 +921,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * reason - those carry a draft to be *retried*, which only means anything on a live connection.
      */
     spawnsAwaitingAnswer = 0;
+    // Same reasoning for the correlated half. A `requestId` is only meaningful to the daemon that
+    // was sent it, so carrying one across a reconnect - or across a switch to another relay context
+    // - would let a stranger's echo of a colliding id land as this controller's answer.
+    pendingSpawnRequests.clear();
     selectOnNextCreate = false;
     store.getState().clearSendFailures();
     store.getState().clearPtyState();
@@ -891,7 +965,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // The previous failure is this request's answer being superseded: leaving it up would let a
       // stale banner sit over a spawn that is now in flight.
       store.getState().setSpawnFailure(undefined);
-      engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {} });
+      engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {}, requestId: nextSpawnRequestId() });
     },
     spawnTo(target, vendor, args, machineId) {
       selectOnNextCreate = true;
@@ -899,7 +973,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().setSpawnFailure(undefined);
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
-      engine.send({ type: "session.spawn", machineId: machineId ?? "local", vendor, target, args });
+      engine.send({
+        type: "session.spawn", machineId: machineId ?? "local", vendor, target, args,
+        requestId: nextSpawnRequestId(),
+      });
     },
     openSession,
     renameSession(sessionId, name) {

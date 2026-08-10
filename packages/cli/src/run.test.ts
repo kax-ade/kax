@@ -537,3 +537,113 @@ describe("cadre run — the wrapper launch (§3.4)", () => {
     expect(terminal.raw()).toEqual([true, false]);
   });
 });
+
+describe("cadre run correlates its own spawn (§3.4)", () => {
+  const spawnOf = (client: FakeTransport): Extract<ClientCommandMsg, { type: "session.spawn" }> =>
+    client.commands("session.spawn")[0] as Extract<ClientCommandMsg, { type: "session.spawn" }>;
+
+  it("sends a requestId, and adopts only the session the daemon stamps with it", async () => {
+    // Two wrappers in the same cwd at the same instant is the case vendor+cwd matching cannot
+    // separate: it would have this one attach its terminal to a process it did not launch and type
+    // into it. Here the *other* wrapper's session arrives first, with the other request's id.
+    const client = new FakeTransport();
+    const run = runWrapped({
+      client, vendor: "claude", cwd: "/work", terminal: fakeTerminal(), userId: "u", name: "U", stderr: () => {},
+    });
+    await waitFor(() => client.commands("session.spawn").length === 1, "spawn");
+    const ours = spawnOf(client).requestId;
+    expect(ours).toBeDefined();
+
+    client.emit({
+      type: "session.lifecycle", sessionId: "s-theirs", change: "created", requestId: "someone-else",
+      summary: {
+        sessionId: "s-theirs", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+      },
+    });
+    client.emit({
+      type: "session.event", sessionId: "s-theirs", seq: 0, ts: "T",
+      event: { kind: "status", data: { phase: "spawned" } },
+    });
+    await settle();
+    // Same vendor, same cwd, same instant — and not adopted, because the id says whose it is.
+    expect(client.commands("pty.attach")).toHaveLength(0);
+
+    client.emit({
+      type: "session.lifecycle", sessionId: "s-ours", change: "created", requestId: ours as string,
+      summary: {
+        sessionId: "s-ours", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+      },
+    });
+    client.emit({
+      type: "session.event", sessionId: "s-ours", seq: 0, ts: "T",
+      event: { kind: "status", data: { phase: "spawned" } },
+    });
+    await waitFor(() => client.commands("pty.attach").length === 1, "attach to our own session");
+    expect(client.commands("pty.attach")[0]).toMatchObject({ sessionId: "s-ours" });
+    exited(client, 0, "s-ours");
+    expect(await run).toMatchObject({ end: "exited", sessionId: "s-ours" });
+  });
+
+  it("ignores a refusal that answers somebody else's spawn, instead of dying on it", async () => {
+    // Before the correlation this was fatal-by-default: a pre-session refusal was stamped with an id
+    // the daemon minted and never told anyone, so a colleague's failed spawn on the same broadcast
+    // channel killed this terminal. The wrapper must now survive it and still start.
+    const client = new FakeTransport();
+    const run = runWrapped({
+      client, vendor: "claude", cwd: "/work", terminal: fakeTerminal(), userId: "u", name: "U", stderr: () => {},
+    });
+    await waitFor(() => client.commands("session.spawn").length === 1, "spawn");
+    const ours = spawnOf(client).requestId as string;
+
+    client.emit({
+      type: "session.event", sessionId: "s-stranger", seq: -1, ts: "T", requestId: "someone-else",
+      event: { kind: "error", data: { message: "--resume is reserved by the daemon and cannot be passed in args.cliArgs" } },
+    });
+    await settle();
+
+    client.emit({
+      type: "session.lifecycle", sessionId: "s-ours", change: "created", requestId: ours,
+      summary: {
+        sessionId: "s-ours", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+      },
+    });
+    client.emit({
+      type: "session.event", sessionId: "s-ours", seq: 0, ts: "T",
+      event: { kind: "status", data: { phase: "spawned" } },
+    });
+    await waitFor(() => client.commands("pty.attach").length === 1, "attach after the stranger's refusal");
+    exited(client, 0, "s-ours");
+    expect(await run).toMatchObject({ end: "exited", sessionId: "s-ours" });
+  });
+
+  it("still fails fast on a refusal stamped with its own requestId", async () => {
+    const client = new FakeTransport();
+    const run = runWrapped({
+      client, vendor: "claude", cwd: "/work", terminal: fakeTerminal(), userId: "u", name: "U", stderr: () => {},
+    });
+    await waitFor(() => client.commands("session.spawn").length === 1, "spawn");
+    client.emit({
+      type: "session.event", sessionId: "s-minted", seq: -1, ts: "T",
+      requestId: spawnOf(client).requestId as string,
+      event: { kind: "error", data: { message: "--from-pr is reserved by the daemon" } },
+    });
+    expect(await run).toEqual({ end: "failed", message: "--from-pr is reserved by the daemon" });
+  });
+
+  it("falls back to vendor+cwd matching against a daemon that echoes nothing", async () => {
+    // A wrapper that attached to nothing against an older daemon would be a regression, not a
+    // safety improvement: the heuristic stays underneath the id.
+    const client = new FakeTransport();
+    const run = runWrapped({
+      client, vendor: "claude", cwd: "/work", terminal: fakeTerminal(), userId: "u", name: "U", stderr: () => {},
+    });
+    await waitFor(() => client.commands("session.spawn").length === 1, "spawn");
+    spawned(client, "s-1", "/work");
+    await waitFor(() => client.commands("pty.attach").length === 1, "attach via the fallback");
+    exited(client, 0);
+    expect(await run).toMatchObject({ end: "exited", sessionId: "s-1" });
+  });
+});

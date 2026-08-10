@@ -170,3 +170,91 @@ describe("cadre run, end to end against a real PTY child", () => {
     await second.close();
   }, 90_000);
 });
+
+describe("the reserved flag namespace holds against a caller that is not `cadre run`", () => {
+  /**
+   * The end-to-end half of §3.1's reservation, against the same real stack as the tests above: a
+   * real `TransportServer` on a real port, the real `SessionManager`, the real `ClaudePtyAdapter`,
+   * real `node-pty`, and a real child on the far side.
+   *
+   * The client here is a bare `TransportClient` sending `session.spawn` itself — the desktop app, a
+   * script, a relay peer. It never touches `parseCliArgs`, so a green `cadre run` test says nothing
+   * about it: that was the whole defect. What must hold is that no process starts.
+   */
+  it("refuses a raw session.spawn that smuggles --resume, and starts nothing", async () => {
+    const script = childScript();
+    const started: string[][] = [];
+    const adapter = new ClaudePtyAdapter({
+      resolveExecutable: () => process.execPath,
+      spawnPty: (options: SpawnPtyOptions) => {
+        started.push(options.args);
+        return spawnPty({ ...options, args: [script, ...options.args] });
+      },
+    });
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const manager = new SessionManager({ registry });
+    daemon = await startDaemon({ port: 0, host: manager });
+
+    const client = new TransportClient(`ws://127.0.0.1:${daemon.port}`);
+    const errors: string[] = [];
+    client.onEvent((event) => {
+      if (event.type === "session.event" && event.event.kind === "error" && event.requestId === "smuggler") {
+        errors.push(String((event.event.data as { message?: unknown }).message ?? ""));
+      }
+    });
+    await client.connect();
+    client.send({ type: "client.hello", userId: "not-cadre-run", name: "not-cadre-run" });
+    client.send({
+      type: "session.spawn",
+      machineId: "m",
+      vendor: "claude",
+      cwd: process.cwd(),
+      requestId: "smuggler",
+      // Exactly what the CLI blocks locally, sent by something that never asked the CLI.
+      args: { mode: "pty", cols: 80, rows: 24, cliArgs: ["--resume", "11111111-2222-4333-8444-555555555555"] },
+    });
+    await waitFor(() => errors.length > 0, "the daemon's refusal");
+    expect(errors[0]).toMatch(/--resume is reserved by the daemon/);
+    // The point of the whole item: no `claude` was launched, so nothing repointed the conversation.
+    expect(started).toEqual([]);
+    expect(manager.listSessionSummaries()).toEqual([]);
+    await client.close();
+  }, 90_000);
+
+  it("still launches the same spawn once the reserved flag is out of it", async () => {
+    // The control: everything above is identical, so a refusal that came from anywhere else — a
+    // rejected schema, a missing adapter, a bad cwd — would fail this test too.
+    const script = childScript();
+    const adapter = new ClaudePtyAdapter({
+      resolveExecutable: () => process.execPath,
+      spawnPty: (options: SpawnPtyOptions) => spawnPty({ ...options, args: [script, ...options.args] }),
+    });
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const manager = new SessionManager({ registry });
+    daemon = await startDaemon({ port: 0, host: manager });
+
+    const client = new TransportClient(`ws://127.0.0.1:${daemon.port}`);
+    const created: string[] = [];
+    client.onEvent((event) => {
+      if (event.type === "session.lifecycle" && event.change === "created" && event.requestId === "honest") {
+        created.push(event.sessionId);
+      }
+    });
+    await client.connect();
+    client.send({ type: "client.hello", userId: "not-cadre-run", name: "not-cadre-run" });
+    client.send({
+      type: "session.spawn",
+      machineId: "m",
+      vendor: "claude",
+      cwd: process.cwd(),
+      requestId: "honest",
+      args: { mode: "pty", cols: 80, rows: 24, cliArgs: ["--verbose"] },
+    });
+    await waitFor(() => created.length > 0, "the session to be created");
+    // And the `created` names the request that asked for it, which is item 2's other half.
+    expect(manager.listSessionSummaries().map((s) => s.sessionId)).toEqual(created);
+    await client.close();
+  }, 90_000);
+});

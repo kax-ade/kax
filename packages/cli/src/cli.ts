@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { DaemonEventMsg, MachineInfo, SessionSummary, Vendor } from "@cadre/protocol";
+import { reservedCliFlag } from "@cadre/protocol";
 import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
@@ -105,25 +106,6 @@ const USAGE = [
   "    is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it",
   "    running; only the CLI exiting ends it.",
 ].join("\n");
-
-/**
- * Flags `cadre run`'s `--` passthrough refuses, because the daemon owns what they decide.
- *
- * `claudePtyArgv` appends `cliArgs` **after** the `--session-id <uuid>` the daemon minted, so a
- * caller-supplied identity or resume flag would win at the CLI and quietly decouple the running
- * process from the session CADRE believes it is tracking: the transcript path would be derived for
- * one id while the CLI wrote another, the structure channel would tail a file nobody writes, and the
- * guard that refuses to start a second CLI on a transcript a surviving terminal still holds
- * (`pinnedNativeId`) would not see it, because it reads the structured args and not this array.
- *
- * Refused at the surface that introduced the passthrough rather than in the daemon: `args.cliArgs` is
- * a deliberate escape hatch for flags this layer has not modelled, and the daemon's job is to forward
- * what it does not recognise. Any *other* client using that escape hatch can still do this — that is
- * pre-existing, and closing it needs the daemon to reserve the flag namespace.
- */
-const DAEMON_OWNED_CLI_FLAGS = new Set([
-  "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session",
-]);
 
 const DAEMON_VERBS = new Set<DaemonVerb>([
   "start", "stop", "restart", "status", "logs",
@@ -296,7 +278,30 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
       if (extra !== undefined) {
         return { cmd: "error", message: `unexpected argument ${extra} — flags for the wrapped CLI go after \`--\`` };
       }
-      const smuggled = cliArgs.find((arg) => DAEMON_OWNED_CLI_FLAGS.has(arg.split("=")[0] ?? arg));
+      // Claude only, and this is a finding rather than an omission: `codex` (0.147.0) has no way to
+      // pin a session id for an interactive TUI, so wrapping it would reintroduce the discovery race
+      // §3.1 exists to remove. See §5.3 of the design spec for the flags and channels checked.
+      //
+      // Ahead of the passthrough check below, and that ordering follows from the reservation being
+      // **per vendor**: `-c` is `--continue` for claude and `--config` for codex, so there is no
+      // reserved set to consult until the vendor is known — and "we do not wrap this vendor at all"
+      // is the more useful answer to `cadre run codex -- -c model=o3` than a flag complaint.
+      if (vendor !== "claude") {
+        return {
+          cmd: "error",
+          message: vendor === "codex"
+            ? "cadre run does not support codex: its CLI cannot pin a session id for an interactive session, so the wrapper would have to guess which transcript is ours (design §5.3). Use `cadre spawn --vendor codex`."
+            : "usage: cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]",
+        };
+      }
+      // The daemon reserves this namespace for **every** caller now (`reservedCliFlag`, enforced in
+      // `SessionManager.spawn`), so this check is no longer the fence — it is the early, local half
+      // of one. Kept because the answer is better here: a refusal before the socket is dialled names
+      // the argument the user typed and costs no round trip. Reading the *shared* table is the whole
+      // point: two lists would drift, and the one that drifted shorter would be this one, which is
+      // the copy users meet first — `--from-pr` is already an example of a flag the hand-written list
+      // never had.
+      const smuggled = reservedCliFlag(vendor, { cliArgs });
       if (smuggled !== undefined) {
         return {
           cmd: "error",
@@ -305,17 +310,6 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
             + `CLI at a different transcript than the one CADRE is tracking — and past the check that `
             + `refuses to run two CLIs on one transcript. To continue an existing conversation, use `
             + `\`cadre attach\`; to branch one, fork it.`,
-        };
-      }
-      // Claude only, and this is a finding rather than an omission: `codex` (0.147.0) has no way to
-      // pin a session id for an interactive TUI, so wrapping it would reintroduce the discovery race
-      // §3.1 exists to remove. See §5.3 of the design spec for the flags and channels checked.
-      if (vendor !== "claude") {
-        return {
-          cmd: "error",
-          message: vendor === "codex"
-            ? "cadre run does not support codex: its CLI cannot pin a session id for an interactive session, so the wrapper would have to guess which transcript is ours (design §5.3). Use `cadre spawn --vendor codex`."
-            : "usage: cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]",
         };
       }
       return {

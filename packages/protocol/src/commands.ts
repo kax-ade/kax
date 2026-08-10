@@ -44,6 +44,23 @@ export const SessionSpawn = z.object({
    * conversation", which is every spawn today; the daemon mints an id.
    */
   conversationId: ConversationId.optional(),
+  /**
+   * Correlates the daemon's answer with this request.
+   *
+   * Without it a spawn has **no identity until it succeeds**, and that costs two things. A refusal
+   * raised before the session exists is stamped with an id the daemon minted for the refusal and
+   * never registered, so no client can tell whose spawn it answers — it arrives for a session
+   * nothing has a row, a panel or a transcript for. And every daemon event is broadcast to every
+   * connection, so two callers spawning the same vendor in the same cwd at the same instant cannot
+   * tell their answers apart at all: the second one adopts the first one's session, or shows the
+   * first one's refusal as its own.
+   *
+   * Echoed back on {@link SessionEvent} for a refusal and on {@link SessionLifecycle} for the
+   * `created` that answers a successful spawn — one answer per request, whichever it is. Optional
+   * because a daemon older than this ignores it and a client older than it never sends one; both
+   * fall back to the heuristics they used before.
+   */
+  requestId: RequestId.optional(),
 });
 export type SessionSpawnMsg = z.infer<typeof SessionSpawn>;
 

@@ -201,19 +201,31 @@ export async function runWrapped(options: RunWrappedOptions): Promise<WrapperOut
   };
 
   /**
+   * Correlates every answer to *this* spawn, and nothing else's.
+   *
+   * Every daemon event is broadcast to every connection (`TransportServer.onConnection` subscribes
+   * each socket to the whole stream), so without an id the wrapper has to *infer* which session it
+   * asked for and which refusal answered it. The daemon echoes this back on the `created` lifecycle
+   * and on a refusal (`@cadre/protocol`), which turns both inferences into equality checks.
+   *
+   * Random rather than a counter: two `cadre run` processes are two program runs, so nothing shared
+   * numbers them, and the whole failure being closed here is exactly two wrappers at once. Two draws
+   * (~62 bits) rather than one, because the id is broadcast to every connection — a value another
+   * client could guess is one it could send a spawn under, and then this terminal would adopt theirs.
+   */
+  const requestId = `run-${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
+
+  /**
    * Sessions that could be the one we asked for.
    *
-   * **`session.spawn` has no reply and no request id**, and every daemon event is broadcast to every
-   * connection (`TransportServer.onConnection` subscribes each socket to the whole stream). So the
-   * next `status: spawned` on this connection is *not* necessarily ours: a desktop client or another
-   * `cadre spawn` starting a session at the same moment would have this wrapper adopt theirs, attach
-   * its terminal to a process it did not launch, and type into it.
-   *
-   * `session.lifecycle { change: "created" }` carries the full summary and is emitted immediately
-   * before the `spawned` status, on the same synchronous path, so matching on it narrows the window
-   * to "another client spawned the same vendor in the same directory in the same instant". Matching
-   * strictly is the safe direction to be wrong in: an unmatched spawn means this command attaches to
-   * nothing, which is visible, rather than to a stranger's terminal, which is not.
+   * The fallback for a daemon too old to echo {@link requestId}, kept because a wrapper that
+   * attaches to nothing against an older daemon is a regression, not a safety improvement. Its
+   * limit is what motivated the correlation: `session.lifecycle { change: "created" }` carries the
+   * full summary and is emitted immediately before the `spawned` status, on the same synchronous
+   * path, so matching vendor + cwd + class narrows the window to "another client spawned the same
+   * vendor in the same directory in the same instant" — and leaves it open. Matching strictly is the
+   * safe direction to be wrong in: an unmatched spawn means this command attaches to nothing, which
+   * is visible, rather than to a stranger's terminal, which is not.
    */
   const candidates = new Set<string>();
 
@@ -233,6 +245,14 @@ export async function runWrapped(options: RunWrappedOptions): Promise<WrapperOut
       return;
     }
     if (event.type === "session.lifecycle" && event.change === "created") {
+      // Correlated: this is our session, whatever else is being spawned on this daemon right now.
+      if (event.requestId === requestId) {
+        candidates.add(event.sessionId);
+        return;
+      }
+      // A `created` that names *someone else's* request is positively not ours, so it must not fall
+      // through to the heuristic — that is the crossed-answer case, and the id has just settled it.
+      if (event.requestId !== undefined) return;
       const summary = event.summary;
       // `cwd` is compared verbatim because the daemon echoes back what this command sent — it only
       // rewrites it for a `target`, which the wrapper never sends.
@@ -266,15 +286,18 @@ export async function runWrapped(options: RunWrappedOptions): Promise<WrapperOut
       if (kind === "error") {
         const message = String(d.message ?? "spawn failed");
         // A refusal before the session exists — no adapter for the mode, a cwd the daemon rejected, a
-        // conversation already bound, a native id a surviving terminal still holds. Fatal rather than
-        // logged: there is no terminal to attach to, and a wrapper that waits anyway hangs with the
-        // explanation already on screen.
+        // conversation already bound, a reserved flag in the passthrough, a native id a surviving
+        // terminal still holds. Fatal rather than logged: there is no terminal to attach to, and a
+        // wrapper that waits anyway hangs with the explanation already on screen.
         //
-        // **Not attributable**, and knowingly so: a pre-spawn refusal is stamped with an id the
-        // daemon minted and never told us, so it cannot be told apart from another client's failed
-        // spawn on this broadcast channel. Erring towards fatal is the better of two bad options —
-        // the user ran this command a moment ago, so a refusal is overwhelmingly theirs, and the
-        // alternative failure is a wrapper that hangs forever having printed nothing.
+        // Attributable now: a pre-spawn refusal is stamped with an id the daemon minted and never
+        // told us, so `sessionId` can never identify it — but a daemon that echoes our `requestId`
+        // says outright that this refusal is ours, and one that names *another* request says it is
+        // not, so a colleague's failed spawn no longer kills this terminal.
+        if (event.requestId !== undefined && event.requestId !== requestId) return;
+        // The old behaviour for a daemon that echoes nothing: err towards fatal. The user ran this
+        // command a moment ago, so a refusal is overwhelmingly theirs, and the alternative failure is
+        // a wrapper that hangs forever having printed nothing.
         if (sessionId === undefined) finish({ end: "failed", message });
         else if (event.sessionId === sessionId) stderr(`cadre: ${message}`);
       }
@@ -348,6 +371,7 @@ export async function runWrapped(options: RunWrappedOptions): Promise<WrapperOut
       machineId: "cli",
       vendor,
       cwd,
+      requestId,
       args: {
         mode: "pty",
         cols: terminal.cols,
