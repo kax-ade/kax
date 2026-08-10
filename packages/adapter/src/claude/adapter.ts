@@ -75,6 +75,14 @@ class ClaudeSession implements AgentSession {
               data: { requestId: o.toolUseID, tool: toolName, input },
             });
           }),
+        // Typed binding fields first, so an explicit `args` key still wins — `args` is the escape
+        // hatch for anything this layer has not modelled and must stay the more specific one.
+        ...(opts.model === undefined ? {} : { model: opts.model }),
+        // Merged over `process.env` rather than replacing it: the SDK documents that omitting `env`
+        // inherits the parent environment, so handing it a bare `{ ANTHROPIC_BASE_URL }` would strip
+        // PATH and the credentials from the subprocess.
+        ...(opts.env === undefined ? {} : { env: { ...process.env, ...opts.env } }),
+        ...(opts.mcpServers === undefined ? {} : { mcpServers: opts.mcpServers }),
         ...(opts.args ?? {}),
         // After the spread, because `start` already gave `args` precedence when it named a path:
         // an `args` key present but `undefined` must not clobber the resolved one and hand the SDK
@@ -110,6 +118,29 @@ class ClaudeSession implements AgentSession {
     if (!resolve) return;
     this.pending.delete(requestId);
     resolve(decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: "denied by user" });
+  }
+
+  /**
+   * T0 rebind: `Query.setModel` is documented as "change the model used for subsequent responses",
+   * available only in streaming input mode — which is the mode this adapter always uses.
+   *
+   * Throws rather than no-ops when the SDK build has no `setModel`, because the daemon's contract is
+   * that a T0 that cannot happen becomes a *reported* T1, never a silent nothing.
+   */
+  async setModel(model: string): Promise<void> {
+    if (typeof this.query.setModel !== "function") {
+      throw new Error("this Claude SDK build cannot change model in place");
+    }
+    await this.query.setModel(model);
+  }
+
+  /** Stop the turn in flight, leaving the session usable. Best-effort, like `stop`'s own call. */
+  async interrupt(): Promise<void> {
+    try {
+      await this.query.interrupt?.();
+    } catch {
+      // best-effort: a query with no turn under way rejects, and that is not a failure to report
+    }
   }
 
   async stop(): Promise<void> {

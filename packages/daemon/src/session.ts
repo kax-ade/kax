@@ -1,5 +1,5 @@
 import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
-import type { ApprovalResolvedData, DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
+import type { ApprovalResolvedData, BindingChangedData, DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 
 type Emit = (event: DaemonEventMsg) => void;
 
@@ -12,6 +12,14 @@ export interface SessionOptions {
   /** First seq to emit. Non-zero when a mirror's tailer is re-materialised after
    * eviction, so a client holding a fromSeq is not thrown backwards. Default 0. */
   startSeq?: number;
+  /**
+   * Events to pre-load into the replay ring, from the Session this one replaces.
+   *
+   * A T1 rebind builds a new Session for the same conversation. Without carrying the ring across,
+   * a client attaching after the rebind replays nothing that happened before it — the conversation
+   * would appear to start at the restart. Trimmed to the same caps as any other push.
+   */
+  seed?: { event: SessionEventMsg; bytes: number }[];
   onClose?: (sessionId: string, status: "ended" | "error") => void;
 }
 
@@ -45,6 +53,16 @@ export class Session {
     this.bufferBytesLimit = options.bufferBytesLimit ?? DEFAULT_BUFFER_BYTES_LIMIT;
     this.seq = options.startSeq ?? 0;
     this.onClose = options.onClose;
+    for (const entry of options.seed ?? []) {
+      this.buffer.push(entry);
+      this.bufferBytes += entry.bytes;
+    }
+    this.trimBuffer();
+  }
+
+  /** The replay ring, for handing to the Session that replaces this one across a rebind. */
+  snapshot(): { event: SessionEventMsg; bytes: number }[] {
+    return [...this.buffer];
   }
 
   begin(): void {
@@ -62,6 +80,35 @@ export class Session {
   /** Consumed byte offset of a file-tailing agent, if it exposes one. */
   tailOffset(): number | undefined {
     return this.agent.tailOffset?.();
+  }
+
+  /** The vendor's own session/thread id, once the agent knows it. Names the transcript to resume. */
+  get vendorSessionId(): string | undefined {
+    return this.agent.vendorSessionId;
+  }
+
+  /**
+   * Whether this agent can change model without a restart — the difference between a T0 rebind and
+   * a T1 one (§4.1). Read from the live agent rather than from an adapter advertisement, so it
+   * cannot claim a capability the running process does not have.
+   */
+  canSetModel(): boolean {
+    return typeof this.agent.setModel === "function";
+  }
+
+  async setModel(model: string): Promise<void> {
+    if (this.agent.setModel === undefined) throw new Error("agent cannot change model in place");
+    await this.agent.setModel(model);
+  }
+
+  /** Stop the turn in flight, leaving the session usable (§4.2). No-op if the agent cannot. */
+  async interrupt(): Promise<void> {
+    await this.agent.interrupt?.();
+  }
+
+  /** Record a binding change in the session's seq stream + replay buffer (§4.2). */
+  emitBindingChanged(data: BindingChangedData): void {
+    this.emitEvent("binding_changed", data);
   }
 
   /** Seq of the last emitted event, or -1 before begin() emits the first. */
@@ -94,15 +141,19 @@ export class Session {
     const bytes = approxBytes(data, this.bufferBytesLimit);
     this.buffer.push({ event, bytes });
     this.bufferBytes += bytes;
-    // Plain array shift is O(n) but fine: bufferLimit <= 1000 and each push drops at
-    // most a handful. Always keep the newest event, even if it alone exceeds the cap.
+    this.trimBuffer();
+    this.emit(event);
+  }
+
+  /** Plain array shift is O(n) but fine: bufferLimit <= 1000 and each push drops at most a
+   *  handful. Always keep the newest event, even if it alone exceeds the cap. */
+  private trimBuffer(): void {
     while (
       this.buffer.length > 1 &&
       (this.buffer.length > this.bufferLimit || this.bufferBytes > this.bufferBytesLimit)
     ) {
       this.bufferBytes -= this.buffer.shift()?.bytes ?? 0;
     }
-    this.emit(event);
   }
 
   send(text: string): Promise<void> {

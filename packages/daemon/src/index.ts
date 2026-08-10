@@ -3,7 +3,13 @@ export { Session } from "./session.js";
 export { SessionManager } from "./manager.js";
 export { RelayForwarder } from "./forwarder.js";
 export type { RelayForwarderOptions } from "./forwarder.js";
-export type { DaemonEventHandler, SessionManagerArchiveDeps, SessionManagerDeps } from "./manager.js";
+export type { DaemonEventHandler, LocateTranscript, SessionManagerArchiveDeps, SessionManagerDeps } from "./manager.js";
+export { SqliteConversationStore } from "./conversation/store.js";
+export type { ArtifactRecord, BindingRecord, ConversationRecord, ConversationStore } from "./conversation/store.js";
+export {
+  CaptureLoop, DEFAULT_CLEANUP_PERIOD_DAYS, TranscriptVault, cleanupThreat, readCleanupPeriodDays,
+} from "./conversation/vault.js";
+export type { CaptureResult, CleanupThreat } from "./conversation/vault.js";
 export { MirrorDiscovery } from "./mirror-discovery.js";
 export type { MirrorDiscoveryOptions, MirrorSource } from "./mirror-discovery.js";
 export { InMemoryContactChannel } from "./contact-channel.js";

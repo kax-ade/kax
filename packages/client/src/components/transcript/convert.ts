@@ -393,6 +393,30 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
+      case "binding_changed": {
+        // Deliberately a status line rather than the inert `unknown` part the default would give
+        // it. A T1 rebind **restarts the agent process**, which the design says "cannot be a
+        // silent toggle" (§7.1), and a T0 model switch changes who answered every turn after it -
+        // both are things a reader scrolling back needs to see at the point they happened.
+        //
+        // The summary names the destination because that is the question ("what is it running
+        // now?"); the full from/to pair, the tier, and anything the transition dropped ride along
+        // in the disclosure, which `StatusPart` opens only when it is short.
+        const to = typeof d.to === "object" && d.to !== null ? (d.to as Record<string, unknown>) : {};
+        const target = str(to.model) || str(to.mode) || "a new binding";
+        const detail: Record<string, unknown> = { tier: d.tier, from: d.from, to: d.to };
+        // Only when non-empty: `lost: []` is the ordinary case, and rendering it invites the
+        // reader to wonder what was lost.
+        if (Array.isArray(d.lost) && d.lost.length > 0) detail.lost = d.lost;
+        out.push(
+          dataMessage(id(), DATA_PART.status, {
+            phase: d.restarted === true ? `restarted on ${target}` : `switched to ${target}`,
+            detail,
+          } satisfies CadreStatusData),
+        );
+        break;
+      }
+
       default: {
         // Exhaustive today; the annotation is what fails the build if `EventKind` grows. The
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of

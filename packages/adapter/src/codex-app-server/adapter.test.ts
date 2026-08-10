@@ -66,6 +66,27 @@ describe("CodexAppServerAdapter", () => {
     expect(turn.params).toEqual({ threadId: "t-1", input: [{ type: "text", text: "hello", text_elements: [] }] });
   });
 
+  it("carries the binding's model into thread/start and thread/resume", async () => {
+    const fresh = fakeClient();
+    await new CodexAppServerAdapter({ connect: () => fresh.client }).start({ cwd: "/x", model: "gpt-5" });
+    expect((fresh.sent.find((m) => (m as any).method === "thread/start") as any).params.model).toBe("gpt-5");
+
+    const resumed = fakeClient();
+    await new CodexAppServerAdapter({ connect: () => resumed.client }).start({
+      cwd: "/x", model: "gpt-5", args: { resumeThreadId: "t-existing" },
+    });
+    expect((resumed.sent.find((m) => (m as any).method === "thread/resume") as any).params.model).toBe("gpt-5");
+  });
+
+  it("omits model when the binding names none, so the request is byte-identical to today's", async () => {
+    const { sent, client } = fakeClient();
+    await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });
+    // toStrictEqual, not toEqual: an unconditional `{ model: opts.model }` puts `model: undefined`
+    // on the wire, which toEqual would wave through.
+    expect((sent.find((m) => (m as any).method === "thread/start") as any).params)
+      .toStrictEqual({ cwd: "/x", approvalPolicy: "on-request" });
+  });
+
   it("exposes the started thread id as vendorSessionId", async () => {
     const { client } = fakeClient();
     const session = await new CodexAppServerAdapter({ connect: () => client }).start({ cwd: "/x" });

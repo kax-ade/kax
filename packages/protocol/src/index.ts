@@ -11,6 +11,7 @@ export {
 } from "./version.js";
 export * from "./binary.js";
 export * from "./primitives.js";
+export * from "./binding.js";
 export * from "./commands.js";
 export * from "./events.js";
 export * from "./vcs.js";

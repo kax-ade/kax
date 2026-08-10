@@ -135,6 +135,51 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(message)).toEqual({ type: DATA_PART.status, data: { phase: "init", detail: { model: "x" } } });
   });
 
+  it("names the destination when a rebind restarts the agent, and keeps what it lost", () => {
+    const [message] = eventsToMessages(
+      [
+        evt(0, "binding_changed", {
+          conversationId: "c-1",
+          tier: "T1",
+          from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+          to: { vendor: "claude", mode: "sdk", model: "opus" },
+          restarted: true,
+          lost: ["replay buffer"],
+        }),
+      ],
+      SESSION,
+    );
+    // Not the inert `unknown` part the exhaustive default would produce: a T1 rebind restarts the
+    // process, so it has to be legible at the point in the scrollback where it happened.
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: {
+        phase: "restarted on opus",
+        detail: {
+          tier: "T1",
+          from: { vendor: "claude", mode: "sdk", model: "sonnet" },
+          to: { vendor: "claude", mode: "sdk", model: "opus" },
+          lost: ["replay buffer"],
+        },
+      },
+    });
+  });
+
+  it("says switched, not restarted, for a T0 rebind, and omits an empty `lost`", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "binding_changed", { tier: "T0", to: { model: "haiku" }, restarted: false, lost: [] })],
+      SESSION,
+    );
+    expect(firstPart(message)).toMatchObject({ data: { phase: "switched to haiku" } });
+    // `lost: []` is the ordinary case; rendering it would invite the reader to ask what was lost.
+    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).not.toHaveProperty("lost");
+  });
+
+  it("falls back to the mode when a rebind carries no model", () => {
+    const [message] = eventsToMessages([evt(0, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: true })], SESSION);
+    expect(firstPart(message)).toMatchObject({ data: { phase: "restarted on pty" } });
+  });
+
   it("maps transcript_line from either `text` or `raw`, keeping any parsed payload", () => {
     const messages = eventsToMessages(
       [

@@ -4,9 +4,11 @@ import {
   FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
   FsWriteFileCmd,
 } from "./fs.js";
+import { RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import {
   Vendor,
   SessionId,
+  ConversationId,
   UserId,
   MachineId,
   RequestId,
@@ -30,9 +32,56 @@ export const SessionSpawn = z.object({
   vendor: Vendor,
   cwd: z.string().min(1).optional(),
   target: SpawnTarget.optional(),
-  args: z.record(z.unknown()).default({}),
+  /**
+   * Adapter arguments. Still an open record — vendor-specific keys (`resume`, `resumeThreadId`,
+   * `forkSession`, …) must keep flowing through untouched — but the four keys that make up the
+   * binding now carry a declared shape. See {@link SpawnArgs}.
+   */
+  args: SpawnArgs.default({}),
+  /**
+   * Continue an existing durable conversation (§2) instead of starting one. Absent means "new
+   * conversation", which is every spawn today; the daemon mints an id.
+   */
+  conversationId: ConversationId.optional(),
 });
 export type SessionSpawnMsg = z.infer<typeof SessionSpawn>;
+
+/**
+ * Change the model of a running conversation.
+ *
+ * A narrow front door for the T0 case (§4.1), kept separate from {@link SessionRebind} because it
+ * is the one rebind that is *never* a restart when the adapter supports it, so a client offering a
+ * model picker needs no tier machinery. The daemon still refuses rather than silently restarting
+ * when the adapter cannot do it in place — see `SessionRebind.acceptTier`.
+ */
+export const SessionSetModel = z.object({
+  type: z.literal("session.setModel"),
+  sessionId: SessionId,
+  model: z.string().min(1),
+});
+export type SessionSetModelMsg = z.infer<typeof SessionSetModel>;
+
+/**
+ * Move a conversation onto a different binding (§4).
+ *
+ * `acceptTier` is the mechanism that makes "T1 restarts the process" enforceable rather than
+ * advisory: the daemon computes the real tier and **refuses** anything above what the caller
+ * consented to. A client that has not told the user "this restarts the agent" cannot accidentally
+ * cause a restart, because it will not have sent `acceptTier: "T1"`. Omitting it means `T0` — the
+ * safest reading of a caller that did not think about cost.
+ */
+export const SessionRebind = z.object({
+  type: z.literal("session.rebind"),
+  sessionId: SessionId,
+  to: RebindTarget,
+  acceptTier: RebindTier.default("T0"),
+  /**
+   * Rebind requires idle (§4.2). When the conversation is mid-turn this either blocks (default) or,
+   * with `interrupt`, stops the turn first — the explicit confirmation the rule calls for.
+   */
+  interrupt: z.boolean().default(false),
+});
+export type SessionRebindMsg = z.infer<typeof SessionRebind>;
 
 export const SessionInput = z.object({
   type: z.literal("session.input"),
@@ -182,6 +231,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
   SessionSpawn,
+  SessionSetModel,
+  SessionRebind,
   SessionInput,
   PermissionDecision,
   SessionList,

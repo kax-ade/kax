@@ -40,6 +40,14 @@ describe("parseCliArgs", () => {
     expect(parsed).toEqual({ cmd: "spawn", vendor: "codex", cwd: process.cwd(), adapterId: "codex-sdk", url: "ws://h:1", permissions: "allow", lock: false, relayOnly: false });
   });
 
+  it("parses the binding's model and endpoint, and omits them when unset", () => {
+    // CLI-first (§1.1): a per-conversation model the chat UI can set and the CLI cannot would break
+    // parity on the very increment that introduces the capability.
+    expect(parseCliArgs(["spawn", "--vendor", "claude", "--model", "opus", "--endpoint", "https://p.test"]))
+      .toMatchObject({ cmd: "spawn", model: "opus", endpoint: "https://p.test" });
+    expect(parseCliArgs(["spawn", "--vendor", "claude"])).not.toHaveProperty("model");
+  });
+
   it("parses --relay-only for relay-mode spawns", () => {
     const parsed = parseCliArgs(["spawn", "--vendor", "claude", "--machine", "m-1", "--relay-only"]);
     expect(parsed).toMatchObject({ cmd: "spawn", machine: "m-1", relayOnly: true });

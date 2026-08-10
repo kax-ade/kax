@@ -135,6 +135,28 @@ describe("codexAppServerEnv", () => {
     expect(env?.PATH?.startsWith("/vendor/codex-path")).toBe(true);
     expect(env?.PATH).toContain("/usr/bin");
   });
+
+  it("builds an environment for per-session overrides even with no sidecars", () => {
+    // The channel per-conversation endpoint switching needs (§11): before this, a codex app-server
+    // spawn passed no env at all, so a binding's endpoint could not reach the process.
+    const env = codexAppServerEnv([], { PATH: "/usr/bin" }, "linux", { OPENAI_BASE_URL: "https://p.test" });
+    expect(env).toEqual({ PATH: "/usr/bin", OPENAI_BASE_URL: "https://p.test" });
+  });
+
+  it("lets a per-session override beat the inherited value, and keeps the sidecars", () => {
+    const env = codexAppServerEnv(
+      ["/vendor/codex-path"],
+      { PATH: "/usr/bin", OPENAI_BASE_URL: "https://inherited.test" },
+      "linux",
+      { OPENAI_BASE_URL: "https://session.test" },
+    );
+    expect(env?.OPENAI_BASE_URL).toBe("https://session.test");
+    expect(env?.PATH?.startsWith("/vendor/codex-path")).toBe(true);
+  });
+
+  it("still passes nothing when the overrides are empty", () => {
+    expect(codexAppServerEnv([], { PATH: "/usr/bin" }, "linux", {})).toBeUndefined();
+  });
 });
 
 describe("codexSpawnError", () => {

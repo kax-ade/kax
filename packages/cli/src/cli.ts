@@ -61,7 +61,7 @@ export type ParsedCommand =
   | { cmd: "login-device"; url: string; name: string }
   | { cmd: "bindings" }
   | { cmd: "logout"; relayUrl: string; workspaceId?: string }
-  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean }
+  | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean; model?: string; endpoint?: string }
   | { cmd: "ps"; url?: string }
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
   | { cmd: "users" }
@@ -96,7 +96,7 @@ const USAGE = [
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
   "  cadre ps [--url <relay-url>]",
   "  cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]",
-  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
+  "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
 ].join("\n");
 
 const DAEMON_VERBS = new Set<DaemonVerb>([
@@ -260,6 +260,11 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
           name: { type: "string" },
           lock: { type: "boolean" },
           "relay-only": { type: "boolean" },
+          // The binding's model and endpoint (design §2). CLI-first (§1.1) is a parity rule: a
+          // per-conversation model the chat UI can set and the CLI cannot would break it on the
+          // increment that introduces the capability.
+          model: { type: "string" },
+          endpoint: { type: "string" },
         },
         allowPositionals: false,
       });
@@ -281,6 +286,8 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         lock: values.lock ?? false,
         relayOnly: values["relay-only"] ?? false,
         ...(values.machine ? { machine: values.machine } : {}),
+        ...(values.model === undefined ? {} : { model: values.model }),
+        ...(values.endpoint === undefined ? {} : { endpoint: values.endpoint }),
       };
     }
     if (sub === "pair") {
@@ -848,7 +855,11 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   try {
     await runSession({
       client,
-      start: { mode: "spawn", vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId },
+      start: {
+        mode: "spawn", vendor: parsed.vendor, cwd: parsed.cwd, adapterId: parsed.adapterId,
+        ...(parsed.model === undefined ? {} : { model: parsed.model }),
+        ...(parsed.endpoint === undefined ? {} : { endpoint: parsed.endpoint }),
+      },
       permissions: parsed.permissions,
       userId: io.userId,
       name: parsed.name ?? io.name,

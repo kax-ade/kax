@@ -1,14 +1,38 @@
-import type { Vendor, EventKind } from "@cadre/protocol";
+import type { Vendor, EventKind, McpServerConfig, SessionMode } from "@cadre/protocol";
 
 export type NormalizedEvent = { kind: EventKind; data: unknown };
 
 export interface AdapterCapabilities {
   interactiveApprovals: boolean;
+  /**
+   * How this adapter executes a conversation (design §3). Absent means `sdk`, which every adapter
+   * shipped today is.
+   *
+   * The daemon reads this to decide whether a requested mode is a legal rebind destination. Without
+   * it a `mode: "pty"` rebind would restart the `sdk` adapter and record `pty` — a summary and a
+   * durable binding row that disagree with the process actually running.
+   */
+  mode?: SessionMode;
 }
 
 export interface SpawnOptions {
   cwd: string;
   args?: Record<string, unknown>;
+  /**
+   * The binding's model (design §2), vendor-neutral. Each adapter maps it to its own option.
+   *
+   * Separate from `args` so the daemon can reason about it — the rebind tier depends on whether the
+   * model changed — while `args` stays the untyped passthrough for vendor-specific keys.
+   */
+  model?: string;
+  /**
+   * Extra environment for the agent process, merged **over** the daemon's own. This is how a
+   * per-conversation endpoint reaches the vendor: the daemon turns `BindingSpec.endpoint` into the
+   * variable that vendor reads (`endpointEnv`) and folds it in here.
+   */
+  env?: Record<string, string>;
+  /** Per-conversation MCP servers, by name. */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
 export interface AgentSession {
@@ -20,6 +44,22 @@ export interface AgentSession {
     scope: "once" | "session",
   ): Promise<void>;
   stop(): Promise<void>;
+  /**
+   * Change the model without restarting the process — the T0 tier of a rebind (design §4.1).
+   *
+   * **Optional on purpose, and its absence is load-bearing.** An adapter that cannot do this makes a
+   * model change cost T1 (a native-resume restart), which the daemon must report to the caller
+   * rather than perform silently. So the daemon reads presence of this method as the capability;
+   * there is no separate advertisement that could disagree with it.
+   */
+  setModel?(model: string): Promise<void>;
+  /**
+   * Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
+   *
+   * Optional: `stop()` already interrupts on its way out, so a T1 rebind never needs this. A T0
+   * leaves the process running, which is the case that does.
+   */
+  interrupt?(): Promise<void>;
   /** The vendor's own session/thread id, if the adapter can surface one (e.g. the
    * Codex thread id). The daemon claims these for discovery dedup. */
   readonly vendorSessionId?: string;

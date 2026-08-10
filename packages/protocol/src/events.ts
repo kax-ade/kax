@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId } from "./primitives.js";
+import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionMode } from "./binding.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
   FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
@@ -17,6 +18,12 @@ export const EventKind = z.enum([
   "transcript_line",
   "user_message",
   "approval_resolved",
+  /**
+   * The conversation's binding changed (§4.2). In the *normalized log* rather than only on the
+   * wire, so a rebind survives archival and replay-on-attach: a T1 restart must be visible to
+   * someone reading the conversation later, not just to whoever had a view open at the time.
+   */
+  "binding_changed",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
@@ -60,6 +67,22 @@ export const SessionSummary = z.object({
   modifiedAt: Timestamp.optional(),
   lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
   class: SessionClass.default("app-managed"),
+  /**
+   * The durable conversation this live session executes (§2). Optional because a daemon older than
+   * the split omits it, and because a client must keep treating `sessionId` as the handle it
+   * attaches to either way — the id is additive information, not a replacement.
+   */
+  conversationId: ConversationId.optional(),
+  /**
+   * The live binding, flattened onto the summary so a roster row can say how a conversation is
+   * being executed without a second round trip.
+   *
+   * `mode` is `.optional()` rather than defaulted: a daemon that predates the split omits it, and
+   * defaulting would assert `sdk` for a mirror, which is the one value it is certainly not.
+   */
+  mode: SessionMode.optional(),
+  model: z.string().min(1).optional(),
+  endpoint: z.string().min(1).optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
