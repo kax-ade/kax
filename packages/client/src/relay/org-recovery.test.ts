@@ -95,4 +95,48 @@ describe("org recovery REST wrappers", () => {
     await expect(deleteOrgRecovery("http://relay.test", "tok-1", "w-1", fetchImpl)).resolves.toBeUndefined();
     expect(request).toEqual({ auth: "Bearer tok-1", method: "DELETE" });
   });
+
+  // RecoveryConfigPanel renders err.message, and 403 is the everyday failure here:
+  // only workspace admins may write org recovery material.
+  const failures = [
+    {
+      what: "provisioning org recovery",
+      url: "http://relay.test/workspaces/w-1/org-recovery",
+      status: 403,
+      reason: "forbidden",
+      advice: "Your account does not have permission for this",
+      call: (fetchImpl: typeof fetch) =>
+        provisionOrgRecovery("http://relay.test", "tok-1", "w-1", { orgRecoveryPublicKey: "OPK", threshold: 2, totalShares: 2, shares: [] }, fetchImpl),
+    },
+    {
+      what: "listing org recovery shares",
+      url: "http://relay.test/workspaces/w-1/org-recovery/shares",
+      status: 403,
+      reason: "forbidden",
+      advice: "Your account does not have permission for this",
+      call: (fetchImpl: typeof fetch) => listOrgRecoveryShares("http://relay.test", "tok-1", "w-1", fetchImpl),
+    },
+    {
+      what: "getting org recovery share",
+      url: "http://relay.test/workspaces/w-1/org-recovery/shares/me",
+      status: 401,
+      reason: "unauthorized",
+      advice: "Sign in to the relay again",
+      call: (fetchImpl: typeof fetch) => getOrgRecoveryShareForMe("http://relay.test", "tok-1", "w-1", fetchImpl),
+    },
+    {
+      what: "deleting org recovery",
+      url: "http://relay.test/workspaces/w-1/org-recovery",
+      status: 500,
+      reason: "boom",
+      advice: "The relay is unavailable; try again in a moment",
+      call: (fetchImpl: typeof fetch) => deleteOrgRecovery("http://relay.test", "tok-1", "w-1", fetchImpl),
+    },
+  ];
+
+  it.each(failures)("reports $what failing with $status", async ({ what, url, status, reason, advice, call }) => {
+    const fetchImpl = fakeFetch({ [url]: () => ({ status, body: { error: reason } }) });
+
+    await expect(call(fetchImpl)).rejects.toThrowError(new Error(`${what} failed (${status}): ${reason}. ${advice}`));
+  });
 });

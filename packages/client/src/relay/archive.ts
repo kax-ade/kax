@@ -8,6 +8,7 @@ import {
   type ArchiveInfo as ArchiveInfoType,
   type KeyGrant,
 } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 function archiveUrl(base: string, sessionId: string, suffix = ""): string {
   const root = base.replace(/\/+$/, "");
@@ -24,7 +25,7 @@ export async function getArchive(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`getting archive failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting archive", res);
   return ArchiveInfo.parse(await res.json());
 }
 
@@ -37,7 +38,7 @@ export async function getArchiveContents(
   const res = await fetchImpl(archiveUrl(base, sessionId, "/contents"), {
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`getting archive contents failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting archive contents", res);
   return ArchiveContentsResponse.parse(await res.json());
 }
 
@@ -53,7 +54,7 @@ export async function forkArchive(
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`fork failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw await relayFailure("fork", res);
   return ArchiveForkResponse.parse(await res.json());
 }
 
@@ -69,5 +70,5 @@ export async function postKeyGrant(
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(grant),
   });
-  if (!res.ok) throw new Error(`posting key grant failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("posting key grant", res);
 }

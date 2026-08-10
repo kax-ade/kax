@@ -3,6 +3,7 @@ import {
   type OrgRecoveryProvisionRequest,
   type OrgRecoveryShareInfo as OrgRecoveryShareInfoType,
 } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 function orgRecoveryUrl(base: string, workspaceId: string, suffix = ""): string {
   const root = base.replace(/\/+$/, "");
@@ -21,7 +22,7 @@ export async function provisionOrgRecovery(
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`provisioning org recovery failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("provisioning org recovery", res);
 }
 
 export async function listOrgRecoveryShares(
@@ -33,7 +34,7 @@ export async function listOrgRecoveryShares(
   const res = await fetchImpl(orgRecoveryUrl(base, workspaceId, "/shares"), {
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`listing org recovery shares failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("listing org recovery shares", res);
   return OrgRecoveryShareInfo.array().parse(await res.json());
 }
 
@@ -47,7 +48,7 @@ export async function getOrgRecoveryShareForMe(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`getting org recovery share failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting org recovery share", res);
   return OrgRecoveryShareInfo.array().parse(await res.json());
 }
 
@@ -61,5 +62,5 @@ export async function deleteOrgRecovery(
     method: "DELETE",
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`deleting org recovery failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("deleting org recovery", res);
 }

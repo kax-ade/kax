@@ -166,4 +166,65 @@ describe("relay recovery REST", () => {
     const missing = fakeFetch({ "/auth/recovery/code-wrap": () => ({ status: 404, body: { error: "not found" } }) });
     await expect(getRecoveryCodeWrap("http://relay.test", identity, missing)).resolves.toBeNull();
   });
+
+  // LoginPanel renders err.message straight into the panel, so each of these has to
+  // carry the status, the relay's own reason, and what the person can do about it.
+  const failures = [
+    {
+      what: "provisioning recovery",
+      suffix: "/auth/recovery/provision",
+      status: 403,
+      reason: "forbidden",
+      advice: "Your account does not have permission for this",
+      call: (fetchImpl: typeof fetch) =>
+        provisionRecovery("http://relay.test", identity, { recoveryPublicKey: "UPK", recoveryCodeWrap: "{}", deviceWraps: [] }, fetchImpl),
+    },
+    {
+      what: "getting recovery status",
+      suffix: "/auth/recovery/status",
+      status: 503,
+      reason: "unavailable",
+      advice: "The relay is unavailable; try again in a moment",
+      call: (fetchImpl: typeof fetch) => getRecoveryStatus("http://relay.test", identity, fetchImpl),
+    },
+    {
+      what: "getting recovery wrap",
+      suffix: "/auth/recovery/wrap/dev1",
+      status: 401,
+      reason: "unauthorized",
+      advice: "Sign in to the relay again",
+      call: (fetchImpl: typeof fetch) => getRecoveryWrap("http://relay.test", identity, "dev1", fetchImpl),
+    },
+    {
+      what: "posting recovery wrap",
+      suffix: "/auth/recovery/wrap",
+      status: 409,
+      reason: "conflict",
+      advice: "It conflicts with something already on the relay; reload and try again",
+      call: (fetchImpl: typeof fetch) =>
+        postRecoveryWrap("http://relay.test", identity, { deviceId: "dev2", boxed: "b", nonce: "n", senderPublicKey: "UPK" }, fetchImpl),
+    },
+    {
+      what: "getting recovery code wrap",
+      suffix: "/auth/recovery/code-wrap",
+      status: 429,
+      reason: "rate limited",
+      advice: "Too many requests; wait a moment and retry",
+      call: (fetchImpl: typeof fetch) => getRecoveryCodeWrap("http://relay.test", identity, fetchImpl),
+    },
+  ];
+
+  it.each(failures)("reports $what failing with $status", async ({ what, suffix, status, reason, advice, call }) => {
+    const fetchImpl = fakeFetch({ [suffix]: () => ({ status, body: { error: reason } }) });
+
+    await expect(call(fetchImpl)).rejects.toThrowError(new Error(`${what} failed (${status}): ${reason}. ${advice}`));
+  });
+
+  it("still names the call when the relay sends no reason", async () => {
+    const fetchImpl = fakeFetch({ "/auth/recovery/status": () => ({ status: 418, body: {} }) });
+
+    await expect(getRecoveryStatus("http://relay.test", identity, fetchImpl)).rejects.toThrowError(
+      new Error("getting recovery status failed (418)"),
+    );
+  });
 });

@@ -1,4 +1,5 @@
 import type { WorkspaceArchiveSettingsRequest } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 export interface WorkspaceArchiveSettings {
   id: string;
@@ -22,6 +23,6 @@ export async function updateWorkspaceArchiveSettings(
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`updating archive settings failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("updating archive settings", res);
   return await res.json() as WorkspaceArchiveSettings;
 }

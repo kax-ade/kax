@@ -3,6 +3,7 @@ import {
   type RecoveryShareInfo as RecoveryShareInfoType,
   type RecoveryShareProvisionRequest,
 } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 function recoverySharesUrl(base: string, suffix = ""): string {
   const root = base.replace(/\/+$/, "");
@@ -20,7 +21,7 @@ export async function provisionGuardianShares(
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`provisioning guardian recovery shares failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("provisioning guardian recovery shares", res);
 }
 
 export async function listGuardianShares(
@@ -31,7 +32,7 @@ export async function listGuardianShares(
   const res = await fetchImpl(recoverySharesUrl(base), {
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`listing guardian recovery shares failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("listing guardian recovery shares", res);
   return RecoveryShareInfo.array().parse(await res.json());
 }
 
@@ -45,7 +46,7 @@ export async function getGuardianShareFor(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`getting guardian recovery share failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting guardian recovery share", res);
   return RecoveryShareInfo.array().parse(await res.json());
 }
 
@@ -58,5 +59,5 @@ export async function deleteGuardianShares(
     method: "DELETE",
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`deleting guardian recovery shares failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("deleting guardian recovery shares", res);
 }

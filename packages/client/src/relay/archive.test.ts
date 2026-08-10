@@ -82,7 +82,68 @@ describe("relay archive REST", () => {
       "http://relay.test/archives/s-1/contents": () => ({ status: 403, body: { error: "forbidden" } }),
     });
 
-    await expect(getArchiveContents("http://relay.test", "tok-1", "s-1", fetchImpl)).rejects.toThrow(/getting archive contents failed \(403\)/);
+    await expect(getArchiveContents("http://relay.test", "tok-1", "s-1", fetchImpl)).rejects.toThrowError(
+      new Error("getting archive contents failed (403): forbidden. Your account does not have permission for this"),
+    );
+  });
+
+  it("throws on non-404 archive metadata failures rather than reporting no archive", async () => {
+    const fetchImpl = fakeFetch({
+      "http://relay.test/archives/s-1": () => ({ status: 403, body: { error: "forbidden" } }),
+    });
+
+    await expect(getArchive("http://relay.test", "tok-1", "s-1", fetchImpl)).rejects.toThrowError(
+      new Error("getting archive failed (403): forbidden. Your account does not have permission for this"),
+    );
+  });
+
+  // ForkSessionDialog renders err.message; a fork collides (409) or the grant is
+  // refused (403) often enough that the person needs to be told which one failed.
+  it("reports a refused key grant with the relay's reason", async () => {
+    const fetchImpl = fakeFetch({
+      "http://relay.test/machines/m-2/key-grants": () => ({ status: 403, body: { error: "not a grantee" } }),
+    });
+
+    await expect(
+      postKeyGrant(
+        "http://relay.test",
+        "tok-1",
+        {
+          scope: "session" as const,
+          machineId: "m-2",
+          sessionId: "s-new",
+          granteeUserId: "u-1",
+          boxedKey: "boxed",
+          nonce: "nonce",
+          senderPublicKey: "SPK",
+        },
+        fetchImpl,
+      ),
+    ).rejects.toThrowError(
+      new Error("posting key grant failed (403): not a grantee. Your account does not have permission for this"),
+    );
+  });
+
+  it("reports a rejected fork with the relay's reason", async () => {
+    const fetchImpl = fakeFetch({
+      "http://relay.test/archives/s-1/fork": () => ({ status: 409, body: { error: "session id taken" } }),
+    });
+
+    await expect(
+      forkArchive("http://relay.test", "tok-1", "s-1", { targetMachineId: "m-2", newSessionId: "s-new" }, fetchImpl),
+    ).rejects.toThrowError(
+      new Error("fork failed (409): session id taken. It conflicts with something already on the relay; reload and try again"),
+    );
+  });
+
+  it("reads a plain-text failure body from a real Response", async () => {
+    const fetchImpl = vi.fn(async () => new Response("collision", { status: 409 })) as unknown as typeof fetch;
+
+    await expect(
+      forkArchive("http://relay.test", "tok-1", "s-1", { targetMachineId: "m-2", newSessionId: "s-new" }, fetchImpl),
+    ).rejects.toThrowError(
+      new Error("fork failed (409): collision. It conflicts with something already on the relay; reload and try again"),
+    );
   });
 
   it("parses archive contents with the protocol schema", async () => {
