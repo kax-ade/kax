@@ -52,8 +52,19 @@ describe("session editor serialization", () => {
     expect(deserializeSessionEditor(JSON.stringify({ v: 99, sessionId: "s-1", kind: "chat" }))).toBeUndefined();
   });
 
+  it("round-trips a terminal tab, so a PTY view survives a restart", () => {
+    const raw = serializeSessionEditor({ sessionId: "s-1", kind: "terminal" });
+    expect(raw).toBeDefined();
+    expect(deserializeSessionEditor(raw!)).toEqual({ sessionId: "s-1", kind: "terminal" });
+  });
+
+  /**
+   * The downgrade case, which is now reachable at the *current* version: a build that predates a kind
+   * is handed a payload naming it. Declined for the same reason an unknown version is - one tab is
+   * dropped and the rest restore, rather than a pane opening onto a meaning this build does not have.
+   */
   it("rejects an unknown kind rather than rendering an empty pane", () => {
-    expect(deserializeSessionEditor(JSON.stringify({ v: 2, sessionId: "s-1", kind: "terminal" }))).toBeUndefined();
+    expect(deserializeSessionEditor(JSON.stringify({ v: 2, sessionId: "s-1", kind: "notebook" }))).toBeUndefined();
   });
 
   it("rejects a missing session id", () => {

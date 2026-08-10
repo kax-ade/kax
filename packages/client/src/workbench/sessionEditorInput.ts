@@ -8,12 +8,16 @@
  */
 
 /**
- * `terminal` is intentionally absent: PTY mode does not exist yet. Adding a
- * member here is the whole cost of introducing it later.
+ * The three things one session can be looked at as.
+ *
+ * `terminal` is the PTY byte stream (design §7.1); it is only *reachable* while the
+ * live binding is in `pty` mode, but it is a kind unconditionally - a tab that was
+ * open when the binding changed still has to restore and explain itself rather
+ * than be dropped.
  */
-export type SessionViewKind = "chat" | "diff";
+export type SessionViewKind = "chat" | "terminal" | "diff";
 
-const KINDS: readonly SessionViewKind[] = ["chat", "diff"];
+const KINDS: readonly SessionViewKind[] = ["chat", "terminal", "diff"];
 
 export const DEFAULT_SESSION_VIEW_KIND: SessionViewKind = "chat";
 
@@ -80,6 +84,12 @@ export function serializeSessionEditor(ref: SessionEditorRef): string | undefine
  *   parts; every one of them was a transcript, so reading them as `chat` is
  *   knowledge, not a guess. Declining them would silently delete every restored
  *   session tab on upgrade, which looks exactly like data loss.
+ *
+ * A third case now exists and needs no third answer: a payload at the *current*
+ * version naming a `kind` this build does not have (a `terminal` tab written by a
+ * newer build, read after a downgrade). It is declined by `isSessionViewKind` for
+ * the same reason an unknown version is - the meaning is unavailable, so one tab
+ * is dropped and the rest restore.
  *
  * Every rejection is silent by design. There is no user-actionable difference
  * between "this tab was written by a version I do not know" and "this tab's

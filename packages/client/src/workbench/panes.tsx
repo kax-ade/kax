@@ -51,6 +51,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
+import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { reportWorkbenchProblem } from "./problems.js";
@@ -227,7 +228,9 @@ export function sessionResource(ref: SessionEditorRef): URI {
  * registration rather than before it.
  */
 export function sessionEditorIcon(kind: SessionViewKind): { id: string } {
-  return { id: kind === "diff" ? "diff" : "comment-discussion" };
+  if (kind === "diff") return { id: "diff" };
+  if (kind === "terminal") return { id: "terminal" };
+  return { id: "comment-discussion" };
 }
 
 /**
@@ -519,10 +522,26 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * composer - the diff tab - focuses nothing beyond the container `super.focus()` already
        * took, which is the correct answer there: nothing in it is a text field, and renaming is a
        * deliberate act that starts with the user clicking the name.
+       *
+       * A **terminal** pane has a typing target that is not a composer: xterm's own hidden textarea,
+       * marked with {@link TERMINAL_FOCUS_ATTR}. Both markers are opt-in and a pane has exactly one
+       * kind, so the selector list cannot pick the wrong one; document order does not come into it.
+       *
+       * **The terminal arm is not independently falsifiable, and this says so on purpose.** Measured:
+       * drop `TERMINAL_FOCUS_ATTR` from the selector and the whole suite stays green, because
+       * `TerminalView` focuses itself when its terminal becomes ready and the browser keeps that focus
+       * across a tab switch - remove *both* and `e2e/app-boot.spec.ts` fails. It is kept because this
+       * is the only path that covers a pane whose terminal already existed when the tab was activated
+       * (a restored layout, where the view's own focus ran while the pane was hidden and declined),
+       * and the fact is recorded so nobody reads a passing suite as evidence that this line is
+       * load-bearing on its own, or deletes it believing the tests would object. `engine.ts` carries
+       * the same note about the same kind of pair.
        */
       override focus(): void {
         super.focus();
-        this.host?.querySelector<HTMLElement>(`[${COMPOSER_FOCUS_ATTR}]`)?.focus();
+        this.host
+          ?.querySelector<HTMLElement>(`[${COMPOSER_FOCUS_ATTR}], [${TERMINAL_FOCUS_ATTR}]`)
+          ?.focus();
       }
 
       override dispose(): void {

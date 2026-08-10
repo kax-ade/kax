@@ -859,6 +859,35 @@ test.describe("reopen closed editor", () => {
   });
 
   /**
+   * The third kind, and the one this whole mechanism was designed forward for:
+   * `SessionViewKind` carried `chat | diff` with a comment saying that adding
+   * `terminal` was the entire cost of introducing PTY mode. This is that claim
+   * being cashed - and it is the same aliasing hazard as the diff, so it gets the
+   * same test rather than being assumed to follow.
+   */
+  test("a closed terminal tab comes back as a terminal, not as the transcript", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
+    await expect(
+      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='terminal']"),
+    ).toHaveCount(1);
+    // Two tabs for one session: the transcript AppShell opened, and this terminal.
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+    // And they are distinguishable, which `getName()` falling back to a raw id makes non-obvious.
+    const labels = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(labels.some((text) => text.includes("(terminal)")), `no suffixed tab in ${labels}`).toBe(true);
+
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+
+    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    expect(active?.typeId).toBe("cadre.sessionEditor");
+    expect(active?.resource).toBe("cadre-session:/terminal/session-editor");
+  });
+
+  /**
    * The scheme confinement. `globMatchesResource` matches the **basename** unless
    * the pattern contains a `/`; a pattern without one would have claimed every
    * resource in the app and opened `sample.ts` as a session pane.
@@ -929,6 +958,30 @@ test.describe("restart persistence", () => {
     // itself rather than showing an empty editor or an "unknown editor" stub.
     await page.locator(".tabs-container .tab", { hasText: "session-that-vanished" }).click();
     await expect(page.getByLabel("session unavailable")).toBeVisible();
+  });
+
+  /**
+   * A terminal tab across a restart, which is where the serializer's version rule bites.
+   *
+   * The payload gained a `kind` at `v: 2` and the version is deliberately **not** bumped again for
+   * `terminal`: an unknown *kind* at a known version is declined by the same branch an unknown version
+   * is, so a downgrade drops one tab instead of the whole layout. Bumping to `v: 3` would instead have
+   * every existing `v: 2` tab silently deleted on upgrade - a defect this repo has shipped once and
+   * the reason `deserializeSessionEditor` migrates rather than rejects.
+   */
+  test("a terminal tab restores as a terminal after a reload", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
+    await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
+
+    // `ForRestore`, not an ordinary reload: the boot re-opens its own fixture, so a dropped tab would
+    // be recreated a moment later and the test would pass either way.
+    await reloadWorkbenchForRestore(page);
+
+    const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
+    expect(tabs.some((text) => text.includes("(terminal)")), `no terminal tab in ${tabs}`).toBe(true);
+    await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();
+    await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
   });
 });
 

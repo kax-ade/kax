@@ -40,9 +40,33 @@ const MIB = 1024 * 1024;
  * So the whole rise is KaTeX (0.538 of 0.55 MiB), **none of it in the main bundle**: a page that
  * renders no maths downloads none of it. Syntax highlighting is close to free because it reuses
  * the tokenizer, grammars and theme the editor already ships.
+ *
+ * ## Raised to 16.5 for the terminal view (spec 2026-08-08, §7.1-§7.3)
+ *
+ * Measured on the same machine and the same command, `15.76 -> 16.10 MiB` (243 -> 246 files). The
+ * whole rise is `@xterm/xterm@6.0.0`:
+ *
+ * | part | MiB | note |
+ * |---|---|---|
+ * | `assets/xterm-*.js` | 0.318 | its own chunk; fetched only when a terminal tab is opened |
+ * | `assets/xtermSink-*.css` | 0.005 | xterm's stylesheet, on the same chunk boundary |
+ * | `assets/xtermSink-*.js` | 0.001 | the adapter that reaches it |
+ * | app CSS | 0.008 | Tailwind classes for the view switch and the terminal frame |
+ *
+ * It is a **new dependency and it was not free**, so the alternative was weighed rather than
+ * skipped: nothing in the tree renders a terminal (the embedded VS Code graph ships none - the
+ * terminal service override is not a dependency, and it would pull the same xterm underneath), and
+ * a hand-written VT emulator would have to be right about alternate screen buffers, scroll regions,
+ * SGR and wrapping before a user could read the question their agent is waiting on. The design
+ * (§7.4) settled the protocol as *bytes rather than a screen model* on the assumption that the
+ * client would hand them to "xterm.js's `write()`", so this is the dependency it was written for.
+ *
+ * Like KaTeX, none of it is on the first-paint path: `TerminalView` reaches the renderer through a
+ * dynamic import, so a user who never opens a terminal downloads none of the 0.32 MiB. That does not
+ * reduce the total this number guards, which is why the ceiling moved instead.
  */
 const BUDGET = {
-  totalMiB: 16.0,
+  totalMiB: 16.5,
   largestChunkMiB: 4.0,
 };
 
