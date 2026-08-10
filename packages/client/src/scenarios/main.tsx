@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
-import { createWorkbenchHost } from "../workbench/host.js";
+import { createWorkbenchHost, isWorkbenchStarted } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
@@ -67,6 +67,10 @@ async function markReady(): Promise<void> {
  */
 async function workbenchParts(): Promise<void> {
   if (!document.querySelector("[data-workbench-part]")) return;
+  // A scenario that deliberately does not start the workbench (`startsWorkbench: false`) has no part
+  // coming, and waiting for one would spend the entire 2400-frame budget proving it. The empty boxes
+  // *are* the subject there.
+  if (!isWorkbenchStarted()) return;
   const mounted = () =>
     [...document.querySelectorAll("[data-workbench-part]")].every((slot) => slot.querySelector(".part"));
   for (let attempts = 0; attempts < 2400 && !mounted(); attempts += 1) await nextFrame();
@@ -97,7 +101,15 @@ const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenari
 // the workbench first would register colourless themes and the editor would fall
 // back to Monaco's stock palette.
 setWorkspaceSource(scenarioWorkspaceSource);
-void initWorkbench(host);
+// `startsWorkbench: false` is the failed-start scenario: it needs the shell *without* a workbench
+// behind it, which is the state that produced two blank rectangles. `.catch` because the scenario
+// page has no retry surface of its own - the app's is in `src/main.tsx` - and an unhandled rejection
+// here would be reported as a scenario failure rather than as the boot failure it is.
+if (scenario?.startsWorkbench !== false) {
+  initWorkbench(host).catch((error: unknown) => {
+    console.error("[cadre] the scenario page could not start the workbench", error);
+  });
+}
 
 root.render(element);
 void markReady();

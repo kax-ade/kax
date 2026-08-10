@@ -63,6 +63,7 @@ import {
 import { lineAtScrollTop, scrollTopForLine, type LineTops } from "./editorLines.js";
 import { isWorkbenchStarted } from "./host.js";
 import { addPortal, type PortalHandle } from "./portals.js";
+import { reportWorkbenchProblem } from "./problems.js";
 
 /** Stable across releases: it is persisted inside the editor-part layout. */
 export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
@@ -749,8 +750,13 @@ export function registerMarkdownEditor(): Promise<Disposable> {
            * button that did nothing at all. Reported here and swallowed: nothing is left
            * inconsistent by a failed transition, because the mode is derived from the tabs rather
            * than stored, so the next click re-derives from whatever is actually open.
+           *
+           * Reported **to the user**, not only to the console. `Source` and `Preview` are buttons,
+           * and the console line was the whole of the feedback for a click that did nothing - in a
+           * packaged build, where there is no console, that is silence. Keyed on the document, so
+           * repeatedly pressing a broken toggle replaces its own message instead of stacking.
            */
-          console.error(`[cadre] could not switch ${key} to ${target}`, err);
+          reportWorkbenchProblem(`Could not switch ${markdownFileName(resource)} to ${target}`, err);
         });
       transitions.set(
         key,
@@ -1374,6 +1380,12 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         registration = undefined;
       },
     };
-  })();
+  })().catch((err: unknown) => {
+    // A rejection must not be cached: `??=` would hand the same failure to every later caller for
+    // the life of the page, so a workbench start that got this far and failed here could never be
+    // retried. Dropped, then rethrown so *this* caller still hears it.
+    registration = undefined;
+    throw err;
+  });
   return registration;
 }

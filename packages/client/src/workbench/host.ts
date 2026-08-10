@@ -105,6 +105,19 @@ export function markWorkbenchStarted(): void {
   startedFlag = true;
 }
 
+/**
+ * Retract {@link markWorkbenchStarted}, because `initialize()` was reached and did not finish.
+ *
+ * The flag is set optimistically - before the first await, so a React effect landing mid-start is
+ * allowed to talk to VS Code - and a start that failed *before* `initialize()` completed leaves that
+ * claim false: there is no service graph, and `getService` on a graph that was never initialized
+ * waits rather than throwing. So the surfaces that ask this question fall back to their inert
+ * behaviour (an empty part, an inert pane API) instead of hanging on a promise nothing will settle.
+ */
+export function unmarkWorkbenchStarted(): void {
+  startedFlag = false;
+}
+
 export function isWorkbenchStarted(): boolean {
   return startedFlag;
 }

@@ -13,6 +13,8 @@ import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { createWorkbenchHost } from "./workbench/host.js";
+import { reportWorkbenchProblem } from "./workbench/problems.js";
+import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
@@ -142,6 +144,27 @@ function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
 }
 
 /**
+ * Which files in the tree are dirty, from the status the daemon already sends.
+ *
+ * Scoped through `currentScope` like the roots and the worktree actions, so the tree cannot show a
+ * badge for a checkout it is not showing. The status itself is per worktree (`worktreeFiles`) and
+ * relative to that worktree's root - `worktreeFileDecorations` is where the two are joined.
+ */
+function publishFileDecorations(): void {
+  const s = store.getState();
+  const windows = detectWindows();
+  setFileDecorations(
+    worktreeFileDecorations({
+      projects: currentScope(s).projects,
+      worktrees: s.worktrees,
+      worktreeFiles: s.worktreeFiles,
+      windows,
+    }),
+    windows,
+  );
+}
+
+/**
  * Every file the workbench shows comes down the daemon connection (D1) - including this machine's.
  *
  * One client for the page, subscribed to the engine once, so it survives a transport swap
@@ -175,30 +198,75 @@ const host = createWorkbenchHost();
  * that needs the workbench chains off `workbenchReady`, not off the bare import, so nothing calls
  * a service while `initialize()` is still in flight.
  */
-const workbenchReady = workbench.then(async (services) => {
-  // Not an effect: StrictMode double-invokes effects and Vite HMR re-runs them, and VS Code can
-  // only be initialized once per page.
-  services.setWorkspaceSource(workspaceSnapshot);
-  services.setWorkbenchFileSystems((machineId) => {
-    const key = machineId.toLowerCase();
-    let fs = machineFileSystems.get(key);
-    if (!fs) {
-      fs = createDaemonFileSystem(fsClient, machineId);
-      machineFileSystems.set(key, fs);
-    }
-    return fs;
-  });
-  await services.initWorkbench(host);
-  return services;
-});
+let workbenchReady = startWorkbench();
 
-// Reported rather than left to the global handler: a chunk that fails to load is now a way for the
-// editor half of the window to be missing, and "nothing happened" is the worst version of that.
-// The rejection is still observed by every other consumer of `workbenchReady`, which each handle
-// their own.
-workbenchReady.catch((error: unknown) => {
-  console.error("[cadre] the workbench failed to start", error);
-});
+function startWorkbench(): Promise<Awaited<typeof workbench>> {
+  const attempt = workbench.then(async (services) => {
+    // Not an effect: StrictMode double-invokes effects and Vite HMR re-runs them, and VS Code can
+    // only be initialized once per page.
+    services.setWorkspaceSource(workspaceSnapshot);
+    services.setWorkbenchFileSystems((machineId) => {
+      const key = machineId.toLowerCase();
+      let fs = machineFileSystems.get(key);
+      if (!fs) {
+        fs = createDaemonFileSystem(fsClient, machineId);
+        machineFileSystems.set(key, fs);
+      }
+      return fs;
+    });
+    await services.initWorkbench(host);
+    return services;
+  });
+  /**
+   * Said out loud, with a way out.
+   *
+   * This is the failure with no other surface at all. `initWorkbench` marks the workbench started
+   * before its first await, so the rail and the pane bridge believe there is a workbench; every
+   * consumer of `workbenchReady()` rejects; both parts stay empty and no session tab can open. What
+   * a user saw was the connection bar and the rail over **two blank rectangles** and one console
+   * line they could not reach. Now they get the reason, a retry (`initWorkbench` drops its cached
+   * rejection and resumes from the steps that did succeed) and a reload for the case a retry cannot
+   * fix - a failed dynamic import, which the module map remembers.
+   *
+   * The rejection is still observed by every other consumer of `workbenchReady`, which each handle
+   * their own.
+   */
+  attempt.catch((error: unknown) => {
+    reportWorkbenchProblem("The editor could not start", error, {
+      sticky: true,
+      offerReload: true,
+      retry: retryWorkbench,
+    });
+  });
+  return attempt;
+}
+
+/**
+ * Try the whole start again, then **remount the React tree**.
+ *
+ * The remount is not belt and braces: `WorkbenchPart`'s attach effect is keyed on the part name and
+ * has already run and swallowed its rejection, so a workbench that comes up on the second attempt
+ * would still have nothing attached to it - the retry would fix the services and leave the same two
+ * blank rectangles on screen, which is indistinguishable from doing nothing. Bumping the key
+ * remounts `App`, so every part, portal and pane effect runs again against a live workbench. The
+ * store, the engine and the workbench itself all live outside React and are untouched.
+ *
+ * Only ever reached from the retry button after a fatal start, so the cost of a remount is not a
+ * consideration - there is nothing on screen to lose.
+ */
+function retryWorkbench(): void {
+  workbenchReady = startWorkbench();
+  void workbenchReady.then((services) => {
+    appGeneration += 1;
+    renderApp();
+    // The folder list is reconciled by the store subscription below, which only fires on a store
+    // change - and a retry is not one. Recompute from what the workspace actually holds.
+    syncedRoots = undefined;
+    return services.syncWorkspaceRoots();
+  }).catch(() => {
+    // Already reported by `startWorkbench`, and the card is back with the new reason.
+  });
+}
 
 /**
  * Keep the Explorer's roots in step with the registered projects, their
@@ -244,6 +312,11 @@ let syncedRoots: string | undefined;
 let syncingRoots = false;
 store.subscribe(() => {
   setWorktreeRoots(currentWorktreeRoots());
+  // Unconditionally, before the guard, for the same reason as the worktree actions: it is a plain
+  // publish with no service call behind it, it diffs itself and stays silent when nothing changed,
+  // and the roots signature would not notice a file's status changing inside an unchanged tree -
+  // which is exactly when a badge has to appear.
+  publishFileDecorations();
   if (syncingRoots) return;
   const signature = rootSignature();
   if (signature === syncedRoots) return;
@@ -266,26 +339,35 @@ store.subscribe(() => {
 // boot connect already has somewhere to resolve its URIs from.
 void bootConnect(store, controller, platform);
 
-createRoot(host.root).render(
-  <React.StrictMode>
-    {/*
-      Outermost, and outside the providers on purpose: a throw from a provider's own render is
-      exactly the failure that would otherwise blank the window, and a boundary inside them could
-      not catch it. `offerReload` because at this level there is nothing left to retry into.
-    */}
-    <ErrorBoundary label="the app" offerReload>
-      <PlatformProvider value={platform}>
-        <AppProvider value={{ store, controller }}>
-          {/*
-            One probe loop for the app, mounted at the entry rather than inside a component so no
-            surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
-            the web build, which makes the whole thing inert.
-          */}
-          <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
-            <App />
-          </LocalDaemonProvider>
-        </AppProvider>
-      </PlatformProvider>
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+const root = createRoot(host.root);
+
+/** Bumped by {@link retryWorkbench}; the only thing that ever remounts `App`. */
+let appGeneration = 0;
+
+function renderApp(): void {
+  root.render(
+    <React.StrictMode>
+      {/*
+        Outermost, and outside the providers on purpose: a throw from a provider's own render is
+        exactly the failure that would otherwise blank the window, and a boundary inside them could
+        not catch it. `offerReload` because at this level there is nothing left to retry into.
+      */}
+      <ErrorBoundary label="the app" offerReload>
+        <PlatformProvider value={platform}>
+          <AppProvider value={{ store, controller }}>
+            {/*
+              One probe loop for the app, mounted at the entry rather than inside a component so no
+              surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
+              the web build, which makes the whole thing inert.
+            */}
+            <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
+              <App key={appGeneration} />
+            </LocalDaemonProvider>
+          </AppProvider>
+        </PlatformProvider>
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
+renderApp();

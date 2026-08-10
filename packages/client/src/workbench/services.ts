@@ -33,7 +33,14 @@ import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
 import type { WorkspaceRootSpec } from "./roots.js";
 import { registerExplorerActions } from "./explorerActions.js";
-import { markWorkbenchStarted, trackPartSlot, type PartSlot, type WorkbenchHost } from "./host.js";
+import { registerFileDecorations } from "./fileDecorations.js";
+import {
+  markWorkbenchStarted,
+  trackPartSlot,
+  unmarkWorkbenchStarted,
+  type PartSlot,
+  type WorkbenchHost,
+} from "./host.js";
 import { initSessionPanes } from "./panes.js";
 import { FILE_ICON_THEME_ID, registerCadreThemes, registerFileIconTheme } from "./theme.js";
 import { registerSidebarViews } from "./views.js";
@@ -471,6 +478,64 @@ export async function workspaceFolders(): Promise<{ uri: string; name: string }[
 // ---------------------------------------------------------------------------
 
 let started: Promise<void> | undefined;
+/**
+ * Why the last attempt failed, kept for {@link workbenchReady}.
+ *
+ * `started` is cleared on failure so a retry is possible (see {@link initWorkbench}), and without
+ * this the consumers that chain off `workbenchReady()` in the meantime would be told
+ * "initWorkbench() was never called" - which is the one thing that definitely did happen.
+ */
+let startFailure: unknown;
+/**
+ * Separate from {@link startFailure}, for the same reason `ErrorBoundary` keeps `failed` separate
+ * from `error`: `throw undefined` is legal JavaScript, and `undefined` is also the natural "nothing
+ * is wrong" value. Keying off the error itself would answer "initWorkbench() was never called" for
+ * exactly the throws that carry the least information.
+ */
+let startFailed = false;
+/**
+ * The library's own lifecycle module, kept once it has been loaded.
+ *
+ * It answers the only question that decides whether a retry is possible at all - has the service
+ * graph been installed - and the answer is needed both inside the `initialize` step and, without an
+ * await, from the failure path below. Loading it costs nothing: `@codingame/monaco-vscode-api`
+ * imports it itself, so by the time this line runs it is already in the module graph.
+ */
+let lifecycle: typeof import("@codingame/monaco-vscode-api/lifecycle") | undefined;
+
+/**
+ * The steps of {@link initWorkbench} that have already succeeded.
+ *
+ * A retry has to resume rather than restart, because almost nothing here is idempotent:
+ * `initialize()` may be called **once per page** (a second call throws), and
+ * `registerCustomProvider` throws *after* services are initialized
+ * (`checkServicesNotInitialized`). So a failure in, say, `registerSidebarViews` must not send the
+ * retry back through `initialize` - it would replace one error with a more confusing one and the
+ * workbench would be unrecoverable for the life of the page.
+ *
+ * Keyed by name rather than by index so reordering the steps cannot silently change what a retry
+ * skips.
+ */
+const completedSteps = new Set<string>();
+
+/**
+ * Run a start step unless it has already succeeded.
+ *
+ * Exported because it carries the invariant that makes a retry *safe* rather than merely possible -
+ * `initialize()` may run at most once per page - and that invariant cannot be observed from the
+ * outside: in jsdom the start never gets as far as a step, and in a browser a step that fails after
+ * `initialize` is not something a test can provoke. So the mechanism is tested directly.
+ */
+export async function workbenchStartStep(name: string, run: () => Promise<void>): Promise<void> {
+  if (completedSteps.has(name)) return;
+  await run();
+  completedSteps.add(name);
+}
+
+/** Test seam: forget which steps have run, as a fresh page would. */
+export function resetWorkbenchStartSteps(): void {
+  completedSteps.clear();
+}
 
 /**
  * Initialize VS Code services exactly once for this page.
@@ -479,6 +544,13 @@ let started: Promise<void> | undefined;
  * before React mounts. Passing it is not optional in views mode: with no
  * container `initialize` falls back to `document.body`, which React does not own
  * either but which puts every part outside the element our layout sizes.
+ *
+ * **A failure is retryable.** The rejected promise used to be cached forever by `started ??=`, and
+ * `markWorkbenchStarted()` runs before the first await - so a fatal start left the app claiming a
+ * workbench was up while every `workbenchReady()`, every `attachWorkbenchPart` and every
+ * `initSessionPanes` rejected: two empty rectangles, no session tab that could ever open, and one
+ * console line. Now the promise is dropped on rejection, the steps that did succeed are remembered
+ * (see {@link completedSteps}), and the caller can try again.
  */
 export function initWorkbench(host: WorkbenchHost): Promise<void> {
   started ??= (async () => {
@@ -529,10 +601,12 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     await import("../editor/monacoSetup.js");
 
     // Before initialize(): registerCustomProvider calls
-    // checkServicesNotInitialized() and throws afterwards.
-    await registerCadreFileSystemProvider(
+    // checkServicesNotInitialized() and throws afterwards - which is also why this is a step: a
+    // retry that reached this line again would throw for a reason that has nothing to do with what
+    // actually failed.
+    await workbenchStartStep("fs-provider", () => registerCadreFileSystemProvider(
       new CadreFileSystemProvider({ resolve: resolveMachine }),
-    );
+    ));
 
     /**
      * The workspace: **multi-root from the first frame**, whether or not there is
@@ -555,96 +629,145 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
      * makes `cadre (main)` and `cadre (feat/x)` legible siblings rather than two
      * folders called `cadre` and `cadre-feat-x`.
      */
-    const folders = await desiredFolders();
-    await initFile(
-      WORKSPACE_CONFIG_URI,
-      JSON.stringify({ folders: folders.map(({ uri, name }) => ({ uri: uri.toString(), name })) }),
-      { overwrite: true },
-    );
+    await workbenchStartStep("workspace-file", async () => {
+      const folders = await desiredFolders();
+      await initFile(
+        WORKSPACE_CONFIG_URI,
+        JSON.stringify({ folders: folders.map(({ uri, name }) => ({ uri: uri.toString(), name })) }),
+        { overwrite: true },
+      );
+    });
 
-    await initialize(
-      {
-        ...getConfigurationServiceOverride(),
-        ...getFilesServiceOverride(),
-        ...getModelServiceOverride(),
-        // Without this the standalone ILanguageService stays in place, nothing
-        // handles `contributes.languages`, and every grammar extension is
-        // rejected with "Unknown language in contributes.grammars.language" -
-        // leaving the whole buffer one colour.
-        ...getLanguagesServiceOverride(),
-        ...getTextmateServiceOverride(),
-        ...getThemeServiceOverride(),
-        // Durable storage. Without it IStorageService is InMemoryStorageService
-        // and *nothing* about the layout survives a restart - which is a silent
-        // regression, because the editor part still "works".
-        ...getStorageServiceOverride(),
-        ...getViewCommonServiceOverride(),
-        ...getExplorerServiceOverride(),
-        ...getKeybindingsServiceOverride(),
-        ...getQuickAccessServiceOverride(),
-        // Last: it re-spreads view-common/quickaccess/keybindings with the
-        // editor-part-aware configuration, and it owns the four editor services.
-        ...getViewsServiceOverride(),
-      },
-      host.container,
-      {
-        configurationDefaults: {
-          /**
-           * monaco-vscode-api defaults this to `afterDelay`, and that is not a
-           * cosmetic difference: VS Code suppresses the unsaved marker on a tab
-           * whose input `isSaving()`, so with autosave on there is **no dirty
-           * indication at all** and no close-confirm - both behaviours the dock's
-           * `DockTab` had and that this migration is required to preserve.
-           * Silently writing files a user (or an agent) is mid-edit on is also
-           * the wrong default for a workspace two parties are editing.
-           */
-          "files.autoSave": "off",
-          /**
-           * The empty-editor watermark ("Show All Commands", "Open Recent",
-           * "Open File", "Open Folder") advertises four IDE affordances CADRE
-           * does not implement, on the screen a user sees before anything is
-           * open. `EditorGroupWatermark` reads `workbench.tips.enabled`, **not**
-           * `workbench.editor.empty.hint` - the latter governs a different hint
-           * and changing it does nothing here.
-           */
-          "workbench.tips.enabled": false,
-          /**
-           * The file icon theme, and the reason the Explorer has icons at all.
-           * monaco-vscode-api leaves this unset, which is *not* the same as VS
-           * Code's default: stock VS Code ships `vs-seti` selected, so an
-           * unset value renders the tree as bare text with a twisty and reads
-           * as "our tree is unstyled" rather than "the icon theme is off".
-           *
-           * Set here rather than with `setFileIconTheme(id)` on purpose - see
-           * `registerFileIconTheme` in `theme.ts` for why the configuration
-           * route is the one that cannot lose the registration race.
-           */
-          "workbench.iconTheme": FILE_ICON_THEME_ID,
+    /**
+     * The one call that may happen **once per page**, and the one step a retry cannot recover.
+     *
+     * `initialize()` installs the service graph and *then* awaits `startup()`, so a rejection does
+     * not tell us which side of that line it happened on. Recording the step on success alone is
+     * therefore not enough: an `initialize` that installed the graph and then failed in startup
+     * would send a retry back through here, where the library's own guard throws "Services are
+     * already initialized" - replacing the real reason with a meaningless one, permanently.
+     *
+     * So the library's flag is consulted instead of guessing. `servicesInitialized` is set from
+     * inside `StandaloneServices.initialize`, i.e. exactly when a second call would start to be
+     * illegal, and the failure it produces here says what is true: this page cannot try again, and
+     * the reload the failure card offers is the only way out.
+     */
+    lifecycle ??= await import("@codingame/monaco-vscode-api/lifecycle");
+    await workbenchStartStep("initialize", async () => {
+      if (lifecycle?.servicesInitialized) {
+        throw new Error(
+          "the VS Code services were installed by an earlier start that did not finish, "
+          + "so this page cannot start the workbench again - reload it",
+        );
+      }
+      await initialize(
+        {
+          ...getConfigurationServiceOverride(),
+          ...getFilesServiceOverride(),
+          ...getModelServiceOverride(),
+          // Without this the standalone ILanguageService stays in place, nothing
+          // handles `contributes.languages`, and every grammar extension is
+          // rejected with "Unknown language in contributes.grammars.language" -
+          // leaving the whole buffer one colour.
+          ...getLanguagesServiceOverride(),
+          ...getTextmateServiceOverride(),
+          ...getThemeServiceOverride(),
+          // Durable storage. Without it IStorageService is InMemoryStorageService
+          // and *nothing* about the layout survives a restart - which is a silent
+          // regression, because the editor part still "works".
+          ...getStorageServiceOverride(),
+          ...getViewCommonServiceOverride(),
+          ...getExplorerServiceOverride(),
+          ...getKeybindingsServiceOverride(),
+          ...getQuickAccessServiceOverride(),
+          // Last: it re-spreads view-common/quickaccess/keybindings with the
+          // editor-part-aware configuration, and it owns the four editor services.
+          ...getViewsServiceOverride(),
         },
-        workspaceProvider: {
-          workspace: { workspaceUri: WORKSPACE_CONFIG_URI },
-          trusted: true,
-          // Nothing may re-open a different workspace: that would change the
-          // storage scope and lose the persisted editor layout.
-          open: async () => false,
+        host.container,
+        {
+          configurationDefaults: {
+            /**
+             * monaco-vscode-api defaults this to `afterDelay`, and that is not a
+             * cosmetic difference: VS Code suppresses the unsaved marker on a tab
+             * whose input `isSaving()`, so with autosave on there is **no dirty
+             * indication at all** and no close-confirm - both behaviours the dock's
+             * `DockTab` had and that this migration is required to preserve.
+             * Silently writing files a user (or an agent) is mid-edit on is also
+             * the wrong default for a workspace two parties are editing.
+             */
+            "files.autoSave": "off",
+            /**
+             * The empty-editor watermark ("Show All Commands", "Open Recent",
+             * "Open File", "Open Folder") advertises four IDE affordances CADRE
+             * does not implement, on the screen a user sees before anything is
+             * open. `EditorGroupWatermark` reads `workbench.tips.enabled`, **not**
+             * `workbench.editor.empty.hint` - the latter governs a different hint
+             * and changing it does nothing here.
+             */
+            "workbench.tips.enabled": false,
+            /**
+             * The file icon theme, and the reason the Explorer has icons at all.
+             * monaco-vscode-api leaves this unset, which is *not* the same as VS
+             * Code's default: stock VS Code ships `vs-seti` selected, so an
+             * unset value renders the tree as bare text with a twisty and reads
+             * as "our tree is unstyled" rather than "the icon theme is off".
+             *
+             * Set here rather than with `setFileIconTheme(id)` on purpose - see
+             * `registerFileIconTheme` in `theme.ts` for why the configuration
+             * route is the one that cannot lose the registration race.
+             */
+            "workbench.iconTheme": FILE_ICON_THEME_ID,
+          },
+          workspaceProvider: {
+            workspace: { workspaceUri: WORKSPACE_CONFIG_URI },
+            trusted: true,
+            // Nothing may re-open a different workspace: that would change the
+            // storage scope and lose the persisted editor layout.
+            open: async () => false,
+          },
         },
-      },
-    );
+        );
+    });
 
-    await Promise.all(GRAMMARS.map((load) => load()));
-    await registerCadreThemes();
-    await registerFileIconTheme();
-    await persistWorkbenchStateOnHide();
+    await workbenchStartStep("grammars", async () => { await Promise.all(GRAMMARS.map((load) => load())); });
+    await workbenchStartStep("themes", registerCadreThemes);
+    await workbenchStartStep("file-icon-theme", registerFileIconTheme);
+    await workbenchStartStep("persist-on-hide", persistWorkbenchStateOnHide);
     // After initialize, and before any editor is opened: the pane registration
     // is what makes a SessionEditorInput openable at all, and the serializer is
     // what makes a restored session tab come back as a session rather than an
     // unknown editor.
+    //
+    // These last three are not wrapped in `step`: each memoizes its own result and each already
+    // drops that memo when it fails, so re-entering them on a retry is what *should* happen - the
+    // registration they own is the thing that did not happen.
     await registerSidebarViews();
     // The worktree actions live on the Explorer's own context menu now that a
     // worktree is a root, so they register with the other contributions.
     await registerExplorerActions();
+    // The dirty-file badges on those same roots' contents.
+    await registerFileDecorations();
     await initSessionPanes();
-  })();
+    // A start that got all the way here is not a failed one, whatever the previous attempt said.
+    startFailed = false;
+    startFailure = undefined;
+  })().catch((err: unknown) => {
+    // `started` held the **rejected** promise, cached by `??=` for the life of the page: every
+    // consumer of `workbenchReady()` then rejected forever, both parts stayed empty and no session
+    // tab could open, on one console line the user could not reach. Dropping it is what makes the
+    // retry in `main.tsx` mean anything; `startFailure` is what keeps the reason honest in the
+    // meantime (see {@link workbenchReady}).
+    started = undefined;
+    startFailed = true;
+    startFailure = err;
+    // Only when the service graph was never installed. Asked of the library rather than inferred
+    // from our own step bookkeeping: `initialize()` installs the graph before it awaits `startup()`,
+    // so "our step did not complete" and "there is nothing to talk to" are different questions, and
+    // answering the second one wrongly would disable surfaces that in fact work.
+    if (!lifecycle?.servicesInitialized) unmarkWorkbenchStarted();
+    throw err;
+  });
   return started;
 }
 
@@ -711,8 +834,21 @@ export async function openFileEditor(machineId: string, path: string): Promise<v
   await editorService.openEditor({ resource: toCadreUri(machineId, path), options: { pinned: true } });
 }
 
+/**
+ * Resolves when the workbench is up.
+ *
+ * Rejects with **the reason the last attempt failed** when there was one, rather than with "it was
+ * never called": between a failed start and a retry, `started` is deliberately empty, and the one
+ * thing that is certainly untrue in that window is that nobody called this.
+ */
 export function workbenchReady(): Promise<void> {
-  return started ?? Promise.reject(new Error("initWorkbench() was never called"));
+  if (started) return started;
+  if (startFailed) return Promise.reject(asError(startFailure));
+  return Promise.reject(new Error("initWorkbench() was never called"));
+}
+
+function asError(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value));
 }
 
 // ---------------------------------------------------------------------------

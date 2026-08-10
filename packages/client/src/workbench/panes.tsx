@@ -53,6 +53,7 @@ import { SessionPanel } from "../components/SessionPanel.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
+import { reportWorkbenchProblem } from "./problems.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -166,7 +167,13 @@ function body(sessionId: string, kind: SessionViewKind): ReactNode {
     <SessionPanel
       sessionId={sessionId}
       kind={kind}
-      onOpenView={(next) => void openSessionEditor(sessionId, next)}
+      // Reported, because the alternative is the shape of this defect: "Open diff" is a button, and
+      // a rejected `openSessionEditor` left it doing nothing and saying nothing.
+      onOpenView={(next) => {
+        void openSessionEditor(sessionId, next).catch((error: unknown) => {
+          reportWorkbenchProblem(`Could not open the ${next} view`, error);
+        });
+      }}
     />
   );
 }
@@ -300,7 +307,9 @@ const INERT: SessionPaneApi = {
  */
 export function initSessionPanes(): Promise<SessionPaneApi> {
   if (!isWorkbenchStarted()) return Promise.resolve(INERT);
-  api ??= (async () => {
+  // The return type is spelled out because the `.catch` below breaks the contextual typing the
+  // assignment to `api` used to supply.
+  api ??= (async (): Promise<SessionPaneApi> => {
     /**
      * The `.md` preview editor, registered from here rather than from `services.ts`.
      *
@@ -707,7 +716,13 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         api = undefined;
       },
     };
-  })();
+  })().catch((err: unknown) => {
+    // Not cached. `??=` on a rejected promise makes every later `openSessionEditor` and every
+    // `activeSessionEditorId` reject with the first failure forever - so a workbench that failed
+    // here could never open a session tab again, retry or no retry.
+    api = undefined;
+    throw err;
+  });
   return api;
 }
 

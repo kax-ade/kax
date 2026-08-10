@@ -130,6 +130,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let selectOnNextCreate = false;
   let fanoutTransport: MultiMachineTransport | undefined;
   let fanoutUnsubscribe: (() => void) | undefined;
+  /** Released with {@link fanoutUnsubscribe}: see {@link scheduleFanoutRetry}. */
+  let fanoutDialUnsubscribe: (() => void) | undefined;
+  let fanoutRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let fanoutRetryAt: number | undefined;
   const pendingFanoutAdds = new Set<string>();
 
   /**
@@ -291,7 +295,64 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function disposeFanoutReconciler() {
     fanoutUnsubscribe?.();
     fanoutUnsubscribe = undefined;
+    fanoutDialUnsubscribe?.();
+    fanoutDialUnsubscribe = undefined;
+    cancelFanoutRetry();
     pendingFanoutAdds.clear();
+    // The unreachable set belongs to the pool being let go. Left behind, it would mark rows
+    // unreachable for a transport that no longer exists - and the next pool starts from nothing
+    // known, not from another pool's verdict.
+    store.getState().clearMachineDialFailures();
+  }
+
+  function cancelFanoutRetry(): void {
+    if (fanoutRetryTimer !== undefined) clearTimeout(fanoutRetryTimer);
+    fanoutRetryTimer = undefined;
+    fanoutRetryAt = undefined;
+  }
+
+  /**
+   * Come back to an unreachable machine when its backoff window closes.
+   *
+   * Without this the only thing that ever retries a machine is the next store update, and a store
+   * can go quiet for hours - so a machine that was briefly unreachable would stay out of the pool
+   * until something unrelated happened to notify.
+   *
+   * One timer, held at the **earliest** outstanding deadline, and re-armed after it fires: a later
+   * machine's window is still open when the earlier one's expires, and `addMachine` declines it
+   * silently, so without {@link rearmFanoutRetry} that machine would have no timer at all and would
+   * again wait for unrelated store traffic. Reconsidering every machine is not the same as
+   * scheduling the next one.
+   */
+  function scheduleFanoutRetry(at: number): void {
+    if (disposed) return;
+    if (fanoutRetryTimer !== undefined && fanoutRetryAt !== undefined && fanoutRetryAt <= at) return;
+    cancelFanoutRetry();
+    fanoutRetryAt = at;
+    fanoutRetryTimer = setTimeout(() => {
+      fanoutRetryTimer = undefined;
+      fanoutRetryAt = undefined;
+      reconcileFanout();
+      rearmFanoutRetry();
+    }, Math.max(0, at - Date.now()));
+  }
+
+  /**
+   * Arm the next window that is still in the future.
+   *
+   * The "still in the future" part is what keeps this from spinning: a machine being dialled *right
+   * now* holds the window that has just expired, so including it would schedule a timer for a
+   * moment already past, which would fire immediately, find the dial in flight and re-arm again.
+   * The in-flight dial reports its own next window when it settles.
+   */
+  function rearmFanoutRetry(): void {
+    const now = Date.now();
+    let earliest: number | undefined;
+    for (const failure of fanoutTransport?.machineDialFailures() ?? []) {
+      if (failure.retryAfter <= now) continue;
+      if (earliest === undefined || failure.retryAfter < earliest) earliest = failure.retryAfter;
+    }
+    if (earliest !== undefined) scheduleFanoutRetry(earliest);
   }
 
   function reconcileFanout() {
@@ -301,6 +362,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const connected = new Set(transport.connectedMachines());
     for (const machine of state.machines.values()) {
       if (!machine.online || connected.has(machine.machineId) || pendingFanoutAdds.has(machine.machineId)) continue;
+      // Asking on every store update is deliberate and no longer a hot loop: this runs for every
+      // transcript line, and `addMachine` is the single place that decides whether a dial is due -
+      // a machine inside its backoff window is declined there rather than dialled here. Guarding it
+      // a second time from this side would only duplicate the rule, in the file that cannot enforce
+      // it.
       pendingFanoutAdds.add(machine.machineId);
       void transport.addMachine(machine.machineId).finally(() => pendingFanoutAdds.delete(machine.machineId));
     }
@@ -311,6 +377,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       transport.removeMachine(machineId);
       store.getState().removeMachineSessions(machineId);
       store.getState().removeMachineProjects(machineId);
+    }
+    // A machine the registry has stopped calling online is not "unreachable", it is gone - and the
+    // loop above cannot reach it, because it never made it into the pool. Without this its dial
+    // failure outlives it and the row keeps reporting a dial nobody is attempting any more.
+    for (const failure of transport.machineDialFailures()) {
+      if (state.machines.get(failure.machineId)?.online) continue;
+      pendingFanoutAdds.delete(failure.machineId);
+      transport.removeMachine(failure.machineId);
     }
   }
 
@@ -444,10 +518,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function connectRelayMachine(machineId: string): Promise<void> {
-    const account = requireActiveRelayAccount();
     const isCurrent = beginConnectAttempt();
     store.getState().setConnection("connecting");
     try {
+      // Inside the try, not before it. `requireActiveRelayAccount` throws when there is no relay
+      // context, and outside the try that throw escapes every caller - all of which are `void`ed -
+      // so `switchContext` left the app disconnected, on the new scope, showing no error and making
+      // no attempt. It is a connection failure like any other and belongs in `setConnection`.
+      const account = requireActiveRelayAccount();
       await engine.connectWith(new RelayTransportClient({
         relayUrl: account.relayUrl,
         machineId,
@@ -471,12 +549,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function connectRelayFanoutActive(): Promise<void> {
-    const account = requireActiveRelayAccount();
     const isCurrent = beginConnectAttempt();
     store.getState().setConnection("connecting");
     try {
+      // Inside the try - see `connectRelayMachine`. This is the path `switchContext` takes when a
+      // workspace is clicked, so the escaping throw was the one a user actually met.
+      const account = requireActiveRelayAccount();
       disposeFanoutReconciler();
-      fanoutTransport = new MultiMachineTransport({
+      const pool = new MultiMachineTransport({
         relayUrl: account.relayUrl,
         identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
         clientHello: { userId: account.userId, name: account.displayName },
@@ -484,12 +564,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: account.relayOnly,
       });
-      await engine.connectWith(fanoutTransport);
+      fanoutTransport = pool;
+      await engine.connectWith(pool);
       if (!isCurrent()) return;
       connectSucceeded(connectRelayFanoutActive);
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
       fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
+      // Published where the machine rows are drawn from, and used to schedule the retry. An
+      // unreachable machine that produced no signal at all is what let a green "online" dot sit
+      // above a machine whose every command was being dropped.
+      fanoutDialUnsubscribe = pool.onMachineDialChange(({ machineId, failure }) => {
+        store.getState().setMachineDialFailure(machineId, failure);
+        if (failure) scheduleFanoutRetry(failure.retryAfter);
+      });
       reconcileFanout();
       void refreshOrgTree();
     } catch (err) {

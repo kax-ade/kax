@@ -229,7 +229,10 @@ test.describe("layout contracts", () => {
           };
         }),
       )
-      .toEqual({ tag: "textarea", placeholder: "Type a message...", label: null });
+      // The composer has a real accessible name now: the placeholder was it, and a placeholder is
+      // gone the moment there is text in the field. `label: null` was only ever standing in for
+      // "not the rename input", which `aria-label` states directly.
+      .toEqual({ tag: "textarea", placeholder: "Type a message...", label: "Message" });
 
     // And the message really lands in the transcript rather than in the session's name.
     const before = await page.locator("input[aria-label='session name']").inputValue();

@@ -22,6 +22,8 @@ import {
 } from "../workbench/panes.js";
 import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
 import { isWorkbenchStarted } from "../workbench/host.js";
+import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { sessionTitle } from "./session-list.js";
 import { useState } from "react";
@@ -106,9 +108,16 @@ export function AppShell() {
     if (!activeId || !isWorkbenchStarted()) return;
     const session = store.getState().sessions.get(activeId);
     if (!session?.cwd) return;
-    void import("../workbench/services.js").then(({ revealInExplorer }) =>
-      revealInExplorer(session.machineId, session.cwd),
-    );
+    void import("../workbench/services.js")
+      .then(({ revealInExplorer }) => revealInExplorer(session.machineId, session.cwd))
+      // `revealInExplorer` swallows its own failures (a reveal is an affordance, not an operation),
+      // so what is left here is the *import* failing - a chunk that did not load, which is not a
+      // missing affordance but a missing half of the window. Logged rather than shown: this
+      // particular effect's own consequence is only that the tree did not move, and the surfaces
+      // that fail visibly from the same chunk report it themselves.
+      .catch((error: unknown) => {
+        console.error("[cadre] could not load the workbench to reveal the session directory", error);
+      });
   }, [activeId, store]);
 
   // Open or focus the active session's editor tab whenever the active session
@@ -125,7 +134,12 @@ export function AppShell() {
     void (async () => {
       if ((await activeSessionEditorId()) === activeId) return;
       if (!cancelled) await openSessionEditor(activeId);
-    })();
+    })().catch((error: unknown) => {
+      // The user clicked a chat and no tab appeared. Nothing else on screen says why, and the
+      // failure is not the pane's own - it is the workbench underneath it - so it is reported here
+      // rather than left as a rejection nobody sees.
+      if (!cancelled) reportWorkbenchProblem("Could not open the session", error);
+    });
     return () => {
       cancelled = true;
     };
@@ -134,12 +148,19 @@ export function AppShell() {
   useEffect(() => {
     let disposable: { dispose(): void } | undefined;
     let cancelled = false;
-    void initSessionPanes().then((api) => {
-      if (cancelled) return;
-      disposable = api.onDidChangeActiveSession((sessionId) => {
-        if (sessionId) controller.openSession(sessionId);
+    void initSessionPanes()
+      .then((api) => {
+        if (cancelled) return;
+        disposable = api.onDidChangeActiveSession((sessionId) => {
+          if (sessionId) controller.openSession(sessionId);
+        });
+      })
+      // Without this the failure is silent *and* costly: the mirror from the active editor back to
+      // the active session is what makes clicking a tab move the composer and the turn lock, so
+      // losing it leaves a window whose tabs and whose chat disagree about which session is live.
+      .catch((error: unknown) => {
+        if (!cancelled) reportWorkbenchProblem("Session tabs are not following the editor", error);
       });
-    });
     return () => {
       cancelled = true;
       disposable?.dispose();
@@ -221,6 +242,12 @@ export function AppShell() {
         </div>
       </div>
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {/*
+        Workbench failures, over the parts rather than inside them - the failure this exists for is
+        the one that leaves both parts empty, so a message rendered into either of them would be
+        inside the thing that did not start. See `workbench/problems.ts`.
+      */}
+      <WorkbenchProblems />
       {/*
         Every React subtree that lives inside a VS Code-owned node - the sidebar
         views and every session pane - renders from here. Placement inside the
