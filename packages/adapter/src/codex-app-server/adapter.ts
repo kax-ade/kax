@@ -65,17 +65,22 @@ class CodexAppServerSession implements AgentSession {
     this.client.notify("initialized");
     const resumeThreadId =
       typeof opts.args?.resumeThreadId === "string" ? opts.args.resumeThreadId : undefined;
+    // Omitted entirely when the binding names no model, so a thread started without one is the
+    // byte-identical request that ships today.
+    const model = opts.model === undefined ? {} : { model: opts.model };
     if (resumeThreadId) {
       const result = (await this.client.request("thread/resume", {
         threadId: resumeThreadId,
         cwd: opts.cwd,
         approvalPolicy: "on-request",
+        ...model,
       })) as { thread?: { id?: string } } | undefined;
       this.threadId = result?.thread?.id ?? resumeThreadId;
     } else {
       const result = (await this.client.request("thread/start", {
         cwd: opts.cwd,
         approvalPolicy: "on-request",
+        ...model,
       })) as { thread?: { id?: string } } | undefined;
       this.threadId = result?.thread?.id;
     }
@@ -126,7 +131,7 @@ class CodexAppServerSession implements AgentSession {
  */
 function defaultConnect(opts: SpawnOptions): JsonRpcClient {
   const resolved = resolveCodexAppServerCommand();
-  const env = codexAppServerEnv(resolved.pathDirs, process.env, process.platform);
+  const env = codexAppServerEnv(resolved.pathDirs, process.env, process.platform, opts.env);
   const child = spawn(resolved.command, ["app-server"], {
     cwd: opts.cwd,
     stdio: ["pipe", "pipe", "inherit"],

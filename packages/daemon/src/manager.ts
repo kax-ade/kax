@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, ClientCommandMsg, DaemonEventMsg, PresenceMsg, PresenceViewer, Role, SessionClass, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import { endpointEnv, mcpNames, rebindTier, redactEndpoint, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
+import type { ConversationStore } from "./conversation/store.js";
+import { CaptureLoop, TranscriptVault } from "./conversation/vault.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
 import { SessionKeyStore } from "./archive/key-store.js";
@@ -43,9 +46,45 @@ interface DeferredMirror {
  * multiply the ceiling by the number of vendors. See design D6. */
 const DEFAULT_MAX_LIVE_MIRRORS = 8;
 
+/**
+ * The engine half of the conversation/binding split (§2), per live session.
+ *
+ * `conversationId` is durable and survives every rebind; everything else describes the *current*
+ * binding and the ingredients needed to build the next one. Note the naming hazard: `bindingId`
+ * elsewhere in this file is a **relay** binding (which daemon-to-relay connection a session belongs
+ * to) and is unrelated to a {@link BindingSpec}.
+ */
+interface LiveConversation {
+  conversationId: string;
+  binding: BindingSpec;
+  machineId: string;
+  cwd: string;
+  /** Passthrough adapter args: everything except the typed binding keys. */
+  args: Record<string, unknown>;
+  env?: Record<string, string>;
+  mcpServers?: Record<string, McpServerConfig>;
+  ownerUserId?: string;
+  /** The vendor transcript this conversation resumes from. Known late for Codex. */
+  nativeSessionId?: string;
+}
+
+/** Locates a vendor transcript on disk. Shared with archival, but durability does not require it. */
+export type LocateTranscript = (vendor: ArchiveVendor, sessionId: string, vendorSessionId?: string) => Promise<string | null>;
+
+/** How often owned transcripts are mirrored to `~/.cadre/transcripts` (§2.2 layer 2). */
+const DEFAULT_CAPTURE_INTERVAL_MS = 10_000;
+
 export interface SessionManagerDeps {
   registry: AdapterRegistry;
   newId?: () => string;
+  /**
+   * Ids for durable conversations (§2).
+   *
+   * A *separate* generator from {@link newId} on purpose: a conversation id and a session id name
+   * different things with different lifetimes, and drawing both from one counter would make them
+   * look like the same sequence to anyone reading a log.
+   */
+  newConversationId?: () => string;
   now?: () => string;
   /** Max mirrors holding a live tailer, across all vendors combined. Default 8. */
   maxLiveMirrors?: number;
@@ -61,6 +100,27 @@ export interface SessionManagerDeps {
   /** Attempts to locate a transcript before giving up (Codex ids arrive late). */
   archiveLocateAttempts?: number;
   archiveLocateDelayMs?: number;
+  /**
+   * Durable conversation/binding metadata (§2.2). Optional: without it the split still works
+   * in-memory for the life of the daemon, it simply does not survive a restart.
+   */
+  conversations?: ConversationStore;
+  /**
+   * Local transcript durability (§2.2 layers 2 and 3). Requires {@link locateTranscript} to know
+   * where the vendor keeps the file; absent, nothing is copied and nothing is restored.
+   */
+  vault?: TranscriptVault;
+  locateTranscript?: LocateTranscript;
+  captureIntervalMs?: number;
+  /**
+   * Where a vendor transcript *would* live for a native id and cwd.
+   *
+   * Needed only to restore one the vendor has already deleted — which is exactly the case
+   * {@link locateTranscript} cannot answer, because there is no file to find. Injected rather than
+   * derived here: the directory layout is the host's knowledge (`cli/src/host.ts` already owns
+   * `claudeProjectsRoot` and `claudeProjectHashFor`).
+   */
+  vendorTranscriptPath?: (vendor: Vendor, nativeSessionId: string, cwd: string) => string | undefined;
 }
 
 export interface SessionForkContext {
@@ -72,6 +132,7 @@ export interface SessionForkContext {
 export class SessionManager {
   private readonly registry: AdapterRegistry;
   private readonly newId: () => string;
+  private readonly newConversationId: () => string;
   private readonly now: () => string;
   private readonly turnTimeoutMs: number;
   private readonly scheduleTimeout: (cb: () => void, ms: number) => () => void;
@@ -133,10 +194,27 @@ export class SessionManager {
   // grants; relay-verified userIds make this enforceable, not advisory. Cleared never —
   // shares are irrevocable this phase.
   private readonly defaultRoles = new Map<string, Role>();
+  // sessionId -> the durable conversation it executes, plus the ingredients for the next binding.
+  private readonly conversationOf = new Map<string, LiveConversation>();
+  // Sessions whose agent is being torn down for a rebind. Like `evicting`, this suppresses the
+  // "ended" lifecycle that onClose would otherwise broadcast: the conversation is not ending, it is
+  // changing how it runs.
+  private readonly rebinding = new Set<string>();
+  // One in-flight rebind per session, chained. This is invariant I1: concurrent requests are
+  // serialized, so they can never produce two live bindings for one conversation.
+  private readonly rebindGates = new Map<string, Promise<unknown>>();
+  // Exactly one capture loop per binding (§2.2). Replaced, never doubled, on rebind.
+  private readonly captures = new Map<string, CaptureLoop>();
+  private readonly conversations?: ConversationStore;
+  private readonly vault?: TranscriptVault;
+  private readonly locateTranscript?: LocateTranscript;
+  private readonly captureIntervalMs: number;
+  private readonly vendorTranscriptPath?: (vendor: Vendor, nativeSessionId: string, cwd: string) => string | undefined;
 
   constructor(deps: SessionManagerDeps) {
     this.registry = deps.registry;
     this.newId = deps.newId ?? (() => randomUUID());
+    this.newConversationId = deps.newConversationId ?? (() => randomUUID());
     this.now = deps.now ?? (() => new Date().toISOString());
     this.maxLiveMirrors = deps.maxLiveMirrors ?? DEFAULT_MAX_LIVE_MIRRORS;
     this.turnTimeoutMs = deps.turnTimeoutMs ?? 60_000;
@@ -155,6 +233,11 @@ export class SessionManager {
     this.onSessionKeyRotated = deps.onSessionKeyRotated;
     this.archiveLocateAttempts = deps.archiveLocateAttempts ?? 6;
     this.archiveLocateDelayMs = deps.archiveLocateDelayMs ?? 500;
+    this.conversations = deps.conversations;
+    this.vault = deps.vault;
+    this.locateTranscript = deps.locateTranscript ?? deps.archive?.locateTranscript;
+    this.captureIntervalMs = deps.captureIntervalMs ?? DEFAULT_CAPTURE_INTERVAL_MS;
+    this.vendorTranscriptPath = deps.vendorTranscriptPath;
   }
 
   /**
@@ -189,6 +272,15 @@ export class SessionManager {
         return;
       case "session.input":
         this.input(command, ctx);
+        return;
+      case "session.setModel":
+        // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no restart".
+        // An adapter that cannot do it in place therefore produces a *reported* T1 rather than a
+        // silent process restart. See §4.2.
+        void this.enqueueRebind(command.sessionId, { model: command.model }, "T0", false, ctx);
+        return;
+      case "session.rebind":
+        void this.enqueueRebind(command.sessionId, command.to, command.acceptTier, command.interrupt, ctx);
         return;
       case "permission.decision":
         this.decision(command, ctx);
@@ -236,11 +328,20 @@ export class SessionManager {
   }
 
   async stop(sessionId: string): Promise<void> {
+    // A rebind in flight owns this session's agent; retiring it underneath would leave the
+    // replacement running with no summary. It aborts itself once this returns (see rebindT1).
+    if (!this.rebinding.has(sessionId)) await this.settleRebind(sessionId);
     const session = this.sessions.get(sessionId);
     // A never-materialised mirror has no Session to stop, but its summary must still
     // be retired (takeover relies on this) — otherwise the roster keeps a phantom.
     const deferred = this.deferredMirrors.delete(sessionId);
-    if (!session && !deferred) return;
+    // A conversation whose T1 rebind failed has neither: no Session, no deferred mirror, and a
+    // summary that must still be retired. Returning early there left it unreachable forever.
+    if (!session && !deferred && !this.summaries.has(sessionId)) return;
+    // While the Session still exists: the final capture pass runs after it is gone, and a vendor
+    // whose native id arrives late (Codex) would otherwise mirror the transcript under the wrong name.
+    const conversation = this.conversationOf.get(sessionId);
+    if (conversation !== undefined) conversation.nativeSessionId ??= session?.vendorSessionId;
     this.liveMirrors.delete(sessionId);
     this.sessions.delete(sessionId);
     if (session) await session.stop(); // its onClose emits the ended lifecycle
@@ -250,6 +351,13 @@ export class SessionManager {
         summary.status = "ended";
         this.emit({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary } });
       }
+    }
+    // After the agent is gone, so the final pass copies whatever it flushed on the way out.
+    await this.stopCapture(sessionId);
+    const live = this.conversationOf.get(sessionId);
+    if (live !== undefined) {
+      this.conversationOf.delete(sessionId);
+      await this.conversations?.closeBinding(live.conversationId, this.now());
     }
     await this.finalizeArchiver(sessionId);
     this.summaries.delete(sessionId);
@@ -268,13 +376,26 @@ export class SessionManager {
 
   async stopAll(): Promise<void> {
     this.stoppingAll = true;
+    // Set before awaiting: a rebind queued behind this sees stoppingAll and declines to start an
+    // agent that would outlive the daemon.
+    for (const sessionId of [...this.rebindGates.keys()]) await this.settleRebind(sessionId);
     this.stopArchiversForShutdown();
+    const captures = [...this.captures.values()];
+    this.captures.clear();
+    const closing = [...this.conversationOf.values()].map((live) => live.conversationId);
     const all = [...this.sessions.values()];
     this.sessions.clear();
     this.deferredMirrors.clear();
     this.liveMirrors.clear();
     this.materialising.clear();
     await Promise.all(all.map((session) => session.stop()));
+    // A final capture pass each, *before* conversationOf is cleared — the pass reads it to know
+    // which conversation and native id it is copying, so clearing first silently skips every copy.
+    // Then the binding rows are closed: a daemon restart must not find a conversation still
+    // claiming a live binding it no longer has (invariant I1 across restarts).
+    await Promise.all(captures.map((loop) => loop.stop()));
+    this.conversationOf.clear();
+    for (const conversationId of closing) await this.conversations?.closeBinding(conversationId, this.now());
     this.summaries.clear();
     this.sessionBindings.clear();
     for (const turn of this.turns.values()) turn.cancel();
@@ -284,6 +405,10 @@ export class SessionManager {
     this.resolved.clear();
     this.roles.clear();
     this.connections.clear();
+    // Releases the SQLite file handle. Safe to do here even for an injected store: the store
+    // re-opens lazily on its next call, and on Windows an open handle makes the state directory
+    // undeletable — which is how a leak here surfaces, as a failure somewhere else entirely.
+    await this.conversations?.close();
   }
 
   private emit(event: DaemonEventMsg): void {
@@ -315,12 +440,42 @@ export class SessionManager {
     void this.resolveAndStart(sessionId, command, ctx, adapter, args, bindingIdOf(ctx));
   }
 
+  /**
+   * Split `session.spawn` args into the binding (§2) and the adapter passthrough.
+   *
+   * `endpoint` materialises into `env` **last** so it wins over a hand-written `ANTHROPIC_BASE_URL`.
+   * The alternative — letting the raw escape hatch win — would let the recorded binding disagree
+   * with the process actually running, and the whole point of recording it is that it does not.
+   */
+  private bindingFrom(vendor: Vendor, args: SpawnArgs): {
+    binding: BindingSpec;
+    env?: Record<string, string>;
+    mcpServers?: Record<string, McpServerConfig>;
+    rest: Record<string, unknown>;
+  } {
+    const { model, env, mcpServers, endpoint, mode, ...rest } = args;
+    const merged = { ...(env ?? {}), ...(endpoint === undefined ? {} : endpointEnv(vendor, endpoint)) };
+    const names = mcpNames(mcpServers);
+    return {
+      binding: {
+        vendor,
+        mode: (mode as SessionMode | undefined) ?? "sdk",
+        ...(model === undefined ? {} : { model }),
+        ...(endpoint === undefined ? {} : { endpoint }),
+        ...(names === undefined ? {} : { mcp: names }),
+      },
+      ...(Object.keys(merged).length === 0 ? {} : { env: merged }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
+      rest: rest as Record<string, unknown>,
+    };
+  }
+
   private async resolveAndStart(
     sessionId: string,
     command: Extract<ClientCommandMsg, { type: "session.spawn" }>,
     ctx: ReplyContext,
     adapter: AgentAdapter,
-    args: Record<string, unknown>,
+    args: SpawnArgs,
     bindingId?: string,
   ): Promise<void> {
     try {
@@ -339,7 +494,25 @@ export class SessionManager {
         this.emitError(sessionId, "spawn requires cwd or target");
         return;
       }
+      if (command.conversationId !== undefined) {
+        // Invariant I1 (§2.1): a caller may continue a conversation, but not run a second agent for
+        // one this daemon is already executing. The store's partial unique index cannot catch this
+        // — `openBinding` would dutifully close the row of a process that is still running.
+        const busy = [...this.conversationOf.entries()]
+          .find(([, live]) => live.conversationId === command.conversationId);
+        if (busy !== undefined) {
+          this.emitError(sessionId, `conversation ${command.conversationId} already has a live binding (session ${busy[0]})`);
+          return;
+        }
+      }
       this.setRole(sessionId, identityOf(ctx).userId, "owner");
+      const conversationId = command.conversationId ?? this.newConversationId();
+      await this.conversations?.createConversation({
+        id: conversationId,
+        ...(projectId === undefined ? {} : { projectId }),
+        cwd,
+        at: this.now(),
+      });
       await this.startManaged(sessionId, adapter, {
         machineId: command.machineId,
         vendor: command.vendor,
@@ -350,6 +523,7 @@ export class SessionManager {
         name: ref ?? basename(cwd),
         bindingId,
         ownerUserId: identityOf(ctx).userId,
+        conversationId,
       });
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
@@ -363,17 +537,25 @@ export class SessionManager {
       machineId: string;
       vendor: Vendor;
       cwd: string;
-      args?: Record<string, unknown>;
+      args?: SpawnArgs;
       projectId?: string;
       worktreeId?: string;
       name?: string;
       bindingId?: string;
       ownerUserId?: string;
       parentSessionId?: string;
+      conversationId?: string;
     },
   ): Promise<void> {
+    const split = this.bindingFrom(p.vendor, p.args ?? {});
     try {
-      const agentSession = await adapter.start({ cwd: p.cwd, args: p.args });
+      const agentSession = await adapter.start({
+        cwd: p.cwd,
+        args: split.rest,
+        ...(split.binding.model === undefined ? {} : { model: split.binding.model }),
+        ...(split.env === undefined ? {} : { env: split.env }),
+        ...(split.mcpServers === undefined ? {} : { mcpServers: split.mcpServers }),
+      });
       // Claim the vendor-native id so discovery skips cadred's own rollouts
       // (e.g. a Codex thread id == its rollout filename ULID). See spec §5.
       if (agentSession.vendorSessionId) {
@@ -397,10 +579,28 @@ export class SessionManager {
         projectId: p.projectId,
         worktreeId: p.worktreeId,
       };
+      const conversationId = p.conversationId ?? this.conversationOf.get(sessionId)?.conversationId ?? this.newConversationId();
+      this.conversationOf.set(sessionId, {
+        conversationId,
+        binding: split.binding,
+        machineId: p.machineId,
+        cwd: p.cwd,
+        args: split.rest,
+        ...(split.env === undefined ? {} : { env: split.env }),
+        ...(split.mcpServers === undefined ? {} : { mcpServers: split.mcpServers }),
+        ...(p.ownerUserId === undefined ? {} : { ownerUserId: p.ownerUserId }),
+        // Snapshot now when the adapter already knows it (Claude). Codex learns its thread id only
+        // once the thread starts, so a capture pass fills this in later — but by then the session
+        // may be stopping, and `stop()` deletes the Session before the final pass runs.
+        ...(agentSession.vendorSessionId === undefined ? {} : { nativeSessionId: agentSession.vendorSessionId }),
+      });
+      applyBinding(summary, conversationId, split.binding);
       this.register(sessionId, summary, agentSession, p.bindingId);
+      await this.conversations?.openBinding(conversationId, split.binding, startedAt);
       // Read lazily: for Codex the native thread id only appears once the thread
       // starts, so a snapshot taken here is often still undefined.
       this.launchArchiverFor(summary, () => agentSession.vendorSessionId, p.ownerUserId, p.parentSessionId);
+      this.startCapture(sessionId);
     } catch (err) {
       this.emitError(sessionId, err instanceof Error ? err.message : String(err));
     }
@@ -602,9 +802,10 @@ export class SessionManager {
     summary: SessionSummary,
     agentSession: AgentSession,
     bindingId?: string,
-    /** Set when a deferred mirror materialises: continue its seq numbering and skip
-     * the created lifecycle, which registerDeferredMirror already emitted. */
-    resumed?: { startSeq: number },
+    /** Set when a deferred mirror materialises, or when a T1 rebind replaces the agent under a
+     * live conversation: continue its seq numbering, carry the replay ring, and skip the created
+     * lifecycle (registerDeferredMirror already emitted one; a rebind emits its own afterwards). */
+    resumed?: { startSeq: number; seed?: { event: SessionEventMsg; bytes: number }[] },
   ): void {
     this.summaries.set(sessionId, summary);
     if (bindingId) this.sessionBindings.set(sessionId, bindingId);
@@ -629,9 +830,12 @@ export class SessionManager {
       this.now,
       {
         ...(resumed !== undefined ? { startSeq: resumed.startSeq } : {}),
+        ...(resumed?.seed === undefined ? {} : { seed: resumed.seed }),
         onClose: (id, status) => {
           // An evicted mirror is being re-deferred, not ended: no lifecycle change.
           if (this.evicting.has(id)) return;
+          // Nor is a rebound conversation ending — the process is being replaced under it (§4.1 T1).
+          if (this.rebinding.has(id)) return;
           // s is set before sessions in register(), so it is present here; guard is defensive
           const s = this.summaries.get(id);
           if (s) {
@@ -970,6 +1174,320 @@ export class SessionManager {
     });
   }
 
+  /** The durable conversation a live session executes, or undefined for one outside the split. */
+  conversationIdOf(sessionId: string): string | undefined {
+    return this.conversationOf.get(sessionId)?.conversationId;
+  }
+
+  /** The live binding of a session (§2). Undefined for mirrors and for sessions adopted raw. */
+  bindingOf(sessionId: string): BindingSpec | undefined {
+    return this.conversationOf.get(sessionId)?.binding;
+  }
+
+  /**
+   * Serialize rebinds per session — **invariant I1**.
+   *
+   * Two concurrent requests must not both start an agent: that would be two processes with the same
+   * `--session-id` writing the same transcript in the same cwd, which §2.1 calls corruption rather
+   * than a tunable race. Chaining them means the second recomputes its tier against the binding the
+   * first produced, so a request that has become a no-op resolves as one.
+   */
+  private enqueueRebind(
+    sessionId: string,
+    to: RebindTarget,
+    acceptTier: RebindTier,
+    interrupt: boolean,
+    ctx: ReplyContext,
+  ): Promise<void> {
+    const previous = this.rebindGates.get(sessionId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => {})
+      .then(() => this.doRebind(sessionId, to, acceptTier, interrupt, ctx))
+      // Settled, never rejected. Callers `void` this promise, and `stop`/`stopAll` await it: a
+      // rejection escaping here is an unhandled rejection that can take down a daemon started with
+      // strict rejection handling, for a metadata write that must not affect a live session.
+      .catch((err: unknown) => {
+        this.replyError(ctx, sessionId, `rebind failed: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        if (this.rebindGates.get(sessionId) === next) this.rebindGates.delete(sessionId);
+      });
+    this.rebindGates.set(sessionId, next);
+    return next;
+  }
+
+  /** Wait for any in-flight rebind of this session to settle. Never rejects. */
+  private async settleRebind(sessionId: string): Promise<void> {
+    await this.rebindGates.get(sessionId)?.catch(() => {});
+  }
+
+  private async doRebind(
+    sessionId: string,
+    to: RebindTarget,
+    acceptTier: RebindTier,
+    interrupt: boolean,
+    ctx: ReplyContext,
+  ): Promise<void> {
+    // A rebind queued behind another one can arrive after shutdown began; starting an agent then
+    // would outlive the daemon's own teardown.
+    if (this.stoppingAll) return;
+    const session = this.sessions.get(sessionId);
+    const summary = this.summaries.get(sessionId);
+    // Class first, and before the conversation lookup: a mirror has a summary but no binding of its
+    // own, so checking the binding first would answer "unknown session" about one that plainly
+    // exists. A mirror is not CADRE's process to rebind; the escape is takeover (§3.3).
+    if (summary?.class === "human-started") {
+      this.replyError(ctx, sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
+    const live = this.conversationOf.get(sessionId);
+    if (!session || !summary || !live) {
+      this.replyError(ctx, sessionId, `unknown session ${sessionId}`);
+      return;
+    }
+    if (this.effectiveRole(sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, sessionId, "observer role is read-only");
+      return;
+    }
+    const tier = rebindTier(live.binding, to, session.canSetModel(), live.mcpServers);
+    if (tier === null) return; // nothing changed; a no-op is not an error
+    if (tier === "T2" || tier === "T3") {
+      this.replyError(ctx, sessionId, `rebind tier ${tier} (vendor change) is not implemented yet`);
+      return;
+    }
+    // A mode is only a destination if something can execute it. `mirror` never is — §3 calls it a
+    // staging state, never a destination — and `pty`/`acp` have no adapter until P2/§6 register one.
+    // Recording a mode the running process does not implement would make the summary and the durable
+    // binding row lie about how the conversation is being executed, which is the whole point of
+    // recording them.
+    const modeError = this.modeUnavailable(to.mode, live.binding.vendor, live.args);
+    if (modeError !== null) {
+      this.replyError(ctx, sessionId, modeError);
+      return;
+    }
+    if (tierExceeds(tier, acceptTier)) {
+      // The rule that a restart is never a silent toggle (§4.2), enforced server-side rather than
+      // left to the UI: the caller is told the real cost and must ask again having accepted it.
+      this.replyError(
+        ctx,
+        sessionId,
+        `rebind costs ${tier}${tier === "T1" ? " (restarts the agent process)" : ""}, `
+        + `above the accepted ${acceptTier}; resend session.rebind with acceptTier "${tier}"`,
+      );
+      return;
+    }
+    // §4.2: rebind requires idle. The daemon's only witness to "a turn is under way" is the turn
+    // lease, which `session.input` arms — so a held lease is treated as busy. `interrupt` is the
+    // explicit confirmation the rule calls for.
+    const turn = this.turns.get(sessionId);
+    if (turn !== undefined) {
+      if (!interrupt) {
+        this.replyError(ctx, sessionId, `rebind requires an idle conversation; ${turn.holder.name} holds the turn`);
+        return;
+      }
+      turn.cancel();
+      this.turns.delete(sessionId);
+      this.emitTurn(sessionId);
+    }
+
+    const from = live.binding;
+    const next: BindingSpec = {
+      vendor: to.vendor ?? from.vendor,
+      mode: to.mode ?? from.mode,
+      ...pick("model", to.model ?? from.model),
+      ...pick("endpoint", to.endpoint ?? from.endpoint),
+      ...pick("mcp", to.mcpServers === undefined ? from.mcp : mcpNames(to.mcpServers)),
+    };
+
+    if (tier === "T0") {
+      // §4.2's "or explicitly interrupts". T1 gets this for free — `session.stop()` interrupts the
+      // query on its way out — but a T0 leaves the process running, so without this the flag would
+      // release the lease and let the model change land mid-turn against a turn nobody stopped.
+      if (turn !== undefined) await session.interrupt();
+      try {
+        await session.setModel(next.model!);
+      } catch (err) {
+        this.replyError(ctx, sessionId, `model change failed: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      live.binding = next;
+      applyBinding(summary, live.conversationId, next);
+      session.emitBindingChanged({
+        conversationId: live.conversationId, tier, from: redactBinding(from), to: redactBinding(next),
+        restarted: false, lost: [],
+      });
+      await this.conversations?.openBinding(live.conversationId, redactBinding(next), this.now());
+      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+      return;
+    }
+
+    await this.rebindT1(sessionId, session, summary, live, from, next, to, ctx);
+  }
+
+  /**
+   * T1 — native resume (§4.1). Stops the agent, resumes the same vendor session in place, and keeps
+   * the conversation's `sessionId`, seq stream and replay buffer continuous across the restart.
+   *
+   * Resume **in place**, never `forkSession`: §3.3 measured that forking discards the session's
+   * file-history/undo state, and a rebind is not a branch.
+   */
+  private async rebindT1(
+    sessionId: string,
+    session: Session,
+    summary: SessionSummary,
+    live: LiveConversation,
+    from: BindingSpec,
+    next: BindingSpec,
+    to: RebindTarget,
+    ctx: ReplyContext,
+  ): Promise<void> {
+    const adapter = this.registry.resolve(next.vendor, typeof live.args.adapterId === "string" ? live.args.adapterId : undefined);
+    if (!adapter) {
+      this.replyError(ctx, sessionId, `no ${next.vendor} adapter available`);
+      return;
+    }
+    // For Claude the daemon supplied its own session id at spawn, so the transcript stem *is* the
+    // CADRE session id and the fallback is exact. Codex names its rollout after a thread id it only
+    // learns at runtime; resuming a guess there would attach to nothing, or to something else.
+    const nativeId = session.vendorSessionId ?? live.nativeSessionId
+      ?? (next.vendor === "claude" ? sessionId : undefined);
+    if (nativeId === undefined) {
+      this.replyError(ctx, sessionId, `cannot resume: no ${next.vendor} session id is known yet`);
+      return;
+    }
+
+    this.rebinding.add(sessionId);
+    await this.stopCapture(sessionId);
+    try {
+      await session.stop();
+      this.sessions.delete(sessionId);
+      // Durability layer 3 (§2.2): if the vendor swept the transcript, put it back before asking the
+      // vendor to resume from it. Native resume is then invoked unchanged.
+      await this.restoreTranscript(next.vendor, sessionId, nativeId);
+      const env = { ...(live.env ?? {}), ...(next.endpoint === undefined ? {} : endpointEnv(next.vendor, next.endpoint)) };
+      const mcpServers = to.mcpServers ?? live.mcpServers;
+      const args: Record<string, unknown> = {
+        ...live.args,
+        ...(next.vendor === "claude" ? { resume: nativeId } : { resumeThreadId: nativeId }),
+      };
+      const agent = await adapter.start({
+        cwd: live.cwd,
+        args,
+        ...pick("model", next.model),
+        ...(Object.keys(env).length === 0 ? {} : { env }),
+        ...(mcpServers === undefined ? {} : { mcpServers }),
+      });
+      // The conversation was torn down while the new process was starting (`stop`, `stopAll`). Two
+      // live agents is the corruption I1 exists to prevent, so the newcomer loses.
+      if (this.stoppingAll || this.conversationOf.get(sessionId) !== live) {
+        await agent.stop();
+        return;
+      }
+      live.binding = next;
+      live.nativeSessionId = nativeId;
+      live.env = Object.keys(env).length === 0 ? undefined : env;
+      live.mcpServers = mcpServers;
+      applyBinding(summary, live.conversationId, next);
+      // The replay buffer moves with the conversation. Without this, a client attaching after a
+      // rebind replays nothing that happened before it — including the `binding_changed` below,
+      // which §4.2 requires to survive replay rather than only reaching whoever was watching.
+      this.register(sessionId, summary, agent, this.sessionBindings.get(sessionId), {
+        startSeq: session.lastSeq + 1,
+        seed: session.snapshot(),
+      });
+      // Emitted *after* the restart succeeded, as the new session's first event: a `binding_changed`
+      // written before the fact would claim `restarted: true` for a transition that may then fail,
+      // and — emitted on the outgoing session — would consume the sequence number the replacement
+      // is about to start from.
+      this.sessions.get(sessionId)?.emitBindingChanged({
+        conversationId: live.conversationId, tier: "T1", from: redactBinding(from),
+        to: redactBinding(next), restarted: true, lost: [],
+      });
+    } catch (err) {
+      // The conversation has no binding now. Retire it rather than leaving a summary that claims to
+      // be running a process that does not exist — and retire it through the normal path, so the
+      // binding row, capture loop, roles and turn lease go with it.
+      this.replyError(ctx, sessionId, `rebind failed: ${err instanceof Error ? err.message : String(err)}`);
+      // `rebinding` stays set across this call: it is what tells `stop` not to wait on the very
+      // rebind that is calling it. The finally below clears it.
+      await this.stop(sessionId);
+      return;
+    } finally {
+      this.rebinding.delete(sessionId);
+    }
+    await this.conversations?.openBinding(live.conversationId, redactBinding(next), this.now());
+    this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+    this.startCapture(sessionId);
+  }
+
+  /**
+   * Why a mode cannot be a rebind destination on this daemon, or null when it can.
+   *
+   * `sdk` is the only mode P1 can execute. This is the seam P2 opens: a registered `pty` adapter
+   * makes `mode: "pty"` a legal T1 destination with no other change here.
+   */
+  private modeUnavailable(mode: SessionMode | undefined, vendor: Vendor, args: Record<string, unknown>): string | null {
+    if (mode === undefined || mode === "sdk") return null;
+    if (mode === "mirror") return "mirror is a staging state, not a rebind destination";
+    const adapterId = typeof args.adapterId === "string" ? args.adapterId : undefined;
+    const adapter = this.registry.resolve(vendor, adapterId);
+    if (adapter?.capabilities.mode === mode) return null;
+    return `mode ${mode} has no adapter on this daemon`;
+  }
+
+  /** Durability layer 2 (§2.2): mirror this binding's owned transcript locally, one writer only. */
+  private startCapture(sessionId: string): void {
+    if (this.vault === undefined || this.locateTranscript === undefined) return;
+    const summary = this.summaries.get(sessionId);
+    // `owned` scope only: a human-started mirror is not CADRE's to duplicate until takeover.
+    if (summary === undefined || summary.class !== "app-managed") return;
+    if (this.captures.has(sessionId)) return;
+    const loop = new CaptureLoop(() => this.capturePass(sessionId), this.captureIntervalMs);
+    this.captures.set(sessionId, loop);
+    loop.start();
+  }
+
+  private async stopCapture(sessionId: string): Promise<void> {
+    const loop = this.captures.get(sessionId);
+    if (loop === undefined) return;
+    this.captures.delete(sessionId);
+    await loop.stop();
+  }
+
+  private async capturePass(sessionId: string): Promise<void> {
+    const vault = this.vault;
+    const locate = this.locateTranscript;
+    const live = this.conversationOf.get(sessionId);
+    const summary = this.summaries.get(sessionId);
+    if (vault === undefined || locate === undefined || live === undefined || summary === undefined) return;
+    const nativeId = this.sessions.get(sessionId)?.vendorSessionId ?? live.nativeSessionId;
+    const path = await locate(summary.vendor as ArchiveVendor, sessionId, nativeId);
+    if (path === null) return;
+    live.nativeSessionId = nativeId ?? live.nativeSessionId ?? sessionId;
+    await vault.capture(summary.vendor, live.nativeSessionId, path);
+    await this.conversations?.recordArtifact({
+      conversationId: live.conversationId,
+      vendor: summary.vendor,
+      nativeSessionId: live.nativeSessionId,
+      machineId: summary.machineId,
+      path,
+      owned: true,
+    });
+  }
+
+  /**
+   * Put a swept transcript back where the vendor keeps it, so `--resume` works on a conversation
+   * older than the vendor's own retention window (§2.2 layer 3).
+   */
+  private async restoreTranscript(vendor: Vendor, sessionId: string, nativeId: string): Promise<void> {
+    if (this.vault === undefined || this.locateTranscript === undefined) return;
+    // A located path means the vendor still has it; nothing to restore.
+    if ((await this.locateTranscript(vendor as ArchiveVendor, sessionId, nativeId)) !== null) return;
+    const dest = this.vendorTranscriptPath?.(vendor, nativeId, this.conversationOf.get(sessionId)?.cwd ?? "");
+    if (dest === undefined) return;
+    await this.vault.restore(vendor, nativeId, dest);
+  }
+
   private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>, ctx: ReplyContext): void {
     // Class first: a mirror is read-only whether or not its tailer is materialised.
     if (this.summaries.get(command.sessionId)?.class === "human-started") {
@@ -1206,6 +1724,7 @@ function mirrorSummary(
   },
   startedAt: string,
 ): SessionSummary {
+  const sessionClass = params.sessionClass ?? "human-started";
   return {
     sessionId: params.sessionId,
     machineId: params.machineId,
@@ -1217,9 +1736,39 @@ function mirrorSummary(
     startedAt,
     modifiedAt: params.modifiedAt ?? startedAt,
     lastSeq: -1,
-    class: params.sessionClass ?? "human-started",
+    class: sessionClass,
     name: basename(params.cwd),
+    // A tailed human-started transcript is `mirror` mode by definition (§3): the process is not
+    // CADRE's, so there is no binding to rebind and `session.rebind` refuses it. An adopted
+    // app-managed session names no mode — the caller owns whatever process it handed over.
+    ...(sessionClass === "human-started" ? { mode: "mirror" as const } : {}),
   };
+}
+
+/** `{ key: value }` when defined, `{}` otherwise — keeps optional binding fields off the object. */
+function pick<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  return value === undefined ? {} : ({ [key]: value } as Record<K, V>);
+}
+
+/** Flatten a binding onto a summary so a roster row says how a conversation is being executed. */
+function applyBinding(summary: SessionSummary, conversationId: string, binding: BindingSpec): void {
+  summary.conversationId = conversationId;
+  summary.mode = binding.mode;
+  summary.model = binding.model;
+  summary.endpoint = binding.endpoint === undefined ? undefined : redactEndpoint(binding.endpoint);
+}
+
+/**
+ * A binding safe to broadcast, archive or persist.
+ *
+ * The live `BindingSpec` holds the endpoint exactly as the user gave it, because that is what the
+ * agent process must receive and what the next rebind compares against. Everything that leaves the
+ * daemon gets the credential-free form instead — `SessionSummary` reaches every viewer of a shared
+ * machine, and `binding_changed` is archived.
+ */
+function redactBinding(binding: BindingSpec): BindingSpec {
+  if (binding.endpoint === undefined) return binding;
+  return { ...binding, endpoint: redactEndpoint(binding.endpoint) };
 }
 
 function defaultIdHint(vendor: Vendor): string {

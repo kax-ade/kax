@@ -112,9 +112,19 @@ export function codexAppServerEnv(
   pathDirs: string[],
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  /**
+   * Per-session overrides from the binding (`SpawnOptions.env`) — a model endpoint, an API key, a
+   * proxy. Applied **last**, so a conversation's endpoint beats the daemon's own, and they force an
+   * environment to be built even when there are no sidecars to carry: that is the whole point of
+   * per-conversation endpoint switching (§11), which had no channel here before.
+   */
+  overrides?: Record<string, string>,
 ): Record<string, string> | undefined {
-  if (pathDirs.length === 0) return undefined;
-  return envWithPathDirs(env, pathDirs, platform);
+  const hasOverrides = overrides !== undefined && Object.keys(overrides).length > 0;
+  if (pathDirs.length === 0 && !hasOverrides) return undefined;
+  // envWithPathDirs already compacts `undefined` values away, and is a no-op on PATH when
+  // pathDirs is empty — so it is the right base for both cases.
+  return { ...envWithPathDirs(env, pathDirs, platform), ...(overrides ?? {}) };
 }
 
 /**

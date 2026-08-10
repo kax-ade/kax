@@ -5,7 +5,8 @@ import { formatEvent } from "./format.js";
 export type PermissionPolicy = "allow" | "deny" | "prompt";
 
 export type RunSessionStart =
-  | { mode: "spawn"; vendor: Vendor; cwd: string; adapterId?: string }
+  /** `model` and `endpoint` are the binding's (design §2), not adapter passthrough. */
+  | { mode: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; model?: string; endpoint?: string }
   | { mode: "attach"; sessionId: string };
 
 export interface RunSessionOptions {
@@ -102,7 +103,11 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
         machineId: "cli",
         vendor: start.vendor,
         cwd: start.cwd,
-        args: start.adapterId ? { adapterId: start.adapterId } : {},
+        args: {
+          ...(start.adapterId === undefined ? {} : { adapterId: start.adapterId }),
+          ...(start.model === undefined ? {} : { model: start.model }),
+          ...(start.endpoint === undefined ? {} : { endpoint: start.endpoint }),
+        },
       });
     } else {
       client.send({ type: "session.attach", sessionId: start.sessionId, fromSeq: 0 });

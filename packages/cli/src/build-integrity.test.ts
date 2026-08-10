@@ -118,6 +118,19 @@ describe("build integrity", () => {
     expect(offenders.map((file) => file.slice(REPO_ROOT.length + 1))).toEqual([]);
   });
 
+  /**
+   * `node:sqlite` is missing from Node's own `module.builtinModules` (it is reachable only through
+   * the `node:` prefix), so every tool that decides "is this a builtin?" from that list — esbuild
+   * and Vite both — strips the prefix and rewrites the import to a package named `sqlite`. The
+   * daemon then works from source and throws `Cannot find package 'sqlite'` from `dist/`.
+   *
+   * The store loads it through `createRequire` for exactly that reason. This catches a revert.
+   */
+  it.skipIf(dist.length === 0)("never asks the module system for a package called 'sqlite'", () => {
+    const offenders = dist.filter((file) => /\b(?:import|require)\(\s*["']sqlite["']\s*\)/.test(readFileSync(file, "utf8")));
+    expect(offenders.map((file) => file.slice(REPO_ROOT.length + 1))).toEqual([]);
+  });
+
   it("no tsup entry graph imports one of its own devDependencies", () => {
     const offenders: string[] = [];
     for (const pkgDir of packageDirs()) {

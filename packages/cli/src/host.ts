@@ -16,7 +16,10 @@ import {
   PerforceProvider,
   ProjectManager,
   SessionManager,
+  SqliteConversationStore,
+  TranscriptVault,
   VcsRegistry,
+  type ConversationStore,
   type SessionKeyStore,
   type SessionManagerArchiveDeps,
 } from "cadred";
@@ -53,6 +56,21 @@ export function claudeProjectHashFor(cwd: string): string {
 
 export function codexSessionsRoot(): string {
   return join(homedir(), ".codex", "sessions");
+}
+
+/**
+ * Where a vendor transcript *would* live, computed rather than found.
+ *
+ * This is the one question `locateTranscript` cannot answer: durability layer 3 (§2.2) restores a
+ * transcript the vendor has already swept, so by definition there is no file to search for. Claude's
+ * layout is derivable — `~/.claude/projects/<mangled cwd>/<sessionId>.jsonl`; Codex's is not, because
+ * its rollout filename embeds the creation timestamp, so a swept Codex rollout cannot be put back
+ * under a name `codex resume` will look for. Returning undefined there is honest: layer 3 is
+ * Claude-only until Codex gains a resume-by-path surface.
+ */
+export function vendorTranscriptPath(vendor: Vendor, nativeSessionId: string, cwd: string): string | undefined {
+  if (vendor !== "claude") return undefined;
+  return join(claudeProjectsRoot(), claudeProjectHashFor(cwd), `${nativeSessionId}.jsonl`);
 }
 
 export async function locateTranscriptById(vendor: Vendor, sessionId: string, vendorSessionId?: string): Promise<string | null> {
@@ -121,6 +139,10 @@ export interface SessionHostOptions {
   onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
   /** Mirror bounds; read from config.json under stateDir when omitted. */
   mirrorConfig?: MirrorConfig;
+  /** Conversation/binding metadata store (§2.2). Defaults to SQLite under `stateDir`. */
+  conversations?: ConversationStore;
+  /** Local transcript durability (§2.2). Defaults to `<stateDir>/transcripts`. */
+  vault?: TranscriptVault;
 }
 
 export interface SessionHostHandle {
@@ -181,6 +203,13 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   const managerDeps: ConstructorParameters<typeof SessionManager>[0] = {
     registry,
     resolveTarget: (target) => projectManager.resolveSpawnTarget(target),
+    // The conversation/binding split's durable half (§2.2). Both open lazily — the SQLite file is
+    // not created until something is written, so a host constructed and thrown away (every test
+    // that calls this) leaves no database behind.
+    conversations: options.conversations ?? new SqliteConversationStore(join(stateDir, "cadre.db")),
+    vault: options.vault ?? new TranscriptVault(join(stateDir, "transcripts")),
+    locateTranscript: locateTranscriptById,
+    vendorTranscriptPath,
   };
   if (options.sessionKeyStore !== undefined) managerDeps.sessionKeyStore = options.sessionKeyStore;
   if (options.archive !== undefined) managerDeps.archive = options.archive;

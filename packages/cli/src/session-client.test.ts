@@ -55,6 +55,20 @@ describe("runSession", () => {
     await done;
   });
 
+  it("carries the binding's model and endpoint into session.spawn args", async () => {
+    const { client, sent } = fakeClient();
+    const run = runSession({
+      client,
+      start: { mode: "spawn", vendor: "claude", cwd: ".", model: "opus", endpoint: "https://p.test" },
+      permissions: "allow", userId: "u", name: "cli", lock: false,
+      stdout: () => {}, stderr: () => {}, input: (async function* () {})(),
+    });
+    await run;
+    expect(sent.find((c) => c.type === "session.spawn")).toMatchObject({
+      args: { model: "opus", endpoint: "https://p.test" },
+    });
+  });
+
   it("buffers input that arrives before the spawned status", async () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();
