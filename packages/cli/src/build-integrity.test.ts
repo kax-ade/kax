@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -131,6 +132,36 @@ describe("build integrity", () => {
     expect(offenders.map((file) => file.slice(REPO_ROOT.length + 1))).toEqual([]);
   });
 
+  /**
+   * The `node:sqlite` failure again, with a different specifier and the same shape.
+   *
+   * `node-pty` is CommonJS and reaches its addon with `require('../build/Release/pty.node')`. A
+   * bundler that walks into it inlines that JavaScript and rewrites the addon `require` into esbuild's
+   * `__require` shim — so `pty` mode works from `src/` and throws only from a built artifact, which is
+   * exactly how P1's SQLite bug presented. The loader therefore uses `createRequire`, which no bundler
+   * touches; this catches a revert to a static or dynamic `import`.
+   */
+  it.skipIf(dist.length === 0)("reaches node-pty by specifier instead of inlining it", () => {
+    const inlined = dist.filter((file) => {
+      const source = readFileSync(file, "utf8");
+      // `loadNativeModule` is node-pty's own addon loader: its presence means the package was inlined.
+      return source.includes("loadNativeModule") || source.includes("WindowsPtyAgent");
+    });
+    expect(inlined.map((file) => file.slice(REPO_ROOT.length + 1))).toEqual([]);
+
+    const adapter = join(PACKAGES_DIR, "adapter", "dist", "index.js");
+    if (!existsSync(adapter)) return;
+    const source = readFileSync(adapter, "utf8");
+    // The specifier survives as a string argument to a call...
+    expect(source).toMatch(/\(\s*"node-pty"\s*\)/);
+    // ...and never as an import, static or dynamic: those are what a bundler rewrites and inlines.
+    expect(source).not.toMatch(/\bimport\s*\(\s*"node-pty"\s*\)/);
+    expect(source).not.toMatch(/\bfrom\s*"node-pty"/);
+    // The loader it is called through is built from this module's own URL, which is what makes the
+    // packaged engine resolve `dist-engine/node_modules/node-pty`.
+    expect(source).toMatch(/createRequire\w*\(\s*import\.meta\.url\s*\)/);
+  });
+
   it("no tsup entry graph imports one of its own devDependencies", () => {
     const offenders: string[] = [];
     for (const pkgDir of packageDirs()) {
@@ -222,24 +253,106 @@ describe("the packaged engine bundle (§6)", () => {
    * with the same fix (`codex-sdk/executable.ts`), and it drags a sidecar `rg` along with it —
    * `vendor/<triple>/codex-path/rg[.exe]`, which the SDK prepends to the CLI's `PATH`.
    */
-  it.skipIf(!present)("ships no agent binary, and nothing else beside the addon", () => {
-    const modules = readdirSync(join(ENGINE_DIR, "node_modules"));
-    expect(modules).toEqual(["node-datachannel"]);
+  it.skipIf(!present)("ships no agent binary, and nothing else beside the addons", () => {
+    const modules = readdirSync(join(ENGINE_DIR, "node_modules")).sort();
+    // `node-pty` is optional: it has prebuilds for darwin and win32 only, so a Linux engine build
+    // without a toolchain legitimately ships without terminal mode.
+    expect(modules.filter((name) => name !== "node-pty")).toEqual(["node-datachannel"]);
 
     const files = walkFiles(ENGINE_DIR, () => true);
-    // `.node` is the addon itself; a `.exe`/`.dll`/`.dylib`/`.so` in here is a vendored agent.
-    // The macOS and Linux payloads are *extensionless* (`claude`, `codex`, `rg`), so they are named
-    // too — an extension filter alone would wave them through. The optional `-<suffix>` covers the
-    // target-triple naming both vendors ship outside npm (`codex-x86_64-pc-windows-msvc.exe`).
+    // `.node` is an addon; a `.exe`/`.dll`/`.dylib`/`.so` in here is a vendored agent — *except* for
+    // node-pty's terminal backends, which are genuinely part of the addon. ConPTY ships as
+    // `conpty.dll` + `OpenConsole.exe` (Microsoft's own console host, loaded by the addon), winpty as
+    // `winpty.dll` + `winpty-agent.exe`, and the POSIX build as an extensionless `spawn-helper`. Those
+    // four are named individually rather than the directory being exempted: an exemption by path would
+    // wave through anything a future dependency dropped in there.
+    const PTY_BACKENDS = /[\\/](conpty\.dll|OpenConsole\.exe|winpty\.dll|winpty-agent\.exe|spawn-helper)$/i;
+    // The macOS and Linux agent payloads are *extensionless* (`claude`, `codex`, `rg`), so they are
+    // named too — an extension filter alone would wave them through. The optional `-<suffix>` covers
+    // the target-triple naming both vendors ship outside npm (`codex-x86_64-pc-windows-msvc.exe`).
     const binaries = files.filter(
       (file) =>
-        /\.(exe|dll|dylib|so)$/i.test(file) || /[\\/](claude|codex|rg)(-\w+)*(\.exe)?$/i.test(file),
+        !PTY_BACKENDS.test(file)
+        && (/\.(exe|dll|dylib|so)$/i.test(file) || /[\\/](claude|codex|rg)(-\w+)*(\.exe)?$/i.test(file)),
     );
     expect(binaries.map((file) => file.slice(ENGINE_DIR.length + 1))).toEqual([]);
 
-    // A ceiling, not a measurement: the tree is ~13 MiB, and either agent binary blows past this.
+    // Debug symbols are 28 of node-pty's 29 MB of prebuilds and no runtime reads them.
+    expect(files.filter((file) => file.endsWith(".pdb"))).toEqual([]);
+
+    // A ceiling, not a measurement: the tree is ~19 MiB with the terminal addon, and either agent
+    // binary blows past this.
     const bytes = files.reduce((total, file) => total + statSync(file).size, 0);
     expect(bytes / 1024 / 1024).toBeLessThan(40);
+  });
+
+  /**
+   * §8.3 calls `node-pty` "the one real packaging risk in P2" and says to prove it ships before
+   * building on it. Proving it from `src/` proves nothing: the whole class of failure here is that a
+   * native module resolves in the workspace and not from the bundle.
+   */
+  const PTY_DIR = join(ENGINE_DIR, "node_modules", "node-pty");
+  /**
+   * The platforms `node-pty` publishes prebuilds for. Guarding on *expectation* rather than on
+   * presence is the difference between a test and a tautology: `skipIf(!existsSync(PTY_DIR))` would
+   * turn an engine build that silently dropped the addon into two skipped tests and a green run.
+   * Elsewhere the addon is compiled at install time, and a machine with no toolchain legitimately has
+   * none — so there the skip is the correct answer.
+   */
+  const PREBUILT_PLATFORMS = new Set(["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]);
+  const ptyPacked = present && PREBUILT_PLATFORMS.has(`${process.platform}-${process.arch}`);
+
+  it.skipIf(!ptyPacked)("ships the terminal addon where the bundle's own resolver will find it", () => {
+    expect(existsSync(PTY_DIR)).toBe(true);
+    // `lib/utils.js` checks `../build/Release`, `../build/Debug`, `../prebuilds/<platform>-<arch>`.
+    const candidates = [
+      join(PTY_DIR, "build", "Release", "pty.node"),
+      join(PTY_DIR, "prebuilds", `${process.platform}-${process.arch}`, "pty.node"),
+    ];
+    expect(candidates.filter((path) => existsSync(path)).length).toBeGreaterThan(0);
+    expect(existsSync(join(PTY_DIR, "lib", "index.js"))).toBe(true);
+    // Only this platform's prebuild: the engine payload is per-platform already.
+    const prebuilds = existsSync(join(PTY_DIR, "prebuilds")) ? readdirSync(join(PTY_DIR, "prebuilds")) : [];
+    expect(prebuilds.filter((name) => name !== `${process.platform}-${process.arch}`)).toEqual([]);
+  });
+
+  it.skipIf(!present)("keeps the terminal loader intact inside the bundle itself", () => {
+    // The `dist/` assertion above covers `@cadre/adapter`'s own build. The engine bundle *inlines*
+    // that adapter, so it is a second, independent artifact that can lose the loader: a bundler that
+    // rewrote the `createRequire` call or walked into `node-pty` would leave the packaged daemon
+    // unable to open a terminal while every workspace test still passed.
+    expect(source).not.toContain("loadNativeModule");
+    expect(source).toMatch(/\(\s*"node-pty"\s*\)/);
+    expect(source).not.toMatch(/\bimport\s*\(\s*"node-pty"\s*\)/);
+    expect(source).toMatch(/createRequire\w*\(\s*import\.meta\.url\s*\)/);
+  });
+
+  it.skipIf(!ptyPacked)("spawns a PTY from the packaged engine, not just from the workspace", () => {
+    // Resolved exactly as `@cadre/adapter`'s loader does at runtime: `createRequire` anchored on the
+    // bundle's own URL, which is what makes `dist-engine/node_modules/` the search root.
+    const fromBundle = createRequire(pathToFileURL(ENGINE_BUNDLE).href);
+    // Asserted, not assumed: Node's resolution walks *upwards*, so in a workspace checkout a bare
+    // specifier can be satisfied by a sibling package's `node_modules` and the test would pass while
+    // the shipped engine had nothing to load. The requirement is that it resolves inside the payload.
+    expect(fromBundle.resolve("node-pty").startsWith(ENGINE_DIR)).toBe(true);
+    const pty = fromBundle("node-pty") as {
+      spawn: (file: string, args: string[], options: Record<string, unknown>) => {
+        pid: number; kill: () => void;
+      };
+    };
+    expect(typeof pty.spawn).toBe("function");
+    const child = pty.spawn(process.execPath, ["-e", "0"], {
+      cols: 80, rows: 24, cwd: ENGINE_DIR, env: process.env, encoding: null,
+    });
+    try {
+      expect(child.pid).toBeGreaterThan(0);
+    } finally {
+      try {
+        child.kill();
+      } catch {
+        // Already exited: `-e 0` finishes immediately.
+      }
+    }
   });
 
   it.skipIf(!present)("ships the addon and a version record beside the bundle", () => {

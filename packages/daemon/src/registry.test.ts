@@ -1,15 +1,19 @@
 import { describe, it, expect } from "vitest";
 import { FakeAdapter } from "@cadre/adapter";
 import type { AgentAdapter } from "@cadre/adapter";
-import type { Vendor } from "@cadre/protocol";
+import type { SessionMode, Vendor } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 
 // Minimal adapter with a chosen id, for testing resolution without a real vendor.
-function stubAdapter(id: string, vendor: Vendor = id.startsWith("codex") ? "codex" : "claude"): AgentAdapter {
+function stubAdapter(
+  id: string,
+  vendor: Vendor = id.startsWith("codex") ? "codex" : "claude",
+  mode?: SessionMode,
+): AgentAdapter {
   return {
     id,
     vendor,
-    capabilities: { interactiveApprovals: true },
+    capabilities: { interactiveApprovals: true, ...(mode === undefined ? {} : { mode }) },
     async start() {
       throw new Error("not used in registry tests");
     },
@@ -56,5 +60,61 @@ describe("AdapterRegistry", () => {
     registry.register(stubAdapter("codex-app-server", "codex"));
     registry.register(stubAdapter("codex-sdk", "codex"));
     expect(registry.availableVendors()).toEqual(["codex"]);
+  });
+});
+
+describe("resolving by mode (design §4.1 T1)", () => {
+  function twoModes(): { registry: AdapterRegistry; sdk: AgentAdapter; pty: AgentAdapter } {
+    const registry = new AdapterRegistry();
+    const sdk = stubAdapter("claude");
+    const pty = stubAdapter("claude-pty", "claude", "pty");
+    registry.register(sdk);
+    registry.register(pty);
+    return { registry, sdk, pty };
+  }
+
+  it("finds the adapter that can execute a mode without being told its id", () => {
+    // The whole point: a conversation bound in `sdk` mode carries no `adapterId`, so a rebind to
+    // `pty` has nothing to pin. Resolving by vendor alone would hand back the sdk adapter.
+    const { registry, sdk, pty } = twoModes();
+    expect(registry.resolveForMode("claude", "pty")).toBe(pty);
+    expect(registry.resolveForMode("claude", "sdk")).toBe(sdk);
+  });
+
+  it("treats an adapter with no declared mode as sdk", () => {
+    const registry = new AdapterRegistry();
+    const legacy = stubAdapter("claude");
+    registry.register(legacy);
+    expect(registry.resolveForMode("claude", "sdk")).toBe(legacy);
+    expect(registry.modesFor("claude")).toEqual(["sdk"]);
+  });
+
+  it("honours a pinned id that can do the job", () => {
+    const registry = new AdapterRegistry();
+    const first = stubAdapter("pty-a", "claude", "pty");
+    const second = stubAdapter("pty-b", "claude", "pty");
+    registry.register(first);
+    registry.register(second);
+    expect(registry.resolveForMode("claude", "pty", "pty-b")).toBe(second);
+    // With nothing pinned, registration order decides.
+    expect(registry.resolveForMode("claude", "pty")).toBe(first);
+  });
+
+  it("ignores a pinned id that cannot, rather than refusing a mode the daemon has", () => {
+    // The pin names the conversation's default adapter, not the mode this rebind is asking for.
+    const { registry, pty } = twoModes();
+    expect(registry.resolveForMode("claude", "pty", "claude")).toBe(pty);
+  });
+
+  it("never crosses vendors", () => {
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("claude-pty", "claude", "pty"));
+    expect(registry.resolveForMode("codex", "pty")).toBeUndefined();
+  });
+
+  it("reports the modes a vendor can be run in, so a refusal can name them", () => {
+    const { registry } = twoModes();
+    expect(registry.modesFor("claude")).toEqual(["pty", "sdk"]);
+    expect(registry.modesFor("codex")).toEqual([]);
   });
 });

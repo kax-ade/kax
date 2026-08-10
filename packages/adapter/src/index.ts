@@ -4,6 +4,7 @@ export type {
   SpawnOptions,
   AgentSession,
   AgentAdapter,
+  PtyChannel,
 } from "./types.js";
 
 export { AsyncEventQueue } from "./internal/queue.js";
@@ -25,6 +26,11 @@ export { ClaudeTailAdapter, ReadOnlySessionError } from "./claude-tail/adapter.j
 export { normalizeClaudeTranscriptLine } from "./claude-tail/normalize.js";
 export { locateClaude } from "./claude-tail/locate.js";
 export type { MirrorLocation } from "./claude-tail/locate.js";
+
+export { ClaudePtyAdapter, claudePtyArgv } from "./pty/adapter.js";
+export type { ClaudePtyDeps } from "./pty/adapter.js";
+export { PtyUnavailableError, loadNodePty, setNodePtyForTest, spawnPty } from "./pty/node-pty.js";
+export type { PtyHandle, SpawnPtyOptions } from "./pty/node-pty.js";
 
 export { CodexTailAdapter } from "./codex-tail/adapter.js";
 export { locateCodex } from "./codex-tail/locate.js";

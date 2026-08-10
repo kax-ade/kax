@@ -37,6 +37,15 @@ export const McpServerConfig = z.union([
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
 
 /**
+ * One axis of a terminal size.
+ *
+ * Bounded rather than merely positive: these numbers are handed to a real PTY, where a
+ * multi-thousand-column terminal is an allocation the daemon makes on a client's word. 1000x1000 is
+ * far past any display and still cheap.
+ */
+const TerminalAxis = z.number().int().positive().max(1000);
+
+/**
  * The typed subset of `session.spawn`'s `args`.
  *
  * `args` stays an open record — adapters take vendor-specific keys (`resume`, `forkSession`,
@@ -60,6 +69,9 @@ export const SpawnArgs = z
     /** Base URL for the vendor's API — the "GPT behind Claude" lever (§11). */
     endpoint: z.string().min(1).optional(),
     mode: SessionMode.optional(),
+    /** Terminal size for a `pty` binding (§7.3). Ignored in every other mode. */
+    cols: TerminalAxis.optional(),
+    rows: TerminalAxis.optional(),
   })
   .passthrough();
 export type SpawnArgs = z.infer<typeof SpawnArgs>;
@@ -77,6 +89,17 @@ export const BindingSpec = z.object({
   endpoint: z.string().min(1).optional(),
   /** MCP server names, sorted. The configs live in the spawn args; this is the identity. */
   mcp: z.array(z.string()).optional(),
+  /**
+   * Terminal size, present only for a `pty` binding (§7.3).
+   *
+   * On the binding rather than on a view because the size is fixed when PTY mode is entered and
+   * every viewer letterboxes against it. The alternatives — smallest-common, or lease-holder-wins —
+   * make each viewer's screen depend on who else is watching and reflow N screens when one pane
+   * moves. The consequence, which is the point, is that changing the size is a *rebind*: see
+   * {@link rebindTier}.
+   */
+  cols: TerminalAxis.optional(),
+  rows: TerminalAxis.optional(),
 });
 export type BindingSpec = z.infer<typeof BindingSpec>;
 
@@ -113,6 +136,9 @@ export const RebindTarget = z.object({
   model: z.string().min(1).optional(),
   endpoint: z.string().min(1).optional(),
   mcpServers: z.record(McpServerConfig).optional(),
+  /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
+  cols: TerminalAxis.optional(),
+  rows: TerminalAxis.optional(),
 });
 export type RebindTarget = z.infer<typeof RebindTarget>;
 
@@ -150,7 +176,20 @@ export function rebindTier(
   if (to.endpoint !== undefined && to.endpoint !== from.endpoint) bump("T1");
   if (to.mcpServers !== undefined && !sameMcp(from.mcp, to.mcpServers, fromServers)) bump("T1");
   if (to.model !== undefined && to.model !== from.model) bump(canSetModelInPlace ? "T0" : "T1");
+  // §7.3: the terminal size belongs to the binding, so changing it is a rebind and costs a restart.
+  // This is what "viewers letterbox rather than resize" means when stated as a rule the daemon can
+  // enforce: a viewer cannot resize anyone's screen, and a *deliberate* size change is priced like
+  // every other binding change instead of being a free side effect of dragging a pane.
+  //
+  // Charged only when the resulting binding is a PTY. An `sdk` binding has no terminal, and
+  // restarting an agent because a client volunteered its pane size would be a restart for nothing.
+  if ((to.mode ?? from.mode) === "pty" && sizeChanged(from, to)) bump("T1");
   return tier;
+}
+
+function sizeChanged(from: BindingSpec, to: RebindTarget): boolean {
+  if (to.cols !== undefined && to.cols !== from.cols) return true;
+  return to.rows !== undefined && to.rows !== from.rows;
 }
 
 /** Sorted, deduplicated MCP server names — the `mcp` half of a {@link BindingSpec}. */

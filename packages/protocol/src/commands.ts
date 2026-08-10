@@ -5,6 +5,7 @@ import {
   FsWriteFileCmd,
 } from "./fs.js";
 import { RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
+import { PtyAttach, PtyDetach, PtyInput } from "./pty.js";
 import {
   Vendor,
   SessionId,
@@ -244,6 +245,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   TurnAcquire,
   TurnRelease,
   RoleGrant,
+  // The terminal channel of `pty` mode. Additive: a daemon that predates it drops what it cannot
+  // parse, and a client that gets no `pty.snapshot` learns the mode is unsupported there.
+  PtyAttach,
+  PtyDetach,
+  PtyInput,
   ProjectListCmd,
   ProjectAddCmd,
   ProjectRemoveCmd,
