@@ -7,6 +7,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
+  createMessageMemo,
   eventsToMessages,
   type ConverterMessage,
   type ToolResultMessage,
@@ -512,5 +513,96 @@ describe("eventsToMessages - whole transcript", () => {
     const threads = toThreadMessages(messages);
     expect(threads.map((m) => m.role)).toEqual(["assistant", "user", "assistant"]);
     expect(JSON.stringify(threads)).toContain("file body");
+  });
+});
+
+/**
+ * The identities, which are what assistant-ui's three conversion caches are keyed on.
+ *
+ * `useExternalMessageConverter` looks its work up in a `WeakMap` keyed on the converter message
+ * object (and guards two further caches with `shallowArrayEqual` over those same objects), so a
+ * conversion that allocates fresh objects for messages nothing changed misses every entry and
+ * re-runs `fromThreadMessageLike` for the whole transcript on every streamed token. These pin the
+ * property that stops that, and the structural equality it must never buy it with.
+ */
+describe("createMessageMemo", () => {
+  const append = (events: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] => [...events, event];
+
+  it("keeps the object of every message an appended event did not change", () => {
+    const convert = createMessageMemo();
+    const first = [evt(0, "user_message", { userId: "u-1", name: "Ada", text: "hello" }), evt(1, "assistant_text", { text: "hi" })];
+    const before = convert(first, SESSION);
+    const after = convert(append(first, evt(2, "assistant_text", { text: "more" })), SESSION);
+
+    expect(after).toHaveLength(3);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).not.toBe(before[1]);
+  });
+
+  it("returns the same array for the same events array", () => {
+    const convert = createMessageMemo();
+    const events = [evt(0, "assistant_text", { text: "hi" })];
+    expect(convert(events, SESSION)).toBe(convert(events, SESSION));
+  });
+
+  /**
+   * The one case where an append *does* change an earlier message: a result that arrives after a
+   * user turn is folded onto its call part rather than emitted where it landed (see the
+   * `tool_result` branch). The entry must therefore get a **new** object, or the caches keyed on
+   * the old one would keep serving a tool call that still reads as running.
+   */
+  it("replaces the object of a call a late result was folded onto", () => {
+    const convert = createMessageMemo();
+    const events = [
+      evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(1, "user_message", { userId: "u-1", name: "Ada", text: "carry on" }),
+    ];
+    const before = convert(events, SESSION);
+    const after = convert(append(events, evt(2, "tool_result", { toolCallId: "t-1", output: "file body" })), SESSION);
+
+    expect(after[0]).not.toBe(before[0]);
+    expect(JSON.stringify(after[0])).toContain("file body");
+    expect(after[1]).toBe(before[1]);
+  });
+
+  /** Reuse is an optimization, never a semantic: the result must equal a cold conversion. */
+  it("returns exactly what a cold eventsToMessages would, for every step of a stream", () => {
+    const convert = createMessageMemo();
+    const stream = [
+      evt(0, "status", { phase: "init" }),
+      evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
+      evt(2, "assistant_text", { text: "on it" }),
+      evt(3, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(4, "tool_result", { toolCallId: "t-1", output: "file body" }),
+      evt(5, "user_message", { userId: "u-1", name: "Ada", text: "again" }),
+      evt(6, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "b.ts" } }),
+      evt(7, "binding_changed", { tier: "T1", from: { model: "a" }, to: { model: "b" }, restarted: true }),
+      evt(8, "tool_result", { toolCallId: "t-1", output: "second body" }),
+    ];
+    let events: SessionEventMsg[] = [];
+    for (const event of stream) {
+      events = append(events, event);
+      expect(convert(events, SESSION)).toEqual(eventsToMessages(events, SESSION));
+    }
+  });
+
+  /** An out-of-order insert renumbers nothing but does shift positions; correctness comes first. */
+  it("matches a cold conversion when a lower seq arrives late", () => {
+    const convert = createMessageMemo();
+    const events = [evt(0, "assistant_text", { text: "first" }), evt(5, "assistant_text", { text: "last" })];
+    convert(events, SESSION);
+    const late = [events[0]!, evt(2, "assistant_text", { text: "middle" }), events[1]!];
+    expect(convert(late, SESSION)).toEqual(eventsToMessages(late, SESSION));
+  });
+
+  /** A different session is a different id namespace, so nothing may be carried across. */
+  it("carries nothing across a session change", () => {
+    const convert = createMessageMemo();
+    const events = [evt(0, "assistant_text", { text: "hi" })];
+    const before = convert(events, SESSION);
+    const other = convert(events, "s-2");
+    expect(other[0]).not.toBe(before[0]);
+    expect(other).toEqual(eventsToMessages(events, "s-2"));
   });
 });

@@ -276,7 +276,22 @@ function currentSettings(get: () => SessionState): PersistedSettings {
   };
 }
 
+/** Value equality for {@link TransportInfo}; see `setTransportMode` for why identity will not do. */
+function sameTransportInfo(a: TransportInfo | undefined, b: TransportInfo | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.mode === b.mode && a.relayOnly === b.relayOnly;
+}
+
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
+  // The ordinary case, and the only one on a live stream: an event newer than everything held.
+  // The list is kept sorted, so a `seq` above the last one cannot duplicate an existing entry and
+  // cannot land anywhere but the end - which is what lets both the scan and the sort be skipped.
+  // A copy is still made: the array identity is what the transcript's conversion memo and React
+  // key their work on, so appending in place would render nothing.
+  const last = list[list.length - 1];
+  if (last !== undefined && event.seq > last.seq) return [...list, event];
+
   // Dedupe by seq AND kind: real stream events have unique seqs, but out-of-band per-connection
   // errors (replyError/emitError) reuse seq 0, which must not collide with the seq-0 status event.
   if (list.some((e) => e.seq === event.seq && e.event.kind === event.event.kind)) return list;
@@ -284,6 +299,22 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
   next.sort((a, b) => a.seq - b.seq);
   return next;
 }
+
+/**
+ * The context fields that are Maps, and therefore the ones `patchContext` would otherwise copy
+ * nine at a time. Declared once so the draft's lazy copying and its materialization cannot drift.
+ */
+const CONTEXT_MAPS = [
+  "sessions",
+  "projects",
+  "worktrees",
+  "worktreeStatuses",
+  "worktreeFiles",
+  "machines",
+  "presence",
+  "turns",
+  "transcripts",
+] as const satisfies readonly (keyof RelayContext)[];
 
 function reproject(
   set: StoreApi<SessionState>["setState"],
@@ -328,7 +359,13 @@ export function createSessionStore(): StoreApi<SessionState> {
       });
     },
     setTransportMode: (transportMode, contextId) => {
-      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+      const target = contextId ?? get().active.contextId;
+      // Written after **every** inbound event (`controller.ts`, `engine.onEvent`), and all three
+      // transports answer `transportInfo()` with a fresh object literal - so without this every
+      // streamed token published a new `transportMode` identity and re-rendered `ConnectionBar`.
+      // Comparing the value rather than the reference is what makes the write idempotent.
+      if (sameTransportInfo(get().contexts.get(target)?.transportMode, transportMode)) return;
+      get().patchContext(target, (ctx) => {
         ctx.transportMode = transportMode;
       });
     },
@@ -391,25 +428,56 @@ export function createSessionStore(): StoreApi<SessionState> {
       contexts.set(ctx.contextId, ctx);
       reproject(set, contexts, get().active);
     },
+    /**
+     * Copy the context, but copy a Map only when the mutation actually reaches for it.
+     *
+     * Replacing all nine identities per patch is cheap in itself and expensive downstream: the
+     * projection publishes every one of them, and consumers list them as memo dependencies.
+     * `use-chat-list.ts` depends on `transcripts`, so a transcript line in **any** session used to
+     * rebuild the chat list - which is child reconciliation, not the model build.
+     *
+     * `mutate` is handed a proxy that copies a Map the first time it is reached for and writes
+     * through to the draft; the draft itself is a plain object that is never proxied or redefined,
+     * which is what gets published. So a `session.event` replaces `transcripts` and leaves the
+     * other eight identities alone, and no consumer ever sees anything but an ordinary context.
+     */
     patchContext: (contextId, mutate) => {
       const current = get();
       const existing = current.contexts.get(contextId);
       if (!existing) return;
-      const contexts = new Map(current.contexts);
-      const next: RelayContext = {
-        ...existing,
-        sessions: new Map(existing.sessions),
-        projects: new Map(existing.projects),
-        worktrees: new Map(existing.worktrees),
-        worktreeStatuses: new Map(existing.worktreeStatuses),
-        worktreeFiles: new Map(existing.worktreeFiles),
-        machines: new Map(existing.machines),
-        presence: new Map(existing.presence),
-        turns: new Map(existing.turns),
-        transcripts: new Map(existing.transcripts),
+      const draft = { ...existing } as Record<string, unknown>;
+      const pending = new Set<string>(CONTEXT_MAPS);
+      /** Give up the shared Map and put this draft's own copy in its place. */
+      const detach = (target: Record<string, unknown>, key: string | symbol): void => {
+        if (typeof key !== "string" || !pending.delete(key)) return;
+        target[key] = new Map(target[key] as Map<unknown, unknown>);
       };
-      mutate(next);
-      contexts.set(contextId, next);
+      const view = new Proxy(draft, {
+        get(target, key) {
+          detach(target, key);
+          return target[key as string];
+        },
+        set(target, key, value) {
+          if (typeof key === "string") pending.delete(key);
+          target[key as string] = value;
+          return true;
+        },
+        // The two traps that would otherwise hand out the *shared* Map without `get` ever running:
+        // a descriptor read (`{...ctx}` goes through `get`, but `Object.getOwnPropertyDescriptors`
+        // does not) and a delete, which must retire the pending copy rather than leave one queued
+        // to reappear as an empty Map on the next read.
+        getOwnPropertyDescriptor(target, key) {
+          detach(target, key);
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+        deleteProperty(target, key) {
+          if (typeof key === "string") pending.delete(key);
+          return Reflect.deleteProperty(target, key);
+        },
+      });
+      mutate(view as unknown as RelayContext);
+      const contexts = new Map(current.contexts);
+      contexts.set(contextId, draft as unknown as RelayContext);
       reproject(set, contexts, current.active);
     },
     removeContext: (contextId) => {

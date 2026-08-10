@@ -295,11 +295,55 @@ interface PaneEntry {
   sync?: MarkdownScrollSync;
   boundEditor?: CodeEditorLike;
   repaint: () => void;
+  /** {@link createRepaintCoalescer} over `repaint`, installed with the content listener. */
+  coalescedRepaint?: RepaintCoalescer;
   /** Delegated `dblclick`, installed once per pane. */
   revealListener?: () => void;
 }
 
 const panes = new Map<object, PaneEntry>();
+
+/**
+ * How long edits are allowed to collect before the preview is repainted.
+ *
+ * A repaint is a full remark parse plus a React reconcile of the whole document, and it is *not*
+ * cheap at the sizes this pane is asked to show: this repository's own `DESIGN.md` is 52 KB, where
+ * one repaint costs about as much as six frames. Running one per `onDidChangeContent` - which is
+ * per keystroke - is what made typing in a large markdown file feel like typing through treacle.
+ */
+export const MARKDOWN_REPAINT_MS = 100;
+
+export interface RepaintCoalescer {
+  /** Ask for a repaint. Repeated calls inside one window collapse into the single pending one. */
+  schedule(): void;
+  /** Drop a pending repaint, e.g. because the pane is being retargeted or torn down. */
+  cancel(): void;
+}
+
+/**
+ * At most one repaint per {@link MARKDOWN_REPAINT_MS}, on the trailing edge.
+ *
+ * Deliberately **not** a resetting debounce: a reset one paints nothing at all while somebody is
+ * typing steadily, which is the case a live preview exists for. Not scheduling when a repaint is
+ * already pending gives the same collapse of a burst while still refreshing every window.
+ */
+export function createRepaintCoalescer(run: () => void, delayMs = MARKDOWN_REPAINT_MS): RepaintCoalescer {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    schedule() {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, delayMs);
+    },
+    cancel() {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
 
 /** Test/inspection seam: how many markdown preview panes are mounted. */
 export function mountedMarkdownPanes(): number {
@@ -910,9 +954,15 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           panes.set(this, entry);
         }
         entry.modelRef = reference;
+        // `entry`, not `entry.repaint`: `setInput` reassigns that on every retarget, and a
+        // coalescer holding the old closure would paint the previous file into this pane.
+        entry.coalescedRepaint = createRepaintCoalescer(() => entry.repaint());
         entry.contentListener = model.onDidChangeContent(() => {
-          entry.repaint();
-          // The document changed under the map; every anchor below the edit has moved.
+          // Coalesced, because a repaint is the whole document; see MARKDOWN_REPAINT_MS.
+          entry.coalescedRepaint?.schedule();
+          // **Not** coalesced. The document changed under the map, so every anchor below the edit
+          // has moved *now*; deferring this leaves the two panes scrolling to stale lines for as
+          // long as the window lasts, which is a correctness bug rather than a slow paint.
           entry.sync?.invalidate();
         });
         this.installReveal(entry, resource);
@@ -1009,7 +1059,11 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         if (!entry) return;
         entry.contentListener?.dispose();
         entry.modelRef?.dispose();
+        // A repaint queued for the document being let go would otherwise land in a pane that has
+        // moved on - and, after `unmount`, into a disposed portal.
+        entry.coalescedRepaint?.cancel();
         entry.contentListener = undefined;
+        entry.coalescedRepaint = undefined;
         entry.modelRef = undefined;
       }
 

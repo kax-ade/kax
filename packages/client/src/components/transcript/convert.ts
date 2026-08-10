@@ -192,6 +192,10 @@ function dataMessage(id: string, type: `data-${string}`, data: unknown): ThreadM
  *
  * `sessionId` is supplied by the caller rather than read off the events so that a transcript
  * rendered under a synthetic scope (an archive view, a mirror) keeps one id namespace.
+ *
+ * Callers that convert the *same growing array* repeatedly - which is every live transcript -
+ * should go through {@link createMessageMemo} instead. This function allocates a fresh object per
+ * message on every call, and assistant-ui caches on those objects' **identity**.
  */
 export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: string): ConverterMessage[] {
   const out: ConverterMessage[] = [];
@@ -430,4 +434,98 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
   });
 
   return out;
+}
+
+/**
+ * How deep {@link equivalent} will walk before it gives up and answers "different".
+ *
+ * A cap rather than a cycle set, because the answer only has to be *safe*: everything this
+ * compares is either a message this file built (two or three levels) or a value lifted straight
+ * off the event, where the identity fast path settles it at the first node. Answering "different"
+ * below the cap costs one unnecessary re-render; a `visited` set would cost an allocation on every
+ * message of every event to insure against a shape the wire cannot produce.
+ */
+const MAX_EQUIVALENT_DEPTH = 8;
+
+/**
+ * Structural equality with an identity fast path at **every** node, and deliberately conservative
+ * everywhere else: it may answer "different" for equal values, but never "equal" for different
+ * ones, because the caller uses it to decide whether the *old* object may stay on screen.
+ *
+ * Cheap in practice rather than by luck: every leaf a message carries is either a primitive or a
+ * value taken straight off the event object (`detail`, `input`, `parsed`, the raw `data`), so the
+ * only nodes that recurse are the wrappers this file builds - one or two levels - and everything
+ * under them short-circuits on `===`.
+ *
+ * Only plain objects and arrays are walked. Anything else - a `Date`, a `Map`, a class instance -
+ * is compared by identity alone: those carry their contents somewhere `Object.keys` cannot see, so
+ * walking them would report two *different* values as equal. Nothing off the wire is anything but
+ * JSON, so this costs nothing today and cannot be wrong tomorrow.
+ */
+function equivalent(a: unknown, b: unknown, depth = 0): boolean {
+  if (a === b) return true;
+  if (depth >= MAX_EQUIVALENT_DEPTH) return false;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (!equivalent(a[i], b[i], depth + 1)) return false;
+    return true;
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+    if (!equivalent(left[key], right[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function isPlainObject(value: object): boolean {
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * `eventsToMessages`, but the messages that did not change keep the object they had.
+ *
+ * This exists because of where the conversion cost actually lands. `eventsToMessages` itself is
+ * cheap (sub-millisecond at 5,000 events); what is expensive is what assistant-ui does downstream.
+ * `useExternalMessageConverter` caches on the **identity** of the objects handed to it - three
+ * WeakMaps keyed on the converter message (`callbackCache`), on a chunk's first output
+ * (`chunkCache`) and on the chunk itself (`converterCache`), the last two additionally guarded by
+ * a `shallowArrayEqual` over those same objects. A fresh object per message per call misses all
+ * three, so `fromThreadMessageLike` re-runs for the entire transcript on every streamed token.
+ *
+ * The conversion is still whole-array - it has to be, for tool pairing and id uniqueness (see the
+ * header) - and the result is always structurally exactly `eventsToMessages(events, sessionId)`.
+ * Only the object *identities* are carried over, for the entries that are unchanged.
+ *
+ * One memo per mounted transcript: it holds the previous result, so sharing one across two
+ * transcripts would make each invalidate the other's cache.
+ */
+export function createMessageMemo(): (events: readonly SessionEventMsg[], sessionId: string) => ConverterMessage[] {
+  let lastEvents: readonly SessionEventMsg[] | undefined;
+  let lastSessionId: string | undefined;
+  let lastResult: ConverterMessage[] = [];
+
+  return (events, sessionId) => {
+    if (lastEvents === events && lastSessionId === sessionId) return lastResult;
+    const next = eventsToMessages(events, sessionId);
+    // A different session is a different id namespace; nothing from the previous one can match,
+    // and reusing across it would be wrong rather than merely wasteful.
+    if (lastSessionId === sessionId) {
+      const shared = Math.min(next.length, lastResult.length);
+      for (let i = 0; i < shared; i += 1) {
+        const previous = lastResult[i]!;
+        if (equivalent(previous, next[i])) next[i] = previous;
+      }
+    }
+    lastEvents = events;
+    lastSessionId = sessionId;
+    lastResult = next;
+    return next;
+  };
 }

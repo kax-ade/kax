@@ -1,6 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MarkdownDocument, canPreviewMarkdown, markdownFileName, registerMarkdownEditor } from "./markdownPane.js";
+import {
+  MARKDOWN_REPAINT_MS,
+  MarkdownDocument,
+  canPreviewMarkdown,
+  createRepaintCoalescer,
+  markdownFileName,
+  registerMarkdownEditor,
+} from "./markdownPane.js";
 
 /**
  * The parts of the `.md` editor that can be tested without a workbench: the routing rule, the tab
@@ -97,5 +104,70 @@ describe("markdown pane body", () => {
     const scroller = container.querySelector("[data-markdown-scroll]");
     expect(scroller).not.toBeNull();
     expect(scroller?.querySelector("[data-markdown=document]")).not.toBeNull();
+  });
+});
+
+/**
+ * What the preview pane does with a burst of edits.
+ *
+ * A repaint is a full remark parse plus a reconcile of the whole document - 16 ms at 5,000
+ * characters, 109 ms at the 52,000 of this repo's own DESIGN.md - and `onDidChangeContent` fires
+ * per keystroke. The coalescer is what turns a burst into one repaint; the scroll map's
+ * invalidation deliberately does **not** go through it, which the pane's listener expresses and
+ * this file cannot, so these cover the coalescer's own contract.
+ */
+describe("markdown repaint coalescing", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("collapses a burst of edits into one repaint", () => {
+    const repaint = vi.fn();
+    const coalescer = createRepaintCoalescer(repaint);
+
+    for (let i = 0; i < 40; i += 1) coalescer.schedule();
+    expect(repaint).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(MARKDOWN_REPAINT_MS);
+    expect(repaint).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Trailing, not resetting. A reset debounce paints *nothing* while somebody types steadily,
+   * which is the case a live preview exists for; this keeps refreshing once per window.
+   */
+  it("keeps repainting once per window while edits keep arriving", () => {
+    const repaint = vi.fn();
+    const coalescer = createRepaintCoalescer(repaint);
+
+    for (let window = 0; window < 3; window += 1) {
+      coalescer.schedule();
+      vi.advanceTimersByTime(MARKDOWN_REPAINT_MS / 2);
+      coalescer.schedule();
+      vi.advanceTimersByTime(MARKDOWN_REPAINT_MS / 2);
+    }
+
+    expect(repaint).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not repaint at all when nothing was scheduled", () => {
+    const repaint = vi.fn();
+    createRepaintCoalescer(repaint);
+    vi.advanceTimersByTime(MARKDOWN_REPAINT_MS * 10);
+    expect(repaint).not.toHaveBeenCalled();
+  });
+
+  /** A pane being retargeted or torn down must not paint the document it is letting go. */
+  it("drops a pending repaint when cancelled", () => {
+    const repaint = vi.fn();
+    const coalescer = createRepaintCoalescer(repaint);
+    coalescer.schedule();
+    coalescer.cancel();
+    vi.advanceTimersByTime(MARKDOWN_REPAINT_MS * 10);
+    expect(repaint).not.toHaveBeenCalled();
+
+    // ...and stays usable afterwards, which is what a reused pane needs.
+    coalescer.schedule();
+    vi.advanceTimersByTime(MARKDOWN_REPAINT_MS);
+    expect(repaint).toHaveBeenCalledTimes(1);
   });
 });
