@@ -122,6 +122,45 @@ export function isWorkbenchStarted(): boolean {
   return startedFlag;
 }
 
+let starting: Promise<void> | undefined;
+
+/**
+ * The start the entry has **committed to**, published synchronously before React mounts.
+ *
+ * This exists because {@link isWorkbenchStarted} is a *sample*, and the entry no longer starts the
+ * workbench before rendering. `main.tsx` used to call `initWorkbench` at module scope, which sets
+ * the flag before its first await - so every React effect that asked "is there a workbench to talk
+ * to?" was guaranteed a yes. Deferring the `services.ts` import to keep it off the first-paint path
+ * moved that call behind a network fetch, and the effects then ran while the answer was still no.
+ * They do not re-run: `WorkbenchPart`'s is keyed on the part name, so **both parts stayed empty for
+ * the life of the page** - the window drew its own chrome over two blank rectangles, with no chat
+ * list and no editor, and nothing threw.
+ *
+ * So the ordering is expressed rather than assumed. The entry says "a workbench is coming" before
+ * anything can ask, and a consumer that samples false can await this instead of concluding there
+ * will never be one. Deliberately *not* the same thing as setting the flag early: the flag means
+ * `initialize()` has been reached, and a surface that talks to `getService` before that waits on a
+ * service graph that does not exist yet.
+ *
+ * Rejection is folded into resolution on purpose. "The start finished" is the event consumers wait
+ * for; whether it *succeeded* is what {@link isWorkbenchStarted} still answers afterwards, and a
+ * failed start leaves it false so those consumers stay inert instead of hanging.
+ */
+export function markWorkbenchStarting(start: Promise<unknown>): void {
+  starting = start.then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+/**
+ * The pending start, or undefined when nobody promised one - a jsdom unit test, or the scenarios
+ * entry, which starts the workbench before it renders and so has nothing to wait for.
+ */
+export function workbenchStarting(): Promise<void> | undefined {
+  return starting;
+}
+
 // ---------------------------------------------------------------------------
 // Part slots
 // ---------------------------------------------------------------------------
@@ -230,4 +269,5 @@ export function resetWorkbenchHostForTests(): void {
   slots.clear();
   host = undefined;
   startedFlag = false;
+  starting = undefined;
 }

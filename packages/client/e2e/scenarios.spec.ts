@@ -571,6 +571,10 @@ async function tokenClasses(page: import("@playwright/test").Page): Promise<Reco
 
 /** The editor's painted background, and the CADRE token it is meant to match. */
 async function editorVsAppBackground(page: import("@playwright/test").Page): Promise<[string, string]> {
+  // Wait for the thing being measured. The `!` below used to stand in for this, which made the
+  // test race the editor's first paint: under full-suite load the element is not there yet,
+  // `getComputedStyle(null)` throws, and the failure reads as a type error rather than "too early".
+  await page.waitForSelector(".monaco-editor-background", { state: "attached" });
   return page.evaluate(() => {
     const probe = document.createElement("div");
     probe.style.color = getComputedStyle(document.documentElement).getPropertyValue("--background");
