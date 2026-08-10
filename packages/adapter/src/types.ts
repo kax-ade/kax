@@ -65,6 +65,22 @@ export interface PtyChannel {
   onData(listener: (chunk: Uint8Array) => void): () => void;
   /** Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence. */
   write(data: Uint8Array): void;
+  /**
+   * Stop reading the PTY master, so the child blocks on its next write.
+   *
+   * This is the **only** honest answer to a slow consumer on a byte stream: there is no `seq` to
+   * re-request, so a daemon that cannot keep up has to choose between buffering without bound and
+   * dropping bytes it can never replace. Pausing pushes the choice back to where a slow terminal
+   * normally pushes it — the program producing the output, which is exactly what happens to `cat` on
+   * a 300-baud line. Nothing is lost and nothing is buffered.
+   *
+   * Optional because a channel is free not to offer it (a fake, a replay), and a daemon that finds it
+   * absent falls back to bounding its own buffer instead. Idempotent: pausing a paused channel is a
+   * no-op, which matters because the caller re-checks pressure on a timer.
+   */
+  pause?(): void;
+  /** Resume reading after {@link pause}. Idempotent, and safe on a channel that was never paused. */
+  resume?(): void;
 }
 
 export interface AgentSession {

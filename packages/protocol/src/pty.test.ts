@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ClientCommand, DaemonEvent, EventKind } from "./index.js";
 import { BindingSpec, RebindTarget, rebindTier, SpawnArgs } from "./binding.js";
-import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS, PtyInput, PtyOutput, PtySnapshot } from "./pty.js";
+import {
+  DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS, PTY_OUTPUT_BINARY_TYPE, PtyActivity, PtyAttach, PtyInput,
+  PtyOutput, PtySnapshot, ptyStreamRequestId,
+} from "./pty.js";
+import { BinaryFrameHeader } from "./binary.js";
+import { FS_READ_CHUNK, FS_WRITE_CHUNK } from "./fs.js";
 
 describe("the pty terminal channel (§7.2, §7.4)", () => {
   it("routes pty.attach / pty.detach / pty.input through ClientCommand", () => {
@@ -37,6 +42,45 @@ describe("the pty terminal channel (§7.2, §7.4)", () => {
 
   it("keeps a pty.output seq non-negative — it names a chunk that exists", () => {
     expect(PtyOutput.safeParse({ type: "pty.output", sessionId: "s", seq: -1, dataB64: "" }).success).toBe(false);
+  });
+
+  it("lets a client ask for terminal bytes on the binary path, and defaults to not asking", () => {
+    // Absence is the compatibility promise: every client shipped so far omits the field and must keep
+    // receiving base64, so `binary` may never acquire a default of true.
+    expect(PtyAttach.parse({ type: "pty.attach", sessionId: "s-1" }).binary).toBeUndefined();
+    expect(PtyAttach.parse({ type: "pty.attach", sessionId: "s-1", binary: true }).binary).toBe(true);
+    expect(ClientCommand.parse({ type: "pty.attach", sessionId: "s-1", binary: true }))
+      .toEqual({ type: "pty.attach", sessionId: "s-1", binary: true });
+    expect(PtyAttach.safeParse({ type: "pty.attach", sessionId: "s-1", binary: "yes" }).success).toBe(false);
+  });
+
+  it("names the terminal stream in a way the existing binary header accepts", () => {
+    // `requestId` is required and a terminal stream has no request to correlate with, so it names the
+    // stream instead. A header the schema rejected would make the byte path silently undeliverable.
+    const header = BinaryFrameHeader.safeParse({
+      type: PTY_OUTPUT_BINARY_TYPE,
+      requestId: ptyStreamRequestId("s-1"),
+      sessionId: "s-1",
+      seq: 0,
+    });
+    expect(header.success).toBe(true);
+    expect(ptyStreamRequestId("s-1")).toBe("pty:s-1");
+    // What actually keeps this apart from an `fs.*` transfer is `type`, not the requestId: RequestId
+    // is any non-empty string, so a client could pick "pty:s-1" for a file read too, and every
+    // consumer branches on `type` before it looks at correlation.
+    expect(PTY_OUTPUT_BINARY_TYPE).not.toBe(FS_WRITE_CHUNK);
+    expect(PTY_OUTPUT_BINARY_TYPE).not.toBe(FS_READ_CHUNK);
+    expect(BinaryFrameHeader.safeParse({ type: FS_READ_CHUNK, requestId: ptyStreamRequestId("s-1") }).success)
+      .toBe(true);
+  });
+
+  it("routes pty.activity through DaemonEvent, carrying nothing but the edge", () => {
+    expect(DaemonEvent.parse({ type: "pty.activity", sessionId: "s-1", idle: false }))
+      .toEqual({ type: "pty.activity", sessionId: "s-1", idle: false });
+    // `idle` is required: an activity message that does not say which edge it is says nothing.
+    expect(PtyActivity.safeParse({ type: "pty.activity", sessionId: "s-1" }).success).toBe(false);
+    // And it is not an EventKind — the byte channel and its affordances stay out of the log (I4).
+    expect(EventKind.options as readonly string[]).not.toContain("pty.activity");
   });
 
   /**

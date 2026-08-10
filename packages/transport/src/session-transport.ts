@@ -54,3 +54,16 @@ export interface SessionTransport {
    */
   canReceiveBinary?(): boolean;
 }
+
+/**
+ * {@link SessionTransport.canReceiveBinary}, with the "absent means read it off the shape" rule
+ * applied — the one place it is written down as code.
+ *
+ * Exported because two callers now need the same answer and they must not drift: the pool asks it of
+ * every member, and a client about to send `pty.attach { binary }` asks it of its own transport. A
+ * client that answers `true` here and cannot in fact deliver does not merely lose an optimisation —
+ * it asks the daemon to send its terminal as bytes it will never see, so the terminal stays blank.
+ */
+export function canReceiveBinaryFrames(transport: SessionTransport): boolean {
+  return transport.canReceiveBinary?.() ?? typeof transport.onBinary === "function";
+}

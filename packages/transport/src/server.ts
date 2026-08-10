@@ -96,7 +96,17 @@ export class TransportServer {
       }
     };
     const unsubscribe = this.host.onEvent(sendToSocket);
-    const ctx: ReplyContext = { connectionId, reply: sendToSocket, replyBinary: sendBinaryToSocket };
+    const ctx: ReplyContext = {
+      connectionId,
+      reply: sendToSocket,
+      replyBinary: sendBinaryToSocket,
+      // This is the one path where a binary frame is genuinely bytes on the wire — the relay's
+      // re-encodes to base64 inside the sealed envelope. See ReplyContext.rawBinary.
+      rawBinary: true,
+      // `ws` reports what it has queued but not flushed. This is what lets a host notice a
+      // subscriber falling behind on a stream it cannot ask to be re-sent.
+      bufferedBytes: () => socket.bufferedAmount ?? 0,
+    };
     const required = this.options.requireToken;
     // `requireProtocolVersion` also makes the hello mandatory. Without this, turning the flag on
     // would refuse a client that declares the wrong version while letting through one that declares

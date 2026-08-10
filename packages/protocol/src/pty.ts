@@ -30,8 +30,52 @@ import { SessionId } from "./primitives.js";
 export const PtyAttach = z.object({
   type: z.literal("pty.attach"),
   sessionId: SessionId,
+  /**
+   * "Send me {@link PtyOutput} as a CADRE binary frame instead of a text one."
+   *
+   * **Negotiated, never assumed.** Base64 costs ~33% of a byte stream that a busy TUI produces
+   * continuously, and the binary frame layout (`CDR1`, uint32 BE headerLen, JSON header, raw
+   * payload) already exists — but a client that cannot receive a binary message must keep working,
+   * and whether it can is not something the daemon can infer: `MultiMachineTransport` exposes
+   * `onBinary` unconditionally and still has nothing behind it until a machine joins, which is
+   * exactly why `SessionTransport.canReceiveBinary()` exists. So the client answers that question
+   * here, and absence means the text path — the encoding every client shipped so far speaks.
+   *
+   * The daemon may still answer with text when this is true: over the relay a binary frame is
+   * re-encoded as base64 inside the sealed envelope anyway, so choosing bytes there would pay for a
+   * second wrapper and save nothing. Bytes are used only when the reply channel carries them raw.
+   * Either way `seq` numbering is one space, so a client mixes the two without a gap.
+   */
+  binary: z.boolean().optional(),
 });
 export type PtyAttachMsg = z.infer<typeof PtyAttach>;
+
+/**
+ * `BinaryFrameHeader.type` for a chunk of terminal output.
+ *
+ * The same string as the text message it replaces, deliberately: one operation, two encodings, and
+ * a reader that logs `header.type` sees the name it already knows.
+ */
+export const PTY_OUTPUT_BINARY_TYPE = "pty.output";
+
+/**
+ * The `requestId` a session's terminal stream travels under.
+ *
+ * `BinaryFrameHeader.requestId` is documented as "correlates with the text command that requested
+ * this payload", and a terminal stream has no such command: `pty.attach` carries no `requestId`, and
+ * the bytes keep coming long after it. So the field names the *stream* instead — stable for the life
+ * of the binding, and enough for a receiver to route a chunk without reading `sessionId` twice.
+ *
+ * **`type` is the discriminator, not this.** `RequestId` is any non-empty string, so nothing stops a
+ * caller choosing `"pty:s-1"` for an `fs.readFile` as well; what keeps the two streams apart is that
+ * every consumer of a binary frame branches on `header.type` first (`FsManager.handleBinary` drops
+ * anything that is not `fs.writeFile.chunk`, and a client correlates a read inside its own request
+ * registry). The prefix is here so a stream is legible in a log and cannot be confused with a
+ * generated request id by accident — not as a security boundary it could not enforce anyway.
+ */
+export function ptyStreamRequestId(sessionId: string): string {
+  return `pty:${sessionId}`;
+}
 
 export const PtyDetach = z.object({
   type: z.literal("pty.detach"),
@@ -102,6 +146,35 @@ export const PtyOutput = z.object({
   dataB64: z.string(),
 });
 export type PtyOutputMsg = z.infer<typeof PtyOutput>;
+
+/**
+ * "The terminal is working" / "the terminal went quiet", for a view that never asked for the bytes
+ * (§7.2 R1).
+ *
+ * A chat view wants the *affordance* — a spinner, a dot, an "agent is typing" line — and not several
+ * hundred kilobytes of escape sequences it would decode and discard to derive it. `pty.attach` is
+ * the wrong instrument for that: it makes the connection a byte subscriber, which is precisely the
+ * cost being avoided. So the signal is its own message, and it is **broadcast** like
+ * `session.lifecycle` rather than fanned out to subscribers — a client learns it from
+ * `session.attach` alone.
+ *
+ * **Edge-triggered: emitted only on a transition.** `idle: false` when bytes start flowing after
+ * quiet, `idle: true` after a debounce with no bytes at all. That is what makes it free at typing
+ * speed — a keystroke echo inside an already-busy stretch emits nothing — and why it needs no
+ * throttle of its own. It carries no timestamp and no rate: a client that wants to animate does so
+ * from `idle: false` until `idle: true`, and a client that misses a transition is re-told the current
+ * state on its next attach (an immediate `pty.activity`, never folded into {@link PtySnapshot} —
+ * the snapshot is a byte-channel message and this signal exists for clients that ask for no bytes).
+ *
+ * Deliberately **not** derived from the turn lease or from `session.event`: the lease says who may
+ * type, not whether the agent is doing anything, and a TUI's work is visible only as output.
+ */
+export const PtyActivity = z.object({
+  type: z.literal("pty.activity"),
+  sessionId: SessionId,
+  idle: z.boolean(),
+});
+export type PtyActivityMsg = z.infer<typeof PtyActivity>;
 
 /**
  * The terminal size a `pty` binding is created with, when the caller does not name one.

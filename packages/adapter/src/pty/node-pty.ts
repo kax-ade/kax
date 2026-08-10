@@ -34,10 +34,18 @@ interface NodePtyProcess {
   readonly pid: number;
   readonly cols: number;
   readonly rows: number;
-  onData(listener: (chunk: Buffer) => void): NodePtyDisposable;
+  /**
+   * `Buffer` with `encoding: null` on Unix — and `string` on Windows regardless, because
+   * `windowsPtyAgent` calls `setEncoding('utf8')` on its output socket unconditionally. Declared as
+   * both so the coercion in {@link spawnPty} is required by the type rather than remembered.
+   */
+  onData(listener: (chunk: Buffer | string) => void): NodePtyDisposable;
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): NodePtyDisposable;
   write(data: string | Buffer): void;
   kill(signal?: string): void;
+  /** node-pty >= 0.10. Declared optional so a prebuild that predates them is still callable. */
+  pause?(): void;
+  resume?(): void;
 }
 
 interface NodePtyModule {
@@ -127,6 +135,28 @@ export interface PtyHandle {
   kill(): void;
 }
 
+/**
+ * Whatever node-pty handed us, as the bytes {@link PtyChannel} promises.
+ *
+ * **`encoding: null` is not honoured on Windows.** `windowsPtyAgent` calls
+ * `this._outSocket.setEncoding('utf8')` unconditionally (node-pty 1.1.0), so on win32 a "byte"
+ * channel is handed a `string` no matter what the spawn options say; only `unixTerminal` checks the
+ * option. Coercing here rather than at each consumer is the difference between one platform quirk and
+ * a class of silent failures downstream: a string has no `byteLength`, so the daemon's ring accounts
+ * every chunk as `NaN` (nothing ever evicts, and the escape-sequence scan never runs a single
+ * iteration), and `Buffer.from(chunk.buffer, …)` throws on `undefined`.
+ *
+ * Re-encoding a decoded string is lossless for the traffic that matters: the socket decoded with a
+ * `StringDecoder`, which stitches multi-byte characters across reads, and a sequence that was not
+ * valid UTF-8 was already replaced with U+FFFD before this function could see it. What we cannot do
+ * on that platform is carry invalid UTF-8 byte-exactly — that is node-pty's decision, made before the
+ * data reaches CADRE, and it is why this is a coercion and not a fix.
+ */
+function toBytes(chunk: Buffer | string): Uint8Array {
+  if (typeof chunk === "string") return new Uint8Array(Buffer.from(chunk, "utf8"));
+  return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+}
+
 export function spawnPty(options: SpawnPtyOptions): PtyHandle {
   const pty = loadNodePty();
   const child = pty.spawn(options.file, options.args, {
@@ -148,13 +178,20 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
     pid: child.pid,
     onData(listener) {
       const subscription = child.onData((chunk) => {
-        listener(chunk);
+        listener(toBytes(chunk));
       });
       return () => subscription.dispose();
     },
     write(data) {
       child.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
     },
+    // Real backpressure, not a courtesy: node-pty's `pause` stops reading the master, the pipe fills,
+    // and the child's next write blocks. That is what keeps one viewer on a bad link from making the
+    // daemon buffer a TUI's redraws without bound. Forwarded conditionally because the declared type
+    // marks them optional — a channel whose process cannot pause reports that by leaving them off,
+    // rather than by throwing from inside the daemon's pressure check.
+    ...(typeof child.pause === "function" ? { pause: () => child.pause?.() } : {}),
+    ...(typeof child.resume === "function" ? { resume: () => child.resume?.() } : {}),
   };
   let exited = false;
   return {

@@ -8,7 +8,12 @@ export { SqliteConversationStore } from "./conversation/store.js";
 export type { ArtifactRecord, BindingRecord, ConversationRecord, ConversationStore, LiveSessionRecord } from "./conversation/store.js";
 export { DEFAULT_PTY_RING_BYTES, PtyRing } from "./pty/ring.js";
 export type { PtySnapshotBytes } from "./pty/ring.js";
-export { PtyBridge, decodePtyInput } from "./pty/bridge.js";
+export {
+  DEFAULT_PTY_COALESCE_MS, DEFAULT_PTY_HIGH_WATER_BYTES, DEFAULT_PTY_IDLE_DEBOUNCE_MS,
+  DEFAULT_PTY_MAX_PAUSE_MS, DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES, MAX_PENDING_BATCH_BYTES,
+  PtyBridge, decodePtyInput,
+} from "./pty/bridge.js";
+export type { PtyBridgeOptions, PtySubscriber } from "./pty/bridge.js";
 export {
   CaptureLoop, DEFAULT_CLEANUP_PERIOD_DAYS, TranscriptVault, cleanupThreat, readCleanupPeriodDays,
 } from "./conversation/vault.js";

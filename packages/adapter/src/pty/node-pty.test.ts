@@ -56,7 +56,14 @@ describe("a real PTY", () => {
       rows: 30,
     });
     let output = "";
-    handle.channel.onData((chunk) => { output += Buffer.from(chunk).toString("utf8"); });
+    let allBytes = true;
+    handle.channel.onData((chunk) => {
+      // The channel's declared type, checked against the real addon on this platform: node-pty hands
+      // a string on win32 whatever `encoding: null` says, and the whole byte pipeline below assumes
+      // otherwise.
+      allBytes = allBytes && chunk instanceof Uint8Array;
+      output += Buffer.from(chunk).toString("utf8");
+    });
     let exit: { exitCode: number } | undefined;
     handle.onExit((event) => { exit = event; });
 
@@ -65,6 +72,7 @@ describe("a real PTY", () => {
     expect([handle.channel.cols, handle.channel.rows]).toEqual([100, 30]);
 
     await waitFor(() => output.includes("READY"));
+    expect(allBytes).toBe(true);
     // With the carriage return: a PTY's input side starts in line mode, so bytes without one sit in
     // the terminal's own line buffer and never reach the child. That is a property of the terminal,
     // not of this channel, and it is why `send()` appends one.
@@ -133,6 +141,98 @@ describe("a real PTY", () => {
     await session.interrupt?.();
     await session.stop();
   }, 40_000);
+
+  it("stops delivering while paused and picks up again on resume", async () => {
+    // The backpressure the daemon's fan-out depends on, against the real addon rather than a fake: a
+    // subscriber that has fallen behind is answered by pausing the PTY, so the child blocks instead of
+    // the daemon buffering bytes it can never ask for again.
+    const dir = mkdtempSync(join(tmpdir(), "cadre-pty-chatty-"));
+    const script = join(dir, "chatty.mjs");
+    // Exits on input rather than needing a kill: node-pty's win32 `kill` forks
+    // `conpty_console_list_agent.js` with inherited stdio, and that helper's `AttachConsole failed`
+    // exit has been seen to escape as the whole vitest run's exit code. Letting the child leave on
+    // its own keeps this test from adding another chance of that.
+    writeFileSync(
+      script,
+      'setInterval(() => { process.stdout.write("TICK\\r\\n"); }, 10);\n'
+      + 'process.stdin.on("data", () => process.exit(0));\n',
+    );
+    const handle = spawnPty({
+      file: process.execPath, args: [script], cwd: process.cwd(), cols: 80, rows: 24,
+    });
+    let exited = false;
+    handle.onExit(() => { exited = true; });
+    try {
+      let ticks = 0;
+      handle.channel.onData((chunk) => { ticks += Buffer.from(chunk).toString("utf8").split("TICK").length - 1; });
+      await waitFor(() => ticks > 2);
+      expect(typeof handle.channel.pause).toBe("function");
+      handle.channel.pause?.();
+      const atPause = ticks;
+      await settle(300); // ~30 ticks' worth of output the child would have produced
+      expect(ticks).toBe(atPause);
+      handle.channel.resume?.();
+      await waitFor(() => ticks > atPause);
+      expect(ticks).toBeGreaterThan(atPause);
+    } finally {
+      handle.channel.write(new Uint8Array(Buffer.from("q\r", "utf8")));
+      await waitFor(() => exited);
+      handle.kill(); // a no-op once it has exited, which is the point
+    }
+  }, 40_000);
+
+  it("delivers bytes even where node-pty ignores `encoding: null` and hands back a string", () => {
+    // win32: `windowsPtyAgent` calls `setEncoding('utf8')` on its output socket unconditionally, so the
+    // byte channel is handed a `string` there whatever the spawn options say. A string has no
+    // `byteLength`, so every consumer downstream degrades silently — the daemon's ring accounts each
+    // chunk as NaN and therefore never evicts, its escape-sequence scan runs zero iterations, and
+    // base64-encoding it throws on `undefined.buffer`.
+    let emit: ((chunk: Buffer | string) => void) | undefined;
+    setNodePtyForTest({
+      spawn: () => ({
+        pid: 1, cols: 80, rows: 24,
+        onData: (listener: (chunk: Buffer | string) => void) => { emit = listener; return { dispose() {} }; },
+        onExit: () => ({ dispose() {} }),
+        write() {},
+        kill() {},
+      }),
+    });
+    try {
+      const handle = spawnPty({ file: "x", args: [], cwd: ".", cols: 80, rows: 24 });
+      const seen: Uint8Array[] = [];
+      handle.channel.onData((chunk) => { seen.push(chunk); });
+      emit?.("héllo[2J");
+      emit?.(Buffer.from([0x01, 0x02]));
+      expect(seen.every((chunk) => chunk instanceof Uint8Array)).toBe(true);
+      expect(seen.map((chunk) => chunk.byteLength)).toEqual([Buffer.byteLength("héllo[2J", "utf8"), 2]);
+      expect(Buffer.from(seen[0] as Uint8Array).toString("utf8")).toBe("héllo[2J");
+      expect([...(seen[1] as Uint8Array)]).toEqual([1, 2]);
+    } finally {
+      setNodePtyForTest(undefined);
+    }
+  });
+
+  it("omits pause and resume for a process that has neither, rather than throwing from a pressure check", () => {
+    // The daemon calls these from a periodic check while it believes the channel is paused. A channel
+    // that advertised a method its process does not have would turn a backpressure decision into an
+    // exception inside a timer.
+    setNodePtyForTest({
+      spawn: () => ({
+        pid: 1, cols: 80, rows: 24,
+        onData: () => ({ dispose() {} }),
+        onExit: () => ({ dispose() {} }),
+        write() {},
+        kill() {},
+      }),
+    });
+    try {
+      const handle = spawnPty({ file: "x", args: [], cwd: ".", cols: 80, rows: 24 });
+      expect(handle.channel.pause).toBeUndefined();
+      expect(handle.channel.resume).toBeUndefined();
+    } finally {
+      setNodePtyForTest(undefined);
+    }
+  });
 
   it("names the fix when the addon cannot be loaded — a Linux install with no toolchain", () => {
     // node-pty ships prebuilds for darwin and win32 only; elsewhere it is compiled at install time

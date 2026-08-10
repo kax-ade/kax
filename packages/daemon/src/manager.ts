@@ -124,6 +124,14 @@ export interface SessionManagerDeps {
   vendorTranscriptPath?: (vendor: Vendor, nativeSessionId: string, cwd: string) => string | undefined;
   /** Retained terminal bytes per PTY binding, for late-joiner snapshots (§7.4). Default 256 KiB. */
   ptyRingBytes?: number;
+  /** Trailing coalescing window for `pty.output`. Default 8 ms; 0 sends every chunk immediately. */
+  ptyCoalesceMs?: number;
+  /** Quiet time before `pty.activity { idle: true }`. Default 750 ms. */
+  ptyIdleDebounceMs?: number;
+  /** Aggregate subscriber backlog at which the PTY is paused for backpressure. Default 1 MiB. */
+  ptyHighWaterBytes?: number;
+  /** Per-subscriber backlog at which its terminal subscription is cut. Default 8 MiB. */
+  ptySubscriberLimitBytes?: number;
 }
 
 export interface SessionForkContext {
@@ -213,6 +221,10 @@ export class SessionManager {
   // no entry has no terminal, whatever its recorded mode claims.
   private readonly ptyBridges = new Map<string, PtyBridge>();
   private readonly ptyRingBytes?: number;
+  private readonly ptyCoalesceMs?: number;
+  private readonly ptyIdleDebounceMs?: number;
+  private readonly ptyHighWaterBytes?: number;
+  private readonly ptySubscriberLimitBytes?: number;
   private readonly conversations?: ConversationStore;
   private readonly vault?: TranscriptVault;
   private readonly locateTranscript?: LocateTranscript;
@@ -247,6 +259,10 @@ export class SessionManager {
     this.captureIntervalMs = deps.captureIntervalMs ?? DEFAULT_CAPTURE_INTERVAL_MS;
     this.vendorTranscriptPath = deps.vendorTranscriptPath;
     this.ptyRingBytes = deps.ptyRingBytes;
+    this.ptyCoalesceMs = deps.ptyCoalesceMs;
+    this.ptyIdleDebounceMs = deps.ptyIdleDebounceMs;
+    this.ptyHighWaterBytes = deps.ptyHighWaterBytes;
+    this.ptySubscriberLimitBytes = deps.ptySubscriberLimitBytes;
   }
 
   /**
@@ -919,7 +935,18 @@ export class SessionManager {
     // `binding_changed` and re-attaches, which is what gets it a snapshot of the *new* terminal.
     this.ptyBridges.get(sessionId)?.dispose();
     if (agentSession.pty !== undefined) {
-      this.ptyBridges.set(sessionId, new PtyBridge(sessionId, agentSession.pty, this.ptyRingBytes));
+      this.ptyBridges.set(sessionId, new PtyBridge(sessionId, agentSession.pty, {
+        ...(this.ptyRingBytes === undefined ? {} : { ringBytes: this.ptyRingBytes }),
+        ...(this.ptyCoalesceMs === undefined ? {} : { coalesceMs: this.ptyCoalesceMs }),
+        ...(this.ptyIdleDebounceMs === undefined ? {} : { idleDebounceMs: this.ptyIdleDebounceMs }),
+        ...(this.ptyHighWaterBytes === undefined ? {} : { highWaterBytes: this.ptyHighWaterBytes }),
+        ...(this.ptySubscriberLimitBytes === undefined ? {} : { subscriberLimitBytes: this.ptySubscriberLimitBytes }),
+        scheduleTimeout: this.scheduleTimeout,
+        now: this.now,
+        // Broadcast, unlike `pty.output`: §7.2 R1's affordance is for the view that did *not*
+        // subscribe to the byte stream, so it rides the same channel as `session.lifecycle`.
+        onActivity: (activity) => this.emit(activity),
+      }));
     } else {
       this.ptyBridges.delete(sessionId);
     }
@@ -935,6 +962,14 @@ export class SessionManager {
    * Deliberately open to observers: watching is exactly what a read-only role is allowed to do, and
    * the terminal is a view of the same conversation an observer can already read. `pty.input` is
    * where the role matters.
+   *
+   * **The encoding is negotiated here, and all three conditions are required.** The client has to ask
+   * (`binary: true`, which it answers from `canReceiveBinaryFrames` — a pool exposes `onBinary` and
+   * may still have nothing behind it), the reply channel has to have a byte path at all
+   * (`replyBinary`), and that path has to be genuinely raw (`rawBinary`). The third is what keeps the
+   * relay on the text path: there a binary frame is re-encoded as base64 inside the sealed envelope,
+   * so choosing bytes would buy a second wrapper around the same base64. Any condition missing means
+   * base64 `pty.output`, which is what every client shipped so far speaks.
    */
   private ptyAttach(command: Extract<ClientCommandMsg, { type: "pty.attach" }>, ctx: ReplyContext): void {
     const bridge = this.ptyBridges.get(command.sessionId);
@@ -942,7 +977,12 @@ export class SessionManager {
       this.replyError(ctx, command.sessionId, `session ${command.sessionId} has no terminal`);
       return;
     }
-    bridge.attach(ctx.connectionId, ctx.reply);
+    const raw = command.binary === true && ctx.rawBinary === true ? ctx.replyBinary : undefined;
+    bridge.attach(ctx.connectionId, {
+      send: ctx.reply,
+      ...(raw === undefined ? {} : { sendBinary: raw.bind(ctx) }),
+      ...(ctx.bufferedBytes === undefined ? {} : { bufferedBytes: ctx.bufferedBytes.bind(ctx) }),
+    });
   }
 
   /**
@@ -1110,6 +1150,12 @@ export class SessionManager {
     if (turn) {
       ctx.reply({ type: "turn", sessionId: command.sessionId, holder: turn.holder, expiresAt: turn.expiresAt });
     }
+    // `pty.activity` is edge-triggered and not in the replay buffer either, and this is the attach a
+    // chat-only view performs — the whole reason the signal exists is so that view never has to
+    // subscribe to the byte stream. Without this replay it would render "idle" for a terminal that has
+    // been working since before it connected, until the next transition contradicted it.
+    const bridge = this.ptyBridges.get(command.sessionId);
+    if (bridge) ctx.reply(bridge.activity());
   }
 
   private detach(
