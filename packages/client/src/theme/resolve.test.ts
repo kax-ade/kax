@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { resolveTheme } from "./resolve.js";
+import { BUILTIN_THEMES } from "./builtins/index.js";
+import { MIN_ACCENT_CONTRAST, composite, contrastRatio, parseColor, quantize } from "./contrast.js";
 import type { Theme } from "./schema.js";
 
 const THEME: Theme = {
@@ -45,6 +47,33 @@ describe("resolveTheme", () => {
     expect(v["--ring-style"]).toBe("solid");
     // `--primary` is a preference and stays the author's; only the ring is overridden.
     expect(v["--primary"]).toBe("#121212");
+  });
+
+  /**
+   * `--accent` is the hover and highlight fill, and it used to be `p.surface` - the *same string*
+   * `--card`, `--popover`, `--secondary` and `--muted` are given. Every `hover:bg-accent` in the app
+   * therefore painted the card colour onto the card. This is the token-level guard: the identity, and
+   * then the measurement, because "a different string" is not the property that matters.
+   */
+  it("gives the accent fill a value distinct from the surfaces it is painted on", () => {
+    for (const theme of [...BUILTIN_THEMES, THEME]) {
+      for (const mode of ["light", "dark"] as const) {
+        const v = resolveTheme(theme, mode);
+        const accent = v["--accent"]!;
+        expect(accent, `${theme.id} ${mode}`).not.toBe(v["--card"]);
+        expect(accent, `${theme.id} ${mode}`).not.toBe(v["--popover"]);
+        expect(accent, `${theme.id} ${mode}`).not.toBe(v["--background"]);
+
+        // The fill is translucent, so the string being different is necessary and not sufficient:
+        // what it *composites to* has to differ from what is underneath it.
+        for (const token of ["--card", "--popover", "--background"] as const) {
+          const wash = quantize(parseColor(accent))!;
+          const surface = quantize(parseColor(v[token]!))!;
+          const separation = contrastRatio(composite(wash, wash.a, surface), surface);
+          expect(separation, `${theme.id} ${mode} ${token}`).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+        }
+      }
+    }
   });
 
   it("emits radius", () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildThemeColors } from "./theme.js";
+import { BUILTIN_THEMES } from "../theme/builtins/index.js";
+import { resolveTheme } from "../theme/resolve.js";
 
 /** A reader over a palette, for `buildThemeColors`'s one argument. */
 function reader(palette: Record<string, string>): (token: string) => string {
@@ -58,6 +60,28 @@ describe("buildThemeColors", () => {
     // Nothing to measure against, so the pre-existing behaviour rather than a guess.
     const colors = buildThemeColors(reader({ "--foreground": "#e8e8ea" }));
     expect(colors["list.hoverBackground"]).toBe("#e8e8ea14");
+  });
+
+  /**
+   * **One hover colour in the window, not two.**
+   *
+   * The Explorer's hovered row and a hovered ghost button sit inches apart in the same shell, and
+   * they are drawn by two independent derivations: `list.hoverBackground` here, `--accent` in
+   * `theme/contrast.ts`. Both wash `--foreground` at the same 0.08 the trees were calibrated to, so
+   * for any palette whose foreground is usable the two values are **byte-identical** - and the day
+   * one of the two ladders is recalibrated on its own, this says so.
+   *
+   * It is also the end of the defect from the other direction: `--accent` was `p.surface`, which is
+   * why these list ids had to stop using it in the first place.
+   */
+  it("paints an Explorer row the same colour the app paints a hovered control", () => {
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const tokens = resolveTheme(theme, mode);
+        const colors = buildThemeColors(reader(tokens));
+        expect(colors["list.hoverBackground"], `${theme.id} ${mode}`).toBe(tokens["--accent"]);
+      }
+    }
   });
 });
 
