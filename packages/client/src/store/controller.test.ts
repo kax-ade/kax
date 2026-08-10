@@ -1086,3 +1086,199 @@ describe("store notifications per inbound event", () => {
     });
   });
 });
+
+/**
+ * A spawn that produces no session at all.
+ *
+ * `cadred` refuses one with `emitError(this.newId(), …)`: a session event stamped with an id it mints
+ * for the refusal and never registers. So there is no roster row, no panel, no sidebar entry - the
+ * error lands in `transcripts` under an id nothing reads, and the whole failure is silent. These are
+ * the correlation rules that turn that into something on screen.
+ */
+describe("a spawn the daemon refuses before a session exists", () => {
+  const refusal = (sessionId: string, message: string): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId,
+    seq: -1,
+    ts: "2026-06-15T09:30:00.000Z",
+    event: { kind: "error", data: { message } },
+  });
+  const created = (
+    sessionId: string,
+    cls: "app-managed" | "human-started" = "app-managed",
+  ): DaemonEventMsg => ({
+    type: "session.lifecycle",
+    sessionId,
+    change: "created",
+    summary: {
+      sessionId, machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running",
+      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, class: cls,
+    },
+  });
+
+  function spawned() {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    return { store, engine, controller };
+  }
+
+  it("reports the daemon's reason for an error on a session that was never created", () => {
+    const { store, engine } = spawned();
+    engine.fire(refusal("app-7", "no adapter for vendor codex (id codex-app-server)"));
+
+    expect(store.getState().spawnFailure).toEqual({
+      sessionId: "app-7",
+      reason: "no adapter for vendor codex (id codex-app-server)",
+    });
+  });
+
+  it("says the daemon gave no reason rather than showing an empty message", () => {
+    const { store, engine } = spawned();
+    engine.fire(refusal("app-7", "   "));
+    expect(store.getState().spawnFailure?.reason).toBe("the daemon gave no reason");
+  });
+
+  /**
+   * The gate that keeps this from firing on everything. An error on a session the store *knows* is
+   * the transcript's business - a refused send, a refused rebind, an observer's rejection - and
+   * raising a "no session was started" banner for one of those would be a confident lie about a
+   * session that is running perfectly well.
+   */
+  it("ignores an error on a session that does exist", () => {
+    const { store, engine } = spawned();
+    engine.fire(created("app-7"));
+    engine.fire(refusal("app-7", "observer role is read-only"));
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  /**
+   * The same rule while a spawn *is* still in flight, which is the only case the `sessions.has` gate
+   * is load bearing for. A refusal on an open session - somebody typing into a session they do not
+   * hold, an observer's rejection - arriving in the seconds between pressing Spawn and the agent
+   * starting must not be reported as the spawn having failed. Without the gate this reads "no session
+   * was started" for a spawn that is on its way and a session that is running.
+   */
+  it("does not mistake another session's refusal for the in-flight spawn's", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    engine.fire(created("already-open"));
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+
+    engine.fire(refusal("already-open", "Alice holds the turn"));
+
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  /**
+   * One refusal answers one spawn. Without clearing the wait, any later orphan error - and the daemon
+   * emits one for a `session.rename` of an unknown id, among others - would raise a banner claiming a
+   * spawn failed when the spawn had already succeeded minutes earlier.
+   */
+  it("does not blame a second orphan error on a spawn that already landed", () => {
+    const { store, engine } = spawned();
+    engine.fire(created("app-7"));
+    engine.fire(refusal("app-99", "no such session"));
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  it("does not blame an orphan error on a spawn it already reported", () => {
+    const { store, engine } = spawned();
+    engine.fire(refusal("app-7", "spawn requires cwd or target"));
+    engine.fire(refusal("app-8", "no such session"));
+    expect(store.getState().spawnFailure?.sessionId).toBe("app-7");
+  });
+
+  it("raises nothing when no spawn of ours is in flight", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    createController(store, engine);
+    engine.fire(refusal("app-7", "no such session"));
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  /**
+   * Two spawns, one of which lands: the other one's refusal still has to be reported.
+   *
+   * This is why the wait is a **count** and not a flag. With a boolean the successful `created`
+   * disarmed it and the second spawn's refusal was dropped - back to the silence the whole item
+   * exists to end. Codex found it.
+   */
+  it("still reports the second spawn's refusal after the first one succeeds", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {});
+    controller.spawnTo({ kind: "project", projectId: "p-2" }, "claude", {});
+
+    engine.fire(created("app-7"));
+    engine.fire(refusal("app-8", "spawn requires cwd or target"));
+
+    expect(store.getState().spawnFailure?.reason).toBe("spawn requires cwd or target");
+  });
+
+  /**
+   * Discovery is not an answer. A `human-started` session appearing is somebody's terminal being
+   * found on disk, on its own schedule; letting it retire our pending spawn swallows the refusal that
+   * arrives next and puts the silence back.
+   */
+  it("does not let a discovered mirror answer a pending spawn", () => {
+    const { store, engine } = spawned();
+    engine.fire(created("mirror-1", "human-started"));
+    engine.fire(refusal("app-7", "no adapter for vendor codex (id codex-app-server)"));
+
+    expect(store.getState().spawnFailure?.reason).toBe("no adapter for vendor codex (id codex-app-server)");
+  });
+
+  /**
+   * A spawn whose answer went with the socket is not outstanding any more - otherwise the first
+   * orphan error after a reconnect, or after a switch to a different relay context, is reported as
+   * that spawn's refusal long after the fact.
+   */
+  it("stops waiting for a spawn when the connection goes away", async () => {
+    const { store, engine, controller } = spawned();
+    await controller.disconnect();
+
+    engine.fire(refusal("app-7", "no such session"));
+
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  /**
+   * ...but the notice itself survives a disconnect. It records something that happened, and the
+   * daemon's explanation is the only text that says which refusal it was; losing it because the
+   * socket blipped mid-read would be the same silence in slower motion.
+   */
+  it("keeps a failure already reported across a disconnect", async () => {
+    const { store, engine, controller } = spawned();
+    engine.fire(refusal("app-7", "spawn requires cwd or target"));
+    await controller.disconnect();
+
+    expect(store.getState().spawnFailure?.reason).toBe("spawn requires cwd or target");
+  });
+
+  /** A new attempt supersedes the old answer: a banner about the previous try is stale the moment
+   * another spawn is in flight. */
+  it("clears a previous failure when another spawn starts", () => {
+    const { store, engine, controller } = spawned();
+    engine.fire(refusal("app-7", "spawn requires cwd or target"));
+    expect(store.getState().spawnFailure).toBeDefined();
+
+    controller.spawn("local", "claude", "/x");
+    expect(store.getState().spawnFailure).toBeUndefined();
+  });
+
+  /**
+   * The refused spawn asked for focus (`selectOnNextCreate`), and that request has to die with it.
+   * Left armed, the next session created by *anything* - a mirror discovered on disk, somebody
+   * else's spawn arriving over the relay - would steal the window.
+   */
+  it("does not hand the refused spawn's focus to the next session that appears", () => {
+    const { store, engine } = spawned();
+    engine.fire(refusal("app-7", "spawn requires cwd or target"));
+    engine.fire(created("someone-elses-session"));
+    expect(store.getState().activeSessionId).toBeUndefined();
+  });
+});

@@ -8,7 +8,14 @@
  * be (`MIN_SELECTION_CONTRAST` below is a fill-separation judgement; `MIN_RING_CONTRAST` there is
  * WCAG SC 1.4.11) - it is the arithmetic under them that has to be one thing.
  */
-import { composite, contrastRatio, parseColor, quantize, toHex, type Rgba } from "../theme/contrast.js";
+import {
+  composite,
+  contrastRatio,
+  parseColor,
+  quantize,
+  toHex,
+  type Rgba,
+} from "../theme/contrast.js";
 
 /**
  * CADRE token -> VS Code colour id.
@@ -41,6 +48,8 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--muted-foreground", "sideBarTitle.foreground"],
   ["--muted-foreground", "tab.inactiveForeground"],
   ["--accent", "editor.selectionBackground"],
+  // `editor.inactiveSelectionBackground` is deliberately absent: it is *derived* from the value
+  // above rather than mapped from a token. See `inactiveSelectionWash`.
   ["--primary", "editorCursor.foreground"],
   ["--primary", "focusBorder"],
   ["--primary", "tab.activeBorderTop"],
@@ -196,6 +205,117 @@ function selectionWash(read: (token: string) => string): Record<string, string> 
 }
 
 /**
+ * Fractions of the focused selection's alpha tried for the **unfocused** one, loudest first.
+ *
+ * The first is `SELECTION_IDS`' own inactive:active ratio - 0.12 / 0.16 - taken from the ladder above
+ * rather than chosen here, so the editor and the trees in the same window drop by the same amount
+ * when focus moves away. Every built-in stops on it.
+ *
+ * The rest exist because the ordering has to be **measured**, not assumed - see
+ * `inactiveSelectionWash`. They descend, so each rung is a quieter wash than the last.
+ */
+const INACTIVE_SELECTION_RATIOS = [
+  SELECTION_IDS[1]![1] / SELECTION_IDS[2]![1],
+  0.5,
+  0.35,
+  0.25,
+] as const;
+
+/**
+ * `editor.inactiveSelectionBackground`, derived from the focused selection rather than mapped.
+ *
+ * ## What was actually wrong
+ *
+ * The id was unmapped, and the assumption was that an unmapped id falls back to the base `vs` /
+ * `vs-dark` palette - which for most ids it does, and which is how the sidebar ended up white in
+ * dark mode before the list above was written. **This one does not.** Its default in
+ * `platform/theme/common/colors/editorColors.ts` is not a hex string but a `ColorFunction`,
+ * `transparent(editorSelectionBackground, 0.5)`, and `resolveDefaultColor` evaluates it against
+ * `theme.getColor("editor.selectionBackground")` - which reads `customColorMap` first, i.e. *our*
+ * `workbench.colorCustomizations`. So the unfocused selection was already tracking the accent, at
+ * half its alpha.
+ *
+ * Measured in a running workbench (`--vscode-editor-inactiveSelectionBackground` on
+ * `.monaco-workbench`) it read `rgba(23,23,28,0.04)` light and `rgba(237,237,243,0.04)` dark against
+ * an `--accent` of `0.08` - exactly the transform, and **not** the `1.20`/`1.71` the static hex
+ * defaults would have given. The signal was never inverted.
+ *
+ * What it *was*, is invisible. Half of an 8% wash is a 4% wash, which measures **1.070-1.084**
+ * against the editor background across the six built-in theme/mode pairs - below
+ * `theme/contrast.ts`'s `MIN_ACCENT_CONTRAST`, the 1.1 floor calibrated from VS Code's own `list.hoverBackground`,
+ * i.e. fainter than the faintest fill a mature editor ships. Clicking into the Explorer therefore
+ * lost sight of what was selected, in every built-in theme.
+ *
+ * ## Why the ordering is measured and not proved
+ *
+ * The first version of this reasoned that a smaller alpha is necessarily a quieter fill: the
+ * composite travels linearly from the surface at `a = 0` to the source at `a = 1`, so surely the
+ * contrast ratio against the surface rises with `a`. **That is false**, and a Codex review produced
+ * the counterexample. Alpha mixes the *encoded* channels linearly, while luminance weights them
+ * after the sRGB transfer, so channels can move in opposite directions with opposite leverage: a
+ * green `#0afc04` washed over a plum `#7f0b36` has its red channel fall from 127 (where the transfer
+ * curve is steep, so the loss of light is large) while its green rises from 11 (where the curve is
+ * flat, so the gain is small). The composite's luminance therefore dips *through* the surface's, and
+ * the contrast ratio is non-monotone: 1.0072 at `a = 0.06`, 1.0018 at `a = 0.078`. A fixed fraction
+ * of that accent is **louder** than the accent - precisely the inversion this function exists to
+ * prevent, arrived at through a proof rather than through a palette.
+ *
+ * So the ratio is a candidate, not a conclusion. Each rung of {@link INACTIVE_SELECTION_RATIOS} is
+ * measured on the value that would actually be **emitted** (channels and alpha quantized to bytes,
+ * the same discipline as every other ladder here) against `editor.background`, which is the surface
+ * the editor's selection is painted on, and the first rung that does not out-contrast the focused
+ * selection wins. The rungs descend, so the loudest acceptable one is taken: a faint unfocused
+ * selection is a nuisance, a loud one is a lie.
+ *
+ * If **no** rung is quieter - no fraction of this accent is quieter than the accent, which is the
+ * plum/green pair above - nothing is emitted, and VS Code's own `transparent(…, 0.5)` default applies
+ * unchanged. That is the honest answer: the ordering could not be established, so it is not asserted,
+ * and the palette is left where it would have been without this function.
+ *
+ * That branch is **defensive, not live**, and the reason is worth writing down: the dip is exactly the
+ * region `resolveAccent`'s own 1.1 visibility floor rejects, so it escalates the plum palette to alpha
+ * 0.22 and the accent the app ships can never sit in a dip. It is kept because it is the only thing
+ * between a future recalibration of that floor and a silently inverted selection, and `theme.test.ts`
+ * fences it by feeding the dip value to `buildThemeColors` directly.
+ *
+ * ## The floor, and why it is not a search constraint
+ *
+ * Every built-in stops on the first rung at **1.115-1.136** against its editor background - above
+ * `theme/contrast.ts`'s `MIN_ACCENT_CONTRAST` (1.1, VS Code's own faintest shipped fill), and below
+ * the focused 1.164-1.196. `theme.test.ts` asserts both bounds for all six pairs, and
+ * `e2e/palette-alpha.spec.ts` re-measures them on the `.selected-text` element the workbench actually
+ * paints - which is what proves these values are honoured rather than merely emitted.
+ *
+ * But the floor is a *checked property of the outcome*, not a condition inside the search, and that is
+ * deliberate. Every rung is below 1.0 by construction, so "escalate until the floor is met" has
+ * nowhere to go except toward the focused value itself - and an earlier draft of this comment claimed
+ * such a ladder "could only" overtake it, which is false whenever the focused selection sits well
+ * above 1.1 (a Codex review caught the overstatement). It is not offered because it would add rungs
+ * whose sole justification is a floor the first rung already clears on every palette that reaches
+ * this code, and each of them would be a louder unfocused selection than the one below it.
+ *
+ * Nothing is emitted either when `--accent` or `--background` is unreadable. `--accent` unreadable is
+ * the `color-mix()` form `resolveAccent` falls back to for a notation this file cannot parse, and
+ * `editor.selectionBackground` is then unreadable to VS Code too - so both ids fall back together,
+ * which is more consistent than a half-derived pair. `--background` unreadable leaves nothing to
+ * measure against, and this function's only guarantee is a measurement.
+ */
+function inactiveSelectionWash(read: (token: string) => string): Record<string, string> {
+  const accent = quantize(parseColor(read("--accent").trim()));
+  const background = quantize(parseColor(read("--background").trim()));
+  if (!accent || !background) return {};
+  // The focused selection as it is emitted, so both sides of the comparison are the shipped values.
+  const emitted = (ratio: number) => Math.round(accent.a * ratio * 255) / 255;
+  const separation = (alpha: number) =>
+    contrastRatio(composite(accent, alpha, background), background);
+  const focused = separation(emitted(1));
+
+  const alpha = INACTIVE_SELECTION_RATIOS.map(emitted).find((candidate) => separation(candidate) <= focused);
+  if (alpha === undefined) return {};
+  return { "editor.inactiveSelectionBackground": toHex({ ...accent, a: alpha }) };
+}
+
+/**
  * Read resolved values, never the `var()` strings - Monaco cannot parse those.
  * An empty value means the token was read before theme/apply.ts wrote the root;
  * emit nothing rather than an invalid colour.
@@ -215,7 +335,7 @@ export function buildThemeColors(read: (token: string) => string): Record<string
     const parsed = parseColor(value);
     out[id] = parsed ? toHex(parsed) : value;
   }
-  return { ...out, ...selectionWash(read) };
+  return { ...out, ...selectionWash(read), ...inactiveSelectionWash(read) };
 }
 
 interface TokenRule {

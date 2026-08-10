@@ -158,6 +158,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const fetchImpl = options.fetchImpl ?? fetch;
   let msgCounter = 0;
   let selectOnNextCreate = false;
+  /**
+   * How many `session.spawn` commands are still waiting for an answer, so an orphan error can be
+   * attributed to one.
+   *
+   * A **count**, not a flag, and a Codex review is why: with a boolean, two spawns in flight and one
+   * of them succeeding disarmed the wait, so the *other* one's refusal was dropped and went back to
+   * being silent. Counting means one answer retires one request, whichever order they arrive in.
+   *
+   * Separate from `selectOnNextCreate` even though both are armed together: that one is a *focus*
+   * request a caller may reasonably not want (nothing forces `spawn` to select), and this is the wait
+   * itself. Collapsing them would tie whether a failure is reported to whether focus was asked for.
+   */
+  let spawnsAwaitingAnswer = 0;
   let fanoutTransport: MultiMachineTransport | undefined;
   let fanoutUnsubscribe: (() => void) | undefined;
   /** Released with {@link fanoutUnsubscribe}: see {@link scheduleFanoutRetry}. */
@@ -549,6 +562,54 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     }
     /**
+     * A spawn that produced no session at all - the one failure nothing in the UI could show.
+     *
+     * `cadred` refuses a spawn with `emitError(this.newId(), …)`: a session event carrying an id it
+     * mints for the refusal and then never registers. So the error arrives for a session that has no
+     * roster entry, no sidebar row and no panel; `applyEvent` files it under `transcripts` where
+     * nothing is watching, and the user sees the Spawn dialog close and then *nothing*, with no clue
+     * whether the agent is starting or the request died.
+     *
+     * The gate is a pair of facts: **a spawn we sent is still waiting** for an answer, and the id is
+     * one the store has never had a session for. An error on a *known* session is the transcript's
+     * business (and the terminal's, above) - only an orphan id can be a spawn refusal. The count is
+     * decremented either way, so one refusal retires one request rather than one refusal disarming
+     * every outstanding spawn.
+     *
+     * **What this cannot distinguish**, stated rather than implied - an earlier version of this comment
+     * called the gate "unambiguous", which a Codex review was right to reject:
+     *
+     * - *Which* spawn a refusal answers. `session.spawn` carries no `clientMsgId` the daemon echoes
+     *   back, so with two in flight the reason shown may belong to the other one. The banner names no
+     *   project, so the text stays true; only its pairing is a guess. Fixing that properly is the
+     *   protocol change the take-over correlation items in the same follow-up list declined.
+     * - An orphan error that is **not** a spawn refusal. The other producer is a failed archive fork,
+     *   which `cadred` reports on the `newSessionId` the fork dialog minted (`manager.ts`). That path
+     *   is REST rather than this engine and its dialog shows its own error, but the daemon's session
+     *   event still arrives here - so a fork failing inside a spawn's window can be reported as the
+     *   spawn's. Both messages amount to "no session was started", which is true of either.
+     *
+     * Both residuals cost a *wrong pairing* of a true message. Neither invents a failure, and both
+     * were silence before.
+     */
+    if (
+      event.type === "session.event" &&
+      event.event.kind === "error" &&
+      spawnsAwaitingAnswer > 0 &&
+      !store.getState().sessions.has(event.sessionId)
+    ) {
+      spawnsAwaitingAnswer -= 1;
+      // `selectOnNextCreate` is the other half of the same wait: leaving it armed would hand the
+      // next session created by *anyone* - a mirror discovered on disk, a colleague's spawn over
+      // the relay - the focus this refused spawn asked for.
+      selectOnNextCreate = false;
+      const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
+      store.getState().setSpawnFailure({
+        sessionId: event.sessionId,
+        reason: message === "" ? "the daemon gave no reason" : message,
+      });
+    }
+    /**
      * Whether a terminal is working *right now* (§7.2 R1), which the transcript cannot tell a reader.
      *
      * **Not gated on `ptyAttachCounts`, and that is the whole point.** `pty.activity` is broadcast
@@ -621,9 +682,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       }
     }
-    if (event.type === "session.lifecycle" && event.change === "created" && selectOnNextCreate) {
-      selectOnNextCreate = false;
-      openSession(event.sessionId);
+    if (event.type === "session.lifecycle" && event.change === "created") {
+      /**
+       * A spawn landed, so no later orphan error can be blamed on it.
+       *
+       * **`app-managed` only.** A `human-started` `created` is discovery finding somebody's terminal
+       * session on disk, which happens on its own schedule and has nothing to do with our request;
+       * letting one retire a pending spawn would swallow the refusal arriving a moment later and put
+       * the silence back. What this still cannot tell apart is another *client's* app-managed spawn on
+       * the same daemon landing inside our window - see the refusal handler below.
+       */
+      if (event.summary.class === "app-managed" && spawnsAwaitingAnswer > 0) spawnsAwaitingAnswer -= 1;
+      if (selectOnNextCreate) {
+        selectOnNextCreate = false;
+        openSession(event.sessionId);
+      }
     }
     // The connection has proved it can route these sessions - see `pendingResume`. Under fan-out
     // one result speaks for one machine, so this runs per result rather than once per connect.
@@ -767,6 +840,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     lastConnect = undefined;
     pendingResume.clear();
     pendingPtyResume.clear();
+    /**
+     * A spawn whose answer went with the socket is not outstanding any more.
+     *
+     * Left armed it would outlive the connection that sent it, and the first orphan error after a
+     * reconnect - or after a switch to another relay context entirely - would be reported as that
+     * spawn's refusal. The **notice** is deliberately *not* cleared here: it records something that
+     * did happen, and a reader should not lose the daemon's explanation because the connection blipped
+     * while they were reading it. `clearSendFailures` above drops its failures for the opposite
+     * reason - those carry a draft to be *retried*, which only means anything on a live connection.
+     */
+    spawnsAwaitingAnswer = 0;
+    selectOnNextCreate = false;
     store.getState().clearSendFailures();
     store.getState().clearPtyState();
     disposeFanoutReconciler();
@@ -802,10 +887,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     spawn(machineId, vendor, cwd) {
       selectOnNextCreate = true;
+      spawnsAwaitingAnswer += 1;
+      // The previous failure is this request's answer being superseded: leaving it up would let a
+      // stale banner sit over a spawn that is now in flight.
+      store.getState().setSpawnFailure(undefined);
       engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {} });
     },
     spawnTo(target, vendor, args, machineId) {
       selectOnNextCreate = true;
+      spawnsAwaitingAnswer += 1;
+      store.getState().setSpawnFailure(undefined);
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
       engine.send({ type: "session.spawn", machineId: machineId ?? "local", vendor, target, args });

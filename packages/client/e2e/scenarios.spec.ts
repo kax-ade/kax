@@ -27,6 +27,30 @@ test("permission prompt exposes allow and deny actions", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Deny" })).toBeVisible();
 });
 
+/**
+ * The failed spawn, in the **real shell**.
+ *
+ * `SpawnFailureNotice`'s own unit tests mount the component directly, so all of them stay green with
+ * the element deleted from `AppShell` - which is precisely the state the item describes (a refusal
+ * with nowhere to render). Codex pointed that out. This scenario renders the whole app over a seeded
+ * store, so it fails if the notice is not mounted where a user would see it.
+ */
+test("a refused spawn is reported in the shell, under the switcher that raised it", async ({ page }) => {
+  await gotoScenario(page, "spawn-failed");
+  const notice = page.getByRole("alert", { name: "spawn failed" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText("no adapter for vendor codex (id codex-app-server)");
+
+  // Above the chat list and below the switcher: the answer belongs beside the Spawn button that
+  // asked the question, not in a corner of the editor.
+  const switcher = page.getByLabel("active project");
+  const [noticeBox, switcherBox] = [await notice.boundingBox(), await switcher.boundingBox()];
+  expect(noticeBox!.y).toBeGreaterThan(switcherBox!.y);
+
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
+});
+
 test("multi-machine roster shows both seeded machines", async ({ page }) => {
   await gotoScenario(page, "multi-machine-roster");
   await expect(page.locator("li").filter({ hasText: "Studio Workstation" }).first()).toBeVisible();
@@ -284,7 +308,10 @@ test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await expect(page.getByText("Viewing:")).toBeVisible();
   await expect(page.getByLabel("role for Bea")).toBeVisible();
   await expect(page.getByText(/Bea holds the keyboard/)).toBeVisible();
-  await expect(page.getByText(/lease until 09:35/)).toBeVisible();
+  // A countdown, not a wall-clock time: the scenario seeds the lease 9.5 minutes out, and the
+  // indicator's own arithmetic is what turns that into "10m left". The value this replaced was
+  // `HH:MM` in **UTC**, so every reader outside UTC was shown a lease hours from where it really was.
+  await expect(page.getByLabel("turn lease")).toHaveText(/10m left/);
   await expect(page.getByLabel("verified").first()).toBeVisible();
 });
 

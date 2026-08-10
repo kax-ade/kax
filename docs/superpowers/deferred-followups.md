@@ -28,6 +28,22 @@
 > fired, and that a per-socket viewer departure would have retired a daemon attachment another tab of
 > the same user was still using. Every fix has a test that dies when the fix is removed (26 mutations
 > run). Items **declined** in that pass are marked `[~]` with the reason on the line.
+>
+> **Status 2026-08-11 — client-side sweep.** The eleven items the engine pass left for
+> `packages/client` are now closed, and **the list is empty**: nothing is `[ ]`. Most of them were
+> already dead. Four (**21**, **22**, **37**, **38**) predate the views-mode cutover that deleted
+> `src/dock`, so the code they describe is gone and — for 38 — the fix sketch's canonicalisation is
+> what the cutover shipped. Four more had been fixed and never ticked: the `verified` badge and
+> owner-side sharing (`b015b12`, `407d174`), the editable display name (`89ba076`), and the nav
+> keydown filter (`c22a322`, which is the *same* listener, not a second one). Only two needed work,
+> and one of them was mis-triaged as cosmetic: a refused **spawn** was in fact completely invisible —
+> `cadred` answers it on a session id it never registers, so nothing in the UI was watching — and the
+> lease "countdown" was a UTC wall-clock time, hours wrong for any reader outside UTC. One item
+> (**25**) is declined because the blob it would decrypt carries `{vendor, cwd}` and no title, so it
+> is not a client-only change after all. Every new test was checked red against patched source (11
+> mutations run). Separately, the residual the engine pass flagged as *"still required, in
+> `packages/client`"* — `insertBySeq` treating `seq < 0` as append-last, never deduped — landed in
+> `5b2eb34` with the rest of that pass and is verified present.
 
 ## How to use this list
 
@@ -61,11 +77,27 @@ rejected:
 
 ### From Phase 1b — desktop GUI
 
-- [ ] *(client-only — `packages/client`, out of the engine sweep's scope.)* **Dismissible spawn-failure banner.** Spawn errors surface inline in the transcript and as the
-  sidebar entry's error status, but there is no dedicated dismissible banner (desktop-gui spec,
+- [x] **Dismissible spawn-failure banner.** ~~Spawn errors surface inline in the transcript and as the
+  sidebar entry's error status~~, but there is no dedicated dismissible banner (desktop-gui spec,
   "Deferred / known follow-ups").
   - **Why deferred:** cosmetic; the error is already visible.
   - **Fix sketch:** add a dismissible banner bound to the latest spawn-failure event.
+  - **Fixed (2026-08-11 client sweep) — and it was not cosmetic.** The premise was wrong: the error was
+    **not** visible anywhere. `cadred` refuses a spawn with `emitError(this.newId(), …)` - a session
+    event stamped with an id it mints for the refusal and then never registers - so there is no roster
+    entry, no sidebar row and no panel; `applyEvent` files it under `transcripts` where nothing is
+    watching. The Spawn dialog closed and *nothing happened*, for every refusal on that path (no
+    adapter for the vendor, a `target` that resolves to nothing, a conversation already bound, a
+    missing `cwd`). New `SpawnFailure` in the store, correlated in `controller.ts` by the pair of facts
+    that make it unambiguous - a spawn of ours is still awaiting its `created`, and the id is one the
+    store has never had a session for - and rendered by `SpawnFailureNotice` under `ProjectSwitcher`,
+    where the Spawn button that raised it lives. The refused spawn's `selectOnNextCreate` is disarmed
+    with it, or the next session created by anyone (a mirror found on disk, a colleague's spawn over
+    the relay) would inherit the focus it asked for.
+  - **Not done:** correlating the refusal to the *specific* request. `session.spawn` carries no
+    `clientMsgId` the daemon echoes back, so two spawns in flight at once can attribute the refusal to
+    the wrong one - which names the wrong project in the banner and is strictly better than silence.
+    The same protocol change the two take-over correlation items above declined, for the same reason.
 
 ### From Phase 2 — read-only mirror + take-over
 
@@ -95,7 +127,7 @@ rejected:
 
 ### From 3a — identity + presence + attribution
 
-- [ ] *(client-only.)* **Editable display name in the GUI.** Names currently default to the random `userId`
+- [x] **Editable display name in the GUI.** Names currently default to the random `userId`
   (`gui-xxxx`), so the presence bar shows `GU` initials and attribution reads `gui-a1b2c3: …`.
   The 3a spec called for defaulting to the OS username and an editable settings field; neither was
   built. `setName` exists in `packages/client/src/store/store.ts` but is not wired to any UI.
@@ -104,6 +136,14 @@ rejected:
     supersede the interim client-asserted name anyway.
   - **Fix sketch:** add a small settings field (or connection-bar input) bound to `setName`;
     optionally seed the default from a Tauri OS-username API.
+  - **Fixed:** `89ba076` — Settings ▸ Connection carries a "Display name" field bound to `setName`
+    (`components/settings/ConnectionSettings.tsx`), which is the actionable half. Confirmed still wired
+    in the 2026-08-11 client sweep.
+  - **Not done, deliberately:** seeding the default from the OS username. It needs
+    `@tauri-apps/plugin-os` plus a capability grant - a new dependency and a Rust-side permission for a
+    default value - and it is moot where it would show most: a relay context announces
+    `account.displayName` from enrolment (`controller.ts`), not `s.name`, so the `gui-xxxx` fallback is
+    only ever seen on a bare local connection, where the field above fixes it in one edit.
 
 - [x] **Inconsistent identity fallback across commands.** For a connection that never sent
   `client.hello`, `input` falls back to `command.userId` (using it for both id and name), while
@@ -150,11 +190,23 @@ rejected:
     inconsistency after all: §7.2 R3 makes holding the turn a *precondition* for writing to a PTY,
     so whoever can take it can block the people entitled to write.
 
-- [ ] *(client-only.)* **Lease `expiresAt` countdown is not rendered.** The client store keeps `expiresAt` on the
+- [x] **Lease `expiresAt` countdown is not rendered.** The client store keeps `expiresAt` on the
   turn entry, but `SessionPanel` shows no countdown.
   - **Why deferred:** the spec marked the countdown optional for v1.
   - **Fix sketch:** render a relative countdown from `turns.get(sessionId).expiresAt` in the turn
     indicator.
+  - **Partly fixed:** `b015b12` rendered the lease - but as a wall-clock `HH:MM` built from
+    `getUTCHours()`, which is not what the item asked for and is wrong for anyone outside UTC: its own
+    test pinned the UTC formatting ("does not use local timezone formatting"), so a reader in UTC+8 was
+    shown a lease hours from where their clock says it is, and could not tell a live one from an
+    expired one.
+  - **Fixed (2026-08-11 client sweep):** `formatLeaseRemaining(expiresAt, now)` is a pure countdown
+    ("9m left" / "45s left" / "expired"), and `LeaseCountdown` owns the one-second tick - **its own
+    component so its own tick is its own re-render**, since putting an interval in `SessionPanel` would
+    re-render the whole transcript once a second for one word. `now` is a parameter so the boundaries
+    (rounding up, so a lease with 900 ms left never reads "0s"; the window between the deadline and the
+    daemon's release event) are testable without faking time globally. An unparseable deadline renders
+    nothing rather than "NaNm left" - several tests inject a placeholder.
 
 - [x] **Turn state is not replayed on attach (correctness — prioritise).** `SessionManager.attach()`
   re-broadcasts presence but never calls `emitTurn`, and the `turn` event is ephemeral (emitted only
@@ -327,7 +379,7 @@ rejected:
 
 ### From dock file placement + tab navigation
 
-- [ ] *(client-only.)* **No test re-enters the controller through host events (sync activation/removal echo).** The
+- [x] **Obsolete (2026-08-11 client sweep): the code under test no longer exists.** **No test re-enters the controller through host events (sync activation/removal echo).** The
   controller unit tests drive `recordActivation`/`recordRemoval` manually; the fake host's
   `setActive`/`removePanel` do not call back into the controller. In production, `openFile()`'s
   `addPanel().setActive()` and the native close button both route through dockview events
@@ -338,8 +390,13 @@ rejected:
     sync and async delivery; non-blocking.
   - **Fix sketch:** add a fake-host variant whose `setActive`/`removePanel` synchronously fire the
     controller's `recordActivation`/`recordRemoval`, and assert no double-push / correct echo-skip.
+  - **Obsolete:** `629682e` (views-mode cutover) deleted `packages/client/src/dock` entirely -
+    controller, fake host, dockview and all. VS Code's editor part owns activation and closure now, and
+    its own navigation history replaced the controller's panel cursor (`workbench/history.ts` says so
+    in as many words). There is no dedup guard, no `navigating` flag and no `recordRemoval` to
+    re-enter; writing an equivalent would mean testing the library's editor part, not our code.
 
-- [ ] *(client-only.)* **`closeTab` double-prunes and is currently unused.** `closeTab` calls `host.removePanel(id)`
+- [x] **Obsolete (2026-08-11 client sweep): deleted, which was one of the two options offered.** **`closeTab` double-prunes and is currently unused.** `closeTab` calls `host.removePanel(id)`
   then `recordRemoval(id)` (`packages/client/src/dock/controller.ts`); in production
   `host.removePanel` → `onDidRemovePanel` → `recordRemoval`, so a live `closeTab` would prune twice.
   It is harmless (idempotent) and currently dead — the tab close button uses dockview's `api.close()`
@@ -348,8 +405,11 @@ rejected:
     rely on.
   - **Fix sketch:** either delete `closeTab`, or have it only `host.removePanel(id)` and let the
     `onDidRemovePanel` handler own pruning/relabel (and adjust the tests to fire the event).
+  - **Obsolete:** `629682e` deleted `src/dock/controller.ts` and `DockTab.tsx` with the rest of the
+    dock. The fix sketch's first branch - "delete `closeTab`" - is what happened, so the latent footgun
+    is gone rather than fixed.
 
-- [ ] *(client-only.)* **Nav keydown listener does no focus/target filtering.** `useKeybindings` matches the configured
+- [x] **Nav keydown listener does no focus/target filtering.** `useKeybindings` matches the configured
   combo on any `keydown` and `preventDefault`s (`packages/client/src/hooks/useKeybindings.ts`). Safe
   for the shipped defaults (Alt+Left/Right are not text-editing keys), but once the deferred
   shortcut-editing UI lets users bind arbitrary combos (e.g. `Ctrl+]`), this could swallow keystrokes
@@ -357,6 +417,16 @@ rejected:
   - **Why deferred:** the editing UI is itself deferred; default bindings carry no interception risk.
   - **Fix sketch:** when the editor UI lands, skip dispatch if `e.target` is an editable element
     (input/textarea/contenteditable or inside the Monaco editor).
+  - **Fixed:** `c22a322`, and it is the same single listener - `window.addEventListener("keydown", …)`
+    in `useKeybindings` is still the only one in the package, so this was not a second hole. It now
+    skips a `defaultPrevented` event (a Monaco action that already claimed the keystroke) and, for a
+    combo that *is* typing, any `isTypingTarget` - `contenteditable`, `<textarea>`, a text-typed
+    `<input>` that is not read-only, and `role=textbox|searchbox|spinbutton`. The filter is
+    deliberately narrower than the sketch: it does **not** suppress every event inside
+    `.monaco-editor`, because `Alt+ArrowLeft` types nothing and taking history navigation away from the
+    editor and the composer - the two panes it is used in most - would trade one silent loss of
+    function for another. The shortcut-editing UI landed alongside it, and `isBindableCombo` refuses to
+    *record* a bare printable key in the first place, so the two guards close the hole from both ends.
 
 ### From Phase 0a (relay core)
 
@@ -415,7 +485,7 @@ rejected:
   - **Fixed in Phase 3R:** replies carry `RelayFrame.targetUserId`; the relay routes them to the
     requesting user's `user:<id>` room only.
 
-- [ ] *(client-only — the picker lives in `packages/client`.)* **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
+- [~] **Declined (the sealed meta carries no title to decrypt, so this is not a client-only change).** **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
   decrypting each registry session's `encryptedMeta` via granted session keys for human-readable
   titles before connecting; the shipped picker lists machines only — titles appear post-connect via
   the normal `session.list`.
@@ -423,16 +493,31 @@ rejected:
     needs extra registry/key fetch orchestration in the GUI.
   - **Fix sketch:** on picker expand, `GET /machines/:id/sessions` + `GET /machines/:id/keys`,
     unbox the grants, then `secretboxOpen` each `encryptedMeta`.
+  - **Declined (2026-08-11 client sweep):** the blob does not contain what the item wants to show.
+    `RelayForwarder` seals exactly `{ vendor, cwd }` (`packages/daemon/src/forwarder.ts`), so the whole
+    key-grant unboxing pipeline would buy a list of working directories, not "human-readable titles" -
+    getting those needs `summary.name` added to the sealed meta, which is a **daemon** change and
+    outside this package. And the value is small even then: `RelayControls` already labels each machine
+    with its vendors (`machine.capabilities`) and its online dot, which is the part of a preview that
+    decides whether to connect. Reopen it together with the daemon-side meta change if the picker ever
+    needs to be chosen from rather than merely connected through.
 
 ### From Phase 0c (relay presence)
 
-- [ ] *(client-only.)* **GUI `verified`-badge rendering.** Relay-authenticated viewers now carry `verified: true` and
+- [x] **GUI `verified`-badge rendering.** Relay-authenticated viewers now carry `verified: true` and
   daemon-local ones `verified: false`, threaded all the way to the client, but the presence UI does
   not yet distinguish them visually.
   - **Why deferred:** the data plumbing is the 0c deliverable; the badge is UI polish owned by a
     later presence-UI pass.
   - **Fix sketch:** in the client presence rendering, show a verified marker (and/or de-emphasize
     unverified local viewers) keyed off `PresenceViewer.verified`.
+  - **Fixed:** `b015b12` — the viewer bar (`SessionPanel`, `aria-label="viewers"`) draws a ✓ marked
+    `aria-label="verified" title="relay-verified"` for `v.verified === true`, beside the crown/eye role
+    glyphs. Asserted end to end by `e2e/scenarios.spec.ts` ("multi-human presence shows viewer and turn
+    state"). Confirmed in the 2026-08-11 client sweep.
+  - **Not done:** `PresenceAvatars`, the compact per-row indicator in the chat list, still shows only
+    initials and role. It is 14 px of avatar with no room for a second glyph, and the full bar it
+    summarises is one click away.
 
 - [~] **Declined (tuning without measurement is guessing; needs real multi-node load data).**
   **Presence TTL tuning + heartbeat source.** Redis keys use a fixed 90s TTL refreshed by a
@@ -481,8 +566,15 @@ rejected:
   phase (role downgrades are enforcement-only; the sharee keeps decryption keys).
   - **Fix sketch:** per-(machine,user) keys, rotate on revoke (Phase 6; spec §7 hardening ladder).
 
-- [ ] *(client-only — the machine picker.)* **Owner-side GUI sharing.** Sharing is CLI-only (`cadre share`); the machine picker has no
+- [x] **Owner-side GUI sharing.** Sharing is CLI-only (`cadre share`); the machine picker has no
   share affordance and sharees have no visibility into what is shared with them.
+  - **Fixed:** `407d174` — `SharePanel` lists a machine's current shares with their roles, offers the
+    other enrolled users with their online state, and creates a share at `collaborator`/`observer`;
+    it renders "only this machine's owner can manage shares" for a non-owner rather than a bare error.
+    Reached from a per-machine **share** button in `RelayControls`' roster and from `ProjectSwitcher`
+    via `ShareDialog`. The sharee half followed from the engine sweep's registry-visibility fix:
+    `GET /machines` now returns owned **plus shared** machines, so a sharee's roster *is* the list of
+    what is shared with them. Confirmed in the 2026-08-11 client sweep.
 
 - [x] **Registry visibility filtering.** `GET /machines` lists all machines to any enrolled user;
   tightening to owned+shared is privacy polish.
@@ -529,7 +621,7 @@ rejected:
 
 ### From the VS Code services workbench
 
-- [ ] *(client-only.)* **`EditorPanel` never attaches the service's `modelRef`.** The design's *service-opened* mode
+- [x] **Obsolete (2026-08-11 client sweep): both ends of the thread were deleted.** **`EditorPanel` never attaches the service's `modelRef`.** The design's *service-opened* mode
   (spec §4.1) is only partly realized: the panel reuses an existing URI-keyed model, which gives
   model identity for every path a user can reach today, but it still runs its own
   `stat` → `MAX_BYTES` → `readFile` and never receives the `IReference<IResolvedTextEditorModel>`
@@ -541,8 +633,14 @@ rejected:
     `.git` revisions.
   - **Fix sketch:** thread the `modelRef` through `DockController.openFile` into `EditorPanel` as a
     second mode that skips the read path and disposes only the reference.
+  - **Obsolete:** `629682e` deleted `EditorPanel` and `DockController` both. Editors are opened by VS
+    Code's own `IEditorService` against a `cadre://<machineId>/<path>` URI, and the `cadre:`
+    `IFileSystemProvider` (`workbench/fsProvider.ts`) is what reads them - so model resolution *is*
+    the service's, there is no second read path to skip and no `modelRef` to thread anywhere. The
+    "why it will matter" case is answered by the same cutover: a resource the filesystem does not
+    back is a URI on some other scheme, which the editor part resolves without consulting us.
 
-- [ ] *(client-only.)* **A lower-cased Windows drive letter can still fork a file panel.** Routing upper-cases the
+- [x] **Obsolete (2026-08-11 client sweep): the fix sketch's canonicalisation is what the cutover shipped.** **A lower-cased Windows drive letter can still fork a file panel.** Routing upper-cases the
   drive (`src/workbench/routing.ts`) so one file yields one panel id, but `DockController`'s
   user-opened path builds its id from the session `cwd` the daemon reported, which is whatever the
   spawn command or path picker supplied. A session opened as `c:\repo` therefore produces
@@ -552,6 +650,15 @@ rejected:
     upper-case the drive on Windows, so it needs a hand-typed lower-case drive to trigger.
   - **Fix sketch:** canonicalize in `filePanelId()` itself rather than at each caller, so the panel
     id is drive-case-stable no matter which entry point produced the path.
+  - **Obsolete:** `2a2110c`/`629682e` replaced `filePanelId()` and `routing.ts` with one URI
+    constructor, and it canonicalises exactly where the sketch asked. `toUriPath` lower-cases the drive
+    letter **unconditionally** (`workbench/fsProvider.ts`), and the authority is lower-cased because
+    `URI.toString()` does - so `C:\repo\a.ts` and `c:/repo/a.ts` produce the identical
+    `cadre://m-1/c:/repo/a.ts` whichever entry point supplied the path, and VS Code keys the editor and
+    its dirty state off that one URI. Fenced by `workbench/fsProvider.test.ts` (both spellings, and the
+    idempotence of a second pass). The *other* case-folding approximation the item's neighbours mention
+    - `roots.ts` folding on the **UI host's** OS rather than the addressed machine's - is a separate,
+    still-documented one and only affects root deduplication, never editor identity.
 
 ## Out of this list (tracked elsewhere)
 
