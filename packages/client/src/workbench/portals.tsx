@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { ErrorBoundary } from "../components/ErrorBoundary.js";
 
 /**
  * One React tree, many VS Code-owned DOM nodes.
@@ -111,7 +112,27 @@ export function usePortals(): readonly PortalEntry[] {
  */
 export function PortalOutlet() {
   const hosts = usePortals();
-  return <>{hosts.map((host) => createPortal(host.node, host.element, host.key))}</>;
+  return (
+    <>
+      {hosts.map((host) =>
+        /**
+         * One boundary per portal, and this is the placement that matters.
+         *
+         * A portal's DOM lands inside a VS Code-owned node, but its *React* subtree is a child of
+         * this outlet, which is a child of `AppShell`, which is the root's only child. So an
+         * uncaught throw in one transcript unmounts the entire application - including the
+         * `WorkbenchPart` wrappers, which takes VS Code's sidebar and editor part out of the
+         * document with it. Wrapping here means a pane that cannot render loses itself and nothing
+         * else: the other tabs, the file tree and the chat list are untouched.
+         *
+         * Inside `createPortal`, not around it: a boundary outside would render its fallback into
+         * *this* outlet - which draws nothing of its own - so the message would land in the shell's
+         * layout instead of in the pane whose content failed.
+         */
+        createPortal(<ErrorBoundary label="this panel">{host.node}</ErrorBoundary>, host.element, host.key),
+      )}
+    </>
+  );
 }
 
 /** Test seam. */

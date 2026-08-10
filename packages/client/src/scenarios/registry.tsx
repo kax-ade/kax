@@ -30,6 +30,7 @@ import { LoginPanel } from "../components/LoginPanel.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
+import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
@@ -1658,6 +1659,43 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-send-failed",
+    title: "Session - a message that never left",
+    description:
+      "The composer had nothing to hand the daemon: the notice keeps the text assistant-ui already "
+      + "cleared, so the only copy of what the user typed is still on screen.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setSendFailure(sessionId, {
+        sessionId,
+        what: "Your message was not sent",
+        draft: "rebase onto main and rerun the transport tests",
+      });
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "render-failure",
+    title: "A panel that failed to render",
+    description:
+      "What a caught render error looks like now. Before the boundary this state did not exist: "
+      + "React unmounted the whole tree and the window went blank with nothing to read.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      function Boom(): ReactNode {
+        throw new TypeError("Cannot read properties of undefined (reading 'seq')");
+      }
+      return renderComponent(
+        store,
+        controller,
+        <ErrorBoundary label="this panel" offerReload>
+          <Boom />
+        </ErrorBoundary>,
+      );
     },
   },
   {

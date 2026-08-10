@@ -51,7 +51,7 @@ class FakeRelayClient implements SessionTransport {
 
   /** How many pool subscriptions are live on this client, for leak assertions. */
   get subscriptionCount(): number {
-    return this.handlers.size + this.binaryHandlers.size;
+    return this.handlers.size + this.binaryHandlers.size + this.closeHandlers.size;
   }
 
   async close(): Promise<void> {
@@ -60,6 +60,18 @@ class FakeRelayClient implements SessionTransport {
 
   transportInfo(): TransportInfo {
     return this.info ?? { mode: "relay" };
+  }
+
+  private readonly closeHandlers = new Set<(info: { reason?: string }) => void>();
+
+  onClose(handler: (info: { reason?: string }) => void): () => void {
+    this.closeHandlers.add(handler);
+    return () => this.closeHandlers.delete(handler);
+  }
+
+  /** The socket under this pooled client went away on its own. */
+  die(reason = "socket closed"): void {
+    for (const handler of [...this.closeHandlers]) handler({ reason });
   }
 
   emit(event: DaemonEventMsg): void {
@@ -356,7 +368,7 @@ describe("MultiMachineTransport", () => {
     transport.onBinary((frame) => frames.push(frame));
     await transport.addMachine("m-a");
     await transport.addMachine("m-b");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(2); // one event, one binary
+    expect(clients.get("m-a")!.subscriptionCount).toBe(3); // one event, one binary, one close
 
     transport.removeMachine("m-a");
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -367,7 +379,7 @@ describe("MultiMachineTransport", () => {
     await transport.addMachine("m-a");
     transport.removeMachine("m-a");
     await transport.addMachine("m-a");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(2);
+    expect(clients.get("m-a")!.subscriptionCount).toBe(3);
 
     await transport.close();
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -485,5 +497,134 @@ describe("MultiMachineTransport", () => {
     transport.send({ type: "daemon.shutdown" });
 
     for (const client of clients.values()) expect(client.sent).toEqual([]);
+  });
+
+  /**
+   * The pool used to report a healthy connection for a fan-out that could reach nothing:
+   * `connect()` resolves the instant it is called (machines join later), and nothing ever
+   * contradicted it. The engine therefore showed "connected" for an all-failed or emptied pool.
+   */
+  describe("onClose", () => {
+    it("says the pool is closed when its last member's socket dies", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+      const closes: { reason?: string }[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      clients.get("m-a")!.die("machine a went away");
+      // One of two is still reachable: a pool is connected while any member is.
+      expect(closes).toEqual([]);
+      expect(transport.connectedMachines()).toEqual(["m-b"]);
+
+      clients.get("m-b")!.die("machine b went away");
+      expect(closes).toEqual([{ reason: "machine b went away" }]);
+      expect(transport.connectedMachines()).toEqual([]);
+    });
+
+    it("says so when every machine failed to connect", async () => {
+      const { transport } = makeTransport(new Set(["m-a"]));
+      const closes: { reason?: string }[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      await transport.addMachine("m-a");
+
+      expect(closes).toHaveLength(1);
+      expect(closes[0]!.reason).toContain("m-a");
+    });
+
+    it("does not call a pool that has never held a machine closed", async () => {
+      // The boot state of every fan-out: `connect()` has resolved and the reconciler has not run
+      // yet. Calling that closed would report an outage on every start - and invite the caller to
+      // redial into a loop that can never terminate.
+      const { transport } = makeTransport();
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      await transport.connect();
+
+      expect(closes).toEqual([]);
+    });
+
+    it("a machine deliberately removed is not an outage", async () => {
+      // `removeMachine` is the reconciler acting on a machine going offline. The caller already
+      // knows; announcing a closed transport would tear down a pool it is still managing.
+      const { transport } = makeTransport();
+      await transport.addMachine("m-a");
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      transport.removeMachine("m-a");
+
+      expect(closes).toEqual([]);
+    });
+
+    it("stays silent once the pool itself has been closed", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      const client = clients.get("m-a")!;
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      await transport.close();
+      client.die();
+
+      expect(closes).toEqual([]);
+    });
+
+    it("reports a second outage after the pool refills", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      clients.get("m-a")!.die();
+      await transport.addMachine("m-b");
+      clients.get("m-b")!.die();
+
+      expect(closes).toHaveLength(2);
+    });
+
+    it("releases and closes a member that died, rather than merely forgetting it", async () => {
+      // Dropping it from the maps alone leaves this pool's three subscriptions live on a dead
+      // client with no disposer left to reach them - `removeMachine` and `close` both look the
+      // disposer up by machine id - and leaves the client's own socket and retry timer running.
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+      const dead = clients.get("m-a")!;
+
+      dead.die();
+
+      expect(dead.subscriptionCount).toBe(0);
+      expect(dead.closeCalls).toBe(1);
+      // The surviving member is untouched.
+      expect(clients.get("m-b")!.subscriptionCount).toBeGreaterThan(0);
+      expect(clients.get("m-b")!.closeCalls).toBe(0);
+    });
+
+    it("refuses to take on machines once the pool is closed", async () => {
+      // The fan-out reconciler runs off a store subscription and still holds a reference after the
+      // engine has let the pool go: without this, a machine coming online during the backoff would
+      // revive a transport nobody is reading from, beside the one the redial builds.
+      const { transport, clients } = makeTransport();
+      await transport.close();
+
+      await transport.addMachine("m-a");
+
+      expect(transport.connectedMachines()).toEqual([]);
+      expect(clients.has("m-a")).toBe(false);
+    });
+
+    it("releases the close subscription with the rest when a machine is removed", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      const client = clients.get("m-a")!;
+      expect(client.subscriptionCount).toBeGreaterThan(0);
+
+      transport.removeMachine("m-a");
+
+      expect(client.subscriptionCount).toBe(0);
+    });
   });
 });

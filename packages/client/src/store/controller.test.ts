@@ -20,7 +20,7 @@ function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandM
       onConnectWith?.();
     },
     async disconnect() {},
-    send: (c) => sent.push(c),
+    send: (c) => { sent.push(c); return true; },
     sendBinary: () => false,
     onBinary: () => () => {},
     canReceiveBinary: () => true,

@@ -6,6 +6,7 @@ import {
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, KeyGrant } from "@cadre/protocol";
+import { type Socket as ClientSocketIo } from "socket.io-client";
 import { RelayTransportClient } from "./relay-client.js";
 import type { RtcDataPeer } from "./webrtc/types.js";
 
@@ -476,6 +477,106 @@ describe("RelayTransportClient", () => {
 
     it("refuses to send with no socket", () => {
       expect(client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-7" }, PAYLOAD)).toBe(false);
+    });
+  });
+
+  /**
+   * A relay client could not report that its connection had gone, which left the engine showing a
+   * healthy transport for a socket that was not coming back.
+   *
+   * The **narrowness** here is the design, not an omission. socket.io reconnects by itself and
+   * buffers emits while it is down, so a transport blip loses nothing: reporting one as a closed
+   * connection would tear this client down, discard that buffer, and replace a self-healing outage
+   * with a redial. Only a server-initiated disconnect never heals on its own.
+   */
+  describe("onClose", () => {
+    /**
+     * A socket.io socket this test drives directly. The live-server fixture above cannot produce a
+     * *transient* disconnect reason on demand, and the distinction between the reasons is the whole
+     * behaviour under test.
+     */
+    function fakeIoSocket() {
+      const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+      const add = (event: string, cb: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), cb]);
+      };
+      let disconnectCalls = 0;
+      const socket = {
+        on: (event: string, cb: (...args: unknown[]) => void) => { add(event, cb); return socket; },
+        once: (event: string, cb: (...args: unknown[]) => void) => {
+          // `connect()` awaits this one before it does anything else.
+          if (event === "connect") queueMicrotask(() => cb());
+          else add(event, cb);
+          return socket;
+        },
+        off: (event: string, cb: (...args: unknown[]) => void) => {
+          listeners.set(event, (listeners.get(event) ?? []).filter((h) => h !== cb));
+          return socket;
+        },
+        emit: (_event: string, _payload: unknown, ack?: (result: { ok: boolean }) => void) => {
+          ack?.({ ok: true });
+          return socket;
+        },
+        disconnect: () => { disconnectCalls += 1; return socket; },
+      };
+      return {
+        socket,
+        fire: (event: string, ...args: unknown[]) => {
+          for (const cb of [...(listeners.get(event) ?? [])]) cb(...args);
+        },
+        disconnectCalls: () => disconnectCalls,
+      };
+    }
+
+    async function connectedWithFake() {
+      const fake = fakeIoSocket();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        ioFactory: () => fake.socket as unknown as ClientSocketIo,
+      });
+      await client.connect();
+      const closes: { reason?: string }[] = [];
+      client.onClose((info) => closes.push(info));
+      return { fake, closes };
+    }
+
+    it("reports a disconnect the relay initiated, which socket.io will not retry", async () => {
+      const { fake, closes } = await connectedWithFake();
+
+      fake.fire("disconnect", "io server disconnect");
+
+      expect(closes).toEqual([{ reason: "the relay closed this connection" }]);
+    });
+
+    it("stays quiet for a transport blip socket.io will heal by itself", async () => {
+      const { fake, closes } = await connectedWithFake();
+
+      fake.fire("disconnect", "transport close");
+      fake.fire("disconnect", "ping timeout");
+
+      expect(closes).toEqual([]);
+    });
+
+    it("stays quiet for a disconnect this process asked for", async () => {
+      const { fake, closes } = await connectedWithFake();
+
+      await client.close();
+      fake.fire("disconnect", "io client disconnect");
+      // Even a server-shaped reason arriving after our own close is the answer to it, not news.
+      fake.fire("disconnect", "io server disconnect");
+
+      expect(closes).toEqual([]);
+    });
+
+    it("announces once, however many disconnects follow", async () => {
+      const { fake, closes } = await connectedWithFake();
+
+      fake.fire("disconnect", "io server disconnect");
+      fake.fire("disconnect", "io server disconnect");
+
+      expect(closes).toHaveLength(1);
     });
   });
 });

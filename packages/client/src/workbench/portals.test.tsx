@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import { render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PortalOutlet, addPortal, resetPortalsForTests } from "./portals.js";
 
 afterEach(() => {
@@ -111,5 +111,61 @@ describe("portal hosts", () => {
     rerender(<PortalOutlet />);
 
     expect(host.textContent).toBe("late");
+  });
+
+  /**
+   * One pane's failure must cost that pane and nothing else.
+   *
+   * A portal's DOM lives inside a VS Code-owned node, but its React subtree is a child of this
+   * outlet, which is a child of `AppShell`, which is the root's only child. So before the boundary
+   * a throw in one transcript unmounted the whole application - taking the `WorkbenchPart` wrappers
+   * with it and tearing VS Code's sidebar and editor part out of the document.
+   */
+  describe("a portal whose content throws", () => {
+    function Boom(): JSX.Element {
+      throw new Error("transcript blew up");
+    }
+
+    it("does not take the other portals down with it", () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      const bad = foreignNode();
+      const good = foreignNode();
+      addPortal(bad, <Boom />);
+      addPortal(good, <p>the other session</p>);
+
+      render(<PortalOutlet />);
+
+      expect(good.textContent).toBe("the other session");
+      quiet.mockRestore();
+    });
+
+    it("explains itself inside the pane that failed", () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      const bad = foreignNode();
+      addPortal(bad, <Boom />);
+
+      render(<PortalOutlet />);
+
+      // Inside the foreign node, not in the outlet: the outlet draws nothing of its own, so a
+      // fallback rendered there would land in the shell's layout instead of in the failed pane.
+      expect(bad.textContent).toContain("transcript blew up");
+      quiet.mockRestore();
+    });
+
+    it("leaves the shell around it standing", () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      const bad = foreignNode();
+      addPortal(bad, <Boom />);
+
+      render(
+        <div>
+          <p>the shell</p>
+          <PortalOutlet />
+        </div>,
+      );
+
+      expect(screen.getByText("the shell")).toBeDefined();
+      quiet.mockRestore();
+    });
   });
 });

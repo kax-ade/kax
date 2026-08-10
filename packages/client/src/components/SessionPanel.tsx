@@ -36,6 +36,11 @@ export function SessionPanel({
   const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
   const connection = useSessionState((s) => s.connection);
+  // The one command of this session's that never left the client, if there is one. Kept out of the
+  // transcript deliberately: it is not something the agent said, and a synthetic transcript line
+  // would be indistinguishable from one after a reload.
+  const sendFailure = useSessionState((s) => s.sendFailures.get(sessionId));
+  const setSendFailure = useSessionState((s) => s.setSendFailure);
   // The id the daemon knows this client by, so presence, the turn lock and the transcript all
   // agree on who "I" am. In a relay context that is the relay account, not the per-install local
   // id - which is what `client.hello` announces there, and what a shared session stamps a turn
@@ -291,6 +296,35 @@ export function SessionPanel({
               onDecide={(rid, decision) => controller.decide(sessionId, rid, decision)}
             />
           )
+        ) : null}
+        {/*
+          Above the composer, not in the transcript: what the user typed is *still theirs*, and the
+          only copy of it left is this notice - assistant-ui clears the composer on submit.
+        */}
+        {sendFailure ? (
+          <div
+            role="alert"
+            aria-label="message not sent"
+            className="m-2 rounded-md border border-destructive/50 px-3 py-2 text-sm"
+          >
+            <div className="flex items-start gap-2">
+              <p className="min-w-0 flex-1 text-destructive">
+                {sendFailure.what} - there is no connection to the daemon. Reconnect and send it again.
+              </p>
+              <button
+                type="button"
+                className="shrink-0 rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
+                onClick={() => setSendFailure(sessionId)}
+              >
+                Dismiss
+              </button>
+            </div>
+            {sendFailure.draft ? (
+              <p className="mt-1 whitespace-pre-wrap break-words rounded bg-muted px-2 py-1 text-xs text-foreground">
+                {sendFailure.draft}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {readOnly && status === "running" ? (
           <div className="m-2 rounded-md border border-border px-3 py-2">

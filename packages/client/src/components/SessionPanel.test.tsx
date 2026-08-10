@@ -196,4 +196,68 @@ describe("a session the daemon no longer lists", () => {
     expect(controller.attach).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("session unavailable")).toBeNull();
   });
+
+  /**
+   * The focus defect, asserted where the DOM order that caused it is visible.
+   *
+   * `panes.tsx` focused `querySelector("textarea, input, [tabindex]")`, and a selector list matches
+   * in **document order** - so it returned the header's rename box, never the composer. Typing into
+   * an activated tab therefore renamed the session and committed the message as its name on blur.
+   */
+  describe("what a session pane focuses", () => {
+    function panel() {
+      const store = createSessionStore(); seed(store, "app-managed");
+      const { container } = render(
+        <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+      );
+      return container;
+    }
+
+    it("marks the composer, and only the composer, as the pane's focus target", () => {
+      const container = panel();
+      const targets = container.querySelectorAll("[data-cadre-composer]");
+      expect(targets).toHaveLength(1);
+      expect(targets[0]).toBe(screen.getByPlaceholderText("Type a message..."));
+    });
+
+    it("still has the rename box first in document order - which is why the marker exists", () => {
+      // Characterization, not a preference: if this ever stops being true the old selector would
+      // have started working by accident, and this test says why the marker is still needed.
+      const container = panel();
+      expect(container.querySelector("textarea, input, [tabindex]")).toBe(screen.getByLabelText("session name"));
+    });
+  });
+
+  describe("a command that never left the client", () => {
+    it("shows what was not sent, with the text the composer threw away", () => {
+      const store = createSessionStore(); seed(store, "app-managed");
+      store.getState().setSendFailure("s-1", { sessionId: "s-1", what: "Your message was not sent", draft: "deploy the thing" });
+
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+      const alert = screen.getByRole("alert", { name: "message not sent" });
+      expect(alert.textContent).toContain("Your message was not sent");
+      expect(alert.textContent).toContain("deploy the thing");
+    });
+
+    it("belongs to its own session and nobody else's", () => {
+      const store = createSessionStore(); seed(store, "app-managed");
+      store.getState().setSendFailure("s-other", { sessionId: "s-other", what: "Your message was not sent" });
+
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+      expect(screen.queryByRole("alert", { name: "message not sent" })).toBeNull();
+    });
+
+    it("can be dismissed", () => {
+      const store = createSessionStore(); seed(store, "app-managed");
+      store.getState().setSendFailure("s-1", { sessionId: "s-1", what: "Your message was not sent" });
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+      fireEvent.click(screen.getByText("Dismiss"));
+
+      expect(screen.queryByRole("alert", { name: "message not sent" })).toBeNull();
+      expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+    });
+  });
 });

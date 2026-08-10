@@ -39,11 +39,30 @@ class FakeTransport implements SessionTransport {
 class ReplayableTransport implements SessionTransport {
   private readonly events = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaries = new Set<(frame: { header: BinaryFrameHeaderMsg; payload: Uint8Array }) => void>();
+  private readonly closes = new Set<(info: { reason?: string }) => void>();
 
   closed = false;
+  readonly sent: ClientCommandMsg[] = [];
 
   connect: () => Promise<void> = async () => {};
-  send(): void {}
+  send(command: ClientCommandMsg): void {
+    this.sent.push(command);
+  }
+  /**
+   * When set, unsubscribing does nothing - the shape of a transport that still delivers a callback
+   * queued before release. Without it the engine's `detach()` alone makes a superseded transport
+   * silent, so a test of the generation guard would pass whether or not the guard exists.
+   */
+  lazyUnsubscribe = false;
+
+  onClose(handler: (info: { reason?: string }) => void): () => void {
+    this.closes.add(handler);
+    return () => { if (!this.lazyUnsubscribe) this.closes.delete(handler); };
+  }
+  /** The socket went away on its own - nobody called `close()`. */
+  die(reason = "the daemon connection closed"): void {
+    for (const handler of [...this.closes]) handler({ reason });
+  }
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {
     this.events.add(handler);
     return () => this.events.delete(handler);
@@ -208,5 +227,116 @@ describe("createEngine", () => {
     await engine.connectWith(new LegacyTransport());
 
     expect(engine.transportInfo()).toBeUndefined();
+  });
+
+  /**
+   * The defect: the engine only ever changed status from `connectWith`/`disconnect`, so a daemon
+   * that died left `status()` at "connected" - a green dot, a "Direct" badge and a Disconnect
+   * button - while `send` dropped every command, including permission decisions, in silence.
+   */
+  describe("a connection lost under us", () => {
+    it("announces disconnected when the transport closes itself", async () => {
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      const seen: string[] = [];
+      engine.onStatusChange?.((status) => seen.push(status));
+
+      await engine.connectWith(transport);
+      expect(engine.status()).toBe("connected");
+
+      transport.die("daemon exited");
+
+      expect(seen).toEqual(["connecting", "connected", "disconnected"]);
+      expect(engine.status()).toBe("disconnected");
+      expect(engine.lastCloseReason?.()).toBe("daemon exited");
+      // The transport is let go, so nothing keeps claiming a live mode for a dead socket.
+      expect(engine.transportInfo()).toBeUndefined();
+    });
+
+    it("reports non-delivery instead of dropping what the user typed", async () => {
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      await engine.connectWith(transport);
+
+      expect(engine.send({ type: "session.list" })).toBe(true);
+      transport.die();
+      expect(engine.send({ type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u-1", decision: "allow", scope: "once" })).toBe(false);
+
+      // And it really did not go anywhere: the dead transport saw only the first command.
+      expect(transport.sent.map((c) => c.type)).toEqual(["session.list"]);
+    });
+
+    it("reports non-delivery when the transport throws on send", async () => {
+      // A real socket that has lost its connection throws rather than returning; the caller has a
+      // message to account for either way.
+      const transport = new ReplayableTransport();
+      transport.send = () => { throw new Error("InvalidStateError"); };
+      const engine = createEngine();
+      await engine.connectWith(transport);
+
+      expect(engine.send({ type: "session.list" })).toBe(false);
+    });
+
+    it("a superseded transport's close cannot demote the connection that replaced it", async () => {
+      // `connectWith` closes the transport it replaces, and that close can land after the new one
+      // is installed. Without the generation guard the app would go grey the moment it reconnected.
+      const first = new ReplayableTransport();
+      // Its unsubscribe does not retract a callback already queued, which is the case the
+      // generation guard exists for - and the only one in which this test can fail.
+      first.lazyUnsubscribe = true;
+      const second = new ReplayableTransport();
+      const engine = createEngine();
+      const seen: string[] = [];
+      engine.onStatusChange?.((status) => seen.push(status));
+
+      await engine.connectWith(first);
+      await engine.connectWith(second);
+      first.die("the old socket finally closed");
+
+      expect(seen).toEqual(["connecting", "connected", "connecting", "connected"]);
+      expect(engine.status()).toBe("connected");
+      expect(engine.send({ type: "session.list" })).toBe(true);
+    });
+
+    it("forgets the reason on a deliberate disconnect", async () => {
+      // "The daemon closed the connection" and "you pressed Disconnect" are the same state and must
+      // not read the same.
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      await engine.connectWith(transport);
+      transport.die("daemon exited");
+      expect(engine.lastCloseReason?.()).toBe("daemon exited");
+
+      await engine.connectWith(new ReplayableTransport());
+      await engine.disconnect();
+
+      expect(engine.lastCloseReason?.()).toBeUndefined();
+    });
+
+    it("closes the transport it lets go, not just drops it", async () => {
+      // A transport that reports a close is not necessarily finished: `MultiMachineTransport` says
+      // so when its last machine leaves and would keep accepting new ones, so a pool nobody reads
+      // from would come back to life beside the one the reconnect builds.
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      await engine.connectWith(transport);
+
+      transport.die();
+
+      expect(transport.closed).toBe(true);
+    });
+
+    it("still announces once for a transport that closes twice", async () => {
+      const transport = new ReplayableTransport();
+      const engine = createEngine();
+      const seen: string[] = [];
+      engine.onStatusChange?.((status) => seen.push(status));
+      await engine.connectWith(transport);
+
+      transport.die();
+      transport.die();
+
+      expect(seen.filter((status) => status === "disconnected")).toHaveLength(1);
+    });
   });
 });

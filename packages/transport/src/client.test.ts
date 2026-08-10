@@ -259,4 +259,103 @@ describe("TransportClient.send before the socket opens", () => {
 
     expect(fake.sent).toEqual([]);
   });
+
+  /**
+   * The defect this covers: a `SessionTransport` could not say that its socket had gone away.
+   * The close listener existed only to synthesise a protocol-mismatch object and told nobody, so a
+   * daemon that died left the app with a green dot, a live Disconnect button and a `send` that
+   * dropped every command - including a permission decision - in silence.
+   */
+  describe("onClose", () => {
+    it("reports a close the peer initiated, with the reason it gave", async () => {
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      const closes: { code?: number; reason?: string }[] = [];
+      client.onClose((info) => closes.push(info));
+      fake.emit("close", { code: 1006, reason: "daemon exited" } as { data?: unknown });
+
+      expect(closes).toEqual([{ code: 1006, reason: "daemon exited" }]);
+    });
+
+    it("says so even when the peer gave no reason", async () => {
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      const closes: { reason?: string }[] = [];
+      client.onClose((info) => closes.push(info));
+      fake.emit("close", {});
+
+      expect(closes).toHaveLength(1);
+      expect(closes[0]!.reason).toBe("the daemon connection closed");
+    });
+
+    it("announces once, though a failing socket fires both error and close", async () => {
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      let count = 0;
+      client.onClose(() => { count += 1; });
+      fake.emit("error", {});
+      fake.emit("close", {});
+
+      expect(count).toBe(1);
+    });
+
+    it("stays silent for a close this process asked for", async () => {
+      // `close()` is already the answer. A transport that reported it too would make "the daemon
+      // died" indistinguishable from "we hung up" - and the engine closes the *previous* transport
+      // on every reconnect, so this is the difference between a swap and an outage.
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      let count = 0;
+      client.onClose(() => { count += 1; });
+      await client.close();
+
+      expect(count).toBe(0);
+    });
+
+    it("a handler that throws does not rob the others of the notification", async () => {
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      const seen: string[] = [];
+      client.onClose(() => { throw new Error("subscriber blew up"); });
+      client.onClose(() => seen.push("second"));
+      fake.emit("close", {});
+
+      expect(seen).toEqual(["second"]);
+    });
+
+    it("unsubscribing stops the notification", async () => {
+      const fake = fakeSocket();
+      const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+      const connected = client.connect();
+      fake.emit("open", {});
+      await connected;
+
+      let count = 0;
+      const off = client.onClose(() => { count += 1; });
+      off();
+      fake.emit("close", {});
+
+      expect(count).toBe(0);
+    });
+  });
 });

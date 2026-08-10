@@ -1,7 +1,14 @@
 import { TransportClient, type SessionTransport, type SocketFactory, type TransportInfo } from "@cadre/transport/client";
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 
-export type EngineStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
+/**
+ * The three states a transport can actually be in. There is deliberately no `"reconnecting"`:
+ * the engine holds one transport and never redials, so nothing could ever assign it - it sat in
+ * this union unused while a dead connection still reported `"connected"`. Redialling is policy,
+ * and policy lives in the controller, which knows *what* to dial (local, one relay machine, a
+ * fan-out pool); the store's `ConnectionState` is where `"reconnecting"` is modelled and shown.
+ */
+export type EngineStatus = "disconnected" | "connecting" | "connected";
 
 /** A bulk payload, as every transport reports it. */
 export interface EngineBinaryFrame {
@@ -13,7 +20,20 @@ export interface Engine {
   connect(url: string): Promise<void>;
   connectWith(transport: SessionTransport): Promise<void>;
   disconnect(): Promise<void>;
-  send(command: ClientCommandMsg): void;
+  /**
+   * Hand a command to the current transport. **False means it did not leave** - there is no
+   * transport, or the one there threw.
+   *
+   * The return value is the whole point. This used to be `client?.send(command)`, which drops
+   * everything on the floor the moment the socket is gone and says nothing: a typed message, a
+   * `session.attach`, a `permission.decision` - an *approval* - all vanished identically and
+   * silently. A caller that ignores the result is choosing to; one that carries something the user
+   * typed must not.
+   *
+   * It is not a delivery receipt. True means the transport accepted it, not that the daemon acted
+   * on it; only a reply proves that.
+   */
+  send(command: ClientCommandMsg): boolean;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;
   /**
    * Send a bulk payload as a binary frame. Returns false when the current transport has no binary
@@ -48,6 +68,12 @@ export interface Engine {
    * closed or replaced, and would otherwise sit until its own deadline (see `fs/daemonClient.ts`).
    */
   onStatusChange?(handler: (status: EngineStatus) => void): () => void;
+  /**
+   * Why the current transport went away, when it went away by itself. Undefined after a deliberate
+   * `disconnect()` and while connected - "the daemon closed the connection" and "you pressed
+   * Disconnect" are the same state and must not read the same.
+   */
+  lastCloseReason?(): string | undefined;
   transportInfo(): TransportInfo | undefined;
 }
 
@@ -63,6 +89,8 @@ export function createEngine(options: EngineOptions = {}): Engine {
   // transport swap (local -> relay) without re-registering.
   const binaryHandlers = new Set<(frame: EngineBinaryFrame) => void>();
   const statusHandlers = new Set<(status: EngineStatus) => void>();
+  /** What the transport said when it went away, for a UI that has to explain the grey dot. */
+  let closeReason: string | undefined;
 
   /**
    * Which transport the subscriptions below belong to.
@@ -77,12 +105,15 @@ export function createEngine(options: EngineOptions = {}): Engine {
   let generation = 0;
   let detachEvent: (() => void) | undefined;
   let detachBinary: (() => void) | undefined;
+  let detachClose: (() => void) | undefined;
 
   function detach(): void {
     detachEvent?.();
     detachBinary?.();
+    detachClose?.();
     detachEvent = undefined;
     detachBinary = undefined;
+    detachClose = undefined;
   }
 
   function announce(next: EngineStatus): void {
@@ -98,6 +129,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
   async function connectWith(transport: SessionTransport): Promise<void> {
     const mine = ++generation;
     const previous = client;
+    closeReason = undefined;
     // Order matters: drop the old transport's subscriptions and *then* announce the state change,
     // so a listener that reacts by failing its in-flight work cannot be handed a late frame from
     // the connection it is giving up on.
@@ -118,6 +150,34 @@ export function createEngine(options: EngineOptions = {}): Engine {
     detachBinary = transport.onBinary?.((frame) => {
       if (mine !== generation) return;
       for (const h of binaryHandlers) h(frame);
+    });
+    /**
+     * The socket went away without anyone asking. Until this existed the engine only ever changed
+     * status from `connectWith`/`disconnect`, so a daemon that died left a green dot, a live
+     * "Disconnect" button, and a `send` that dropped every command - including approvals - in
+     * silence.
+     *
+     * The generation guard is the same one the event and binary paths use, and it matters more
+     * here: a *replaced* transport's close arrives after its successor is installed (the previous
+     * transport is closed on purpose by the line above), and a superseded connection must not
+     * demote the current one.
+     *
+     * The transport is let go rather than kept: `send` then reports non-delivery instead of
+     * handing commands to a dead socket, `status()` says `disconnected`, and `transportInfo()`
+     * stops claiming a mode.
+     */
+    detachClose = transport.onClose?.((info) => {
+      if (mine !== generation) return;
+      closeReason = info.reason;
+      detach();
+      client = undefined;
+      // Closed as well as dropped. A transport that reports a close is not necessarily *finished*:
+      // `MultiMachineTransport` says so when its last machine leaves and would otherwise keep
+      // accepting new ones, so the pool nobody is reading from would quietly come back to life
+      // beside the one the reconnect builds. `close()` is idempotent on every transport here and
+      // never re-announces the close it was told about.
+      void Promise.resolve(transport.close()).catch(() => {});
+      announce("disconnected");
     });
     try {
       await transport.connect();
@@ -142,6 +202,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
     },
     async disconnect() {
       generation += 1;
+      // A deliberate disconnect has no reason to explain, and leaving the previous one behind
+      // would have the UI blame the daemon for something the user did.
+      closeReason = undefined;
       detach();
       try {
         await client?.close();
@@ -151,7 +214,19 @@ export function createEngine(options: EngineOptions = {}): Engine {
       }
     },
     send(command) {
-      client?.send(command);
+      const transport = client;
+      if (!transport) return false;
+      try {
+        transport.send(command);
+        return true;
+      } catch {
+        // A transport that has lost its socket throws rather than returning; either way the
+        // command did not leave, and the caller has to be able to tell.
+        return false;
+      }
+    },
+    lastCloseReason() {
+      return closeReason;
     },
     sendBinary(header, payload) {
       return client?.sendBinary?.(header, payload) ?? false;

@@ -2,10 +2,11 @@ import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, type BinaryFrameH
 import { decodeBinaryFrame, encodeBinaryFrame, toBytes, toBytesAsync } from "./binary-frame.js";
 import { decodeDaemonFrame, encodeFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
-import type { TransportInfo } from "./session-transport.js";
+import type { TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
 type EventHandler = (event: DaemonEventMsg) => void;
 type BinaryHandler = (frame: BinaryFrameMessage) => void;
+type CloseHandler = (info: TransportCloseInfo) => void;
 
 /** Structural subset of the WebSocket API the client uses (keeps us off the global WebSocket type). */
 export interface ClientSocket {
@@ -58,9 +59,17 @@ export class TransportClient {
   private socket: ClientSocket | undefined;
   private readonly handlers = new Set<EventHandler>();
   private readonly binaryHandlers = new Set<BinaryHandler>();
+  private readonly closeHandlers = new Set<CloseHandler>();
   private readonly socketFactory: SocketFactory;
   /** Set to true when connect() rejects due to an error event. */
   private connectErrored = false;
+  /**
+   * Guards {@link announceClose}: one notification per connection, and none once {@link close} has
+   * been called. A socket produces both `error` and `close` for a single failure, and the browser
+   * fires `close` for the handshake `close()` starts - a caller told about all three would treat a
+   * connection it hung up on as one that died under it.
+   */
+  private closeAnnounced = false;
   /**
    * Set when the daemon refused this connection for protocol skew — either because it sent a
    * `daemon.protocol.mismatch` event, or because the close code was
@@ -103,6 +112,7 @@ export class TransportClient {
     return new Promise((resolve, reject) => {
       const socket = this.socketFactory(this.url);
       this.socket = socket;
+      this.closeAnnounced = false;
       // Browsers default to delivering binary messages as Blobs, which are async to read. Asking
       // for ArrayBuffer keeps binary-frame delivery in step with text frames. `ws` in Node ignores
       // this (it always yields a Buffer), and a test fake may not have the property at all.
@@ -114,6 +124,7 @@ export class TransportClient {
       const timer = setTimeout(() => {
         this.connectErrored = true;
         try { socket.close(); } catch { /* already gone */ }
+        this.announceClose({ reason: `connection to ${this.url} timed out after ${this.connectTimeoutMs}ms` });
         reject(new Error(`connection to ${this.url} timed out after ${this.connectTimeoutMs}ms`));
       }, this.connectTimeoutMs);
       const settle = () => clearTimeout(timer);
@@ -135,6 +146,11 @@ export class TransportClient {
           // Nothing will carry these now; holding them would replay a dead session's commands onto
           // whatever socket comes next.
           this.pending = [];
+          // An `error` after the socket opened is a connection that has gone away mid-session, and
+          // Node's `ws` does not always follow it with a `close`. Announcing from both paths (and
+          // de-duplicating in `announceClose`) is what makes "the daemon died" reportable rather
+          // than merely eventual.
+          this.announceClose({ reason: "websocket connection error" });
           reject(new Error("websocket connection error"));
         },
         { once: true },
@@ -150,6 +166,13 @@ export class TransportClient {
             hint: PROTOCOL_MISMATCH_HINT,
           };
         }
+        // Held commands cannot be carried by a socket that is gone, and the next socket is a
+        // different connection: replaying them there would re-issue a dead session's work.
+        this.pending = [];
+        this.announceClose({
+          ...(ev.code === undefined ? {} : { code: ev.code }),
+          reason: this.refusal?.reason ?? (ev.reason && ev.reason.length > 0 ? ev.reason : "the daemon connection closed"),
+        });
       });
       socket.addEventListener("message", (ev) => {
         if (typeof ev.data === "string") { this.onText(ev.data); return; }
@@ -231,6 +254,31 @@ export class TransportClient {
     };
   }
 
+  /** See {@link SessionTransport.onClose}. */
+  onClose(handler: CloseHandler): () => void {
+    this.closeHandlers.add(handler);
+    return () => {
+      this.closeHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Tell subscribers this connection is over - once, and never for a close we asked for.
+   *
+   * A handler that throws must not stop the others from hearing: this is the notification a caller
+   * fails its in-flight work from, and a half-delivered one leaves half the app believing it is
+   * still connected. Iterating a snapshot, because a handler is free to unsubscribe from inside it.
+   */
+  private announceClose(info: TransportCloseInfo): void {
+    if (this.closeAnnounced) return;
+    this.closeAnnounced = true;
+    for (const handler of [...this.closeHandlers]) {
+      try {
+        handler(info);
+      } catch { /* a subscriber's problem, not this connection's */ }
+    }
+  }
+
   transportInfo(): TransportInfo {
     return { mode: "direct" };
   }
@@ -243,6 +291,8 @@ export class TransportClient {
   }
 
   close(): Promise<void> {
+    // Before anything else: from here on a `close` event is the answer to this call, not news.
+    this.closeAnnounced = true;
     return new Promise((resolve) => {
       const socket = this.socket;
       if (!socket) { resolve(); return; }

@@ -9,7 +9,7 @@ import {
 import { fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
-import type { SessionTransport, TransportInfo } from "./session-transport.js";
+import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
 
@@ -63,6 +63,8 @@ export class RelayTransportClient implements SessionTransport {
   private readonly sessionKeys = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
+  private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
   private refetching = false;
   private dataPath?: WebRTCDataPath;
@@ -92,6 +94,21 @@ export class RelayTransportClient implements SessionTransport {
     const factory = this.options.ioFactory ?? ((url, opts) => io(url, opts));
     const socket = factory(relayUrl, { auth: { token: this.token }, transports: ["websocket"] });
     this.socket = socket;
+    this.closeAnnounced = false;
+    /**
+     * Which disconnects are *news*, and which are socket.io's own business.
+     *
+     * Deliberately narrow. socket.io reconnects by itself and **buffers emits while it is down**,
+     * so a transport blip loses nothing: reporting one as a closed connection would tear this
+     * client down, discard that buffer and replace a self-healing outage with a redial. What it
+     * will not retry is a server-initiated disconnect (`"io server disconnect"` - the relay
+     * evicted us, or refused the session) and that one never heals on its own, so it is the one
+     * a caller has to hear about. `"io client disconnect"` is {@link close}, which is not news
+     * either.
+     */
+    socket.on("disconnect", (reason: string) => {
+      if (reason === "io server disconnect") this.announceClose({ reason: "the relay closed this connection" });
+    });
     socket.on("presence", (raw: unknown) => {
       const parsed = Presence.safeParse(raw);
       if (!parsed.success) return;
@@ -182,7 +199,24 @@ export class RelayTransportClient implements SessionTransport {
     return () => this.handlers.delete(handler);
   }
 
+  /** See {@link SessionTransport.onClose}. */
+  onClose(handler: (info: TransportCloseInfo) => void): () => void {
+    this.closeHandlers.add(handler);
+    return () => this.closeHandlers.delete(handler);
+  }
+
+  private announceClose(info: TransportCloseInfo): void {
+    if (this.closeAnnounced) return;
+    this.closeAnnounced = true;
+    for (const handler of [...this.closeHandlers]) {
+      try {
+        handler(info);
+      } catch { /* a subscriber's problem, not this connection's */ }
+    }
+  }
+
   async close(): Promise<void> {
+    this.closeAnnounced = true; // from here on a disconnect is the answer to this call, not news
     this.dataPathClosed = true;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = undefined;
