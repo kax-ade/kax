@@ -95,4 +95,48 @@ describe("guardian recovery share REST wrappers", () => {
     await expect(deleteGuardianShares("http://relay.test", "tok-1", fetchImpl)).resolves.toBeUndefined();
     expect(request).toEqual({ auth: "Bearer tok-1", method: "DELETE" });
   });
+
+  // RecoveryConfigPanel renders err.message; a stale token (401) or a rejected
+  // threshold (400) is what a person actually hits here.
+  const failures = [
+    {
+      what: "provisioning guardian recovery shares",
+      url: "http://relay.test/auth/recovery/shares",
+      status: 400,
+      reason: "bad request",
+      suffix: "bad request",
+      call: (fetchImpl: typeof fetch) =>
+        provisionGuardianShares("http://relay.test", "tok-1", { userId: "u-1", threshold: 2, totalShares: 2, shares: [] }, fetchImpl),
+    },
+    {
+      what: "listing guardian recovery shares",
+      url: "http://relay.test/auth/recovery/shares",
+      status: 401,
+      reason: "unauthorized",
+      suffix: "unauthorized. Sign in to the relay again",
+      call: (fetchImpl: typeof fetch) => listGuardianShares("http://relay.test", "tok-1", fetchImpl),
+    },
+    {
+      what: "getting guardian recovery share",
+      url: "http://relay.test/auth/recovery/shares/u-1",
+      status: 403,
+      reason: "forbidden",
+      suffix: "forbidden. Your account does not have permission for this",
+      call: (fetchImpl: typeof fetch) => getGuardianShareFor("http://relay.test", "tok-1", "u-1", fetchImpl),
+    },
+    {
+      what: "deleting guardian recovery shares",
+      url: "http://relay.test/auth/recovery/shares",
+      status: 502,
+      reason: "bad gateway",
+      suffix: "bad gateway. The relay is unavailable; try again in a moment",
+      call: (fetchImpl: typeof fetch) => deleteGuardianShares("http://relay.test", "tok-1", fetchImpl),
+    },
+  ];
+
+  it.each(failures)("reports $what failing with $status", async ({ what, url, status, reason, suffix, call }) => {
+    const fetchImpl = fakeFetch({ [url]: () => ({ status, body: { error: reason } }) });
+
+    await expect(call(fetchImpl)).rejects.toThrowError(new Error(`${what} failed (${status}): ${suffix}`));
+  });
 });

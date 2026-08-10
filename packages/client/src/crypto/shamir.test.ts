@@ -8,6 +8,16 @@ function device(deviceId: string) {
   return { deviceId, publicKey: keys.publicKey, secretKey: keys.secretKey };
 }
 
+/**
+ * The property under test is "these shares do not yield the secret". Today's library
+ * interpolates below the threshold and hands back garbage; a future one could reject
+ * instead. Both satisfy the property, so accept either and only fail on the secret.
+ */
+async function doesNotReconstruct(sharesB64: string[], secretB64: string): Promise<void> {
+  const outcome = await reconstructFromOpenedShares(sharesB64).catch(() => "<rejected>");
+  expect(outcome).not.toBe(secretB64);
+}
+
 describe("client Shamir orchestration", () => {
   it("splits, seals, opens, and reconstructs guardian shares", async () => {
     const recovery = generateSigningKeyPair();
@@ -43,6 +53,48 @@ describe("client Shamir orchestration", () => {
       openSealedShare(shares[2]!, admins[2]!.secretKey),
     ];
     await expect(reconstructFromOpenedShares(opened)).resolves.toBe(orgKey.secretKey);
+  });
+
+  it("honours a 3-of-5 guardian threshold: two shares cannot reconstruct, three can", async () => {
+    const recovery = generateSigningKeyPair();
+    const guardians = [device("g1"), device("g2"), device("g3"), device("g4"), device("g5")];
+
+    const payload = await buildGuardianShares(
+      "u-1",
+      recovery.secretKey,
+      guardians.map(({ deviceId, publicKey }) => ({ deviceId, publicKey })),
+      3,
+    );
+
+    expect(payload).toMatchObject({ threshold: 3, totalShares: 5 });
+    const opened = payload.shares.map((share, index) =>
+      openSealedShare(share, guardians[index]!.secretKey),
+    );
+
+    await doesNotReconstruct(opened.slice(0, 2), recovery.secretKey);
+    await doesNotReconstruct([opened[1]!, opened[4]!], recovery.secretKey);
+    // At the threshold, any subset reconstructs.
+    await expect(reconstructFromOpenedShares(opened.slice(0, 3))).resolves.toBe(recovery.secretKey);
+    await expect(reconstructFromOpenedShares([opened[0]!, opened[2]!, opened[4]!])).resolves.toBe(recovery.secretKey);
+  });
+
+  it("honours a 3-of-5 org-key threshold: two shares cannot reconstruct, three can", async () => {
+    const orgKey = generateSigningKeyPair();
+    const admins = [device("a1"), device("a2"), device("a3"), device("a4"), device("a5")];
+
+    const shares = await buildOrgShares(
+      orgKey.secretKey,
+      admins.map(({ deviceId, publicKey }) => ({ deviceId, publicKey })),
+      3,
+    );
+
+    expect(shares).toHaveLength(5);
+    const opened = shares.map((share, index) => openSealedShare(share, admins[index]!.secretKey));
+
+    await doesNotReconstruct(opened.slice(0, 2), orgKey.secretKey);
+    await doesNotReconstruct([opened[2]!, opened[3]!], orgKey.secretKey);
+    await expect(reconstructFromOpenedShares(opened.slice(0, 3))).resolves.toBe(orgKey.secretKey);
+    await expect(reconstructFromOpenedShares([opened[1]!, opened[3]!, opened[4]!])).resolves.toBe(orgKey.secretKey);
   });
 
   it("reconstructs from sealed shares when the same recipient can open the quorum", async () => {

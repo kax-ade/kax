@@ -6,6 +6,7 @@ import type {
   RecoveryWrapEntry,
   RecoveryWrapResponse,
 } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 async function bearer(relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch): Promise<string> {
   return relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
@@ -23,7 +24,7 @@ export async function provisionRecovery(
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`provisioning recovery failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("provisioning recovery", res);
 }
 
 export async function getRecoveryStatus(
@@ -35,7 +36,7 @@ export async function getRecoveryStatus(
   const res = await fetchImpl(`${relayUrl}/auth/recovery/status`, {
     headers: { authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error(`getting recovery status failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting recovery status", res);
   return (await res.json()) as RecoveryStatusResponse;
 }
 
@@ -50,7 +51,7 @@ export async function getRecoveryWrap(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`getting recovery wrap failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting recovery wrap", res);
   return (await res.json()) as RecoveryWrapResponse;
 }
 
@@ -66,7 +67,7 @@ export async function postRecoveryWrap(
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify(wrap),
   });
-  if (!res.ok) throw new Error(`posting recovery wrap failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("posting recovery wrap", res);
 }
 
 export async function getRecoveryCodeWrap(
@@ -79,6 +80,6 @@ export async function getRecoveryCodeWrap(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`getting recovery code wrap failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("getting recovery code wrap", res);
   return (await res.json()) as RecoveryCodeWrapResponse;
 }
