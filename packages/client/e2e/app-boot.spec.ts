@@ -12,12 +12,19 @@
  * is what ships and has already been observed to differ (the TextMate worker behaves differently
  * under it).
  */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { createServer, type Server } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
+import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
+import type {
+  ClientCommandMsg,
+  DaemonEventMsg,
+  ProjectInfo,
+  SessionSummary,
+} from "@cadre/protocol";
 
 const DIST = resolve(fileURLToPath(new URL("../dist", import.meta.url)));
 
@@ -81,4 +88,170 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
 
   // Something recognisably CADRE, so a rendered error page cannot pass as success.
   await expect(page.getByText("CADRE").first()).toBeVisible();
+});
+
+// ---------------------------------------------------------------------------
+// The app with a daemon behind it
+// ---------------------------------------------------------------------------
+
+/**
+ * Why the two tests above were not enough, and why this section exists.
+ *
+ * Both of them assert that *something* rendered. Neither says a word about the thing the window is
+ * for: the list of conversations, and opening one. So the app could - and did - boot to a shell
+ * with an empty CHATS pane while all 237 e2e tests stayed green, because every other spec loads
+ * `scenarios.html`, whose entry (`src/scenarios/main.tsx`) seeds the store *before* it starts the
+ * workbench and never runs `src/main.tsx`'s ordering at all.
+ *
+ * These drive the real entry against a real WebSocket daemon (the same `TransportServer` cadred
+ * serves on), reached the way the app reaches one: `daemonUrl` out of persisted settings, dialled by
+ * `bootConnect`. Three separate facts are asserted separately, because they fail for different
+ * reasons and a single "it works" assertion cannot tell them apart:
+ *
+ * 0. the two workbench **parts** are attached - the regression this section was written for left
+ *    them empty, and the CHATS pane's own DOM *existed* inside the detached sidebar the whole time,
+ *    so an existence check on the pane would have passed while the window showed nothing;
+ * 1. the CHATS **pane** is on screen - a failed or late view registration leaves nowhere for the
+ *    list to render, which looks identical to an empty list;
+ * 2. the list **populates** - the daemon's roster reached the pane's React tree;
+ * 3. a session **opens** and its transcript has content - the editor part, the pane bridge and the
+ *    windowed transcript all work against a store that was filled after the workbench came up.
+ */
+
+const SESSION: SessionSummary = {
+  sessionId: "boot-session",
+  machineId: "local",
+  vendor: "claude",
+  cwd: "C:/work/cadre",
+  name: "Fix the boot ordering",
+  projectId: "project-boot",
+  status: "running",
+  startedAt: "2026-08-10T12:00:00.000Z",
+  modifiedAt: "2026-08-10T12:30:00.000Z",
+  lastSeq: 1,
+  class: "app-managed",
+};
+
+const PROJECT: ProjectInfo = {
+  projectId: "project-boot",
+  machineId: "local",
+  name: "cadre",
+  path: "C:/work/cadre",
+  vcs: {
+    kind: "git",
+    refKind: "branch",
+    capabilities: {
+      isolation: "worktree",
+      branches: true,
+      aheadBehind: true,
+      merge: true,
+      fileStatus: true,
+      stage: false,
+      needsConnection: false,
+    },
+  },
+  health: "ok",
+};
+
+/** One line of agent output, so "the pane opened" and "the pane has content" stay distinguishable. */
+const TRANSCRIPT_LINE = "The ordering invariant is restored.";
+
+/**
+ * The smallest daemon that can answer a boot: a roster, a project list, and a transcript on attach.
+ *
+ * Deliberately the real `TransportServer` rather than a hand-rolled socket, so the frame encoding,
+ * the protocol-version handshake and the reply routing are the ones cadred uses.
+ */
+function stubDaemonHost(): SessionHost {
+  return {
+    handle(command: ClientCommandMsg, ctx: ReplyContext) {
+      if (command.type === "session.list") {
+        ctx.reply({ type: "session.list.result", sessions: [SESSION] });
+        return;
+      }
+      if (command.type === "project.list") {
+        ctx.reply({ type: "project.list.result", projects: [PROJECT] });
+        return;
+      }
+      if (command.type === "session.attach") {
+        ctx.reply({
+          type: "session.event",
+          sessionId: command.sessionId,
+          seq: 1,
+          ts: "2026-08-10T12:30:00.000Z",
+          event: { kind: "assistant_text", data: { text: TRANSCRIPT_LINE } },
+        } satisfies DaemonEventMsg);
+      }
+    },
+    onEvent() {
+      return () => {};
+    },
+  };
+}
+
+let daemon: TransportServer | undefined;
+
+/** Point the app's persisted `daemonUrl` at the stub, before any of its own scripts run. */
+async function bootAgainstStubDaemon(page: Page): Promise<void> {
+  daemon = new TransportServer(stubDaemonHost(), { port: 0 });
+  await daemon.start();
+  const settings = {
+    daemonUrl: `ws://127.0.0.1:${daemon.port}`,
+    userId: "boot-user",
+    name: "Boot User",
+    themeId: "quiet-editorial",
+    themeMode: "dark",
+    relayAccounts: [],
+    pinnedWorkspaces: [],
+  };
+  await page.addInitScript(
+    ([key, value]) => window.localStorage.setItem(key as string, value as string),
+    ["cadre.settings", JSON.stringify(settings)] as const,
+  );
+  await page.goto(`${origin}/index.html`);
+}
+
+test.afterEach(async () => {
+  await daemon?.stop();
+  daemon = undefined;
+});
+
+test("the real entry shows the daemon's conversations, and opens one", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  await bootAgainstStubDaemon(page);
+
+  // 0. Both parts are attached. `.part` is VS Code's own class on the element it moves into our
+  //    slot, so an empty wrapper here means React positioned a box that nothing ever filled - which
+  //    is a window with no sidebar and no editor in it, and no thrown error to explain that.
+  for (const part of ["sidebar", "editor"]) {
+    await expect(
+      page.locator(`[data-workbench-part='${part}'] .part`),
+      `the ${part} part never attached - did an effect sample "is the workbench started" before it was?`,
+    ).toHaveCount(1, { timeout: 30_000 });
+  }
+
+  // 1. The pane is on screen. `ChatList` is not a child of `AppShell`: it is mounted through a
+  //    registered VS Code custom view, so this failing means the registration, the portal or the
+  //    whole workbench start did not happen - not that the list is empty.
+  const chats = page.getByRole("region", { name: "chats" });
+  await expect(chats, "the CHATS view never rendered - did the workbench start?").toBeVisible({
+    timeout: 30_000,
+  });
+
+  // 2. The list populates from the daemon's roster.
+  await expect(chats.getByText("This machine")).toBeVisible({ timeout: 15_000 });
+  const row = chats.getByRole("button", { name: /^open session Fix the boot ordering/ });
+  await expect(row, "the daemon's session never reached the chat list").toBeVisible();
+
+  // 3. Opening it produces a session pane with the transcript in it. `toHaveCount(1)`, because the
+  //    pane host is what the editor part mounts our React tree into.
+  await row.click();
+  await expect(
+    page.locator(`[data-cadre-session-pane][data-session-id='${SESSION.sessionId}']`),
+  ).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByText(TRANSCRIPT_LINE)).toBeVisible({ timeout: 15_000 });
+
+  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
 });

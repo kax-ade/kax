@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isWorkbenchStarted } from "../workbench/host.js";
+import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { cn } from "../lib/utils.js";
 
 /** `sidebar` and `editor` are the only two parts we mount. See services.ts. */
@@ -18,6 +18,11 @@ export type WorkbenchPartName = "sidebar" | "editor";
  * `workbenchReady()`, so an unmount that lands before the await resolves is
  * handled by the `cancelled` flag rather than by leaving a part attached to a
  * detached wrapper.
+ *
+ * **`started` is a dependency, not a precondition.** The entry starts the workbench off the
+ * first-paint path, so the first run of this effect happens while there is nothing to attach to; a
+ * plain early return then left the part empty for the life of the page, which is a window with no
+ * chat list and no editor in it. See `useWorkbenchStarted`.
  */
 export function WorkbenchPart({
   name,
@@ -29,12 +34,13 @@ export function WorkbenchPart({
   ariaLabel?: string;
 }) {
   const wrapper = useRef<HTMLDivElement>(null);
+  const started = useWorkbenchStarted();
 
   useEffect(() => {
     const element = wrapper.current;
     // No workbench (jsdom unit tests, the scenario index page): render the empty
     // box and stop. Importing services.js is what would drag the VS Code graph in.
-    if (!element || !isWorkbenchStarted()) return;
+    if (!element || !started) return;
     let cancelled = false;
     let slot: { dispose(): void } | undefined;
     import("../workbench/services.js")
@@ -48,13 +54,14 @@ export function WorkbenchPart({
       })
       .catch(() => {
         // A part that fails to attach leaves an empty box rather than a blank
-        // window; the layout assertions in e2e/workbench.spec.ts are what catch it.
+        // window; the layout assertions in e2e/workbench.spec.ts are what catch it,
+        // and `main.tsx` reports the start failure this would follow from.
       });
     return () => {
       cancelled = true;
       slot?.dispose();
     };
-  }, [name]);
+  }, [name, started]);
 
   return <div ref={wrapper} aria-label={ariaLabel} data-workbench-part={name} className={cn("cadre-part-host", className)} />;
 }

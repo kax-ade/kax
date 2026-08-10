@@ -12,7 +12,7 @@ import { selectLocalMachineId } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
-import { createWorkbenchHost } from "./workbench/host.js";
+import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
 import { reportWorkbenchProblem } from "./workbench/problems.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
@@ -217,6 +217,21 @@ function startWorkbench(): Promise<Awaited<typeof workbench>> {
     await services.initWorkbench(host);
     return services;
   });
+  /**
+   * Announced **before React mounts**, and this line is the whole reason the window has a chat list.
+   *
+   * `initWorkbench` sets the "there is a workbench" flag before its first await, so while it was
+   * called at module scope every React effect that gates on it was guaranteed a yes. Deferring the
+   * import above put a network fetch in front of that call, so the effects now run first and see no.
+   * They do not run again - `WorkbenchPart`'s is keyed on the part name - so the sidebar and the
+   * editor stayed empty for the life of the page: the app drew its own chrome over two blank
+   * rectangles, with no conversations in it and nothing thrown anywhere.
+   *
+   * Publishing the attempt is what lets those surfaces wait for the start instead of concluding
+   * there will never be one (`useWorkbenchStarted`). It happens here rather than at the call site so
+   * a retry re-publishes too.
+   */
+  markWorkbenchStarting(attempt);
   /**
    * Said out loud, with a way out.
    *

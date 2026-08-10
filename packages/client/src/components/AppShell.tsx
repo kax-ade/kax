@@ -21,7 +21,7 @@ import {
   setSessionLabelSource,
 } from "../workbench/panes.js";
 import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
-import { isWorkbenchStarted } from "../workbench/host.js";
+import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
@@ -71,6 +71,17 @@ export function AppShell() {
   // §4.6.2: only on a hard error, and only for the local context.
   const showDaemonUnavailable = !showLoginPanel && activeContextKind === "local" && connection === "error";
   const localDaemon = useLocalDaemonControls();
+  /**
+   * Every effect below that reaches into VS Code lists this, and none of them may gate on
+   * `isWorkbenchStarted()` instead.
+   *
+   * The entry starts the workbench off the first-paint path, so at first mount the answer is no for
+   * all of them - and an effect that returned early then never ran again. Four surfaces went quietly
+   * missing that way: the workbench palette, the rail's view-visibility mirror, the editor-to-session
+   * mirror, and (in `WorkbenchPart`) the sidebar and editor parts themselves. See
+   * `useWorkbenchStarted`.
+   */
+  const workbenchStarted = useWorkbenchStarted();
   useKeybindings(keybindings);
 
   // Tab titles. The pane module must not import the store, so the store is
@@ -101,11 +112,11 @@ export function AppShell() {
    * Fire-and-forget, and silent on failure: `IExplorerService.select` returns
    * quietly when no root contains the resource, and a reveal that did not happen
    * must not stop the session from opening. The import is dynamic and gated on
-   * `isWorkbenchStarted`, so a shell rendered in jsdom never reaches the service
+   * `workbenchStarted`, so a shell rendered in jsdom never reaches the service
    * graph.
    */
   useEffect(() => {
-    if (!activeId || !isWorkbenchStarted()) return;
+    if (!activeId || !workbenchStarted) return;
     const session = store.getState().sessions.get(activeId);
     if (!session?.cwd) return;
     void import("../workbench/services.js")
@@ -118,7 +129,7 @@ export function AppShell() {
       .catch((error: unknown) => {
         console.error("[cadre] could not load the workbench to reveal the session directory", error);
       });
-  }, [activeId, store]);
+  }, [activeId, store, workbenchStarted]);
 
   // Open or focus the active session's editor tab whenever the active session
   // changes, and mirror the other direction: clicking a session tab makes that
@@ -146,6 +157,13 @@ export function AppShell() {
   }, [activeId]);
 
   useEffect(() => {
+    // Guarded here as well as inside `initSessionPanes`, and the duplication is the point: the
+    // callee samples the *global* flag while this effect closes over the *rendered* value, and the
+    // two can disagree for one render if the start lands between React's commit and its passive
+    // effects. One gate, so a surface can never proceed on a workbench this component does not yet
+    // believe in - and so a failed start cannot leave it half-subscribed to a service graph that
+    // was never installed.
+    if (!workbenchStarted) return;
     let disposable: { dispose(): void } | undefined;
     let cancelled = false;
     void initSessionPanes()
@@ -165,23 +183,32 @@ export function AppShell() {
       cancelled = true;
       disposable?.dispose();
     };
-  }, [controller]);
+    // `workbenchStarted`: before the start finishes `initSessionPanes` resolves to its inert API,
+    // which subscribes to nothing - so without re-running here the tabs would never move the
+    // composer for the whole life of the page.
+  }, [controller, workbenchStarted]);
 
   // The workbench chrome - sidebar, tabs, trees, menus - follows the CADRE
   // palette. Without this the parts render in the stock `vs` palette and a dark
   // app has a white sidebar, which is the loudest possible "views mode is not
   // themed" signal and the one a screenshot catches immediately.
-  useEffect(() => watchWorkbenchTheme(), []);
+  // Guarded rather than left to `applyWorkbenchTheme`'s own check, for the reason given above the
+  // pane bridge.
+  useEffect(() => {
+    if (!workbenchStarted) return;
+    return watchWorkbenchTheme();
+  }, [workbenchStarted]);
 
   // A pane collapsed or reopened from VS Code's own view menu writes back into
   // the persisted section preference, so the rail's pressed state cannot drift
   // from what is on screen.
   useEffect(() => {
+    if (!workbenchStarted) return;
     return onViewVisibilityChange(({ id, visible }) => {
       const section = TOGGLEABLE_VIEWS.find((view) => view.viewId === id);
       if (section) setSidebarSection(section.id, visible);
     });
-  }, [setSidebarSection]);
+  }, [setSidebarSection, workbenchStarted]);
 
   useEffect(() => {
     if (!account) return;
