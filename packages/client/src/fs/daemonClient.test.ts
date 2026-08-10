@@ -520,6 +520,37 @@ describe("DaemonFsClient cancellation", () => {
     wire.setStatus("connecting"); // a second connectWith: the old socket is gone
     await expect(listing).rejects.toThrow(/was replaced/);
   });
+
+  /**
+   * The other half of the rule, and the half nothing else states: a status change to `connected`
+   * is the connection **arriving**, so it must leave in-flight work alone.
+   *
+   * Every test above drives `onStatus` with a status that means the socket is gone, so the early
+   * return for `connected` can be deleted with all of them still green - and the app would then
+   * reject a request the moment the dial it was buffered for succeeded. `send` is not gated on
+   * `connected` (see "still sends while the socket is connecting"), so that window is a normal
+   * one: the Explorer issues a listing during a reconnect and the reconnect *working* is what
+   * fails it.
+   */
+  it("keeps in-flight work when the connection comes up, because a successful dial can answer it", async () => {
+    const wire = fakeWire({ status: () => "connecting" });
+    const client = createDaemonFsClient(wire);
+    const listing = client.listDir("m-1", "/x");
+    const requestId = wire.idOf();
+    let outcome: string | undefined;
+    void listing.then(
+      () => { outcome = "resolved"; },
+      (err: Error) => { outcome = `rejected: ${err.message}`; },
+    );
+
+    wire.setStatus("connected");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(outcome, "the dial succeeding must not settle anything").toBeUndefined();
+
+    // And it is still the *same* request: the daemon's answer to the id that was sent lands.
+    wire.emit({ type: "fs.listDir.result", requestId, machineId: "m-1", path: "/x", parent: null, entries: [] });
+    await expect(listing).resolves.toMatchObject({ path: "/x", entries: [] });
+  });
 });
 
 describe("DaemonFsClient send failures", () => {

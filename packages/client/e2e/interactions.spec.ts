@@ -126,13 +126,23 @@ test("an adopted daemon is never asked to stop, whatever the user clicks", async
 
 test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) => {
   await gotoScenario(page, "daemon-error-port-in-use");
+  // The panel's own probe has landed, so the counts below start from a settled state rather
+  // than racing it.
+  await expect(page.getByLabel("daemon failure")).toBeVisible();
   const before = (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length;
+  const dialsBefore = await page.evaluate(() => window.__cadreConnectCalls ?? 0);
 
   await page.getByLabel("retry daemon connection").click();
 
+  // Both halves, each named. "The call list got longer" is satisfied by the probe alone, and the
+  // probe is the half that would keep working if `onRetry` stopped dialling - leaving a Retry
+  // button that re-reads a status it already has and never tries the connection again.
   await expect
-    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length)
-    .toBeGreaterThan(before);
+    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).slice(before))
+    .toEqual(["status"]);
+  await expect
+    .poll(async () => await page.evaluate(() => window.__cadreConnectCalls ?? 0))
+    .toBe(dialsBefore + 1);
 });
 
 test("the rail toggles a sidebar section off and persists the choice", async ({ page }) => {

@@ -297,6 +297,62 @@ describe("context pool + active projection", () => {
     expect(store.getState().connection).toBe("connected");
     expect(store.getState().sessions.get("s-1")).toBe(summary);
   });
+
+  it("ensureContextForAccount builds the context from the account's identity", () => {
+    const store = createSessionStore();
+    const account = {
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+      deviceId: "d-1",
+    };
+
+    store.getState().ensureContextForAccount(account);
+
+    const context = store.getState().contexts.get(account.relayUrl);
+    expect(context?.kind).toBe("relay");
+    expect(context?.identity).toMatchObject({ userId: "u-1", publicKey: "pk", secretKey: "sk", deviceId: "d-1" });
+  });
+
+  /**
+   * "Ensure", not "create": the second call must be a no-op on an existing context.
+   *
+   * `requireActiveRelayAccount` calls this on the way into **every** relay command, so without the
+   * early return each one silently swaps a fresh `emptyContext` in for the live one. What goes
+   * with it is not cosmetic: the `accessToken` the login flow put on the identity (the persisted
+   * account has no token - it is minted at runtime), and every session, machine, project and
+   * transcript the connection has accumulated. The symptom is a re-authentication, or an empty
+   * chat list, at whatever moment the user next used a workspace action.
+   *
+   * Nothing else covered this, in either direction.
+   */
+  it("ensureContextForAccount leaves a live context alone, tokens and all", () => {
+    const store = createSessionStore();
+    const account = {
+      relayUrl: "https://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    };
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    // The state a connected relay context holds and the persisted account does not.
+    store.getState().patchContext(account.relayUrl, (ctx) => {
+      ctx.identity!.accessToken = "tok-1";
+      ctx.connection = "connected";
+      ctx.sessions.set(summary.sessionId, summary);
+    });
+
+    store.getState().ensureContextForAccount(account);
+
+    const after = store.getState().contexts.get(account.relayUrl)!;
+    expect(after.identity?.accessToken).toBe("tok-1");
+    expect(after.connection).toBe("connected");
+    expect(after.sessions.get("s-1")).toBe(summary);
+  });
 });
 
 describe("mutators target the active context", () => {
@@ -619,5 +675,66 @@ describe("lastContextId persistence", () => {
     store.getState().removeContext(account.relayUrl);
 
     expect(store.getState().lastContextId).toBe("local");
+  });
+});
+
+/**
+ * What a patch is allowed to publish.
+ *
+ * `patchContext` runs for every inbound frame, and what it replaces is what every consumer's memo
+ * dependencies see. Two rules hold it in place: a write that changes nothing publishes nothing,
+ * and a write that changes one Map publishes one Map.
+ */
+describe("patch economy", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("does not notify when the transport info is unchanged by value", () => {
+    const store = createSessionStore();
+    store.getState().setTransportMode({ mode: "direct" });
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => { notifications += 1; });
+    // A *fresh object of equal value* - which is what all three transports return, on every event.
+    store.getState().setTransportMode({ mode: "direct" });
+    expect(notifications).toBe(0);
+    store.getState().setTransportMode({ mode: "direct", relayOnly: true });
+    expect(notifications).toBe(1);
+    store.getState().setTransportMode(undefined);
+    expect(notifications).toBe(2);
+    unsubscribe();
+  });
+
+  it("replaces only the map the patch touched", () => {
+    const store = createSessionStore();
+    const before = store.getState();
+    store.getState().applyEvent(ev(0, "hello"));
+    const after = store.getState();
+
+    expect(after.transcripts).not.toBe(before.transcripts);
+    for (const key of ["sessions", "projects", "worktrees", "worktreeStatuses", "worktreeFiles", "machines", "presence", "turns"] as const) {
+      expect(after[key], key).toBe(before[key]);
+    }
+  });
+
+  /** Copy-on-write, not write-through: the map a previous state published must never move. */
+  it("leaves the map a previous state published alone", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent(ev(0, "a"));
+    const published = store.getState().transcripts;
+    const publishedEvents = published.get("s-1");
+
+    store.getState().applyEvent(ev(1, "b"));
+
+    expect(published.get("s-1")).toBe(publishedEvents);
+    expect(published.get("s-1")).toHaveLength(1);
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(2);
+  });
+
+  it("still copies a map a patch assigns wholesale", () => {
+    const store = createSessionStore();
+    const before = store.getState().machines;
+    store.getState().setMachines([{ machineId: "m-1", name: "m", online: true, lastSeenAt: "", capabilities: [] }]);
+    expect(store.getState().machines).not.toBe(before);
+    expect(before.size).toBe(0);
   });
 });

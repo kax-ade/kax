@@ -101,6 +101,23 @@ export function createEngine(options: EngineOptions = {}): Engine {
    * not reach a handler that now believes it describes the current one. The unsubscribe functions
    * are the primary defence and the generation is the backstop for a transport whose unsubscribe
    * does not take effect immediately.
+   *
+   * **The event and binary guards below are redundant with `detach()` today, and this says so on
+   * purpose.** Measured: delete both `if (mine !== generation) return;` lines from `onEvent` and
+   * `onBinary` and the whole suite - unit and e2e - stays green, because every transport in this
+   * repo unsubscribes synchronously, so `detach()` alone already stops the delivery. They are kept
+   * as defence in depth against a transport that does not (a `close()` that flushes a queued frame
+   * after returning its unsubscribe would be enough), and the fact is recorded here so nobody
+   * reads a passing suite as evidence that these two lines are load-bearing on their own, or
+   * deletes them believing the tests would object. `syncDriver.ts`'s `ScrollGuard.begin()` carries
+   * the same note about the same kind of pair.
+   *
+   * The **close** guard rests on the same condition and is not more load-bearing in principle -
+   * `detach()` removes the close handler too. What differs is that it is the one with a test:
+   * `connectWith` closes the transport it replaces *itself*, so a late close is the ordinary
+   * course of events rather than a hypothetical, and `engine.test.ts` drives it through a
+   * transport whose unsubscribe does not retract an already-queued callback. Deleting that guard
+   * turns the suite red; deleting the two above does not.
    */
   let generation = 0;
   let detachEvent: (() => void) | undefined;

@@ -2946,7 +2946,21 @@ export const SCENARIOS: Scenario[] = [
         message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon.",
         hint: "Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.",
       }));
-      return renderApp(store, controller, daemon);
+      // Retry has two halves - re-probe and re-dial - and `scenarioDaemon` records only the
+      // probe, so a Retry that had quietly stopped dialling would still look busy. This counts
+      // the dial at the boundary the browser can observe: no daemon exists to connect to on a
+      // scenario page, so "the app asked the controller to connect" is as far as an e2e test can
+      // follow it, and it is the step that goes missing. Left un-dialled deliberately - the store
+      // stays in `error`, so the panel under test stays on screen. Nothing else in this scenario
+      // calls `connect`: `LocalDaemonProvider`'s `onRunning` only counts here, and a failed
+      // daemon never reports running, so the screenshot of this fixture is unaffected.
+      const scenarioController: Controller = {
+        ...controller,
+        async connect() {
+          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+        },
+      };
+      return renderApp(store, scenarioController, daemon);
     },
   },
   {

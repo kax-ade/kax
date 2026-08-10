@@ -38,6 +38,49 @@ const CHAT_PANE = "Chats";
 const FILE_PANE = "Files (Workspace)";
 const PANES = [CHAT_PANE, FILE_PANE];
 
+/**
+ * A session tab that **only the persisted layout** can bring back.
+ *
+ * Every restore assertion aimed at `session-editor` is vacuous, and measurably so:
+ * `AppShell` re-opens the *active* session from its own effect on every boot, so
+ * that tab is a live open rather than a restore. Replace the editor serializer's
+ * `canSerialize()` with `return false` - session tabs then never persist at all -
+ * and every such assertion stays green, including the `[data-cadre-session-pane]`
+ * count, which the same live open satisfies.
+ *
+ * This id is nobody's active session and no scenario seeds it, so nothing on the
+ * boot path can recreate it. After a reload it is on screen if and only if the
+ * serializer wrote it and `deserializeSessionEditor` read it back. It does not
+ * exist in the store either, which is deliberate: an unknown session cannot move
+ * the file tree, so it can be opened in the middle of a roots assertion without
+ * changing what that assertion measures.
+ */
+const RESTORE_ONLY_SESSION = "session-restore-only";
+
+/** Open {@link RESTORE_ONLY_SESSION} as an extra tab and wait for its pane. */
+async function openRestoreOnlySession(page: Page): Promise<void> {
+  await page.evaluate((id) => window.__cadreWorkbench!.panes.openSession(id), RESTORE_ONLY_SESSION);
+  await expect(page.locator(`[data-cadre-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
+}
+
+/**
+ * The assertion that a session tab came back from storage rather than from the boot.
+ *
+ * The tab is **selected**, not merely counted. An input the editor part cannot deserialize comes
+ * back as an "unknown editor" placeholder that still carries the serialized label, so a label match
+ * on its own would accept a registration that arrived too late to be used - which is the other half
+ * of the failure this test exists for.
+ */
+async function expectRestoreOnlySession(page: Page): Promise<void> {
+  const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
+  expect(
+    tabs.some((text) => text.includes(RESTORE_ONLY_SESSION)),
+    `the restore-only session tab is missing from ${tabs} - is the editor serializer registered?`,
+  ).toBe(true);
+  await page.locator(".tabs-container .tab", { hasText: RESTORE_ONLY_SESSION }).click();
+  await expect(page.locator(`[data-cadre-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
+}
+
 test.describe("layout contracts", () => {
   test("every mounted part has a non-zero box", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
@@ -375,11 +418,14 @@ test.describe("project roots in the explorer", () => {
     await selectProject(page, "sidecar");
     await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
 
+    // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here.
+    await openRestoreOnlySession(page);
+
     await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
-    expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
+    await expectRestoreOnlySession(page);
   });
 
   /**
@@ -549,11 +595,14 @@ test.describe("project roots in the explorer", () => {
       { uri: CADRE_ROOT, name: "cadre" },
     ]);
 
+    // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here.
+    await openRestoreOnlySession(page);
+
     await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
-    expect(tabs.some((text) => text.includes("session-editor")), `session tab missing from ${tabs}`).toBe(true);
+    await expectRestoreOnlySession(page);
     // And the roots are back, rebuilt from the store rather than from a stale
     // workspace file: the config lives in an in-memory provider on purpose.
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
@@ -843,18 +892,16 @@ test.describe("restart persistence", () => {
     await gotoScenario(page, "workbench-shell");
     await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
+    // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here, and
+    // neither would the `[data-cadre-session-pane]` count below - the boot's own
+    // live open satisfies both.
+    await openRestoreOnlySession(page);
 
     await reloadWorkbench(page);
 
     const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
     expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
-    expect(
-      tabs.some((text) => text.includes("session-editor")),
-      `session tab missing from ${tabs} - is the editor serializer registered?`,
-    ).toBe(true);
-    // The restored session tab is a real session editor, not an "unknown editor"
-    // placeholder, and its pane rendered.
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
+    await expectRestoreOnlySession(page);
   });
 
   /**
