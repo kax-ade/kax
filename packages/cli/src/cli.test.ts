@@ -48,6 +48,51 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["spawn", "--vendor", "claude"])).not.toHaveProperty("model");
   });
 
+  it("parses run, keeping the wrapped CLI's own flags out of its own parse", () => {
+    expect(parseCliArgs(["run", "claude"])).toEqual({
+      cmd: "run", vendor: "claude", cwd: process.cwd(), url: "ws://127.0.0.1:7878", cliArgs: [],
+    });
+    // `--model` before `--` is the *binding's* (recorded, §2); after it, passthrough. Folding both
+    // into one parse would make the same spelling mean two different things.
+    const parsed = parseCliArgs([
+      "run", "claude", "--cwd", "/w", "--model", "opus", "--url", "ws://h:1",
+      "--", "--model", "sonnet", "--dangerously-skip-permissions",
+    ]);
+    expect(parsed).toEqual({
+      cmd: "run", vendor: "claude", cwd: "/w", url: "ws://h:1", model: "opus",
+      cliArgs: ["--model", "sonnet", "--dangerously-skip-permissions"],
+    });
+  });
+
+  it("refuses passthrough flags that would decouple the CLI from the session CADRE is tracking", () => {
+    // `cliArgs` is appended *after* the `--session-id <uuid>` the daemon minted, so these would win
+    // at the CLI: the transcript tail would watch a file nobody writes, and the guard that refuses a
+    // second CLI on one transcript reads the structured args, not this array.
+    for (const flag of ["--session-id", "--resume", "-r", "--continue", "-c", "--fork-session"]) {
+      const parsed = parseCliArgs(["run", "claude", "--", flag, "x"]);
+      expect(parsed.cmd, flag).toBe("error");
+      expect(parsed, flag).toMatchObject({ message: expect.stringContaining(flag) });
+    }
+    // `--flag=value` is the same flag.
+    expect(parseCliArgs(["run", "claude", "--", "--resume=abc"]).cmd).toBe("error");
+    // Anything else passes through untouched.
+    expect(parseCliArgs(["run", "claude", "--", "--verbose", "--add-dir", "/x"])).toMatchObject({
+      cmd: "run", cliArgs: ["--verbose", "--add-dir", "/x"],
+    });
+  });
+
+  it("refuses run for codex, naming why rather than failing later", () => {
+    // codex-cli 0.147.0 cannot pin a session id for an interactive session (design §5.3), so a
+    // wrapper would have to guess which rollout is ours — the race §3.1 exists to remove.
+    const parsed = parseCliArgs(["run", "codex"]);
+    expect(parsed.cmd).toBe("error");
+    expect(parsed).toMatchObject({ message: expect.stringContaining("cannot pin a session id") });
+    expect(parseCliArgs(["run"]).cmd).toBe("error");
+    expect(parseCliArgs(["run", "claude", "extra"])).toMatchObject({
+      cmd: "error", message: expect.stringContaining("go after `--`"),
+    });
+  });
+
   it("parses --relay-only for relay-mode spawns", () => {
     const parsed = parseCliArgs(["spawn", "--vendor", "claude", "--machine", "m-1", "--relay-only"]);
     expect(parsed).toMatchObject({ cmd: "spawn", machine: "m-1", relayOnly: true });
@@ -136,6 +181,22 @@ describe("main", () => {
     const code = await main(["nope"], io);
     expect(code).toBe(2);
     expect(errs.join("\n")).toMatch(/usage/i);
+  });
+
+  it("refuses `cadre run` where there is no terminal, rather than attaching one it cannot drive", async () => {
+    const errs: string[] = [];
+    const io: CliIo = {
+      stdout: () => {}, stderr: (l) => errs.push(l), input: new AsyncEventQueue<string>(),
+      userId: "u", name: "cli", waitForShutdown: () => Promise.resolve(),
+      // The shape `bin.ts` produces on a pipe: no size to create the binding at, no raw mode.
+      terminal: () => undefined,
+    };
+    const code = await main(["run", "claude"], io);
+    expect(code).toBe(1);
+    expect(errs.join("\n")).toMatch(/interactive terminal/);
+    // And the same when the host supplies no terminal factory at all.
+    const { terminal: _dropped, ...noTerminal } = io;
+    expect(await main(["run", "claude"], noTerminal)).toBe(1);
   });
 
   it("prints configured bindings", async () => {

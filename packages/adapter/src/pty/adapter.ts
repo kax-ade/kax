@@ -81,6 +81,54 @@ export function claudePtyArgv(opts: SpawnOptions): string[] {
   return argv;
 }
 
+/**
+ * Environment variables removed from the child's inherited environment.
+ *
+ * `CLAUDE_CODE_CHILD_SESSION=1` is the marker Claude Code sets for processes it spawns inside one of
+ * its own sessions, and a CLI that sees it **turns transcript saving off** — measured, from a live
+ * wrapper launch: the TUI came up with *"Transcript saving is off — inherited
+ * CLAUDE_CODE_CHILD_SESSION marker · restart with CLAUDE_CODE_FORCE_SESSION_PERSISTENCE"* on its
+ * status line. In `pty` mode the transcript is not a nice-to-have, it is the **only** structure
+ * channel there is (§3.1, invariant I4), so inheriting that marker silently costs every chat view its
+ * entire event stream while the terminal looks perfectly healthy.
+ *
+ * The daemon inherits its own environment from whoever started it, so this is not a hypothetical: a
+ * developer who runs `cadre up` from inside a Claude Code session hands the marker to every session
+ * they subsequently wrap.
+ *
+ * Removed rather than answered with `CLAUDE_CODE_FORCE_SESSION_PERSISTENCE`: the marker is simply
+ * false here — a daemon-owned interactive CLI is not a subprocess turn of another session — and
+ * overriding the consequence would also override a user who set the force flag off deliberately.
+ *
+ * Deliberately *not* stripped: `CLAUDE_CODE_SESSION_ID`, which names the launching session. It is
+ * equally untrue for the child, but nothing observed depends on it, and a list of "variables that
+ * look wrong" is a list that grows without evidence.
+ */
+export const STRIPPED_CHILD_ENV = ["CLAUDE_CODE_CHILD_SESSION"] as const;
+
+/** The child's environment: the daemon's, minus the markers above, plus the binding's overrides. */
+export function ptyChildEnv(
+  base: NodeJS.ProcessEnv,
+  overrides: Record<string, string> | undefined,
+): Record<string, string | undefined> {
+  // Merged over the daemon's own, exactly as the SDK adapter does: handing the child a bare
+  // `{ ANTHROPIC_BASE_URL }` would strip PATH and its credentials.
+  const env: Record<string, string | undefined> = { ...base, ...(overrides ?? {}) };
+  // Compared case-insensitively, because Windows environment names are: a `{...process.env}` spread
+  // produces a plain object carrying whatever case the environment block happened to use, so an
+  // exact-match delete would leave `Claude_Code_Child_Session` in place — and the child would read it
+  // back under the canonical name and disable its transcript anyway.
+  //
+  // Deleted, not set to `undefined`: node-pty builds the child's block from the object's own keys, so
+  // a key present with an undefined value can still reach the child as an empty string — which is
+  // still "set" as far as a `process.env.X !== undefined` check is concerned.
+  const stripped = new Set<string>(STRIPPED_CHILD_ENV.map((name) => name.toLowerCase()));
+  for (const name of Object.keys(env)) {
+    if (stripped.has(name.toLowerCase())) delete env[name];
+  }
+  return env;
+}
+
 export interface ClaudePtyDeps {
   /** Test seam. Production resolves the real `claude` and launches a real PTY. */
   spawnPty?: (options: SpawnPtyOptions) => PtyHandle;
@@ -110,9 +158,7 @@ export class ClaudePtyAdapter implements AgentAdapter {
       cwd: opts.cwd,
       cols: opts.cols ?? DEFAULT_PTY_COLS,
       rows: opts.rows ?? DEFAULT_PTY_ROWS,
-      // Merged over the daemon's own, exactly as the SDK adapter does: handing the child a bare
-      // `{ ANTHROPIC_BASE_URL }` would strip PATH and its credentials.
-      env: { ...process.env, ...(opts.env ?? {}) },
+      env: ptyChildEnv(process.env, opts.env),
     });
     return new PtySession(handle, args, args.sessionId ?? args.resume);
   }

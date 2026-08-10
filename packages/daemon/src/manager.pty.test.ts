@@ -773,3 +773,168 @@ describe("no optimistic rendering in pty mode (§7.2 R2)", () => {
     await h.mgr.stopAll();
   });
 });
+
+/**
+ * `live_session`, read back (§2.2, §3.4's lifetime rule).
+ *
+ * P2 wrote this table and nothing read it, which made every row an unverified claim. A row can only
+ * survive a daemon that *died* — `retirePty` and `stopAll` clear the rest — so at startup each one is
+ * either a PTY whose process went with its daemon, or one that is somehow still running and which no
+ * new daemon can drive.
+ */
+describe("reading live_session back (§2.2)", () => {
+  /** A row timestamp after the injected boot time below, so the pid decides on its own. */
+  const NOW = "2026-08-11T00:00:00.000Z";
+  const BOOTED_AT = Date.parse("2026-08-10T00:00:00.000Z");
+
+  function seeded(rows: LiveSessionRecord[]): ConversationStore & { live: Map<string, LiveSessionRecord> } {
+    const store = liveSessionStore();
+    for (const row of rows) store.live.set(row.nativeSessionId, row);
+    return store;
+  }
+
+  function managerWith(
+    store: ConversationStore,
+    alive: (pid: number) => boolean,
+    adapters: AgentAdapter[] = [],
+  ): { mgr: SessionManager; events: DaemonEventMsg[] } {
+    const registry = new AdapterRegistry();
+    for (const adapter of adapters) registry.register(adapter);
+    const events: DaemonEventMsg[] = [];
+    const mgr = new SessionManager({
+      registry, newId: () => "s-1", newConversationId: () => "c-1", now: () => "T",
+      conversations: store, isProcessAlive: alive, bootedAt: () => BOOTED_AT,
+    });
+    mgr.onEvent((event) => events.push(event));
+    return { mgr, events };
+  }
+
+  const ctx = { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: () => {} };
+  const errorsIn = (events: DaemonEventMsg[]): string =>
+    events
+      .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "error")
+      .map((e) => JSON.stringify(e.event.data)).join();
+
+  it("reaps the rows whose process is gone, and keeps the ones still running", async () => {
+    const store = seeded([
+      { nativeSessionId: "dead-1", pid: 111, cwd: "/a", startedAt: "T0" },
+      { nativeSessionId: "alive-1", pid: 222, cwd: "/b", startedAt: "T0" },
+    ]);
+    const { mgr } = managerWith(store, (pid) => pid === 222);
+    const foreign = await mgr.reconcileLiveSessions();
+    expect(foreign).toEqual([{ nativeSessionId: "alive-1", pid: 222, cwd: "/b", startedAt: "T0" }]);
+    // The reaped row is gone from the table, not merely from memory: left there it accumulates and
+    // every later reader believes it.
+    expect([...store.live.keys()]).toEqual(["alive-1"]);
+    await mgr.stopAll();
+  });
+
+  it("refuses to resume a transcript a surviving terminal is still writing (I1 across a restart)", async () => {
+    const store = seeded([{ nativeSessionId: "native-1", pid: 222, cwd: "/b", startedAt: "T0" }]);
+    const { adapter, starts } = ptyAdapter();
+    const { mgr, events } = managerWith(store, () => true, [adapter]);
+    await mgr.reconcileLiveSessions();
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty", resume: "native-1" } },
+      ctx,
+    );
+    await flush();
+    // `conversationOf` cannot catch this: the conversation belongs to a daemon that no longer exists.
+    expect(starts).toHaveLength(0);
+    expect(errorsIn(events)).toMatch(/still being run by pid 222/);
+    await mgr.stopAll();
+  });
+
+  it("lets the resume through once that process is gone, without waiting for another restart", async () => {
+    const store = seeded([{ nativeSessionId: "native-1", pid: 222, cwd: "/b", startedAt: NOW }]);
+    const cleared: string[] = [];
+    store.clearLiveSession = async (id) => { cleared.push(id); store.live.delete(id); };
+    const { adapter, starts } = ptyAdapter();
+    let running = true;
+    const { mgr, events } = managerWith(store, () => running, [adapter]);
+    await mgr.reconcileLiveSessions();
+    running = false;
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty", resume: "native-1" } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).not.toMatch(/still being run/);
+    expect(starts).toHaveLength(1);
+    // The stale row was *cleared*, not merely overwritten by the new PTY's own record: asserting the
+    // key still exists proves nothing, because `recordLivePty` rewrites that same key a moment later.
+    expect(cleared).toContain("native-1");
+    await mgr.stopAll();
+  });
+
+  it("treats a row from before this machine booted as dead, whoever holds the pid now", async () => {
+    // The pid-reuse case §3.3 warns about, bounded. Without this a long-lived unrelated process that
+    // inherited the number keeps the row alive across every future restart, and the user is told to
+    // end a process that has nothing to do with them — with no way out.
+    const store = seeded([
+      { nativeSessionId: "before-boot", pid: 222, cwd: "/b", startedAt: "2020-01-01T00:00:00.000Z" },
+      { nativeSessionId: "after-boot", pid: 222, cwd: "/b", startedAt: NOW },
+      // An unparseable timestamp is not evidence of anything, so the pid alone decides.
+      { nativeSessionId: "unparseable", pid: 222, cwd: "/b", startedAt: "T0" },
+    ]);
+    const { mgr } = managerWith(store, () => true);
+    const foreign = await mgr.reconcileLiveSessions();
+    expect(foreign.map((row) => row.nativeSessionId).sort()).toEqual(["after-boot", "unparseable"]);
+    expect([...store.live.keys()].sort()).toEqual(["after-boot", "unparseable"]);
+    await mgr.stopAll();
+  });
+
+  it("retries a busy database rather than leaving the guard empty for the daemon's whole life", async () => {
+    // The realistic failure is SQLITE_BUSY from another process touching cadre.db. Giving up on the
+    // first one disables the guard silently — the failure mode with no symptom until two CLIs are
+    // writing one transcript.
+    const store = seeded([{ nativeSessionId: "native-1", pid: 222, cwd: "/b", startedAt: NOW }]);
+    const rows = [...store.live.values()];
+    let calls = 0;
+    store.liveSessions = async () => {
+      calls += 1;
+      if (calls < 3) throw new Error("SQLITE_BUSY: database is locked");
+      return rows;
+    };
+    const { mgr } = managerWith(store, () => true);
+    expect((await mgr.reconcileLiveSessions()).map((r) => r.nativeSessionId)).toEqual(["native-1"]);
+    expect(calls).toBe(3);
+    await mgr.stopAll();
+  });
+
+  it("never refuses a fresh wrapper launch, which pins no native id of its own", async () => {
+    const store = seeded([{ nativeSessionId: "native-1", pid: 222, cwd: "/b", startedAt: "T0" }]);
+    const { adapter, starts } = ptyAdapter();
+    const { mgr, events } = managerWith(store, () => true, [adapter]);
+    await mgr.reconcileLiveSessions();
+    // `cadre run` names no session: the daemon mints the id, so a collision is impossible and the
+    // guard must not fire on the common case.
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { mode: "pty" } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).toBe("");
+    expect(starts).toHaveLength(1);
+    await mgr.stopAll();
+  });
+
+  it("is a no-op for a store that cannot answer, rather than a boot failure", async () => {
+    const bare: ConversationStore = {
+      async createConversation() {}, async getConversation() { return null; },
+      async recordArtifact() {}, async artifactsFor() { return []; },
+      async conversationForNativeId() { return null; },
+      async openBinding() {}, async closeBinding() {}, async liveBinding() { return null; },
+      async bindingHistory() { return []; }, async close() {},
+    };
+    const { mgr } = managerWith(bare, () => true);
+    expect(await mgr.reconcileLiveSessions()).toEqual([]);
+    await mgr.stopAll();
+
+    const broken = liveSessionStore();
+    broken.liveSessions = async () => { throw new Error("database is locked"); };
+    const second = managerWith(broken, () => true);
+    expect(await second.mgr.reconcileLiveSessions()).toEqual([]);
+    await second.mgr.stopAll();
+  });
+});
