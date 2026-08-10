@@ -60,7 +60,10 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   const dot = first.locator("> *").nth(3);
   const dotBox = (await dot.boundingBox())!;
   expect(timeBox.x).toBeLessThan(dotBox.x);
-  await expect(dot).toHaveAttribute("aria-label", "running session");
+  // The dot is decorative now, with the status stated in words in the row's own accessible name:
+  // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
+  await expect(dot).toHaveAttribute("title", "running session");
+  await expect(first).toHaveAttribute("aria-label", /running/);
   await expect(chats.getByLabel("read-only")).toHaveCount(0);
 
   // Neither the time nor the dot is pushed out of the row: a `time.x < dot.x` check alone passes
@@ -323,9 +326,10 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
     expect(box.width).toBeLessThan(viewportBox!.width * 0.85);
   }
 
-  // The other human is named; the reader is not, because the side already says so.
-  await expect(viewport.getByText("Bea", { exact: true })).toHaveCount(1);
-  await expect(viewport.getByText("You", { exact: true })).toHaveCount(0);
+  // The other human is named *on screen*; the reader is not, because the side already says so.
+  // `:not(.sr-only)` is the whole point: every turn now carries its speaker for a linear reading
+  // (see `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
+  await expect(viewport.locator("[data-turn-speaker]:not(.sr-only)")).toHaveText(["Bea"]);
 
   // Same side as the agent, different bubble - asserted per channel rather than on a concatenated
   // string, which would stay green with the fills flattened as long as the borders still differed.
@@ -364,6 +368,9 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const overflowing = () =>
     viewport.evaluate((root) =>
       [root, ...root.querySelectorAll<HTMLElement>("*")]
+        // `sr-only` is a 1px box that clips its text on purpose - that is what makes it invisible -
+        // so it overflows by construction and says nothing about layout.
+        .filter((node) => !node.classList.contains("sr-only"))
         .filter((node) => node.scrollWidth > node.clientWidth + 1)
         .map((node) => `${node.tagName}.${node.className}`),
     );

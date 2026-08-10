@@ -14,6 +14,46 @@ export interface MultiMachineTransportOptions {
   log?: RelayTransportClientOptions["log"];
   clientHello?: { userId: string; name: string };
   clientFactory?: (machineId: string) => SessionTransport;
+  /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
+  dialBackoff?: { baseMs?: number; maxMs?: number };
+  /** The clock the backoff window is measured against. Test hook. */
+  now?: () => number;
+}
+
+/**
+ * Doubling from a second, capped at half a minute - the same shape (and the same reasoning) as the
+ * client's own redial in `store/controller.ts`.
+ *
+ * The cap rather than an attempt limit is what makes this bounded: a machine that is unreachable
+ * because its daemon is restarting should be picked up again without anyone pressing anything, and
+ * one dial per 30 s is not a loop. Giving up permanently would trade this defect for its mirror
+ * image - a machine that is online everywhere except in this client, forever.
+ */
+export const DIAL_BASE_MS = 1_000;
+export const DIAL_MAX_MS = 30_000;
+
+/** Why a machine is not in the pool, and when it is worth trying again. */
+export interface MachineDialFailure {
+  machineId: string;
+  /** Consecutive failed dials. Resets to zero the moment one succeeds. */
+  attempts: number;
+  /** What the last dial said. */
+  reason: string;
+  /** Epoch ms; {@link MultiMachineTransport.addMachine} declines to dial before this. */
+  retryAfter: number;
+}
+
+/**
+ * A machine's dial state changed.
+ *
+ * An absent `failure` means **nothing is being held against this machine** - which is not the same
+ * as "it is in the pool": `removeMachine` and `close` clear the record for a machine that is
+ * deliberately gone, and they emit exactly this shape. Ask {@link MultiMachineTransport.connectedMachines}
+ * for membership; this event answers only "is there a dial failure to report".
+ */
+export interface MachineDialChange {
+  machineId: string;
+  failure?: MachineDialFailure;
 }
 
 export class MultiMachineTransport implements SessionTransport {
@@ -35,6 +75,9 @@ export class MultiMachineTransport implements SessionTransport {
   private everHadMember = false;
   /** Set by {@link close}: from then on an emptying pool is our own doing, not news. */
   private closed = false;
+  /** Machines whose last dial failed, and the window before the next one. See {@link addMachine}. */
+  private readonly failures = new Map<string, MachineDialFailure>();
+  private readonly dialHandlers = new Set<(change: MachineDialChange) => void>();
 
   constructor(private readonly options: MultiMachineTransportOptions) {}
 
@@ -42,12 +85,45 @@ export class MultiMachineTransport implements SessionTransport {
     // Machines are connected dynamically by addMachine().
   }
 
+  /**
+   * Dial a machine into the pool.
+   *
+   * **A failed dial resolves rather than rejecting, and that is deliberate**: every caller fires and
+   * forgets (the fan-out reconciler runs off a store subscription), so a rejection would be an
+   * unhandled one in the one place it could not be reported from. The signal is state instead -
+   * {@link machineDialFailure} and {@link onMachineDialChange} - which is also what a caller needs
+   * in order to stop drawing the machine as reachable.
+   *
+   * **A machine in its backoff window is not dialled at all.** Without that this method is a hot
+   * loop by construction: the reconciler runs on *every* store update, which includes every
+   * transcript line, so an unreachable-but-registry-online machine used to get a fresh HTTP
+   * challenge plus verify plus socket.io attempt for as long as an agent kept talking.
+   */
   async addMachine(machineId: string): Promise<void> {
     // A closed pool stays closed. Without this a caller still holding a reference - the fan-out
     // reconciler runs off a store subscription - could repopulate a transport nobody is reading.
     if (this.closed || this.clients.has(machineId)) return;
-    const client = this.createClient(machineId);
-    const unsubscribe = this.subscribe(machineId, client);
+    const held = this.failures.get(machineId);
+    if (held && this.clock() < held.retryAfter) return;
+    /**
+     * Building the client and subscribing to it are inside the guard too.
+     *
+     * Both can throw - `subscribe` says so explicitly, and a `clientFactory` is a caller's code -
+     * and a throw here used to leave `addMachine` **rejecting**, with no failure recorded. That is
+     * both halves of this defect back again: an unhandled rejection at a `void`ed call site, and a
+     * machine with no window, re-attempted on the next store update.
+     */
+    let client: SessionTransport;
+    let unsubscribe: () => void;
+    try {
+      client = this.createClient(machineId);
+      unsubscribe = this.subscribe(machineId, client);
+    } catch (err) {
+      // Nothing reached the maps, and `subscribe` releases its own partial subscriptions before it
+      // rethrows - so a window is the whole of the cleanup owed here.
+      this.recordDialFailure(machineId, err);
+      return;
+    }
     this.clients.set(machineId, client);
     this.unsubscribers.set(machineId, unsubscribe);
     this.everHadMember = true;
@@ -64,16 +140,48 @@ export class MultiMachineTransport implements SessionTransport {
       };
       client.send({ type: "client.hello", ...hello });
       client.send({ type: "session.list" });
-    } catch {
-      if (this.clients.get(machineId) === client) this.clients.delete(machineId);
-      if (this.unsubscribers.get(machineId) === unsubscribe) this.unsubscribers.delete(machineId);
+      this.clearDialFailure(machineId);
+    } catch (err) {
+      // Whether this dial still speaks for the machine. `connect()` is several round trips long, and
+      // `removeMachine` or `close` can land inside it - after which this failure is nobody's news:
+      // recording it would mark a machine the caller deliberately dropped as unreachable, and on a
+      // closed pool it would repopulate state `close` had just cleared.
+      const current = this.clients.get(machineId) === client;
+      if (current) {
+        this.clients.delete(machineId);
+        if (this.unsubscribers.get(machineId) === unsubscribe) this.unsubscribers.delete(machineId);
+        this.pruneMachineSessions(machineId);
+      }
       unsubscribe();
-      this.pruneMachineSessions(machineId);
       await this.closeClient(client);
+      if (!current || this.closed) return;
+      this.recordDialFailure(machineId, err);
       // Every member this pool ever had has now failed or gone. `connect()` resolved the moment it
       // was called, so without this the engine reports a healthy fan-out that can reach nothing.
       this.announceCloseIfEmpty(`no machine in the pool could be reached (last: "${machineId}")`);
     }
+  }
+
+  /** Why this machine is not in the pool, or undefined when nothing is wrong with it. */
+  machineDialFailure(machineId: string): MachineDialFailure | undefined {
+    return this.failures.get(machineId);
+  }
+
+  /** Every machine the pool currently cannot reach. */
+  machineDialFailures(): MachineDialFailure[] {
+    return [...this.failures.values()];
+  }
+
+  /**
+   * A machine became unreachable, or reachable again.
+   *
+   * The one signal a caller can drive a UI and a retry timer from: a row that says "online" for a
+   * machine whose commands are being dropped is worse than an offline one, and a backoff window
+   * nobody schedules against is only retried by whatever store traffic happens to arrive next.
+   */
+  onMachineDialChange(handler: (change: MachineDialChange) => void): () => void {
+    this.dialHandlers.add(handler);
+    return () => this.dialHandlers.delete(handler);
   }
 
   removeMachine(machineId: string): void {
@@ -82,6 +190,9 @@ export class MultiMachineTransport implements SessionTransport {
     this.unsubscribers.get(machineId)?.();
     this.unsubscribers.delete(machineId);
     this.pruneMachineSessions(machineId);
+    // Asked for, so there is nothing wrong with the machine any more. Keeping the record would hold
+    // a machine that went offline and came back in a backoff window it did not earn.
+    this.clearDialFailure(machineId);
     if (client) void this.closeClient(client);
   }
 
@@ -218,7 +329,51 @@ export class MultiMachineTransport implements SessionTransport {
     this.clients.clear();
     this.unsubscribers.clear();
     this.sessionMachine.clear();
+    // Announced, not merely forgotten: a subscriber holding "machine unreachable" for a pool that no
+    // longer exists would keep a row marked unreachable after the connection it belonged to is gone.
+    for (const machineId of [...this.failures.keys()]) this.clearDialFailure(machineId);
+    this.dialHandlers.clear();
     await Promise.all(clients.map((client) => this.closeClient(client)));
+  }
+
+  private clock(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  /**
+   * Remember that this machine could not be dialled, and widen its window.
+   *
+   * `attempts` counts *consecutive* failures, so the window doubles only while the machine keeps
+   * refusing. A machine that connects and is then dropped by its daemon starts again from the base
+   * interval, because {@link clearDialFailure} ran on the successful dial - which is the honest
+   * reading of "it worked, then it stopped working", and still bounds a flapping member to one dial
+   * per {@link DIAL_BASE_MS} instead of one per store update.
+   */
+  private recordDialFailure(machineId: string, err: unknown): void {
+    const attempts = (this.failures.get(machineId)?.attempts ?? 0) + 1;
+    const baseMs = this.options.dialBackoff?.baseMs ?? DIAL_BASE_MS;
+    const maxMs = this.options.dialBackoff?.maxMs ?? DIAL_MAX_MS;
+    const failure: MachineDialFailure = {
+      machineId,
+      attempts,
+      reason: err instanceof Error ? err.message : String(err),
+      retryAfter: this.clock() + Math.min(baseMs * 2 ** (attempts - 1), maxMs),
+    };
+    this.failures.set(machineId, failure);
+    this.announceDialChange({ machineId, failure });
+  }
+
+  private clearDialFailure(machineId: string): void {
+    if (!this.failures.delete(machineId)) return;
+    this.announceDialChange({ machineId });
+  }
+
+  private announceDialChange(change: MachineDialChange): void {
+    for (const handler of [...this.dialHandlers]) {
+      try {
+        handler(change);
+      } catch { /* a subscriber's problem, not this pool's */ }
+    }
   }
 
   private createClient(machineId: string): SessionTransport {
@@ -288,6 +443,11 @@ export class MultiMachineTransport implements SessionTransport {
         this.pruneMachineSessions(machineId);
         release();
         void this.closeClient(client);
+        // A member that died is as unreachable as one that never answered, and the reconciler that
+        // re-adds it runs on every store update. Without a window here a daemon that accepts a
+        // socket and drops it immediately is re-dialled per transcript line, which is the same hot
+        // loop the failed-dial path exists to stop.
+        this.recordDialFailure(machineId, new Error(info.reason ?? `machine "${machineId}" disconnected`));
         this.announceCloseIfEmpty(info.reason ?? `machine "${machineId}" disconnected`);
       });
     } catch (err) {

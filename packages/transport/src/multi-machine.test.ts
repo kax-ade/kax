@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
-import { MultiMachineTransport } from "./multi-machine.js";
+import {
+  MultiMachineTransport,
+  type MachineDialChange,
+  type MultiMachineTransportOptions,
+} from "./multi-machine.js";
 import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
 class FakeRelayClient implements SessionTransport {
@@ -111,13 +115,16 @@ const summary = (sessionId: string, machineId: string): SessionSummary => ({
   class: "app-managed",
 });
 
-function makeTransport(failures = new Set<string>()) {
+function makeTransport(failures = new Set<string>(), extra: Partial<MultiMachineTransportOptions> = {}) {
   const clients = new Map<string, FakeRelayClient>();
+  /** How many times each machine has been dialled - one client is built per dial. */
+  const dials = new Map<string, number>();
   const transport = new MultiMachineTransport({
     relayUrl: "http://relay.test",
     identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
     clientHello: { userId: "u-1", name: "User One" },
     clientFactory: (machineId) => {
+      dials.set(machineId, (dials.get(machineId) ?? 0) + 1);
       const client = new FakeRelayClient(
         machineId,
         failures.has(machineId) ? new Error("machine.join denied") : undefined,
@@ -125,8 +132,9 @@ function makeTransport(failures = new Set<string>()) {
       clients.set(machineId, client);
       return client;
     },
+    ...extra,
   });
-  return { transport, clients };
+  return { transport, clients, dials };
 }
 
 function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = false) {
@@ -625,6 +633,200 @@ describe("MultiMachineTransport", () => {
       transport.removeMachine("m-a");
 
       expect(client.subscriptionCount).toBe(0);
+    });
+  });
+
+  /**
+   * A failed dial used to leave no trace at all: the `catch` swallowed it, so the caller re-queued
+   * the machine on its very next store update - and the fan-out reconciler is subscribed to every
+   * store update, transcript lines included. An unreachable-but-registry-online machine therefore
+   * got a continuous HTTP challenge + verify + socket.io attempt for as long as an agent kept
+   * talking, while nothing anywhere could say the machine was not reachable.
+   */
+  describe("dial failures", () => {
+    /** A pool on a clock the test owns, with a 10 ms/40 ms backoff so the numbers are readable. */
+    function makeBackoffTransport(failures: Set<string>) {
+      let now = 1_000;
+      const made = makeTransport(failures, {
+        now: () => now,
+        dialBackoff: { baseMs: 10, maxMs: 40 },
+      });
+      return { ...made, advance: (ms: number) => { now += ms; }, at: () => now };
+    }
+
+    it("declines to dial again while the backoff window is open", async () => {
+      const { transport, dials, advance } = makeBackoffTransport(new Set(["m-a"]));
+
+      await transport.addMachine("m-a");
+      // What the reconciler does on the next transcript line, and the line after that.
+      await transport.addMachine("m-a");
+      advance(9);
+      await transport.addMachine("m-a");
+
+      expect(dials.get("m-a")).toBe(1);
+      expect(transport.machineDialFailure("m-a")?.attempts).toBe(1);
+    });
+
+    it("widens the window with each consecutive failure, up to the cap", async () => {
+      const { transport, advance, at } = makeBackoffTransport(new Set(["m-a"]));
+
+      await transport.addMachine("m-a");
+      expect(transport.machineDialFailure("m-a")!.retryAfter).toBe(at() + 10);
+
+      advance(10);
+      await transport.addMachine("m-a");
+      expect(transport.machineDialFailure("m-a")!.retryAfter).toBe(at() + 20);
+
+      advance(20);
+      await transport.addMachine("m-a");
+      expect(transport.machineDialFailure("m-a")!.retryAfter).toBe(at() + 40);
+
+      // Capped: the fourth failure would otherwise ask for 80 ms.
+      advance(40);
+      await transport.addMachine("m-a");
+      expect(transport.machineDialFailure("m-a")!.attempts).toBe(4);
+      expect(transport.machineDialFailure("m-a")!.retryAfter).toBe(at() + 40);
+    });
+
+    it("dials again once the window has passed, and forgets the failure when the dial works", async () => {
+      const failures = new Set(["m-a"]);
+      const { transport, dials, advance } = makeBackoffTransport(failures);
+      const changes: MachineDialChange[] = [];
+      transport.onMachineDialChange((change) => changes.push(change));
+
+      await transport.addMachine("m-a");
+      failures.delete("m-a");
+      advance(10);
+      await transport.addMachine("m-a");
+
+      expect(dials.get("m-a")).toBe(2);
+      expect(transport.connectedMachines()).toEqual(["m-a"]);
+      expect(transport.machineDialFailure("m-a")).toBeUndefined();
+      expect(changes).toEqual([
+        { machineId: "m-a", failure: expect.objectContaining({ attempts: 1, reason: "machine.join denied" }) },
+        { machineId: "m-a" },
+      ]);
+    });
+
+    it("reports why the machine could not be reached", async () => {
+      const { transport } = makeBackoffTransport(new Set(["m-a"]));
+      const changes: MachineDialChange[] = [];
+      transport.onMachineDialChange((change) => changes.push(change));
+
+      await transport.addMachine("m-a");
+
+      expect(transport.machineDialFailures()).toEqual([
+        { machineId: "m-a", attempts: 1, reason: "machine.join denied", retryAfter: 1_010 },
+      ]);
+      expect(changes).toHaveLength(1);
+    });
+
+    it("puts a member whose socket died into the window rather than re-dialling at once", async () => {
+      // A daemon that accepts a socket and drops it is the same hot loop by another route: the dial
+      // succeeded, so nothing recorded a failure, and the reconciler re-added it immediately.
+      const { transport, clients, dials } = makeBackoffTransport(new Set());
+      await transport.addMachine("m-a");
+
+      clients.get("m-a")!.die("daemon restarted");
+      await transport.addMachine("m-a");
+
+      expect(dials.get("m-a")).toBe(1);
+      expect(transport.machineDialFailure("m-a")?.reason).toBe("daemon restarted");
+    });
+
+    it("clears the window for a machine the caller removed", async () => {
+      // `removeMachine` is the reconciler acting on a machine going offline. When it comes back the
+      // registry says so, and holding it in a window it did not earn would delay the reconnect.
+      const failures = new Set(["m-a"]);
+      const { transport, dials } = makeBackoffTransport(failures);
+      const changes: MachineDialChange[] = [];
+
+      await transport.addMachine("m-a");
+      transport.onMachineDialChange((change) => changes.push(change));
+      transport.removeMachine("m-a");
+      failures.delete("m-a");
+      await transport.addMachine("m-a");
+
+      expect(changes).toEqual([{ machineId: "m-a" }]);
+      expect(dials.get("m-a")).toBe(2);
+      expect(transport.connectedMachines()).toEqual(["m-a"]);
+    });
+
+    it("records a window when building the client throws, rather than rejecting", async () => {
+      // `createClient` and `subscribe` used to sit outside the guard, so a throw from either - a
+      // caller's `clientFactory`, a transport that refuses a subscription - rejected `addMachine`.
+      // Every caller `void`s it, so that was an unhandled rejection *and* a machine with no window.
+      const transport = new MultiMachineTransport({
+        relayUrl: "http://relay.test",
+        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        clientFactory: () => { throw new Error("no transport for this machine"); },
+      });
+      const changes: MachineDialChange[] = [];
+      transport.onMachineDialChange((change) => changes.push(change));
+
+      await expect(transport.addMachine("m-a")).resolves.toBeUndefined();
+
+      expect(transport.machineDialFailure("m-a")?.reason).toBe("no transport for this machine");
+      expect(changes).toHaveLength(1);
+      expect(transport.connectedMachines()).toEqual([]);
+    });
+
+    it("says nothing about a dial whose machine was removed while it was in flight", async () => {
+      // The removal is the caller's decision and it already knows. Recording the failure would mark
+      // a machine that is simply gone as unreachable, and arm a retry for it.
+      let refuse: (err: Error) => void = () => {};
+      const client = new FakeRelayClient("m-a");
+      client.connect = () => new Promise<void>((_resolve, reject) => { refuse = reject; });
+      const transport = new MultiMachineTransport({
+        relayUrl: "http://relay.test",
+        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        clientFactory: () => client,
+      });
+      const changes: MachineDialChange[] = [];
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      const dial = transport.addMachine("m-a");
+      transport.removeMachine("m-a");
+      transport.onMachineDialChange((change) => changes.push(change));
+      refuse(new Error("relay refused the join"));
+      await dial;
+
+      expect(transport.machineDialFailures()).toEqual([]);
+      expect(changes).toEqual([]);
+      // Nor is it an outage: the pool is empty because the caller emptied it.
+      expect(closes).toEqual([]);
+    });
+
+    it("says nothing about a dial that lost its race with close()", async () => {
+      let refuse: (err: Error) => void = () => {};
+      const client = new FakeRelayClient("m-a");
+      client.connect = () => new Promise<void>((_resolve, reject) => { refuse = reject; });
+      const transport = new MultiMachineTransport({
+        relayUrl: "http://relay.test",
+        identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+        clientFactory: () => client,
+      });
+
+      const dial = transport.addMachine("m-a");
+      await transport.close();
+      refuse(new Error("relay refused the join"));
+      await dial;
+
+      // `close()` cleared the failures; a dial settling afterwards must not repopulate them.
+      expect(transport.machineDialFailures()).toEqual([]);
+    });
+
+    it("stops claiming a machine is unreachable once the pool is closed", async () => {
+      const { transport } = makeBackoffTransport(new Set(["m-a"]));
+      await transport.addMachine("m-a");
+      const changes: MachineDialChange[] = [];
+      transport.onMachineDialChange((change) => changes.push(change));
+
+      await transport.close();
+
+      expect(changes).toEqual([{ machineId: "m-a" }]);
+      expect(transport.machineDialFailures()).toEqual([]);
     });
   });
 });

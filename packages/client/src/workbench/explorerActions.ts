@@ -183,7 +183,12 @@ export function registerExplorerActions(): Promise<void> {
       command: { id: DISCARD_COMMAND, title: "Discard worktree" },
       when: ContextKeyExpr.in("resource", DISCARDABLE_KEY),
     });
-  })();
+  })().catch((err: unknown) => {
+    // Not cached - see `panes.tsx` for the same guard and the same reason: a `??=` that holds a
+    // rejection makes the failure permanent for the page, which is what makes a retry pointless.
+    registered = undefined;
+    throw err;
+  });
   return registered;
 }
 

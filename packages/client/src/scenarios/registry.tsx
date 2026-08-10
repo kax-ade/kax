@@ -23,6 +23,8 @@ import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workben
 import { buildChatListModel } from "../components/session-list.js";
 import { detectWindows } from "../workbench/fsProvider.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
+import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
@@ -37,6 +39,7 @@ import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
 import { ChatList } from "../components/ChatList.js";
+import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
 import { AppProvider, useSessionState } from "../react/context.js";
@@ -47,6 +50,10 @@ import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
+import type { Theme } from "../theme/schema.js";
+import { Button } from "../components/ui/button.js";
+import { Input } from "../components/ui/input.js";
+import { Switch } from "../components/ui/switch.js";
 import { MockSessionTransport } from "./mock-transport.js";
 import {
   EDITOR_CWD,
@@ -170,6 +177,15 @@ export interface Scenario {
   title: string;
   description: string;
   render(): ReactElement;
+  /**
+   * Do **not** start the workbench for this scenario.
+   *
+   * One scenario needs it: the shell as it looks when `initWorkbench` failed - the connection bar
+   * and the rail over two empty part boxes, with the failure card on top. Faking that by starting a
+   * workbench and then reporting a problem would show a *working* window wearing an error message,
+   * which is the one thing the screenshot must not do.
+   */
+  startsWorkbench?: false;
 }
 
 interface ScenarioContext {
@@ -310,6 +326,24 @@ function publishWorktreeRoots(store: StoreApi<SessionState>): void {
       projects: scenarioScope(store.getState()).projects,
       worktrees: store.getState().worktrees,
     }),
+  );
+}
+
+/**
+ * The dirty-file badges, scoped exactly like the tree is - the same pairing as the worktree actions
+ * above, and computed by the same function `src/main.tsx` calls, so a screenshot of a decorated tree
+ * is evidence about the app rather than about the fixture.
+ */
+function publishScenarioFileDecorations(store: StoreApi<SessionState>): void {
+  const state = store.getState();
+  setFileDecorations(
+    worktreeFileDecorations({
+      projects: scenarioScope(state).projects,
+      worktrees: state.worktrees,
+      worktreeFiles: state.worktreeFiles,
+      windows: detectWindows(),
+    }),
+    detectWindows(),
   );
 }
 
@@ -749,8 +783,17 @@ function WorkbenchBoot({
       // through VS Code's own layout pass, which is not ordered against a task.
       await nextFrame();
       await nextFrame();
-      if (!cancelled) setReady(true);
-    })();
+    })()
+      // A scenario whose workbench never started (`startsWorkbench: false`) rejects at
+      // `workbenchReady()`, and the whole point of that scenario is what the shell looks like
+      // afterwards. Without this the marker below is held forever and the page never settles - it
+      // fails as "the scenario did not become ready", which says nothing about the boot.
+      .catch((error: unknown) => {
+        console.error("[cadre] the scenario workbench boot did not finish", error);
+      })
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
     return () => { cancelled = true; };
   }, [machineId, openPath, dirty]);
 
@@ -845,6 +888,12 @@ function workbenchScenario(
     markdownScrollLine?: number;
     secondRoot?: boolean;
     openWorktreeMenu?: boolean;
+    /**
+     * Seed the per-file VCS status the daemon reports (`worktree.status` -> `files`), so the
+     * Explorer decorates the changed files. Opt-in rather than always on, so the existing workbench
+     * screenshots keep showing an undecorated tree.
+     */
+    dirtyFiles?: boolean;
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
     activeProjectKey?: string;
   },
@@ -891,6 +940,27 @@ function workbenchScenario(
       }),
     );
   }
+  if (options.dirtyFiles) {
+    // Exactly the event the daemon sends: `worktree.status` carries the per-file list, and the store
+    // keeps it under the worktree id (`worktreeFiles`). Two worktrees, so the screenshot shows both
+    // a badge on a visible file and a colour bubbled up onto a collapsed folder.
+    store.getState().applyEvent({
+      type: "worktree.status",
+      worktreeId: "wt-sidebar",
+      status: { state: "dirty", changedFiles: 3 },
+      files: [
+        { path: "packages/client/src/sample.ts", status: "modified" },
+        { path: "packages/client/src/new-pane.tsx", status: "added" },
+        { path: "docs/OLD.md", status: "deleted" },
+      ],
+    });
+    store.getState().applyEvent({
+      type: "worktree.status",
+      worktreeId: "wt-main",
+      status: { state: "dirty", changedFiles: 1 },
+      files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
+    });
+  }
   if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
   /**
    * Re-scope the tree when the store changes, the way `src/main.tsx` does.
@@ -904,6 +974,7 @@ function workbenchScenario(
   store.subscribe(() => {
     if (workspacePinned) return;
     publishWorktreeRoots(store);
+    publishScenarioFileDecorations(store);
     // Guarded, because a store update can land before `scenarios/main.tsx` has called
     // `initWorkbench`: `syncWorkspaceRoots` would then log a rejected `workbenchReady()` as a
     // reconciliation failure, which is noise about a workbench that has simply not booted yet.
@@ -918,6 +989,7 @@ function workbenchScenario(
     discard: (worktreeId) => controller.removeWorktree(worktreeId),
   });
   publishWorktreeRoots(store);
+  publishScenarioFileDecorations(store);
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
   installMemoryFileSystem(
@@ -1621,7 +1693,253 @@ function MarkdownDocumentBoot({
   );
 }
 
+/**
+ * A palette whose accent has collapsed onto its own background.
+ *
+ * `theme/schema.ts` accepts any non-empty string for a colour, so this is a *configuration*, not a
+ * corruption - and before `theme/contrast.ts` it left the app with no focus indication anywhere,
+ * because every control replaces the browser's own ring with `--ring`. The scenario exists so the
+ * ring can be photographed and measured under it; `e2e/a11y.spec.ts` does the measuring.
+ */
+const COLLAPSED_ACCENT_THEME: Theme = {
+  id: "collapsed-accent",
+  name: "Collapsed Accent (hostile)",
+  radius: "0.375rem",
+  density: "comfortable",
+  light: { bg: "#f4f4f6", surface: "#eeeef1", fg: "#17171c", muted: "#70707c", border: "#e3e3e8", accent: "#f1f1f4", accentFg: "#17171c", ok: "#1a8f5a", warn: "#9a6a12", err: "#c0362c" },
+  dark: { bg: "#101014", surface: "#15151a", fg: "#ededf3", muted: "#8a8a97", border: "#232329", accent: "#121216", accentFg: "#ededf3", ok: "#3ecb8a", warn: "#e0a84a", err: "#ef6a5e" },
+};
+
+/** Controls to Tab through: one of each primitive that used to suppress the UA focus ring. */
+function FocusRingBoard(): ReactElement {
+  return (
+    <div className="flex flex-col gap-3 p-6 text-sm">
+      <p className="text-muted-foreground">Tab through these to see the focus indicator.</p>
+      <div className="flex items-center gap-3">
+        <Button>Primary</Button>
+        <Button variant="outline">Outline</Button>
+        <Button variant="ghost">Ghost</Button>
+      </div>
+      <Input aria-label="a text field" placeholder="a text field" className="max-w-xs" />
+      <div className="flex items-center gap-2">
+        <Switch aria-label="a switch" />
+        <span className="text-muted-foreground">a switch</span>
+      </div>
+    </div>
+  );
+}
+
+/** The board under a named theme, which the scenario installs as the only available one. */
+function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode, themeId: theme.id });
+  // After `createScenarioContext`, which sets the built-ins: the bootstrap is subscribed to the
+  // store, so replacing the list is what makes it resolve `themeId` to this theme and re-apply.
+  store.getState().setAvailableThemes([theme]);
+  return renderComponent(store, controller, <FocusRingBoard />);
+}
+
+
+/** The daemon-backed picker over a fake FS, opened on `initialPath`. */
+function pathPickerScenario(initialPath: string): ReactElement {
+      const { store, controller, mock } = createScenarioContext();
+      const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
+        "/home/u": {
+          parent: "/", entries: [
+            { name: ".dotcfg", path: "/home/u/.dotcfg", isDir: false },
+            { name: "code", path: "/home/u/code", isDir: true },
+            { name: "notes.txt", path: "/home/u/notes.txt", isDir: false },
+            { name: "empty", path: "/home/u/empty", isDir: true },
+            { name: "hidden", path: "/home/u/hidden", isDir: true },
+          ],
+        },
+        "/home/u/code": {
+          parent: "/home/u", entries: [
+            { name: "cadre", path: "/home/u/code/cadre", isDir: true },
+            { name: "demo", path: "/home/u/code/demo", isDir: true },
+          ],
+        },
+        "/": { parent: null, entries: [{ name: "home", path: "/home", isDir: true }] },
+        // Two folders that exercise the "there is nothing to show, and here is why" cases: one
+        // genuinely empty, one holding only dotfiles while the filter hides them.
+        "/home/u/empty": { parent: "/home/u", entries: [] },
+        "/home/u/hidden": { parent: "/home/u", entries: [{ name: ".ssh", path: "/home/u/hidden/.ssh", isDir: true }] },
+      };
+      const originalSend = mock.send.bind(mock);
+      // intercept fs.* commands by sniffing sent[] after each command
+      const proxy = new Proxy(mock, {
+        get(target, prop) {
+          const v = (target as any)[prop];
+          if (prop !== "send") return v;
+          return (cmd: any) => {
+            originalSend(cmd);
+            queueMicrotask(() => {
+              if (cmd.type === "fs.roots") {
+                target.emit({
+                  type: "fs.roots.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                  home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/",
+                });
+              } else if (cmd.type === "fs.listDir") {
+                const node = tree[cmd.path];
+                if (!node) {
+                  target.emit({
+                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                    path: cmd.path, parent: null, entries: [], error: `ENOENT no such directory: ${cmd.path}`,
+                  });
+                } else {
+                  target.emit({
+                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
+                    path: cmd.path, parent: node.parent, entries: node.entries,
+                  });
+                }
+              }
+            });
+          };
+        },
+      });
+      // Re-route engine.send to the proxy: replace the engine's transport with the proxy itself
+      // The createScenarioContext already wired mock; nothing else needed because controller
+      // routes engine.send -> mock.send. We patch mock.send via Proxy above.
+      // But since `mock` was already bound, install a shim:
+      (mock as any).send = (proxy as any).send.bind(proxy);
+      return renderComponent(
+        store,
+        controller,
+        <PathPicker
+          machineId="local"
+          select="directory"
+          initialPath={initialPath}
+          onSelect={() => undefined}
+          onCancel={() => undefined}
+        />,
+      );
+}
+
+
+/**
+ * The three "there is nothing here" states that used to assert something they did not know, in one
+ * frame so the corrected wording can be read at a glance.
+ *
+ * - A **diff tab** for a worktree nobody has sent a status for. It said "No changes - worktree is
+ *   clean", which is a claim about the twenty files it has never been told about.
+ * - A **share panel** whose `listShares` failed. It said "loading..." forever, because the pending
+ *   test matched the failed state too and the error render below it was unreachable.
+ * - A **chat list** with no connection. It told a first-run user to add a project, from a client
+ *   that had been told nothing at all.
+ */
+function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  activateRelayAccount(store);
+  seedMachines(store, MACHINES);
+  // *After* `activateRelayAccount`, which marks the relay context connected the way
+  // `connectRelayFanout` does. The chat list's state below is the one where nothing has arrived yet.
+  store.getState().setConnection("disconnected");
+  const failingShares: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    if (url.pathname === "/auth/challenge") return jsonResponse({ challengeId: "c", nonce: "Y2hhbGxlbmdl" });
+    if (url.pathname === "/auth/verify") return jsonResponse({ token: "scenario-token" });
+    void init;
+    return jsonResponse({ error: "shares index unavailable" }, 503);
+  };
+  return renderComponent(
+    store,
+    controller,
+    <div className="grid h-full grid-cols-2 gap-4 p-4 text-sm">
+      <section className="rounded-md border border-border">
+        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+          Diff tab, no status received
+        </h3>
+        <DiffSummary worktreeId="worktree-nobody-reported" />
+      </section>
+      <section className="rounded-md border border-border">
+        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+          Share panel, listing failed
+        </h3>
+        <SharePanel machineId="machine-studio" fetchImpl={failingShares} />
+      </section>
+      <section className="col-span-2 flex max-h-64 flex-col rounded-md border border-border">
+        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+          Chat list, no connection
+        </h3>
+        <ChatList onOpenSession={() => undefined} heading={false} />
+      </section>
+    </div>,
+  );
+}
+
+/** An archive whose keys are not this account's - the failure that used to print a reason token. */
+function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  const fixture = archivedScenarioFixture();
+  activateRelayAccount(store, fixture.account);
+  store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+  });
+  // A 403 from the relay: `relayFailure` has already built a sentence with the relay's own detail
+  // and the advice for that status, and the view now shows it rather than the word "unknown".
+  const refusing: typeof fetch = async () => jsonResponse({ error: "not a participant in this session" }, 403);
+  return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={refusing} />);
+}
+
 export const SCENARIOS: Scenario[] = [
+  {
+    id: "unknown-states",
+    title: "States that do not know",
+    description: "A diff with no status, a share panel whose listing failed, and a chat list with no connection.",
+    render() {
+      return unknownStatesScenario("light");
+    },
+  },
+  {
+    id: "unknown-states-dark",
+    title: "States that do not know (dark)",
+    description: "The same three under the dark tokens.",
+    render() {
+      return unknownStatesScenario("dark");
+    },
+  },
+  {
+    id: "archive-unreadable",
+    title: "Archive - cannot be opened",
+    description: "The relay refused the archive; the message is the relay's own explanation rather than a reason token.",
+    render() {
+      return unreadableArchiveScenario("light");
+    },
+  },
+  {
+    id: "archive-unreadable-dark",
+    title: "Archive - cannot be opened (dark)",
+    description: "The same failure under the dark tokens.",
+    render() {
+      return unreadableArchiveScenario("dark");
+    },
+  },
+  {
+    id: "focus-ring-hostile",
+    title: "Focus ring - hostile palette",
+    description:
+      "A palette whose accent has collapsed onto its background. The focus indicator has to survive "
+      + "it: the measured ring falls back to a colour that is visible, and to the browser's own ring "
+      + "when the palette offers none.",
+    render() {
+      return focusRingScenario(COLLAPSED_ACCENT_THEME, "dark");
+    },
+  },
+  {
+    id: "focus-ring-hostile-light",
+    title: "Focus ring - hostile palette (light)",
+    description: "The same collapsed palette in light mode, where the fallback has to go the other way.",
+    render() {
+      return focusRingScenario(COLLAPSED_ACCENT_THEME, "light");
+    },
+  },
+  {
+    id: "focus-ring-normal",
+    title: "Focus ring - shipped palette",
+    description: "The same controls under a built-in theme, whose accent is measurably visible and is kept.",
+    render() {
+      return focusRingScenario(BUILTIN_THEMES[1]!, "dark");
+    },
+  },
   {
     id: "disconnected",
     title: "Disconnected",
@@ -2770,71 +3088,17 @@ export const SCENARIOS: Scenario[] = [
     title: "Path picker - directory browse",
     description: "Daemon-backed picker driven by a fake-FS responder; covers loading, navigation, dotfile toggle, and errors.",
     render() {
-      const { store, controller, mock } = createScenarioContext();
-      const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
-        "/home/u": {
-          parent: "/", entries: [
-            { name: ".dotcfg", path: "/home/u/.dotcfg", isDir: false },
-            { name: "code", path: "/home/u/code", isDir: true },
-            { name: "notes.txt", path: "/home/u/notes.txt", isDir: false },
-          ],
-        },
-        "/home/u/code": {
-          parent: "/home/u", entries: [
-            { name: "cadre", path: "/home/u/code/cadre", isDir: true },
-            { name: "demo", path: "/home/u/code/demo", isDir: true },
-          ],
-        },
-        "/": { parent: null, entries: [{ name: "home", path: "/home", isDir: true }] },
-      };
-      const originalSend = mock.send.bind(mock);
-      // intercept fs.* commands by sniffing sent[] after each command
-      const proxy = new Proxy(mock, {
-        get(target, prop) {
-          const v = (target as any)[prop];
-          if (prop !== "send") return v;
-          return (cmd: any) => {
-            originalSend(cmd);
-            queueMicrotask(() => {
-              if (cmd.type === "fs.roots") {
-                target.emit({
-                  type: "fs.roots.result", requestId: cmd.requestId, machineId: cmd.machineId,
-                  home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/",
-                });
-              } else if (cmd.type === "fs.listDir") {
-                const node = tree[cmd.path];
-                if (!node) {
-                  target.emit({
-                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
-                    path: cmd.path, parent: null, entries: [], error: `ENOENT no such directory: ${cmd.path}`,
-                  });
-                } else {
-                  target.emit({
-                    type: "fs.listDir.result", requestId: cmd.requestId, machineId: cmd.machineId,
-                    path: cmd.path, parent: node.parent, entries: node.entries,
-                  });
-                }
-              }
-            });
-          };
-        },
-      });
-      // Re-route engine.send to the proxy: replace the engine's transport with the proxy itself
-      // The createScenarioContext already wired mock; nothing else needed because controller
-      // routes engine.send -> mock.send. We patch mock.send via Proxy above.
-      // But since `mock` was already bound, install a shim:
-      (mock as any).send = (proxy as any).send.bind(proxy);
-      return renderComponent(
-        store,
-        controller,
-        <PathPicker
-          machineId="local"
-          select="directory"
-          initialPath="/home/u"
-          onSelect={() => undefined}
-          onCancel={() => undefined}
-        />,
-      );
+      return pathPickerScenario("/home/u");
+    },
+  },
+  {
+    id: "path-picker-failed",
+    title: "Path picker - a listing that failed",
+    description:
+      "A browse the daemon refused. The message names the path that failed and the one still on "
+      + "screen: the previous listing stays, so a bare exception under it read as 'these entries are broken'.",
+    render() {
+      return pathPickerScenario("/home/u/forbidden");
     },
   },
   {
@@ -3116,6 +3380,44 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "workbench-dirty-files",
+    title: "Workbench - dirty worktree files",
+    description:
+      "The per-file VCS status the daemon already reports, in the Explorer: a modified file badged "
+      + "M in cadre (feat/sidebar), and the colour bubbling onto the folders that contain the "
+      + "changes - including a collapsed one, which is most of the point.",
+    render() {
+      return workbenchScenario({ themeMode: "light", secondRoot: true, dirtyFiles: true });
+    },
+  },
+  {
+    id: "workbench-dirty-files-dark",
+    title: "Workbench - dirty worktree files (dark)",
+    description: "The same badges under the dark theme, where a colour id that does not resolve is obvious.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", secondRoot: true, dirtyFiles: true });
+    },
+  },
+  {
+    id: "workbench-start-failed",
+    title: "Workbench - the editor could not start",
+    description:
+      "What a fatal `initWorkbench` now looks like: the connection bar and the rail over two empty "
+      + "part boxes - and, instead of one console line nobody can reach, the reason with a Retry and "
+      + "a Reload. The workbench is genuinely not started here; the empty parts are real.",
+    // The one scenario that must not boot the workbench: see `Scenario.startsWorkbench`.
+    startsWorkbench: false,
+    render() {
+      const element = workbenchScenario({ themeMode: "light" });
+      reportWorkbenchProblem(
+        "The editor could not start",
+        new Error("Failed to fetch dynamically imported module: /src/workbench/services.ts"),
+        { sticky: true, offerReload: true, retry: () => {} },
+      );
+      return element;
     },
   },
 ];

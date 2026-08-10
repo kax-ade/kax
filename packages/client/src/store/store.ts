@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { TransportInfo } from "@cadre/transport/client";
+import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
 import type {
   DaemonEventMsg,
   FileStatusEntry,
@@ -108,6 +108,17 @@ export interface SessionState {
   activeSessionId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
+  /**
+   * Machines the fan-out cannot reach, keyed by `machineId`.
+   *
+   * Not part of `MachineInfo` and not per context, for the same reason `sendFailures` is not: this
+   * is what *this client's* pool found, not what the registry says. The registry reports a machine
+   * whose daemon is heartbeating as `online`, and it can be right while our own dial into it keeps
+   * failing - so the two answers are kept apart rather than one overwriting the other. A row that
+   * draws an online dot for a machine whose commands are being dropped is the defect this exists to
+   * make visible.
+   */
+  machineDialFailures: Map<string, MachineDialFailure>;
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -123,6 +134,10 @@ export interface SessionState {
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
   clearSendFailures(): void;
+  /** Record (or, with no `failure`, clear) a machine the pool cannot reach. */
+  setMachineDialFailure(machineId: string, failure?: MachineDialFailure): void;
+  /** Forget every unreachable machine - what tearing the pool down does. */
+  clearMachineDialFailures(): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setName(name: string): void;
@@ -351,6 +366,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     availableThemes: [],
     activeSessionId: undefined,
     sendFailures: new Map<string, SendFailure>(),
+    machineDialFailures: new Map<string, MachineDialFailure>(),
 
     setConnection: (state, error, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
@@ -378,6 +394,17 @@ export function createSessionStore(): StoreApi<SessionState> {
       return { sendFailures };
     }),
     clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
+    setMachineDialFailure: (machineId, failure) => set((s) => {
+      // No needless notification: this is written from a transport callback that can repeat, and
+      // `store.subscribe` drives the fan-out reconciler - a no-op write would re-enter it.
+      const held = s.machineDialFailures.get(machineId);
+      if (failure === undefined ? held === undefined : held === failure) return s;
+      const machineDialFailures = new Map(s.machineDialFailures);
+      if (failure === undefined) machineDialFailures.delete(machineId);
+      else machineDialFailures.set(machineId, failure);
+      return { machineDialFailures };
+    }),
+    clearMachineDialFailures: () => set((s) => (s.machineDialFailures.size === 0 ? s : { machineDialFailures: new Map() })),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
