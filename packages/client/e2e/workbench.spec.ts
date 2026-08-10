@@ -157,6 +157,43 @@ test.describe("layout contracts", () => {
     // Real React content, rendered through the portal, not an empty div.
     await expect(page.getByPlaceholder("Type a message...")).toBeVisible();
   });
+
+  /**
+   * Where a session tab puts the caret, which nothing covered before this.
+   *
+   * The defect: `SessionEditorPane.focus()` used `querySelector("textarea, input, [tabindex]")`. A
+   * selector list matches in **document order**, not selector order, so it returned
+   * `SessionHeader`'s rename `<input>` - `SessionPanel`'s first child - and never reached the
+   * composer, its last. `openSessionEditor` opens without `preserveFocus`, so this ran on every tab
+   * activation: activate a tab, type, click away, and `onChange`/`onBlur` had silently committed
+   * the message as the session's name.
+   *
+   * Asserted through the real pane API rather than by clicking a tab, so the test is about `focus()`
+   * and not about which DOM node the tab bar happens to render.
+   */
+  test("activating a session tab focuses the composer, not the rename box", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor"));
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          return {
+            tag: active?.tagName.toLowerCase() ?? null,
+            placeholder: active?.getAttribute("placeholder"),
+            label: active?.getAttribute("aria-label"),
+          };
+        }),
+      )
+      .toEqual({ tag: "textarea", placeholder: "Type a message...", label: null });
+
+    // And the message really lands in the transcript rather than in the session's name.
+    const before = await page.locator("input[aria-label='session name']").inputValue();
+    await page.keyboard.type("what is the plan");
+    await expect(page.getByPlaceholder("Type a message...")).toHaveValue("what is the plan");
+    await expect(page.locator("input[aria-label='session name']")).toHaveValue(before);
+  });
 });
 
 /**
@@ -910,7 +947,7 @@ test.describe("markdown editor", () => {
     await expect(pane.getByText("<aside>", { exact: false })).toBeVisible();
   });
 
-  test("Source replaces the tab in place, and the title toggle brings it back", async ({ page }) => {
+  test("Source replaces the tab in place, and the title action brings it back", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
 
     await page.locator("[data-markdown-show-source]").click();
@@ -920,23 +957,29 @@ test.describe("markdown editor", () => {
     await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(0);
     await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
 
-    // Back again through the editor-title action, which is the only route that exists once the
-    // pane - and its own Source button - is off screen.
-    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.markdown.toggleView"));
+    // Back again through the editor-title action - **clicked**, not executed as a command. It is
+    // the only route that exists once the pane and its own switch are off screen, so a test that
+    // drove the command instead would keep passing with no button on screen to press.
+    await page.locator('[aria-label="Editor actions"]').getByLabel("Open Preview", { exact: true }).click();
     await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
     await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
   });
 
-  test("the title-bar toggle is offered for a markdown tab and not for a TypeScript one", async ({ page }) => {
+  test("the title-bar view-mode actions are offered for a markdown tab and not for a TypeScript one", async ({
+    page,
+  }) => {
     await gotoScenario(page, "editor-markdown");
     // The editor group's own toolbar, by its aria-label: `.title-actions` also matches the
     // Explorer's, which is earlier in the document and would make this pass for the wrong reason.
     const title = page.locator('[aria-label="Editor actions"]');
-    await expect(title.getByLabel(/toggle markdown preview/i)).toHaveCount(1);
+    // Rendered, so the way *out* is offered, next to the way to two columns.
+    await expect(title.getByLabel("Open Source", { exact: true })).toHaveCount(1);
+    await expect(title.getByLabel(/preview to the side/i)).toHaveCount(1);
+    await expect(title.getByLabel("Open Preview", { exact: true })).toHaveCount(0);
 
     await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("Sample module");
-    await expect(title.getByLabel(/toggle markdown preview/i)).toHaveCount(0);
+    await expect(title.getByLabel(/open (source|preview)/i)).toHaveCount(0);
   });
 
   test("a .ts file still opens as text", async ({ page }) => {
@@ -1044,6 +1087,181 @@ test.describe("markdown view modes", () => {
     );
     expect(sourceGroup).toBeGreaterThanOrEqual(0);
     expect(previewGroup).toBeGreaterThan(sourceGroup);
+  });
+
+  /**
+   * Leaving side by side has to leave the workbench the way it found it.
+   *
+   * Entering the mode *creates an editor group* for the second half. Coming back to a single mode
+   * has to release it, and the direction that gets this wrong is invisible from the pane: the mode
+   * attribute reads `preview` either way, because the mode is derived from which halves are open
+   * and says nothing about how many columns the user is now looking at. Measured at the editor part
+   * instead - a workbench that was one group before Side by side must be one group after Preview.
+   *
+   * Asserted with a second tab open in the first group on purpose. Without one that group empties
+   * and VS Code removes it, which hides the leak; the app always has a session tab, so the
+   * hiding case is the one that never happens in practice.
+   */
+  test("leaving side by side gives the split back", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(before).toHaveLength(1);
+
+    await page.locator('[data-markdown-mode-button="sideBySide"]').click();
+    // Settled, not merely derived: `data-markdown-mode` flips as soon as both halves exist, which
+    // is before the swap that puts the real editor on screen has finished moving tabs about.
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+
+    await page.locator('[data-markdown-mode-button="preview"]').click();
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+    // One group again, and the preview is back in the group it started in - beside the tab that
+    // was already there, not stranded in the column Side by side opened. Membership rather than
+    // tab order: which slot `replaceEditors` lands the tab in is VS Code's business, and pinning
+    // it here would make this test fail for something it is not about.
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__cadreWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds.sort()))),
+      )
+      .toEqual([[PREVIEW_TYPE, "cadre.sessionEditor"].sort()]);
+  });
+
+  /**
+   * The same, from the other side: a second Side by side must not add a *third* column.
+   *
+   * This is what the leak above actually looks like to a user. Once the preview has been stranded
+   * in the group Side by side opened, the next Side by side splits *that* group, and the document
+   * the reader is trying to read gets one column narrower on every round trip.
+   */
+  test("a second side by side does not add a third editor group", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    for (const mode of ["sideBySide", "preview", "sideBySide"]) {
+      await page.locator(`[data-markdown-mode-button="${mode}"]`).click();
+      await expect(pane(page)).toHaveAttribute("data-markdown-mode", mode);
+    }
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+  });
+
+  /**
+   * Every mode is reachable from every mode, which Source is where it fails.
+   *
+   * The labelled switch lives *inside the preview pane*, so in Source mode it does not exist -
+   * there is no pane to hold it. Whatever stands in for it has to reach **both** other modes, not
+   * just Preview: a reader who has gone to Source to fix a typo and wants the rendered document
+   * beside them has nothing to press otherwise, and no command to run either.
+   */
+  test("side by side is reachable from Source, not only from Preview", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    await page.locator('[data-markdown-mode-button="source"]').click();
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+    await expect(pane(page)).toHaveCount(0);
+
+    const title = page.locator('[aria-label="Editor actions"]');
+    await title.getByLabel(/preview to the side/i).click();
+
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+  });
+
+  /**
+   * And the other VS Code affordance for the same thing: the Command Palette.
+   *
+   * A command registered with `CommandsRegistry.registerCommand` alone is invisible there - it has
+   * to be contributed to `MenuId.CommandPalette` as well - so "the command exists" and "a user can
+   * run it" are two different claims. This asserts the second one, through the palette a user
+   * actually opens.
+   */
+  test("the view modes are in the Command Palette", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    await page.evaluate(() =>
+      window.__cadreWorkbench!.runCommand("workbench.action.quickOpen", ">Markdown: "),
+    );
+    const rows = page.locator(".quick-input-list .monaco-list-row");
+    await expect(rows.filter({ hasText: "Open Source" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "Open Preview to the Side" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: /Open Preview$/ })).toHaveCount(1);
+  });
+
+  /**
+   * Two mode changes with no pause between them, which is the shape of every "click did nothing"
+   * report.
+   *
+   * Transitions are serialised per resource, but the half each one was *asked about* is captured
+   * synchronously when the button is pressed - before the queue - so the second command holds an
+   * input the first is about to replace. `applyViewMode` re-checks it with `stillOpen` after the
+   * wait for exactly this reason, and the assertion here is that the re-check is enough: the second
+   * request must land, not be swallowed by a half that no longer exists.
+   */
+  test("a second mode change issued during the first still lands", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    // Both issued from one page tick, in a known order. Two Playwright actions raced from the
+    // test side would arrive in either order and the assertion would be about the harness.
+    // Fired, not awaited, and returning nothing: awaiting the command inside `evaluate` hands
+    // Playwright a promise that settles behind several workbench awaits, and it collects it.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('[data-markdown-mode-button="source"]')!.click();
+      void window.__cadreWorkbench!.runCommand("cadre.markdown.showPreviewToSide");
+    });
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+    await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
+  });
+
+  /**
+   * "Open Preview to the Side" is on the title bar in every mode, including the one it cannot
+   * change. Pressing it there has to *do* something - a control that is offered and inert is the
+   * bug this file is about, in miniature.
+   */
+  test("preview to the side reveals the preview when it is already open", async ({ page }) => {
+    await goSideBySide(page);
+    await page.locator(".monaco-editor .view-lines").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll(".editor-group-container")].findIndex((g) =>
+            g.classList.contains("active"),
+          ),
+        ),
+      )
+      .toBe(0);
+
+    await page.locator('[aria-label="Editor actions"]').getByLabel(/preview to the side/i).click();
+
+    // The rendered half is where the reader now is, and the composition is untouched.
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll(".editor-group-container")].findIndex((g) =>
+            g.classList.contains("active"),
+          ),
+        ),
+      )
+      .toBe(1);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+  });
+
+  /**
+   * Double-clicking a mode button must switch modes, not fall through to the pane.
+   *
+   * The pane host carries a delegated `dblclick` that means "reveal the source beside this", and it
+   * fires for **any** target inside the pane - including the switch itself. So the second click of
+   * an impatient double-click on Preview lands as a request for Side by side, and the reader who
+   * pressed Preview twice ends up looking at two columns. Anchors are already excluded from that
+   * gesture for the same reason; the switch is the case that was missed.
+   */
+  test("double-clicking a mode button does not fall through to reveal-source", async ({ page }) => {
+    await gotoScenario(page, "editor-markdown");
+    await expect(pane(page)).toHaveCount(1);
+    await page.locator('[data-markdown-mode-button="preview"]').dblclick();
+    await page.waitForTimeout(700);
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+    await expect(page.locator(".monaco-editor")).toHaveCount(0);
   });
 
   /**

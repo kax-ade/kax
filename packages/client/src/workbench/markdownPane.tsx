@@ -70,8 +70,22 @@ export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
 /** `DEFAULT_EDITOR_ASSOCIATION.id` - the resolver's name for "the plain text editor". */
 const TEXT_EDITOR_ID = "default";
 
-export const MARKDOWN_TOGGLE_COMMAND = "cadre.markdown.toggleView";
-/** Takes a {@link MarkdownViewMode}. Drives the header buttons and is the e2e seam. */
+/**
+ * The commands the view modes are reachable by, and the reason there are three of them.
+ *
+ * The labelled switch lives *inside the preview pane*, so it does not exist in Source mode - there
+ * is no pane to hold it. A single toggle command was the whole of the fallback, and a toggle has
+ * two positions: from Source it could reach Preview and **nothing could reach side by side**. So
+ * the fallback is one command per mode, named after VS Code's own (`markdown.showSource`,
+ * `markdown.showPreview`, `markdown.showPreviewToSide`) so a user who knows one product can guess
+ * the other, and surfaced the two ways VS Code surfaces them: editor-title actions and the Command
+ * Palette. A command registered with `CommandsRegistry.registerCommand` alone is invisible in the
+ * palette - it has to be contributed to `MenuId.CommandPalette` as well.
+ */
+export const MARKDOWN_SHOW_SOURCE_COMMAND = "cadre.markdown.showSource";
+export const MARKDOWN_SHOW_PREVIEW_COMMAND = "cadre.markdown.showPreview";
+export const MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND = "cadre.markdown.showPreviewToSide";
+/** Takes a {@link MarkdownViewMode}. The parameterised form the three above are written on. */
 export const MARKDOWN_SET_MODE_COMMAND = "cadre.markdown.setViewMode";
 
 /** `SIDE_GROUP` from `vs/workbench/services/editor/common/editorService`: open beside the active group. */
@@ -171,10 +185,15 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
 /**
  * The rendered document, with the mode switch above it.
  *
- * The switch is inside the pane rather than only in the editor title bar because it has to carry
- * *labels*. An icon-only toolbar button is the correct VS Code idiom and is genuinely worse here:
- * "this file is being shown rendered, there is a source view, and you can have both" is exactly
- * what a reader who has never seen this feature needs told, once.
+ * The switch is inside the pane **as well as** in the editor title bar, because it has to carry
+ * *labels*: "this file is being shown rendered, there is a source view, and you can have both" is
+ * exactly what a reader who has never seen this feature needs told, once, and an icon-only toolbar
+ * button cannot say it.
+ *
+ * It cannot be the *only* place, though, and that was the bug: this pane does not exist in Source
+ * mode, so a switch that lives only here leaves Source with no way out. The title-bar actions and
+ * the Command Palette entries registered below are what make every mode reachable from every mode;
+ * see {@link MARKDOWN_SHOW_SOURCE_COMMAND}.
  */
 export function MarkdownDocument({
   name,
@@ -678,7 +697,17 @@ export function registerMarkdownEditor(): Promise<Disposable> {
       const key = resource.toString();
       const queued = (transitions.get(key) ?? Promise.resolve())
         .catch(() => {})
-        .then(() => applyViewMode(resource, target, from));
+        .then(() => applyViewMode(resource, target, from))
+        .catch((err: unknown) => {
+          /**
+           * Every caller fires and forgets, so a rejection would otherwise be an *unhandled* one -
+           * reported with no stack that names this file, and on screen indistinguishable from a
+           * button that did nothing at all. Reported here and swallowed: nothing is left
+           * inconsistent by a failed transition, because the mode is derived from the tabs rather
+           * than stored, so the next click re-derives from whatever is actually open.
+           */
+          console.error(`[cadre] could not switch ${key} to ${target}`, err);
+        });
       transitions.set(
         key,
         queued.finally(() => {
@@ -720,9 +749,32 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         : (asked ?? findHalf(key, "source"));
       if (!preview && !source) return;
 
+      /**
+       * Both single modes collapse onto **the source's group**, which is the group the pair began
+       * in whichever way it was entered: from Preview, the preview is opened to the side and the
+       * original tab is turned into the source; from Source, the preview is opened to the side and
+       * the original tab is left alone. So closing the *added* half is closing the preview, and
+       * leaving side by side that way gives the split back - VS Code removes the emptied group by
+       * itself.
+       *
+       * Closing the source instead is what this used to do for Preview, and it is wrong in a way
+       * the pane cannot show: `data-markdown-mode` reads `preview` either way, because the mode is
+       * derived from which halves are open and says nothing about how many columns the reader is
+       * now looking at. The preview stayed stranded in the column side by side had opened, the
+       * group it came from kept whatever else was in it (in this app, always a session tab), and
+       * the next side by side split *that* column again - one narrower on every round trip.
+       */
       if (target === "preview") {
         if (!preview && source) return swap(source.input, resource, true, source.group);
-        if (preview && source) await source.group.closeEditor(source.input);
+        if (preview && source) {
+          await preview.group.closeEditor(preview.input);
+          // Re-resolved rather than merely re-checked. The close is an await, and a half is a
+          // `(input, group)` pair: a source *moved* to another group during it reads as gone from
+          // the tuple we captured, and treating that as "there is no source" would end a Preview
+          // transition in Source mode - the document left as text, which is not what was asked for.
+          const surviving = stillOpen(source) ? source : findHalf(key, "source");
+          if (surviving) await swap(surviving.input, resource, true, surviving.group);
+        }
         return;
       }
       if (target === "source") {
@@ -733,7 +785,19 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         }
         return;
       }
-      if (preview && source) return;
+      if (preview && source) {
+        /**
+         * Already two columns - so reveal the rendered half rather than returning.
+         *
+         * "Open Preview to the Side" is offered on a `.md` title bar in every mode, because the
+         * clause that would hide it in side by side is one only a context key we do not have could
+         * express. A control that is offered and does nothing when pressed is the reported bug, not
+         * a smaller version of it; revealing the preview is both a response and the one VS Code's
+         * own `showPreviewToSide` gives when the preview is already open.
+         */
+        preview.group.focus();
+        return;
+      }
       /**
        * `openEditor` is overloaded (typed input vs untyped), and `Parameters<typeof …>` resolves to
        * the *last* overload - which forces the wrong one and rejects the resource form. The cast is
@@ -871,6 +935,15 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           const container = entry.host.querySelector<HTMLElement>("[data-markdown-scroll]");
           const content = container?.querySelector<HTMLElement>("[data-markdown]");
           if (!container || !content) return;
+          /**
+           * The **document** reveals its source; the switch above it does not.
+           *
+           * This listener is delegated on the pane host so it survives every repaint, which also
+           * means it sees double-clicks on the mode buttons. A reader who presses Preview twice -
+           * the natural response to a click that looks like it did nothing - was getting two mode
+           * changes *and* a request for side by side, and landed in the mode they had just left.
+           */
+          if (!container.contains(event.target as Node)) return;
           // Anchors are excluded for the same reason VS Code excludes them: double-clicking a link
           // is a click, and turning it into a navigation *and* a mode change is two surprises.
           for (let node = event.target as HTMLElement | null; node; node = node.parentElement) {
@@ -1092,33 +1165,85 @@ export function registerMarkdownEditor(): Promise<Disposable> {
       };
       readConfiguration();
 
-      const late: Disposable[] = [
-        configurationService.onDidChangeConfiguration(readConfiguration),
-        CommandsRegistry.registerCommand(MARKDOWN_TOGGLE_COMMAND, () => {
-          const active = editorService.activeEditor as { typeId?: string; resource?: URI } | undefined;
-          const resource = active?.resource;
-          if (!active || !resource || !canPreviewMarkdown(resource)) return;
-          void setViewMode(resource, active.typeId === MARKDOWN_EDITOR_TYPE_ID ? "source" : "preview");
-        }),
-        CommandsRegistry.registerCommand(MARKDOWN_SET_MODE_COMMAND, (_accessor: unknown, mode: unknown) => {
-          const active = editorService.activeEditor as { resource?: URI } | undefined;
-          const resource = active?.resource;
-          if (!resource || !canPreviewMarkdown(resource)) return;
-          if (mode !== "source" && mode !== "preview" && mode !== "sideBySide") return;
-          void setViewMode(resource, mode);
-        }),
+      /**
+       * The half the command should act on: **the editor the user is looking at**, in its group.
+       *
+       * `setViewMode` takes a `from` for the same reason the pane's own buttons pass one - it is
+       * what makes a mode per-pair rather than per-URI. A command that passed nothing would act on
+       * whichever half `findHalf` enumerated first, which is the wrong pair as soon as one document
+       * is open twice.
+       */
+      const activeHalf = (): Half | undefined => {
+        const input = editorService.activeEditor as unknown as EditorInputLike | undefined;
+        const group = groupsService.activeGroup as unknown as GroupLike | undefined;
+        return input && group ? { input, group } : undefined;
+      };
+
+      const setMode = (mode: MarkdownViewMode): void => {
+        const resource = (editorService.activeEditor as { resource?: URI } | undefined)?.resource;
+        if (!resource || !canPreviewMarkdown(resource)) return;
+        void setViewMode(resource, mode, activeHalf());
+      };
+
+      /** `.md` is on screen at all - true of both views of the file, which every mode needs. */
+      const whenMarkdown = ContextKeyExpr.equals("resourceExtname", ".md");
+      /** …and which of the two views it is, so the title bar offers the one you are not in. */
+      const whenRendered = ContextKeyExpr.and(
+        whenMarkdown,
+        ContextKeyExpr.equals("activeEditor", MARKDOWN_EDITOR_TYPE_ID),
+      );
+      const whenSource = ContextKeyExpr.and(
+        whenMarkdown,
+        ContextKeyExpr.notEquals("activeEditor", MARKDOWN_EDITOR_TYPE_ID),
+      );
+
+      type WhenClause = ReturnType<typeof ContextKeyExpr.and>;
+      const titleAction = (id: string, title: string, icon: string, when: WhenClause, order: number) =>
         MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
           group: "navigation",
-          order: 100,
-          command: {
-            id: MARKDOWN_TOGGLE_COMMAND,
-            title: "Toggle Markdown Preview",
-            icon: { id: "preview" },
-          },
-          // `resourceExtname` is filled in per active editor by the workbench; it is the one key
-          // that is true for *both* views of the file, which is what a single toggle needs.
-          when: ContextKeyExpr.equals("resourceExtname", ".md"),
+          order,
+          command: { id, title, icon: { id: icon } },
+          when,
+        });
+
+      /**
+       * The palette entries carry **no `when`**, and that is measured rather than lazy.
+       *
+       * The palette evaluates its clauses against the *global* context key service, and
+       * `resourceExtname` is not the editor's there - it follows the Explorer's focus, so it reads
+       * `""` for a file that is open and rendered. Gating on it would hide these commands in
+       * exactly the mode they are the escape hatch for. They already no-op on a non-markdown
+       * editor, so an always-listed entry costs three rows and buys the guarantee.
+       */
+      const paletteAction = (id: string, title: string) =>
+        MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id, title } });
+
+      const late: Disposable[] = [
+        configurationService.onDidChangeConfiguration(readConfiguration),
+        CommandsRegistry.registerCommand(MARKDOWN_SET_MODE_COMMAND, (_accessor: unknown, mode: unknown) => {
+          if (mode !== "source" && mode !== "preview" && mode !== "sideBySide") return;
+          setMode(mode);
         }),
+        CommandsRegistry.registerCommand(MARKDOWN_SHOW_SOURCE_COMMAND, () => setMode("source")),
+        CommandsRegistry.registerCommand(MARKDOWN_SHOW_PREVIEW_COMMAND, () => setMode("preview")),
+        CommandsRegistry.registerCommand(MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND, () => setMode("sideBySide")),
+
+        // `resourceExtname` is filled in per active editor by the workbench, in the *group's* scoped
+        // context service - which is what the editor title toolbar reads, and which is why these
+        // clauses work here and would not in the palette.
+        titleAction(MARKDOWN_SHOW_PREVIEW_COMMAND, "Open Preview", "preview", whenSource, 100),
+        titleAction(MARKDOWN_SHOW_SOURCE_COMMAND, "Open Source", "go-to-file", whenRendered, 100),
+        titleAction(
+          MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND,
+          "Open Preview to the Side",
+          "open-preview",
+          whenMarkdown,
+          101,
+        ),
+
+        paletteAction(MARKDOWN_SHOW_SOURCE_COMMAND, "Markdown: Open Source"),
+        paletteAction(MARKDOWN_SHOW_PREVIEW_COMMAND, "Markdown: Open Preview"),
+        paletteAction(MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND, "Markdown: Open Preview to the Side"),
       ];
 
       /**
