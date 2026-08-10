@@ -1,7 +1,7 @@
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import { RelayTransportClient, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
-import type { SessionTransport, TransportInfo } from "./session-transport.js";
+import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
 export interface MultiMachineTransportOptions {
   relayUrl: string;
@@ -22,6 +22,19 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly sessionMachine = new Map<string, string>();
   private readonly handlers = new Set<(event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
+  private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  /**
+   * Whether this pool has ever held a machine.
+   *
+   * The distinction {@link announceCloseIfEmpty} turns on. A pool that is empty because no machine
+   * has joined yet is *waiting* - `connect()` resolves before the reconciler has anything to add,
+   * and calling that "closed" would report a dead connection on every boot and, worse, invite a
+   * caller to redial into a permanent loop. A pool that is empty because its members went away
+   * is genuinely carrying nothing, and that is news.
+   */
+  private everHadMember = false;
+  /** Set by {@link close}: from then on an emptying pool is our own doing, not news. */
+  private closed = false;
 
   constructor(private readonly options: MultiMachineTransportOptions) {}
 
@@ -30,11 +43,14 @@ export class MultiMachineTransport implements SessionTransport {
   }
 
   async addMachine(machineId: string): Promise<void> {
-    if (this.clients.has(machineId)) return;
+    // A closed pool stays closed. Without this a caller still holding a reference - the fan-out
+    // reconciler runs off a store subscription - could repopulate a transport nobody is reading.
+    if (this.closed || this.clients.has(machineId)) return;
     const client = this.createClient(machineId);
     const unsubscribe = this.subscribe(machineId, client);
     this.clients.set(machineId, client);
     this.unsubscribers.set(machineId, unsubscribe);
+    this.everHadMember = true;
     try {
       await client.connect();
       if (this.clients.get(machineId) !== client) {
@@ -54,6 +70,9 @@ export class MultiMachineTransport implements SessionTransport {
       unsubscribe();
       this.pruneMachineSessions(machineId);
       await this.closeClient(client);
+      // Every member this pool ever had has now failed or gone. `connect()` resolved the moment it
+      // was called, so without this the engine reports a healthy fan-out that can reach nothing.
+      this.announceCloseIfEmpty(`no machine in the pool could be reached (last: "${machineId}")`);
     }
   }
 
@@ -193,6 +212,7 @@ export class MultiMachineTransport implements SessionTransport {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     const clients = [...this.clients.values()];
     for (const unsubscribe of this.unsubscribers.values()) unsubscribe();
     this.clients.clear();
@@ -231,27 +251,76 @@ export class MultiMachineTransport implements SessionTransport {
       if (!released && this.clients.get(machineId) === client) this.forward(machineId, event);
     });
     let offBinary: (() => void) | undefined;
-    try {
-      offBinary = client.onBinary?.((frame) => {
-        if (!released && this.clients.get(machineId) === client) this.forwardBinary(machineId, frame);
-      });
-    } catch (err) {
-      // Subscribing to binary threw, so the event subscription above would leak with no disposer
-      // to release it - the caller only ever gets one.
-      offEvent();
-      throw err;
-    }
-    // Idempotent: `removeMachine` and the lost-add race in `addMachine` can both reach the same
-    // disposer, and an underlying transport is not obliged to tolerate a double release.
-    return () => {
+    let offClose: (() => void) | undefined;
+    // Idempotent: `removeMachine`, the lost-add race in `addMachine` and the close handler below can
+    // all reach this, and an underlying transport is not obliged to tolerate a double release.
+    const release = (): void => {
       if (released) return;
       released = true;
       try {
         offEvent();
       } finally {
         offBinary?.();
+        offClose?.();
       }
     };
+    try {
+      offBinary = client.onBinary?.((frame) => {
+        if (!released && this.clients.get(machineId) === client) this.forwardBinary(machineId, frame);
+      });
+      /**
+       * A member that dies takes its machine out of the pool, and the *last* one to die takes the
+       * pool with it.
+       *
+       * Not forwarded per machine, because `SessionTransport` has one connection state and the
+       * engine has one status: a pool that still reaches three of four machines is connected. What
+       * the engine must not be told is that a pool reaching nothing is fine.
+       *
+       * The member is released and closed here, not merely forgotten. Dropping it from the maps
+       * alone would leave this pool's three subscriptions live on a dead client with no disposer
+       * left to reach them - `removeMachine` and `close` both look the disposer up by machine id -
+       * and would leave the client's own socket, data channel and retry timer running.
+       */
+      offClose = client.onClose?.((info) => {
+        if (released || this.clients.get(machineId) !== client) return;
+        this.clients.delete(machineId);
+        this.unsubscribers.delete(machineId);
+        this.pruneMachineSessions(machineId);
+        release();
+        void this.closeClient(client);
+        this.announceCloseIfEmpty(info.reason ?? `machine "${machineId}" disconnected`);
+      });
+    } catch (err) {
+      // Subscribing threw, so the subscriptions above would leak with no disposer to release them -
+      // the caller only ever gets one.
+      offEvent();
+      offBinary?.();
+      throw err;
+    }
+    return release;
+  }
+
+  /** See {@link SessionTransport.onClose}. */
+  onClose(handler: (info: TransportCloseInfo) => void): () => void {
+    this.closeHandlers.add(handler);
+    return () => this.closeHandlers.delete(handler);
+  }
+
+  /**
+   * Report that the pool now reaches nothing - but only when it once reached something and nobody
+   * asked us to stop. See {@link everHadMember} for why an empty pool at boot is not a closed one,
+   * and {@link SessionTransport.onClose} for why a requested close is not news.
+   */
+  private announceCloseIfEmpty(reason: string): void {
+    if (this.closed || !this.everHadMember || this.clients.size > 0) return;
+    // Re-armed by the next successful `addMachine`, so a pool that refills and empties again says
+    // so twice - two separate outages, two separate answers.
+    this.everHadMember = false;
+    for (const handler of [...this.closeHandlers]) {
+      try {
+        handler({ reason });
+      } catch { /* a subscriber's problem, not this pool's */ }
+    }
   }
 
   /**

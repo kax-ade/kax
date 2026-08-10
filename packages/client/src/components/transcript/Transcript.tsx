@@ -180,6 +180,16 @@ export function TranscriptThread() {
 }
 
 /**
+ * The attribute a session pane focuses when its tab is activated.
+ *
+ * A pane cannot reach into React for a ref, and it must not guess: a CSS selector list matches in
+ * **document order**, so `"textarea, input"` inside a `SessionPanel` returns `SessionHeader`'s
+ * rename box (the panel's first child) rather than the composer (its last). Typing then renamed the
+ * session and the message was committed as its name. See `workbench/panes.tsx`.
+ */
+export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
+
+/**
  * `ComposerPrimitive.Input` is a `<textarea>`, not an `<input>`. The placeholder text is load
  * bearing - `e2e/interactions.spec.ts` and `e2e/workbench.spec.ts` both find the composer by it.
  */
@@ -190,6 +200,7 @@ export function TranscriptComposer({ readOnly = false }: { readOnly?: boolean })
         rows={1}
         placeholder="Type a message..."
         submitMode="enter"
+        {...{ [COMPOSER_FOCUS_ATTR]: "" }}
         className="h-control w-full resize-none rounded-md border border-border bg-background px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
       />
       {readOnly ? (

@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
 import { AppProvider } from "./react/context.js";
 import { platform } from "./platform/index.js";
 import { PlatformProvider } from "./platform/context.js";
@@ -25,6 +26,10 @@ import { detectWindows } from "./workbench/fsProvider.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import "./fonts.js";
 import "./styles.css";
+
+// First thing in the entry, so a rejection thrown by anything below is still reported. There was
+// no listener for these at all: in a packaged Tauri build that is silence, not a console line.
+installGlobalErrorReporting();
 
 const store = createSessionStore();
 const engine = createEngine();
@@ -224,17 +229,24 @@ void bootConnect(store, controller, platform);
 
 createRoot(host.root).render(
   <React.StrictMode>
-    <PlatformProvider value={platform}>
-      <AppProvider value={{ store, controller }}>
-        {/*
-          One probe loop for the app, mounted at the entry rather than inside a component so no
-          surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
-          the web build, which makes the whole thing inert.
-        */}
-        <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
-          <App />
-        </LocalDaemonProvider>
-      </AppProvider>
-    </PlatformProvider>
+    {/*
+      Outermost, and outside the providers on purpose: a throw from a provider's own render is
+      exactly the failure that would otherwise blank the window, and a boundary inside them could
+      not catch it. `offerReload` because at this level there is nothing left to retry into.
+    */}
+    <ErrorBoundary label="the app" offerReload>
+      <PlatformProvider value={platform}>
+        <AppProvider value={{ store, controller }}>
+          {/*
+            One probe loop for the app, mounted at the entry rather than inside a component so no
+            surface can start a second one (bundled-daemon 7.2). `platform.localDaemon` is `null` on
+            the web build, which makes the whole thing inert.
+          */}
+          <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
+            <App />
+          </LocalDaemonProvider>
+        </AppProvider>
+      </PlatformProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

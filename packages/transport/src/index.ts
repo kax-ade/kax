@@ -8,7 +8,7 @@ export {
 } from "./binary-frame.js";
 export { TransportServer, type TransportServerOptions } from "./server.js";
 export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
-export type { SessionTransport, TransportInfo } from "./session-transport.js";
+export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export { RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
 export { MultiMachineTransport, type MultiMachineTransportOptions } from "./multi-machine.js";
 export { WebRTCDataPath, type ActiveDataPath, type WebRTCDataPathOptions } from "./webrtc/data-path.js";

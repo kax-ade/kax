@@ -6,12 +6,33 @@ export interface TransportInfo {
   relayOnly?: boolean;
 }
 
+/** Why a transport stopped carrying traffic. Human-readable; nothing branches on it. */
+export interface TransportCloseInfo {
+  /** The close code, where the underlying transport has one (a WebSocket always does). */
+  code?: number;
+  /** What the peer said, or what this transport concluded. */
+  reason?: string;
+}
+
 /** The structural client surface session logic codes against - satisfied by both TransportClient and RelayTransportClient. */
 export interface SessionTransport {
   connect(): Promise<void>;
   send(command: ClientCommandMsg): void;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;
   close(): Promise<void>;
+  /**
+   * The connection went away **on its own** - the peer closed it, the socket errored, or the last
+   * member of a pool dropped out. Fires at most once per connection, and **never** for a close this
+   * process asked for: `close()` is already an answer, and a transport that reported both would
+   * make "the daemon died" indistinguishable from "we hung up".
+   *
+   * Optional so a hand-written fake is still a `SessionTransport`, but a transport that owns a
+   * socket must have it. Without it nothing downstream can tell a live connection from a dead one:
+   * `send` keeps returning silently, the status dot stays green, and a correlator waiting on a
+   * reply - a `decide`, a file read - sits until its own deadline and then reports a timeout for
+   * something that was never in flight.
+   */
+  onClose?(handler: (info: TransportCloseInfo) => void): () => void;
   transportInfo?(): TransportInfo;
   /**
    * Bulk payload path. Optional so a transport that has none is still a `SessionTransport`, and a

@@ -50,6 +50,7 @@
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
+import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
@@ -494,9 +495,25 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         super.setEditorVisible(visible);
       }
 
+      /**
+       * Focus the **composer**, and nothing else.
+       *
+       * This used to be `querySelector("textarea, input, [tabindex]")`, which reads like "the
+       * composer, or failing that whatever is focusable". It is not: a selector list matches in
+       * **document order**, never in selector order, so inside a `SessionPanel` it returned
+       * `SessionHeader`'s rename `<input>` - the panel's *first* child - and never reached the
+       * composer, its last. `openSessionEditor` opens without `preserveFocus`, so this runs on
+       * every tab activation: activate a tab, type, click away, and the rename input's
+       * `onChange`/`onBlur` pair had silently committed the message as the session's name.
+       *
+       * So the target is opt-in ({@link COMPOSER_FOCUS_ATTR}) rather than inferred. A pane with no
+       * composer - the diff tab - focuses nothing beyond the container `super.focus()` already
+       * took, which is the correct answer there: nothing in it is a text field, and renaming is a
+       * deliberate act that starts with the user clicking the name.
+       */
       override focus(): void {
         super.focus();
-        this.host?.querySelector<HTMLElement>("textarea, input, [tabindex]")?.focus();
+        this.host?.querySelector<HTMLElement>(`[${COMPOSER_FOCUS_ATTR}]`)?.focus();
       }
 
       override dispose(): void {

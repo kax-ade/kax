@@ -32,6 +32,26 @@ export type { ConnectionState } from "./context.js";
 
 export interface KeyBindings { navBack: string; navForward: string }
 
+/**
+ * A command that never left the client.
+ *
+ * `engine.send` reports non-delivery now, and this is where that report is kept so a human can see
+ * it. It carries the **draft** for the one case that matters most: assistant-ui clears its composer
+ * on submit, so without the text here a message typed into a dead connection is gone with no copy
+ * anywhere - which is the failure this exists to stop.
+ *
+ * Held **per session**, and that is not tidiness. A single slot makes one session's successful send
+ * erase another's only surviving draft, and one session's failure overwrite another's - so the
+ * mechanism that exists to stop text disappearing would be the thing that lost it.
+ */
+export interface SendFailure {
+  sessionId: string;
+  /** What did not reach the daemon, in the user's terms ("Your message", "Your approval"). */
+  what: string;
+  /** The exact text that was typed, when there was one. */
+  draft?: string;
+}
+
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
 
 /**
@@ -86,6 +106,8 @@ export interface SessionState {
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   activeSessionId?: string;
+  /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
+  sendFailures: Map<string, SendFailure>;
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
@@ -97,6 +119,10 @@ export interface SessionState {
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
   setActiveSession(sessionId: string | undefined): void;
+  /** Record (or, with no `failure`, clear) this session's undelivered command. */
+  setSendFailure(sessionId: string, failure?: SendFailure): void;
+  /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
+  clearSendFailures(): void;
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setName(name: string): void;
@@ -293,6 +319,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     ...activeProjection,
     availableThemes: [],
     activeSessionId: undefined,
+    sendFailures: new Map<string, SendFailure>(),
 
     setConnection: (state, error, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
@@ -306,6 +333,14 @@ export function createSessionStore(): StoreApi<SessionState> {
       });
     },
     setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
+    setSendFailure: (sessionId, failure) => set((s) => {
+      if (failure === undefined && !s.sendFailures.has(sessionId)) return s; // no needless notification
+      const sendFailures = new Map(s.sendFailures);
+      if (failure === undefined) sendFailures.delete(sessionId);
+      else sendFailures.set(sessionId, failure);
+      return { sendFailures };
+    }),
+    clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
     setDaemonUrl: (url) => { set({ daemonUrl: url }); saveSettings(currentSettings(get)); },
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
