@@ -180,6 +180,19 @@ export class Session {
     this.emitEvent("approval_resolved", data);
   }
 
+  /**
+   * Emit an error **into the session's stream**, so it is replayed and archived like any other event.
+   *
+   * Distinct from the manager's out-of-band `emitError`, which carries a sentinel seq and is neither
+   * replayed nor archived. That is right for a refusal that answers a command, and wrong for a
+   * retraction: an `approval_resolved` this session already emitted *is* in the ring and in the
+   * archive, so a correction delivered out of band would be seen by whoever was watching at the time
+   * and by nobody else — leaving the permanent record still claiming a decision that never landed.
+   */
+  emitStreamError(message: string): void {
+    this.emitEvent("error", { message });
+  }
+
   async stop(): Promise<void> {
     await this.agent.stop();
     await this.pumping;

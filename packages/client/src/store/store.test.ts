@@ -68,6 +68,31 @@ describe("session store", () => {
     expect(store.getState().sessions.get("s-1")?.status).toBe("ended");
   });
 
+  it("keeps every out-of-band error, in arrival order, after the stream", () => {
+    const store = createSessionStore();
+    const err = (message: string): DaemonEventMsg => ({
+      // The daemon stamps per-connection replies with a negative seq: they answer *this* connection
+      // rather than describing the session, and are in no replay ring.
+      type: "session.event",
+      sessionId: "s-1",
+      seq: -1,
+      ts: "2026-06-08T10:00:00Z",
+      event: { kind: "error", data: { message } },
+    });
+    store.getState().applyEvent(ev(0, "hello"));
+    store.getState().applyEvent(err("someone else holds the keyboard"));
+    store.getState().applyEvent(err("someone else holds the keyboard"));
+    store.getState().applyEvent(ev(1, "still going"));
+
+    const held = store.getState().transcripts.get("s-1") ?? [];
+    // Two refusals are two events. Deduplicating them told a user refused twice that they were
+    // refused once, which is how the second keystroke looked like it had been accepted.
+    expect(held.map((e) => e.event.kind)).toEqual(["assistant_text", "error", "error", "assistant_text"]);
+    // And a negative seq must not sort to the front: an error above the first message reads as
+    // though the session opened by failing.
+    expect(held[0]?.event.kind).toBe("assistant_text");
+  });
+
   it("populates sessions from session.list.result", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });

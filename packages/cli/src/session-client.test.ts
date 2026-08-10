@@ -378,4 +378,66 @@ describe("runSession approval audit", () => {
 
     expect(out.some((l) => l.includes("Bob") && /approved/i.test(l))).toBe(true);
   });
+
+  it("says nothing about its own decision", async () => {
+    const { client, emit } = fakeClient();
+    const out: string[] = [];
+    const input = new AsyncEventQueue<string>();
+    const done = runSession({
+      client, start: { mode: "spawn", vendor: "claude", cwd: "." }, permissions: "allow",
+      userId: "u-1", name: "Alice", lock: false, stdout: (l) => out.push(l), stderr: (l) => out.push(l), input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(perm("s-1", "r-1")); // auto-allowed by the `allow` policy
+    emit({
+      type: "session.event", sessionId: "s-1", seq: 3, ts: "T",
+      event: { kind: "approval_resolved", data: { requestId: "r-1", userId: "u-1", name: "Alice", decision: "allow", scope: "once" } },
+    });
+    await flush();
+    // The run already knows: it made the decision itself a moment ago.
+    expect(out.some((l) => /approved/i.test(l))).toBe(false);
+    input.close();
+    await done;
+  });
+});
+
+describe("runSession turn reporting", () => {
+  const turn = (holder: { userId: string; name: string } | null): DaemonEventMsg =>
+    ({ type: "turn", sessionId: "s-1", holder, expiresAt: holder === null ? null : "2026-01-01T00:00:00.000Z" });
+
+  it("reports turn changes when locking", async () => {
+    const { client, emit } = fakeClient();
+    const errs: string[] = [];
+    const input = new AsyncEventQueue<string>();
+    const done = runSession({
+      client, start: { mode: "spawn", vendor: "claude", cwd: "." }, permissions: "allow",
+      userId: "u-1", name: "Alice", lock: true, stdout: () => {}, stderr: (l) => errs.push(l), input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(turn({ userId: "u-2", name: "Bob" }));
+    await flush();
+    expect(errs.some((l) => l.includes("Bob"))).toBe(true);
+    input.close();
+    await done;
+  });
+
+  it("stays quiet about a lock it is not playing for", async () => {
+    const { client, emit } = fakeClient();
+    const errs: string[] = [];
+    const input = new AsyncEventQueue<string>();
+    const done = runSession({
+      client, start: { mode: "spawn", vendor: "claude", cwd: "." }, permissions: "allow",
+      userId: "u-1", name: "Alice", lock: false, stdout: () => {}, stderr: (l) => errs.push(l), input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(turn({ userId: "u-2", name: "Bob" }));
+    emit(turn(null));
+    await flush();
+    expect(errs.filter((l) => l.includes("🔑"))).toEqual([]);
+    input.close();
+    await done;
+  });
 });

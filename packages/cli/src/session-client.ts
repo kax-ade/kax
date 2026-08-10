@@ -63,7 +63,10 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
 
   const unsubscribe = client.onEvent((event: DaemonEventMsg) => {
     if (event.type === "turn") {
-      stderr(event.holder ? `🔑 held by ${event.holder.name}` : "🔑 keyboard free");
+      // Only for a run that actually takes part in the token. A session started without `--lock`
+      // never acquires it, so every acquire and idle-expiry by *other* people produced a line about
+      // a lock this run is not playing for — noise on a line-oriented interface.
+      if (lock) stderr(event.holder ? `🔑 held by ${event.holder.name}` : "🔑 keyboard free");
       return;
     }
     if (event.type !== "session.event") return;
@@ -86,6 +89,10 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       return;
     }
     if (kind === "approval_resolved") {
+      // Somebody else's decision is news; this run's own is not. `--permissions allow|deny` answers
+      // every prompt silently and then printed "u-1 approved r-3" back at itself for each one, and
+      // the interactive path echoed the y/N the user had just typed.
+      if (d.userId === userId) return;
       const verb = d.decision === "allow" ? "approved" : "denied";
       stdout(`${String(d.name ?? d.userId ?? "?")} ${verb} ${String(d.requestId ?? "")}`);
       return;

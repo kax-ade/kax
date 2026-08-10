@@ -318,6 +318,77 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(keysFetches).toBe(2)); // dropped + one-shot refetch
   });
 
+  /**
+   * `KeyGrant.senderPublicKey` is asserted by the relay. Without a pin, a relay that substitutes its
+   * own keypair hands the client a key *it* chose and reads everything sealed with it — the 0b trust
+   * boundary. The pin is the whole of the defence, so it is asserted from both sides: a grant from
+   * the pinned key still works, and one from any other key buys the impostor nothing.
+   */
+  describe("machine key pinning", () => {
+    const impostorKp = generateSigningKeyPair();
+    const impostorGrant = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
+      const sealed = boxSeal(key, convertPublicKey(userKp.publicKey)!, convertSecretKey(impostorKp.secretKey));
+      return {
+        scope, machineId: MACHINE_ID, sessionId, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: impostorKp.publicKey,
+      };
+    };
+    const pinnedClient = (log?: (line: string) => void) => new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      pinnedMachinePublicKey: machineKp.publicKey,
+      ...(log === undefined ? {} : { log }),
+    });
+
+    it("uses a grant sealed by the pinned machine key", async () => {
+      client = pinnedClient();
+      await client.connect();
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      const sealed = secretboxSeal(JSON.stringify(event), sessionKey);
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...sealed });
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+    });
+
+    it("refuses a grant sealed by any other key, and cannot then read that scope", async () => {
+      const logged: string[] = [];
+      client = pinnedClient((line) => logged.push(line));
+      const substituted = generateSymmetricKey();
+      grants = [impostorGrant("machine", substituted), impostorGrant("session", substituted, "s-1")];
+      await client.connect();
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      // A frame the impostor sealed with the key it planted stays unreadable.
+      const event = { type: "session.event", sessionId: "s-1", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      const sealed = secretboxSeal(JSON.stringify(event), substituted);
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1", ...sealed });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toHaveLength(0);
+      // And nothing the client sends is sealed to the planted key either — it has no key at all.
+      uplink.frames.length = 0;
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(uplink.frames).toHaveLength(0);
+      expect(logged.join(" ")).toContain("not pinned");
+    });
+
+    it("refuses a live key.grant push from an unpinned key", async () => {
+      client = pinnedClient(() => undefined);
+      await client.connect();
+      const planted = generateSymmetricKey();
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: impostorGrant("session", planted, "s-9") });
+      const events: unknown[] = [];
+      client.onEvent((event) => events.push(event));
+      const event = { type: "session.event", sessionId: "s-9", seq: 1, ts: new Date().toISOString(), event: { kind: "status", data: {} } };
+      const sealed = secretboxSeal(JSON.stringify(event), planted);
+      serverSockets[0]!.emit("frame", { type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-9", ...sealed });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(events).toHaveLength(0);
+    });
+  });
+
   it("accepts live key.grant events", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();

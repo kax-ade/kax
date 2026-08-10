@@ -15,6 +15,19 @@
 > symmetry, never tracked here, were resolved in `d70da90`/`e297962`). The highest-value items are
 > correctness-but-non-blocking: **turn state not replayed on attach** (3b) and **the GUI surfacing
 > only the first `permission_request`** (3c).
+>
+> **Status 2026-08-11 — engine-side sweep.** A pass over the whole list across `protocol`, `adapter`,
+> `transport`, `daemon`, `relay` and `cli` (client-side items untouched, see below) fixed the
+> security- and correctness-shaped items: both missing `turn.acquire` gates, decision-request
+> validation, decision rollback, the escalation composite key, a daemon-side channel deadline, the
+> out-of-band seq sentinel, relay registry visibility, relay-viewer retirement, `session.join`
+> idempotence, and machine-key pinning in `@cadre/transport`. A Codex review of that diff surfaced
+> six further defects, each fixed and fenced in the same pass — the notable ones being that the
+> rollback's correction event was itself out-of-band (so replay and the archive kept the retracted
+> claim), that `ContactChannel.cancel` could not reach an escalation whose grace timer had already
+> fired, and that a per-socket viewer departure would have retired a daemon attachment another tab of
+> the same user was still using. Every fix has a test that dies when the fix is removed (26 mutations
+> run). Items **declined** in that pass are marked `[~]` with the reason on the line.
 
 ## How to use this list
 
@@ -22,11 +35,20 @@ Work through the unchecked items at a convenient cleanup point. Each names the o
 subsystem, the file(s) involved, and why it was deferred. Check the box and reference the fixing
 commit when done.
 
+Three states, so an item nobody has read is distinguishable from one that was considered and
+rejected:
+
+- `[ ]` open — nobody has decided yet.
+- `[x]` fixed — with a **Fixed:** line naming the change.
+- `[~]` **declined** — deliberately not doing it, with a one-line reason. Reopen it by flipping the
+  box back to `[ ]` and saying what changed; do not delete the reason.
+
 ## Follow-ups
 
 ### From Phase 1a — engine (protocol / adapter / cadred / transport / CLI)
 
-- [ ] **Codex app-server interactive approval round-trip not live-verified.** The
+- [~] **Declined (needs a live tool-using Codex turn, not a code change).** **Codex app-server
+  interactive approval round-trip not live-verified.** The
   `execCommandApproval`/`applyPatchApproval`/`item/*/requestApproval` → `{ decision }` flow is
   implemented and surfaces as `permission_request`, but has only been exercised against fakes, not a
   live tool-using Codex turn (DESIGN.md §11). Now that 3c attributes/audits decisions and 3e can
@@ -39,7 +61,7 @@ commit when done.
 
 ### From Phase 1b — desktop GUI
 
-- [ ] **Dismissible spawn-failure banner.** Spawn errors surface inline in the transcript and as the
+- [ ] *(client-only — `packages/client`, out of the engine sweep's scope.)* **Dismissible spawn-failure banner.** Spawn errors surface inline in the transcript and as the
   sidebar entry's error status, but there is no dedicated dismissible banner (desktop-gui spec,
   "Deferred / known follow-ups").
   - **Why deferred:** cosmetic; the error is already visible.
@@ -47,20 +69,24 @@ commit when done.
 
 ### From Phase 2 — read-only mirror + take-over
 
-- [ ] **Take-over failure is not correlated to the originating request.** If the forked-resume spawn
+- [~] **Declined (needs a takeover-correlation design decision — reorder spawn/stop or add a
+  takeover-scoped error channel; not a local cleanup).** **Take-over failure is not correlated to the
+  originating request.** If the forked-resume spawn
   fails *after* the mirror has been stopped, the error surfaces on the new (unseen) session id and
   the mirror is already gone (`takeover` in `packages/daemon/src/manager.ts`; phase2-takeover plan
   "Out of scope").
   - **Why deferred:** the resume spawn rarely fails for the supported adapters; non-blocking.
   - **Fix sketch:** reorder to spawn-before-stop, or emit a takeover-scoped error on the original
     session id so the failure is visible where the user initiated it.
-- [ ] **Concurrent take-overs are not precisely correlated.** Take-over selects the next app-managed
+- [~] **Declined (threading `clientMsgId` through the created lifecycle is a protocol change for a
+  case that is still not real).** **Concurrent take-overs are not precisely correlated.** Take-over selects the next app-managed
   `created` session via a simple pending flag, not a per-request correlation (phase2-takeover plan;
   mirrored by the client `takeover` comment).
   - **Why deferred:** multiple simultaneous take-overs are not yet a real case.
   - **Fix sketch:** thread `clientMsgId` through the created lifecycle so the client can match the
     exact session.
-- [ ] **Codex take-over shares the thread (no fork isolation).** Codex `thread/resume` continues the
+- [~] **Declined (a documented Codex limitation, not a CADRE defect; revisit if Codex gains fork
+  semantics).** **Codex take-over shares the thread (no fork isolation).** Codex `thread/resume` continues the
   *same* thread, so cadred and a still-open human Codex TUI would share it; mitigated only by the
   idle-terminal convention, not enforced (phase2-codex-mirror plan; readonly-mirror spec §6).
   - **Why deferred:** documented convention; Codex has no file-level fork like Claude.
@@ -69,7 +95,7 @@ commit when done.
 
 ### From 3a — identity + presence + attribution
 
-- [ ] **Editable display name in the GUI.** Names currently default to the random `userId`
+- [ ] *(client-only.)* **Editable display name in the GUI.** Names currently default to the random `userId`
   (`gui-xxxx`), so the presence bar shows `GU` initials and attribution reads `gui-a1b2c3: …`.
   The 3a spec called for defaulting to the OS username and an editable settings field; neither was
   built. `setName` exists in `packages/client/src/store/store.ts` but is not wired to any UI.
@@ -79,7 +105,7 @@ commit when done.
   - **Fix sketch:** add a small settings field (or connection-bar input) bound to `setName`;
     optionally seed the default from a Tauri OS-username API.
 
-- [ ] **Inconsistent identity fallback across commands.** For a connection that never sent
+- [x] **Inconsistent identity fallback across commands.** For a connection that never sent
   `client.hello`, `input` falls back to `command.userId` (using it for both id and name), while
   `decision`/`acquireTurn`/`releaseTurn` use `identityOf(ctx)` → `anon-<connId>` / "anonymous"
   (`packages/daemon/src/manager.ts`). The same caller would be attributed differently depending on
@@ -88,8 +114,13 @@ commit when done.
     so `ctx.identity` is always set; this only affects the no-hello path.
   - **Fix sketch:** route all attribution through one helper (`identityOf(ctx)` with the
     `command.userId` fallback folded in) so input/decision/turn agree.
+  - **Fixed (2026-08-11 engine sweep):** `identityOf(ctx, assertedUserId?)` in `manager.ts` is now the
+    single helper; `session.input` and `permission.decision` route attribution *and* their role
+    check through it, so a caller can no longer be one person for attribution and another for
+    authorization. Never offered to `role.grant`, whose `userId` names the grantee rather than the
+    caller.
 
-- [ ] **`client.hello` re-sent mid-connection does not propagate to presence.** The transport
+- [x] **`client.hello` re-sent mid-connection does not propagate to presence.** The transport
   updates `ctx.identity` on every `client.hello` (`packages/transport/src/server.ts`), but the
   daemon caches the connection's identity at `attach` time, so a mid-session rename is not reflected
   in presence until the next `attach`.
@@ -97,10 +128,16 @@ commit when done.
     mid-session rename can't happen today.
   - **Fix sketch:** on `client.hello`, refresh the connection registry identity and re-emit presence
     for that connection's attached sessions.
+  - **Fixed (2026-08-11 engine sweep):** `TransportServer` now hands a hello on to the host unless it is a
+    pure handshake (the opening hello of a connection the host has never heard of); `manager`
+    answers it with `refreshIdentity`, which re-emits presence for that connection's sessions and
+    stays silent when nothing changed. A *first* hello that follows an already-dispatched command
+    counts as a rename too - with no token required, commands flow before any hello, so the host
+    can already hold a stale `anon-...`.
 
 ### From 3b — advisory turn-lock
 
-- [ ] **`turn.acquire` is not rejected on read-only (human-started) mirror sessions.**
+- [x] **`turn.acquire` is not rejected on read-only (human-started) mirror sessions.**
   `acquireTurn` in `packages/daemon/src/manager.ts` only checks `sessions.has(sessionId)`, not the
   `human-started` class that `input`/`decision` guard against. The GUI hides the turn indicator on
   mirrors (`!readOnly` gate), and the token is advisory, so this is harmless today — but a CLI
@@ -108,8 +145,12 @@ commit when done.
   - **Why deferred:** advisory + UI-gated; no incorrect behavior, only an inconsistency.
   - **Fix sketch:** in `acquireTurn`, return early (or reply an error) when the session's summary
     `class === "human-started"`.
+  - **Fixed (2026-08-11 engine sweep):** `acquireTurn` checks the summary `class` **before**
+    `sessions.has`, so a deferred (never-materialised) mirror is refused too. Not merely an
+    inconsistency after all: §7.2 R3 makes holding the turn a *precondition* for writing to a PTY,
+    so whoever can take it can block the people entitled to write.
 
-- [ ] **Lease `expiresAt` countdown is not rendered.** The client store keeps `expiresAt` on the
+- [ ] *(client-only.)* **Lease `expiresAt` countdown is not rendered.** The client store keeps `expiresAt` on the
   turn entry, but `SessionPanel` shows no countdown.
   - **Why deferred:** the spec marked the countdown optional for v1.
   - **Fix sketch:** render a relative countdown from `turns.get(sessionId).expiresAt` in the turn
@@ -127,20 +168,24 @@ commit when done.
     attaching connection via `ctx.reply` (not a broadcast).
   - **Fixed:** `cb2b1a5`.
 
-- [ ] **`expiresAt` uses real `Date.now()` instead of the injectable `now()` clock**
+- [x] **`expiresAt` uses real `Date.now()` instead of the injectable `now()` clock**
   (`armTurn` in `manager.ts`). The lease countdown is wall-clock even under a fake test clock.
   - **Why deferred:** cosmetic; `expiresAt` is display-only and the timer itself uses the injected
     scheduler correctly.
   - **Fix sketch:** derive `expiresAt` from `this.now()` (or pass the clock into `armTurn`).
+  - **Fixed (2026-08-11 engine sweep):** `armTurn` derives it from `Date.parse(this.now())`, falling back
+    to wall-clock when the injected stamp is unparseable (several tests inject a placeholder, and a
+    display-only field must not be able to throw out of an acquire).
 
-- [ ] **CLI prints every `turn` change to stderr even without `--lock`.** A CLI session that isn't
+- [x] **CLI prints every `turn` change to stderr even without `--lock`.** A CLI session that isn't
   participating in the turn token still emits "🔑 held by …" lines (`packages/cli/src/session-client.ts`).
   - **Why deferred:** noise only.
   - **Fix sketch:** gate the turn status line on `--lock` (or a verbosity flag).
+  - **Fixed (2026-08-11 engine sweep):** gated on `lock` in `session-client.ts`.
 
 ### From 3c — multi-viewer approval routing + audit
 
-- [ ] **No rollback if `respondPermission` rejects.** In `decision` (`manager.ts`), the `requestId`
+- [x] **No rollback if `respondPermission` rejects.** In `decision` (`manager.ts`), the `requestId`
   is recorded as resolved and `approval_resolved` is emitted before/independent of the
   fire-and-forget `session.respondPermission(...)`. If the agent's `respondPermission` rejects, the
   request stays marked resolved and the audit event still claims a decision.
@@ -148,6 +193,16 @@ commit when done.
     not an expected path for the current adapters.
   - **Fix sketch:** if `respondPermission` rejects, either un-record the `requestId` and emit a
     correction event, or surface an error — decide alongside the Phase 6 persistent audit log.
+  - **Fixed (2026-08-11 engine sweep):** a rejection now runs `unrecordDecision`: the audit entry is
+    deleted, the `requestId` is put back on the outstanding list (without which the prompt would be
+    permanently undecidable, since a non-pending id is refused), and a retraction is emitted **into
+    the session's numbered stream** via `Session.emitStreamError` rather than out of band. Codex
+    caught that half: the `approval_resolved` being retracted is in the replay ring and the archive,
+    so an out-of-band correction would reach whoever was watching at the time and nobody else.
+    - **Residual:** a *second* decision arriving in the window before the rejection lands is still
+      dropped as an idempotent repeat and is not re-applied once the request re-opens. Narrow
+      (milliseconds, and only when the agent is already failing) and not worth an `applying` state
+      machine; the retraction tells the client the request is pending again.
 
 - [x] **The GUI only ever surfaces the *first* `permission_request` of a session (correctness —
   prioritise).** `SessionPanel` computes `pending = events.find(e => e.event.kind ===
@@ -162,23 +217,35 @@ commit when done.
     `approval_resolved`), rather than the first one found.
   - **Fixed:** `b68118b`.
 
-- [ ] **`decision` does not validate that the `requestId` is actually pending.** It records an audit
+- [x] **`decision` does not validate that the `requestId` is actually pending.** It records an audit
   entry and emits `approval_resolved` for any id; idempotency only drops repeats of the same id
   (`manager.ts`). A bogus or duplicate id still produces an attributed audit record.
   - **Why deferred:** low risk — adapters ignore unknown `requestId`s, and well-behaved clients only
     decide on prompts they received.
   - **Fix sketch:** track outstanding `permission_request` ids per session and ignore decisions
     whose `requestId` is not outstanding (decide alongside the Phase 6 audit log).
+  - **Fixed (2026-08-11 engine sweep):** `pendingRequests: Map<sessionId, Set<requestId>>` is populated
+    from the `permission_request` event stream - app-managed only, since a mirror is refused as
+    read-only before it reaches `decision` and tracking one would only accumulate ids nothing can
+    drain. `resolveDecision` is the sole authority and refuses an id the agent never raised;
+    `decision` derives its error reply from that call's return value rather than re-testing the
+    rule, so there is exactly one copy of it. Both shipped adapters stamp `data.requestId`
+    (`claude/adapter.ts`, `codex-app-server/adapter.ts`) and transcript tails raise no
+    `permission_request` at all, so no real flow loses the ability to decide.
 
-- [ ] **The CLI echoes its own `approval_resolved`.** When the CLI auto-decides
+- [x] **The CLI echoes its own `approval_resolved`.** When the CLI auto-decides
   (`--permissions allow|deny`), the daemon emits `approval_resolved`, which the CLI then prints —
   redundant with its own action (`packages/cli/src/session-client.ts`).
   - **Why deferred:** cosmetic.
   - **Fix sketch:** suppress the printed line when the resolver `userId` is the CLI's own user.
+  - **Fixed (2026-08-11 engine sweep):** suppressed when the resolver `userId` is this run's own. Scoped
+    by user rather than by run, as the fix sketch asked - correlating a specific run would need a
+    `clientMsgId` on `permission.decision`, which the protocol does not carry.
 
 ### From 3d — roles
 
-- [ ] **Out-of-band error replies render at their `seq:0` position, not last.** Per-connection
+- [x] **Out-of-band error replies render at their `seq:0` position, not last.** *(daemon/protocol
+  half; the client half below is still required.)* Per-connection
   errors (`replyError`/`emitError` in `manager.ts`) carry a hardcoded `seq: 0`. The client store
   now dedupes by `seq`+`kind` (so they are no longer dropped — see
   `packages/client/src/store/store.ts` `insertBySeq`), but because they keep `seq: 0` they sort to
@@ -189,8 +256,20 @@ commit when done.
     protocol `SessionEvent.seq` from `nonnegative()` and a store sort tweak — broader than 3d.
   - **Fix sketch:** allow a sentinel seq (e.g. `-1`) on `SessionEvent`, stamp it on
     `replyError`/`emitError`, and have `insertBySeq` append sentinel-seq events at the end.
+  - **Fixed (2026-08-11 engine sweep):** `OUT_OF_BAND_SEQ = -1` is exported from `@cadre/protocol`,
+    `SessionEvent.seq` is `min(-1)` rather than `nonnegative()`, and `emitError`/`replyError` stamp
+    it. Nothing else in the engine reads `seq` as an ordinal: `summary.lastSeq` is fed only from
+    `Session` (which numbers from 0), and sentinel events never enter the replay ring or the
+    archive.
+  - **Still required, in `packages/client`:** `insertBySeq` must treat `seq < 0` as "append last,
+    never dedupe". The sentinel alone does **not** fix the P2 symptom - two refusals still collide
+    on one `(seq, kind)` pair - so the existing seq+kind dedupe has to be *replaced*, not deleted.
+  - **Not tightened:** the schema allows the sentinel on any `kind`, not just `error`. A
+    `superRefine` would make `SessionEvent` a `ZodEffects`, which `z.discriminatedUnion` refuses as
+    a member - it would break `DaemonEvent`.
 
-- [ ] **CLI does not display the local user's role.** The CLI already renders observer-rejection
+- [~] **Declined (a nicety on a line-oriented interface; the part that affects behaviour -
+  rejections - already surfaces as error lines).** **CLI does not display the local user's role.** The CLI already renders observer-rejection
   *errors* (they arrive as `error` session.events via the existing handler), but it shows no "you
   are observer/owner" status and no role changes. The 3d plan deferred this ("the CLI has no
   presence UI").
@@ -199,17 +278,20 @@ commit when done.
   - **Fix sketch:** render `presence` viewer roles (or at least the local user's role) as a CLI
     status line, mirroring how the 3b turn holder is rendered.
 
-- [ ] **`turn.acquire` is not gated by role.** The 3c decision path and `session.input` reject
+- [x] **`turn.acquire` is not gated by role.** The 3c decision path and `session.input` reject
   observers, but `acquireTurn` (`manager.ts`) checks only `sessions.has`, so an observer can still
   "hold the keyboard". The token is advisory (no send), so this is cosmetic, but it is inconsistent
   with the other role gates. (Overlaps the 3b mirror-class item — fix both gates in `acquireTurn`.)
   - **Why deferred:** advisory token; an observer holding it cannot actually send.
   - **Fix sketch:** in `acquireTurn`, reject when the caller's `effectiveRole` is `observer` (and,
     per the 3b item, when the session is `human-started`).
+  - **Fixed (2026-08-11 engine sweep):** `acquireTurn` refuses an `observer` with the same
+    "observer role is read-only" reply the other write paths use. Fixed together with the 3b
+    mirror-class gate, as that item suggested.
 
 ### From 3e — async approval fallback
 
-- [ ] **`escalations` is keyed by `requestId` alone, not `(sessionId, requestId)`.**
+- [x] **`escalations` is keyed by `requestId` alone, not `(sessionId, requestId)`.**
   `scheduleEscalation`/`cancelEscalation` (`manager.ts`) use a flat `Map<requestId, …>`. Adapter
   `requestId`s are generally unique within a session but not guaranteed unique *across* sessions; a
   collision would make `scheduleEscalation`'s `escalations.has(requestId)` dedup skip the second
@@ -218,8 +300,16 @@ commit when done.
   - **Why deferred:** collisions are unlikely with current adapters; no observed misbehaviour.
   - **Fix sketch:** key escalations by a composite `${sessionId}0000${requestId}` (or nest like
     `resolved`).
+  - **Fixed (2026-08-11 engine sweep):** keyed by `escalationKey(sessionId, requestId)`, NUL-separated -
+    a dash or a colon can occur inside a real id, and a separator that can appear in a component is
+    how two pairs collide on one key. Codex found the collision also lived *outside* the map:
+    `ContactChannel.cancel` took a bare `requestId`, so resolving one session's `r-1` recalled
+    another session's prompt, and `InMemoryContactChannel`'s own pending map lost the first of two
+    identically-named requests entirely. `cancel` now takes `(sessionId, requestId)`. Separately,
+    the channel cancel is no longer guarded on the map entry: that entry is deleted the moment the
+    grace timer fires, i.e. precisely when the channel *is* waiting and recalling it matters most.
 
-- [ ] **No daemon-side timeout on the channel wait.** `escalate` awaits
+- [x] **No daemon-side timeout on the channel wait.** `escalate` awaits
   `contactChannel.requestApproval(...)` with no timeout; it relies on the channel resolving
   `undefined` itself (the interface documents this). A channel that never resolves leaves a pending
   promise and the prompt unresolved indefinitely.
@@ -227,10 +317,17 @@ commit when done.
     channel is wired yet (see Out of this list).
   - **Fix sketch:** wrap the await in a daemon-side timeout (resolve `undefined` past a deadline),
     and/or make the channel-self-timeout contract explicit + tested in the real adapter.
+  - **Fixed (2026-08-11 engine sweep):** `escalate` awaits through `awaitWithDeadline`
+    (`channelTimeoutMs`, default 15 min, on the injected scheduler), which resolves `undefined` past
+    the deadline and tells the channel to stop. It also closes two holes the bare `await` had: a
+    channel that *rejects* became an unhandled rejection (`escalate` is called with `void`), and one
+    that throws synchronously still would - so the call is made inside `Promise.resolve().then()`.
+    The deadline resolves before notifying, so a throwing `cancel` cannot leave the promise pending
+    forever.
 
 ### From dock file placement + tab navigation
 
-- [ ] **No test re-enters the controller through host events (sync activation/removal echo).** The
+- [ ] *(client-only.)* **No test re-enters the controller through host events (sync activation/removal echo).** The
   controller unit tests drive `recordActivation`/`recordRemoval` manually; the fake host's
   `setActive`/`removePanel` do not call back into the controller. In production, `openFile()`'s
   `addPanel().setActive()` and the native close button both route through dockview events
@@ -242,7 +339,7 @@ commit when done.
   - **Fix sketch:** add a fake-host variant whose `setActive`/`removePanel` synchronously fire the
     controller's `recordActivation`/`recordRemoval`, and assert no double-push / correct echo-skip.
 
-- [ ] **`closeTab` double-prunes and is currently unused.** `closeTab` calls `host.removePanel(id)`
+- [ ] *(client-only.)* **`closeTab` double-prunes and is currently unused.** `closeTab` calls `host.removePanel(id)`
   then `recordRemoval(id)` (`packages/client/src/dock/controller.ts`); in production
   `host.removePanel` → `onDidRemovePanel` → `recordRemoval`, so a live `closeTab` would prune twice.
   It is harmless (idempotent) and currently dead — the tab close button uses dockview's `api.close()`
@@ -252,7 +349,7 @@ commit when done.
   - **Fix sketch:** either delete `closeTab`, or have it only `host.removePanel(id)` and let the
     `onDidRemovePanel` handler own pruning/relabel (and adjust the tests to fire the event).
 
-- [ ] **Nav keydown listener does no focus/target filtering.** `useKeybindings` matches the configured
+- [ ] *(client-only.)* **Nav keydown listener does no focus/target filtering.** `useKeybindings` matches the configured
   combo on any `keydown` and `preventDefault`s (`packages/client/src/hooks/useKeybindings.ts`). Safe
   for the shipped defaults (Alt+Left/Right are not text-editing keys), but once the deferred
   shortcut-editing UI lets users bind arbitrary combos (e.g. `Ctrl+]`), this could swallow keystrokes
@@ -296,19 +393,29 @@ commit when done.
 
 ### From Phase 0b (E2E forwarding)
 
-- [ ] **Client-side machine-key pinning.** `KeyGrant.senderPublicKey` is relay-asserted; a malicious
+- [x] **Client-side machine-key pinning.** *(enforcement landed; the pin still has to be supplied -
+  see below.)* `KeyGrant.senderPublicKey` is relay-asserted; a malicious
   relay could substitute its own keypair and MITM the boxed key grants.
   - **Why deferred:** 0b proves the encrypted forwarding path with an explicit trust boundary;
     grant pinning belongs with the Phase 6 hardening pass.
   - **Fix sketch:** pin the machine public key out-of-band at pair time (it is already in
     `relay.json`) and have clients verify grants against a pinned key list.
+  - **Fixed (2026-08-11 engine sweep):** `RelayTransportClient` takes `pinnedMachinePublicKey`; a
+    `KeyGrant` whose `senderPublicKey` is not the pinned key is refused and logged loudly, so a
+    relay that substitutes its own keypair plants a key that is never used and the session simply
+    never becomes readable - the correct failure. Unset, the client keeps 0b behaviour, because a
+    client with no out-of-band copy of the key has nothing to check against and refusing to work at
+    all would be worse than the boundary it documents.
+  - **Still required:** *supplying* the pin. The owner's own host has the key in `relay.json`; a
+    sharee has no out-of-band copy at all, so the share flow (or `cadre login` / the desktop relay
+    settings) has to record one. Until a caller passes the option the shipped path is unpinned.
 
 - [x] **Relay reply fan-out.** ~~Over the relay, `ctx.reply` events broadcast to the scope room rather
   than targeting the requesting client (`RelayForwarder.sendEvent`).~~
   - **Fixed in Phase 3R:** replies carry `RelayFrame.targetUserId`; the relay routes them to the
     requesting user's `user:<id>` room only.
 
-- [ ] **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
+- [ ] *(client-only — the picker lives in `packages/client`.)* **Pre-connect registry session titles in the machine picker.** The 0b spec (§8) calls for
   decrypting each registry session's `encryptedMeta` via granted session keys for human-readable
   titles before connecting; the shipped picker lists machines only — titles appear post-connect via
   the normal `session.list`.
@@ -319,7 +426,7 @@ commit when done.
 
 ### From Phase 0c (relay presence)
 
-- [ ] **GUI `verified`-badge rendering.** Relay-authenticated viewers now carry `verified: true` and
+- [ ] *(client-only.)* **GUI `verified`-badge rendering.** Relay-authenticated viewers now carry `verified: true` and
   daemon-local ones `verified: false`, threaded all the way to the client, but the presence UI does
   not yet distinguish them visually.
   - **Why deferred:** the data plumbing is the 0c deliverable; the badge is UI polish owned by a
@@ -327,7 +434,8 @@ commit when done.
   - **Fix sketch:** in the client presence rendering, show a verified marker (and/or de-emphasize
     unverified local viewers) keyed off `PresenceViewer.verified`.
 
-- [ ] **Presence TTL tuning + heartbeat source.** Redis keys use a fixed 90s TTL refreshed by a
+- [~] **Declined (tuning without measurement is guessing; needs real multi-node load data).**
+  **Presence TTL tuning + heartbeat source.** Redis keys use a fixed 90s TTL refreshed by a
   per-socket 30s `setInterval` (socket.io heartbeats aren't surfaced as an event); both are
   constructor-tunable but unmeasured at scale.
   - **Why deferred:** the interval-driven refresh is correct and cheap for single/few-node relays;
@@ -335,7 +443,9 @@ commit when done.
   - **Fix sketch:** drive `touch()` off the transport's actual ping/pong if exposed, and size the
     TTL against observed reconnect windows (Phase 4/6 telemetry).
 
-- [ ] **Multi-relay-node convergence is untested.** The socket.io Redis adapter + shared Redis state
+- [~] **Declined (needs two live relay nodes sharing one Redis — a `CADRE_LIVE_RELAY` harness that
+  does not exist yet; lands with the Phase 5/6 multi-node work as the item itself says).**
+  **Multi-relay-node convergence is untested.** The socket.io Redis adapter + shared Redis state
   are wired (`server.ts`, behind `REDIS_URL`) to fan rooms + presence across relay nodes, but every
   test runs a single node — no test proves a viewer on node A is seen by a watcher on node B.
   - **Why deferred:** the adapter is a maintained library trusted to do this; the 0c spec (§8) scopes
@@ -346,7 +456,10 @@ commit when done.
 
 ### From Phase 3R (machine sharing)
 
-- [ ] **`cadre spawn --machine` cannot learn its sessionId over the relay.** `runSession` keys off
+- [~] **Declined (a targeted lifecycle reply is not sufficient on its own — relay-mode `runSession`
+  must also join the `session:<id>` room after learning the id, or it still receives nothing; proving
+  that end to end needs the 3R e2e harness).** **`cadre spawn --machine` cannot learn its sessionId
+  over the relay.** `runSession` keys off
   the broadcast `status/spawned` session event, but over the relay broadcast session events go to
   the `session:<id>` room — empty at spawn time, so the spawner never receives it and input stays
   buffered. Pre-existing 0b gap surfaced by the 3R e2e (which discovers sessions via the registry
@@ -357,32 +470,45 @@ commit when done.
     `targetUserId` routing delivers it to the spawner; or have relay-mode `runSession` poll
     `GET /machines/:id/sessions`.
 
-- [ ] **Client frame signatures (trust-removal hardening).** The daemon trusts the relay's
+- [~] **Declined (explicitly Phase 6, alongside the now-mechanised machine-key pin).** **Client frame
+  signatures (trust-removal hardening).** The daemon trusts the relay's
   `senderUserId` stamp; a malicious relay could impersonate users (spec §7 accepted boundary).
   - **Fix sketch:** clients sign frames with their ed25519 key; the daemon verifies against keys
     pinned at share time (Phase 6, alongside the 0b machine-key pinning item).
 
-- [ ] **Per-user scope keys + rotation → real revocation/unshare.** Shares are irrevocable this
+- [~] **Declined (explicitly Phase 6, spec §7 hardening ladder).** **Per-user scope keys + rotation →
+  real revocation/unshare.** Shares are irrevocable this
   phase (role downgrades are enforcement-only; the sharee keeps decryption keys).
   - **Fix sketch:** per-(machine,user) keys, rotate on revoke (Phase 6; spec §7 hardening ladder).
 
-- [ ] **Owner-side GUI sharing.** Sharing is CLI-only (`cadre share`); the machine picker has no
+- [ ] *(client-only — the machine picker.)* **Owner-side GUI sharing.** Sharing is CLI-only (`cadre share`); the machine picker has no
   share affordance and sharees have no visibility into what is shared with them.
 
-- [ ] **Registry visibility filtering.** `GET /machines` lists all machines to any enrolled user;
+- [x] **Registry visibility filtering.** `GET /machines` lists all machines to any enrolled user;
   tightening to owned+shared is privacy polish.
+  - **Fixed (2026-08-11 engine sweep):** `GET /machines` filters by `effectiveRole({ machineId })`
+    (owner / share / workspace member; a machine principal sees only itself), and
+    `GET /machines/:id/sessions` is gated the same way, with the uniform 401 `/keys` already uses -
+    so "exists but not yours" stays indistinguishable from "no such machine". Session ids and their
+    live status are not public just because the payload is sealed.
+  - **Not done:** the filter is a role lookup per machine. A single-query store method would need
+    the two-store treatment for a cost this list already calls irrelevant at single-team scale.
 
-- [ ] **Per-session shares.** The grant schema is ready (`KeyGrant.sessionId`); the share model,
+- [~] **Declined (an explicit spec scope guard, not a deferred bug).** **Per-session shares.** The grant schema is ready (`KeyGrant.sessionId`); the share model,
   REST, and room auth are per-machine only this phase (spec scope guard).
 
-- [ ] **Repeated `session.join` inflates relay viewer counts.** A socket re-sending `session.join`
+- [x] **Repeated `session.join` inflates relay viewer counts.** A socket re-sending `session.join`
   (e.g. retry loops) increments the 0c per-user count each time, but disconnect decrements once per
   session — Redis TTLs self-heal the leak; the in-memory tracker can ghost a viewer. Surfaced by the
   3R e2e's retried attach.
   - **Fix sketch:** make `session.join` idempotent per (socket, sessionId) in the live layer (skip
     `addRelayViewer` when the socket already joined that room).
+  - **Fixed (2026-08-11 engine sweep):** `session.join` is idempotent per (socket, session), and the
+    join path now rechecks `socket.connected` after its authorization awaits - a disconnect landing
+    during those awaits had already walked `joinedSessions` before this one was in it, so the
+    resuming join would have registered a viewer nothing could ever clean up (Codex).
 
-- [ ] **Daemon-side relay viewers are never disconnected.** Relay attaches register manager
+- [x] **Daemon-side relay viewers are never disconnected.** Relay attaches register manager
   connections keyed `relay:<machineId>:<userId>`, but the relay never signals a user's disconnect
   to the daemon — `manager.onDisconnect` only fires for local WebSocket clients. A disconnected
   relay user therefore lingers in the daemon's 3a viewer snapshot and resurfaces in merged presence
@@ -391,10 +517,19 @@ commit when done.
   - **Fix sketch:** relay forwards a viewer-left signal to the machine uplink on user disconnect
     (the relay already tracks per-socket joined sessions for 0c presence), or the daemon expires
     relay connections on a TTL.
+  - **Fixed (2026-08-11 engine sweep):** new `RelayViewerLeft` (`relay.viewer.left`): the relay emits it
+    to `uplink:<machineId>` on `session.leave` and on socket disconnect, and `RelayForwarder`
+    answers with `manager.releaseRelayViewer`, which drops the attachment and releases any turn it
+    held. Emitted **only when the user's last socket for that session has gone** - the daemon knows
+    a relay viewer by one connection id per *user*, so a per-socket departure would have retired an
+    attachment another tab of the same person was still using (Codex). The cached per-user identity
+    is deliberately left in place, for the same reason. This was never only a cosmetic ghost: a
+    lingering viewer keeps `hasViewers` true, and that is the test deciding whether an unanswered
+    permission prompt escalates out of band at all.
 
 ### From the VS Code services workbench
 
-- [ ] **`EditorPanel` never attaches the service's `modelRef`.** The design's *service-opened* mode
+- [ ] *(client-only.)* **`EditorPanel` never attaches the service's `modelRef`.** The design's *service-opened* mode
   (spec §4.1) is only partly realized: the panel reuses an existing URI-keyed model, which gives
   model identity for every path a user can reach today, but it still runs its own
   `stat` → `MAX_BYTES` → `readFile` and never receives the `IReference<IResolvedTextEditorModel>`
@@ -407,7 +542,7 @@ commit when done.
   - **Fix sketch:** thread the `modelRef` through `DockController.openFile` into `EditorPanel` as a
     second mode that skips the read path and disposes only the reference.
 
-- [ ] **A lower-cased Windows drive letter can still fork a file panel.** Routing upper-cases the
+- [ ] *(client-only.)* **A lower-cased Windows drive letter can still fork a file panel.** Routing upper-cases the
   drive (`src/workbench/routing.ts`) so one file yields one panel id, but `DockController`'s
   user-opened path builds its id from the session `cwd` the daemon reported, which is whatever the
   spawn command or path picker supplied. A session opened as `c:\repo` therefore produces

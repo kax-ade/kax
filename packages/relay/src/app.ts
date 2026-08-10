@@ -1326,20 +1326,42 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { machineId: machine.id, workspaceId: authKey.workspaceId, role: authKey.role };
   });
 
+  /**
+   * The machines this caller has any relationship with — owned, shared with them, or in a workspace
+   * they belong to.
+   *
+   * Previously every enrolled user saw every machine on the relay, which on a shared deployment
+   * leaks the names and liveness of other tenants' hosts to anybody who can log in. `effectiveRole`
+   * already encodes exactly the ownership/share/workspace ladder this needs; `null` means no layer
+   * grants, which is the answer that must not appear in the list.
+   *
+   * A machine principal sees only itself: it has no user role anywhere, and asking the role resolver
+   * about a machineId-as-userId would be nonsense rather than a restriction.
+   */
   app.get("/machines", async (request, reply) => {
     const principal = await readBearerPrincipal(request, deps.auth);
     if (principal === null) {
       return sendUnauthorized(reply);
     }
 
-    const machines = await deps.store.listMachines();
-    return machines.map((machine) => ({
+    const toInfo = (machine: Awaited<ReturnType<typeof deps.store.listMachines>>[number]) => ({
       machineId: machine.id,
       name: machine.name,
       online: deps.online.has(machine.id),
       lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
       capabilities: deps.capabilities.get(machine.id) ?? [],
-    }));
+    });
+
+    const machines = await deps.store.listMachines();
+    if (principal.kind === "machine") {
+      return machines.filter((machine) => machine.id === principal.id).map(toInfo);
+    }
+    const visible = [];
+    for (const machine of machines) {
+      const role = await effectiveRole(deps.store, principal.id, { machineId: machine.id });
+      if (canRead(role)) visible.push(toInfo(machine));
+    }
+    return visible;
   });
 
   app.get("/machines/:id/sessions", async (request, reply) => {
@@ -1349,6 +1371,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     const { id } = request.params as { id: string };
+    // Same ladder as `/machines/:id/keys`, and the same uniform 401 rather than a 403: a caller with
+    // no relationship to this machine must not be able to tell "exists but not yours" from "does not
+    // exist". Session ids and their live status are not public just because their payload is sealed.
+    if (principal.kind !== "machine" || principal.id !== id) {
+      const role = await effectiveRole(deps.store, principal.id, { machineId: id });
+      if (!canRead(role)) return sendUnauthorized(reply);
+    }
     return deps.store.listSessions(id);
   });
 

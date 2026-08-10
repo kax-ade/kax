@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
-import { endpointEnv, mcpNames, rebindTier, redactEndpoint, tierExceeds } from "@cadre/protocol";
+import { endpointEnv, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
@@ -75,6 +75,20 @@ export type LocateTranscript = (vendor: ArchiveVendor, sessionId: string, vendor
 /** How often owned transcripts are mirrored to `~/.cadre/transcripts` (§2.2 layer 2). */
 const DEFAULT_CAPTURE_INTERVAL_MS = 10_000;
 
+/** Daemon-side deadline on a {@link ContactChannel} answer. See `channelTimeoutMs`. */
+const DEFAULT_CHANNEL_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * Composite key for the escalation map: requestIds are unique per session, not globally.
+ *
+ * NUL as the separator rather than a dash or a colon: both of those occur inside real sessionIds
+ * and requestIds, and a separator that can appear in a component lets two different pairs collide
+ * on one key - which is the bug this composite exists to prevent.
+ */
+function escalationKey(sessionId: string, requestId: string): string {
+  return `${sessionId}\u0000${requestId}`;
+}
+
 export interface SessionManagerDeps {
   registry: AdapterRegistry;
   newId?: () => string;
@@ -93,6 +107,15 @@ export interface SessionManagerDeps {
   scheduleTimeout?: (cb: () => void, ms: number) => () => void;
   contactChannel?: ContactChannel;
   escalationGraceMs?: number;
+  /**
+   * How long the daemon waits for a {@link ContactChannel} to answer before giving up on it.
+   *
+   * The interface documents that a channel resolves `undefined` on its own timeout, but a daemon
+   * that trusts that is trusting third-party code with its liveness: a channel that never settles
+   * leaves the prompt unanswered forever *and* holds the pending promise. Default 15 minutes —
+   * long enough for a person to read a Slack message, short enough to be a bound.
+   */
+  channelTimeoutMs?: number;
   resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
   sessionKeyStore?: SessionKeyStore;
   archive?: SessionManagerArchiveDeps;
@@ -181,6 +204,7 @@ export class SessionManager {
   private readonly resolved = new Map<string, Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>>();
   private readonly contactChannel?: ContactChannel;
   private readonly escalationGraceMs: number;
+  private readonly channelTimeoutMs: number;
   private readonly resolveTarget?: (target: SpawnTargetMsg) => Promise<ResolveSpawnTargetResult>;
   private readonly sessionKeyStore: SessionKeyStore;
   private readonly archive?: SessionManagerArchiveDeps;
@@ -192,8 +216,16 @@ export class SessionManager {
   private readonly archiverStarts = new Map<string, Promise<void>>();
   private readonly archiverFinalizes = new Map<string, Promise<void>>();
   private stoppingAll = false;
-  // requestId -> pending escalation. Cleared on resolution (cancelEscalation) or session stop.
+  // `${sessionId}\0${requestId}` -> pending escalation. Cleared on resolution (cancelEscalation) or
+  // session stop. Keyed by the *pair* because adapter requestIds are only unique within a session:
+  // a collision across sessions would make scheduleEscalation's dedup drop the second session's
+  // prompt, or cancelEscalation stop the wrong session's timer. See spec §3.
   private readonly escalations = new Map<string, { sessionId: string; cancelTimer: () => void }>();
+  // sessionId -> requestIds the agent has asked about and nobody has answered yet. This is what
+  // makes a decision auditable: without it `permission.decision` records an attributed audit entry
+  // for any id at all, including one the agent never raised. Populated from the event stream (the
+  // same place a client learns of a prompt), drained on resolution, dropped in stop().
+  private readonly pendingRequests = new Map<string, Set<string>>();
   // connectionId -> { identity, sessions it is attached to }. Drives presence; cleared on
   // detach/disconnect. Identity is client-asserted (client.hello), unauthenticated — see spec.
   private readonly connections = new Map<string, { identity: Viewer; sessions: Set<string> }>();
@@ -246,6 +278,7 @@ export class SessionManager {
       });
     this.contactChannel = deps.contactChannel;
     this.escalationGraceMs = deps.escalationGraceMs ?? 30_000;
+    this.channelTimeoutMs = deps.channelTimeoutMs ?? DEFAULT_CHANNEL_TIMEOUT_MS;
     this.resolveTarget = deps.resolveTarget;
     this.sessionKeyStore = deps.sessionKeyStore ?? new SessionKeyStore();
     this.archive = deps.archive;
@@ -329,7 +362,9 @@ export class SessionManager {
         this.roleGrant(command, ctx);
         return;
       case "client.hello":
-        // Identity is captured by the transport onto ctx; no-op if it reaches here.
+        // The transport has already written the identity onto ctx by the time this arrives; what is
+        // left is the copy this manager cached at attach time, which presence reads from.
+        this.refreshIdentity(ctx);
         return;
       case "turn.acquire":
         this.acquireTurn(command, ctx);
@@ -399,10 +434,11 @@ export class SessionManager {
     this.sessionBindings.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
     this.resolved.delete(sessionId);
-    for (const [requestId, pending] of this.escalations) {
+    this.pendingRequests.delete(sessionId);
+    for (const [key, pending] of this.escalations) {
       if (pending.sessionId !== sessionId) continue;
       pending.cancelTimer();
-      this.escalations.delete(requestId);
+      this.escalations.delete(key);
     }
     this.roles.delete(sessionId);
     this.turns.get(sessionId)?.cancel();
@@ -443,6 +479,7 @@ export class SessionManager {
     for (const pending of this.escalations.values()) pending.cancelTimer();
     this.escalations.clear();
     this.resolved.clear();
+    this.pendingRequests.clear();
     this.roles.clear();
     this.connections.clear();
     // Releases the SQLite file handle. Safe to do here even for an injected store: the store
@@ -455,11 +492,20 @@ export class SessionManager {
     for (const handler of this.handlers) handler(event);
   }
 
+  /**
+   * Broadcast an error that is not part of the session's event stream.
+   *
+   * Stamped {@link OUT_OF_BAND_SEQ}, not 0. These never enter the replay ring and are never
+   * archived, so they have no position among the numbered events — and claiming seq 0 asserted a
+   * position they do not have, which put a refusal at the top of the transcript next to the spawn
+   * banner instead of after the send it refused, and made any two of them collide as one
+   * (seq, kind) pair.
+   */
   private emitError(sessionId: string, message: string): void {
     this.emit({
       type: "session.event",
       sessionId,
-      seq: 0,
+      seq: OUT_OF_BAND_SEQ,
       ts: this.now(),
       event: { kind: "error", data: { message } },
     });
@@ -896,9 +942,18 @@ export class SessionManager {
           // date it "just now". The file's mtime is the honest witness there, and discovery
           // feeds it through markModified().
           if (summary.class === "app-managed") advanceModified(summary, e.ts);
-          if (this.contactChannel && summary.class === "app-managed" && e.event.kind === "permission_request") {
+          // App-managed only, and independent of whether a ContactChannel is configured: what makes a
+          // decision auditable must not depend on an optional dependency. A mirror is refused as
+          // read-only before it ever reaches `decision`, so tracking one would only accumulate ids
+          // nothing can ever drain — a slow leak over a long-lived tail.
+          if (e.event.kind === "permission_request" && summary.class === "app-managed") {
             const data = (e.event.data ?? {}) as { requestId?: string; tool?: string };
-            if (data.requestId) this.scheduleEscalation(sessionId, data.requestId, data.tool, summary.cwd, summary.vendor);
+            if (data.requestId) {
+              this.trackPendingRequest(sessionId, data.requestId);
+              if (this.contactChannel) {
+                this.scheduleEscalation(sessionId, data.requestId, data.tool, summary.cwd, summary.vendor);
+              }
+            }
           }
         }
         this.emit(e);
@@ -1123,13 +1178,7 @@ export class SessionManager {
         return;
       }
       // reply to the requester only (not this.emit broadcast) — emitError would broadcast
-      ctx.reply({
-        type: "session.event",
-        sessionId: command.sessionId,
-        seq: 0,
-        ts: this.now(),
-        event: { kind: "error", data: { message: `unknown session ${command.sessionId}` } },
-      });
+      this.replyError(ctx, command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
     const live = this.liveMirrors.get(command.sessionId);
@@ -1158,6 +1207,24 @@ export class SessionManager {
     if (bridge) ctx.reply(bridge.activity());
   }
 
+  /**
+   * Re-read a connection's identity and re-announce it (a mid-connection `client.hello`).
+   *
+   * The identity presence renders is a *copy*, taken when the connection attached. A client that
+   * renames itself later — the whole point of an editable display name — therefore kept showing its
+   * old name to everybody else until it next attached. Nothing is emitted for a connection that is
+   * not attached anywhere, or whose identity did not actually change: a hello arrives on every
+   * connect, and re-broadcasting the roster for each of them would be pure noise.
+   */
+  private refreshIdentity(ctx: ReplyContext): void {
+    const conn = this.connections.get(ctx.connectionId);
+    if (!conn) return;
+    const next = identityOf(ctx);
+    if (conn.identity.userId === next.userId && conn.identity.name === next.name) return;
+    conn.identity = next;
+    for (const sessionId of conn.sessions) this.emitPresence(sessionId);
+  }
+
   private detach(
     command: Extract<ClientCommandMsg, { type: "session.detach" }>,
     ctx: ReplyContext,
@@ -1182,6 +1249,30 @@ export class SessionManager {
     if (!conn) return;
     this.connections.delete(connectionId);
     for (const sessionId of conn.sessions) this.emitPresence(sessionId);
+  }
+
+  /**
+   * A relay-attached viewer left (3R). Retires exactly what a local socket close retires.
+   *
+   * Called by the RelayForwarder from the relay's `relay.viewer.left` signal, because nothing local
+   * can observe it: `onDisconnect` fires for WebSocket clients only, so a relay viewer's connection
+   * entry outlived them and resurfaced forever as an unverified presence ghost — and, worse, kept
+   * {@link hasViewers} true, which is the test that decides whether an unanswered prompt escalates
+   * out of band.
+   */
+  releaseRelayViewer(connectionId: string, sessionId: string): void {
+    const conn = this.connections.get(connectionId);
+    if (!conn || !conn.sessions.delete(sessionId)) return;
+    // Drop the whole entry once nothing is attached: an empty one is invisible to presence but keeps
+    // a name and a userId alive for a connection that no longer exists.
+    if (conn.sessions.size === 0) this.connections.delete(connectionId);
+    for (const [heldSessionId, turn] of this.turns) {
+      if (heldSessionId !== sessionId || turn.connectionId !== connectionId) continue;
+      turn.cancel();
+      this.turns.delete(heldSessionId);
+      this.emitTurn(heldSessionId);
+    }
+    this.emitPresence(sessionId);
   }
 
   /** 0c: relay-merged presence injected by the RelayForwarder; rebroadcast to local clients. */
@@ -1285,12 +1376,13 @@ export class SessionManager {
     this.roles.set(sessionId, m);
   }
 
-  /** Reply an error to the originating connection only (does NOT broadcast). */
+  /** Reply an error to the originating connection only (does NOT broadcast). See {@link emitError}
+   *  for why the seq is a sentinel. */
   private replyError(ctx: ReplyContext, sessionId: string, message: string): void {
     ctx.reply({
       type: "session.event",
       sessionId,
-      seq: 0,
+      seq: OUT_OF_BAND_SEQ,
       ts: this.now(),
       event: { kind: "error", data: { message } },
     });
@@ -1320,11 +1412,11 @@ export class SessionManager {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
-    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+    const who = identityOf(ctx, command.userId);
+    if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
-    const who = ctx.identity ?? { userId: command.userId, name: command.userId };
     // In `pty` mode `send()` is a byte write to the terminal, so it goes through the same lease every
     // keystroke does (§7.2 R3). Deliberately *not* extended to `sdk` mode, where the lease has always
     // been advisory: R3 is about arbitrating a channel that has no message boundaries to attribute,
@@ -1363,7 +1455,12 @@ export class SessionManager {
 
   private armTurn(sessionId: string, holder: Viewer, connectionId: string): void {
     this.turns.get(sessionId)?.cancel();
-    const expiresAt = new Date(Date.now() + this.turnTimeoutMs).toISOString();
+    // Derived from the injected clock, so the countdown a client renders and the lease the injected
+    // scheduler enforces are measured against the same time. Falls back to wall-clock when `now()`
+    // yields something Date cannot parse — several tests inject a placeholder stamp, and a display-only
+    // field must not be able to throw out of an acquire.
+    const base = Date.parse(this.now());
+    const expiresAt = new Date((Number.isFinite(base) ? base : Date.now()) + this.turnTimeoutMs).toISOString();
     const cancel = this.scheduleTimeout(() => {
       this.turns.delete(sessionId);
       this.emitTurn(sessionId);
@@ -1371,12 +1468,32 @@ export class SessionManager {
     this.turns.set(sessionId, { holder, connectionId, cancel, expiresAt });
   }
 
+  /**
+   * Take the turn token — subject to the same two gates every other write path enforces.
+   *
+   * Both gates were missing while `session.input`, `pty.input` and the decision path all had them,
+   * which made this the one unarbitrated entry to the write path. That the token is advisory in
+   * `sdk` mode is not a defence: §7.2 R3 makes holding it a *precondition* for writing to a PTY, so
+   * an observer or a mirror viewer who can acquire it can block the people who are allowed to write
+   * — and nothing in the daemon would refuse them, because every later check asks whether they hold
+   * the turn, not whether they should have been given it.
+   */
   private acquireTurn(
     command: Extract<ClientCommandMsg, { type: "turn.acquire" }>,
     ctx: ReplyContext,
   ): void {
+    // Class first, matching `input`: a mirror is read-only whether or not its tailer is materialised,
+    // so this has to be answerable before `sessions.has`.
+    if (this.summaries.get(command.sessionId)?.class === "human-started") {
+      this.replyError(ctx, command.sessionId, "session is read-only (human-started); use takeover");
+      return;
+    }
     if (!this.sessions.has(command.sessionId)) return;
     const who = identityOf(ctx);
+    if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
+      this.replyError(ctx, command.sessionId, "observer role is read-only");
+      return;
+    }
     const existing = this.turns.get(command.sessionId);
     if (existing && existing.holder.userId !== who.userId) {
       // Contested: no stealing. Re-emit so the requester learns who holds it.
@@ -1811,22 +1928,40 @@ export class SessionManager {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
-    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+    const who = identityOf(ctx, command.userId);
+    if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
-    this.resolveDecision({
+    const resolved = this.resolveDecision({
       sessionId: command.sessionId,
       requestId: command.requestId,
       decision: command.decision,
       scope: command.scope,
-      by: ctx.identity ?? { userId: command.userId, name: command.userId },
+      by: who,
     });
+    if (resolved) return;
+    // It was refused. A repeat of an already-decided id stays silent — that is the idempotent
+    // double-click, and the caller already saw the `approval_resolved` it is repeating. An id that
+    // was *never* outstanding is a different thing entirely and has to say so, or a client with a
+    // stale `requestId` watches its decision vanish with no explanation. Deliberately derived from
+    // `resolveDecision`'s answer rather than re-testing the condition here: two copies of the rule is
+    // how one of them ends up being the only one that runs.
+    if (!this.isResolved(command.sessionId, command.requestId)) {
+      this.replyError(ctx, command.sessionId, `no permission request ${command.requestId} is awaiting a decision`);
+    }
   }
 
-  /** Idempotent first-wins resolution of a permission request (shared by the client
-   * decision path and the async ContactChannel injection). Returns true if THIS call
-   * resolved it. Skips role checks — callers gate as appropriate. */
+  /**
+   * Idempotent first-wins resolution of a permission request (shared by the client decision path
+   * and the async ContactChannel injection). Returns true if THIS call resolved it. Skips role
+   * checks — callers gate as appropriate.
+   *
+   * Refuses an id the agent never asked about. The audit record here is the only account of who
+   * approved what, and one that can be written by naming an arbitrary `requestId` is not an account
+   * of anything: a caller could manufacture "Alice approved rm -rf" for a request that never
+   * existed. {@link isPending} is the whole authority for "this is a real, open question".
+   */
   private resolveDecision(p: {
     sessionId: string;
     requestId: string;
@@ -1836,23 +1971,61 @@ export class SessionManager {
   }): boolean {
     const session = this.sessions.get(p.sessionId);
     if (!session) return false;
+    if (!this.isPending(p.sessionId, p.requestId)) return false;
     const perSession = this.resolved.get(p.sessionId) ?? new Map<string, { by: Viewer; decision: "allow" | "deny"; ts: string }>();
     if (perSession.has(p.requestId)) return false;
     perSession.set(p.requestId, { by: p.by, decision: p.decision, ts: this.now() });
     this.resolved.set(p.sessionId, perSession);
-    void session.respondPermission(p.requestId, p.decision, p.scope);
+    this.pendingRequests.get(p.sessionId)?.delete(p.requestId);
+    // Fire-and-forget, but not unobserved: the audit entry above and the event below both claim the
+    // decision reached the agent. If it did not, that claim has to be retracted, not left standing.
+    void session.respondPermission(p.requestId, p.decision, p.scope)
+      .catch((err) => this.unrecordDecision(p.sessionId, p.requestId, err));
     session.emitApprovalResolved({ requestId: p.requestId, userId: p.by.userId, name: p.by.name, decision: p.decision, scope: p.scope });
-    this.cancelEscalation(p.requestId);
+    this.cancelEscalation(p.sessionId, p.requestId);
     return true;
   }
 
+  /**
+   * Undo a recorded decision the agent refused to accept, and say so where the claim was made.
+   *
+   * Restoring the pending entry matters as much as dropping the audit one: {@link resolveDecision}
+   * will not touch a request that is not outstanding, so a rollback that forgot this would leave the
+   * prompt permanently undecidable — a worse failure than the stale audit record it set out to fix.
+   */
+  private unrecordDecision(sessionId: string, requestId: string, err: unknown): void {
+    this.resolved.get(sessionId)?.delete(requestId);
+    const session = this.sessions.get(sessionId);
+    // The session is already gone: `stop()` cleared the audit map and nobody is listening, so there
+    // is no standing claim left to retract.
+    if (session === undefined) return;
+    this.trackPendingRequest(sessionId, requestId);
+    const message = err instanceof Error ? err.message : String(err);
+    // Into the stream, not out of band. The `approval_resolved` this retracts is in the replay ring
+    // and in the archive; a correction that was not would leave every later reader — a reconnect, a
+    // replay, the archive — still being told the permission was applied.
+    session.emitStreamError(`permission ${requestId} was not applied (${message}); it is still pending`);
+  }
+
+  private trackPendingRequest(sessionId: string, requestId: string): void {
+    const open = this.pendingRequests.get(sessionId) ?? new Set<string>();
+    open.add(requestId);
+    this.pendingRequests.set(sessionId, open);
+  }
+
+  /** True while the agent has an unanswered question under this id. */
+  private isPending(sessionId: string, requestId: string): boolean {
+    return this.pendingRequests.get(sessionId)?.has(requestId) ?? false;
+  }
+
   private scheduleEscalation(sessionId: string, requestId: string, tool: string | undefined, cwd: string, vendor: string): void {
-    if (this.escalations.has(requestId)) return;
+    const key = escalationKey(sessionId, requestId);
+    if (this.escalations.has(key)) return;
     const cancelTimer = this.scheduleTimeout(() => {
-      this.escalations.delete(requestId);
+      this.escalations.delete(key);
       void this.escalate({ sessionId, requestId, tool, cwd, vendor });
     }, this.escalationGraceMs);
-    this.escalations.set(requestId, { sessionId, cancelTimer });
+    this.escalations.set(key, { sessionId, cancelTimer });
   }
 
   private async escalate(ctx: ApprovalContext): Promise<void> {
@@ -1860,7 +2033,19 @@ export class SessionManager {
     if (!this.sessions.has(ctx.sessionId)) return;
     if (this.isResolved(ctx.sessionId, ctx.requestId)) return;
     if (this.hasViewers(ctx.sessionId)) return;
-    const result = await this.contactChannel.requestApproval(ctx);
+    // Bounded here rather than trusted to the channel. `requestApproval` is third-party code; one
+    // that never settles would otherwise hold this promise and leave the prompt unanswered for the
+    // life of the daemon, and one that *rejects* would surface as an unhandled rejection, since
+    // this method is called with `void`.
+    const channel = this.contactChannel;
+    const result = await this.awaitWithDeadline(
+      // Invoked *inside* a promise so a channel that throws synchronously — rather than returning a
+      // rejected promise — is caught here too. Escalation is launched with `void`, so anything that
+      // escapes this call becomes an unhandled rejection and takes the process's exit code with it.
+      Promise.resolve().then(() => channel.requestApproval(ctx)),
+      this.channelTimeoutMs,
+      () => channel.cancel?.(ctx.sessionId, ctx.requestId),
+    );
     if (!result) return;
     this.resolveDecision({
       sessionId: ctx.sessionId,
@@ -1868,6 +2053,37 @@ export class SessionManager {
       decision: result.decision,
       scope: "once",
       by: result.approver,
+    });
+  }
+
+  /**
+   * `promise`, or `undefined` once `ms` elapses — whichever comes first. A rejection counts as
+   * `undefined`, so a throwing dependency cannot escape as an unhandled rejection.
+   *
+   * The deadline rides the injected scheduler, not `setTimeout`, so a test drives it with the same
+   * clock it drives the escalation grace with.
+   */
+  private awaitWithDeadline<T>(promise: Promise<T>, ms: number, onDeadline?: () => void): Promise<T | undefined> {
+    return new Promise<T | undefined>((resolve) => {
+      let settled = false;
+      const cancelTimer = this.scheduleTimeout(() => {
+        if (settled) return;
+        settled = true;
+        // Resolve *first*, then notify. `onDeadline` is a third-party call (a channel's `cancel`);
+        // letting it throw before the resolve would leave this promise pending forever, which is the
+        // exact failure the deadline exists to prevent.
+        resolve(undefined);
+        try {
+          onDeadline?.();
+        } catch { /* the channel's problem, not this deadline's */ }
+      }, ms);
+      const finish = (value: T | undefined): void => {
+        if (settled) return;
+        settled = true;
+        cancelTimer();
+        resolve(value);
+      };
+      promise.then(finish, () => finish(undefined));
     });
   }
 
@@ -1880,12 +2096,18 @@ export class SessionManager {
     return false;
   }
 
-  private cancelEscalation(requestId: string): void {
-    const pending = this.escalations.get(requestId);
-    if (!pending) return;
-    pending.cancelTimer();
-    this.escalations.delete(requestId);
-    this.contactChannel?.cancel?.(requestId);
+  private cancelEscalation(sessionId: string, requestId: string): void {
+    const key = escalationKey(sessionId, requestId);
+    const pending = this.escalations.get(key);
+    if (pending) {
+      pending.cancelTimer();
+      this.escalations.delete(key);
+    }
+    // Unconditional, outside that guard. The map entry is deleted the moment the grace timer fires,
+    // so by the time the channel is actually *waiting* there is nothing in it — which is precisely
+    // when telling the channel to stop matters most. Guarding this on the timer meant an in-app
+    // decision never recalled a Slack prompt that had already gone out.
+    this.contactChannel?.cancel?.(sessionId, requestId);
   }
 
   private async startArchiverFor(
@@ -2087,8 +2309,24 @@ function defaultIdHint(vendor: Vendor): string {
   return vendor === "claude" ? "claude" : "codex-app-server";
 }
 
-function identityOf(ctx: ReplyContext): Viewer {
-  return ctx.identity ?? { userId: `anon-${ctx.connectionId.slice(0, 8)}`, name: "anonymous" };
+/**
+ * Who is issuing this command.
+ *
+ * One helper for every command, because attribution that varies by command type is attribution
+ * nobody can reason about: `session.input` used to fall back to the command's own `userId` while
+ * `permission.decision` and the turn commands fell back to `anon-<connId>`, so the same caller was
+ * recorded — and role-checked — as two different people depending on which message they sent.
+ *
+ * `assertedUserId` is the command's self-declared field, used only when the connection never sent
+ * `client.hello`. It is no *less* trustworthy than `ctx.identity` on a local socket (3a identity is
+ * self-asserted there by design) and it never applies over the relay, where the relay stamps
+ * `ctx.identity` over anything the sender claimed. Deliberately **not** offered to `role.grant`,
+ * whose `userId` names the grantee rather than the caller.
+ */
+function identityOf(ctx: ReplyContext, assertedUserId?: string): Viewer {
+  if (ctx.identity) return ctx.identity;
+  if (assertedUserId !== undefined && assertedUserId !== "") return { userId: assertedUserId, name: assertedUserId };
+  return { userId: `anon-${ctx.connectionId.slice(0, 8)}`, name: "anonymous" };
 }
 
 function bindingIdOf(ctx: ReplyContext): string | undefined {

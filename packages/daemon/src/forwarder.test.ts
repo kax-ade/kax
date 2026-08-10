@@ -92,6 +92,7 @@ function makeHarness(extra: {
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
   claimWriterLease?: () => Promise<{ fenceEpoch: number; writerId: string }>;
   onFenced?: (event: { fenceEpoch: number }) => void;
+  releaseRelayViewer?: (connectionId: string, sessionId: string) => void;
 } = {}) {
   const machineKp = generateSigningKeyPair();
   const ownerKp = generateSigningKeyPair();
@@ -124,6 +125,7 @@ function makeHarness(extra: {
   const lifecycle = new EventEmitter();
   const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
   const injected: unknown[] = [];
+  const released: { connectionId: string; sessionId: string }[] = [];
   const sessionKeyStore = new SessionKeyStore();
   const forwarder = new RelayForwarder({
     relayUrl, machineId, bindingId: extra.bindingId ?? "binding-1",
@@ -135,6 +137,7 @@ function makeHarness(extra: {
     capabilities: extra.capabilities,
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
+    releaseRelayViewer: extra.releaseRelayViewer ?? ((connectionId, sessionId) => released.push({ connectionId, sessionId })),
     handleSessionFork: extra.handleSessionFork,
     handleSessionRotateKey: extra.handleSessionRotateKey,
     fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -154,7 +157,7 @@ function makeHarness(extra: {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, shareeKp, harnessShares, roleCalls, sessionKeyStore };
+  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, released, shareeKp, harnessShares, roleCalls, sessionKeyStore };
 }
 
 function openAdapter(): AgentAdapter {
@@ -887,6 +890,52 @@ describe("RelayForwarder", () => {
       } finally {
         revokeWriterLease("m-keep");
       }
+    });
+  });
+
+  describe("relay viewer departure", () => {
+    /**
+     * The relay is the only witness to a relay viewer leaving, so this signal is the whole of the
+     * daemon's retirement path for them. The connection id has to match the one `replyContextFor`
+     * mints, or the manager retires nothing at all and the ghost survives.
+     */
+    it("retires the manager connection for the departing user's session", async () => {
+      const h = makeHarness({ machineId: "m-relay" });
+      await h.forwarder.start();
+      h.socket.emit("viewer.left", { type: "relay.viewer.left", machineId: "m-relay", sessionId: "s-1", userId: "u-remote" });
+      await settle();
+      expect(h.released).toEqual([{ connectionId: "relay:m-relay:u-remote", sessionId: "s-1" }]);
+    });
+
+    /**
+     * A departure names one session, but the daemon's cached identity for a relay sender is per-user
+     * and shared by every session they are attached to. Evicting it here would strip the display name
+     * from their other sessions, and a departure racing a reconnect would delete an identity the new
+     * socket had just established.
+     */
+    it("keeps the departing user's cached display name for their other sessions", async () => {
+      const h = makeHarness({ machineId: "m-relay", listSessions: () => [SUMMARY, { ...SUMMARY, sessionId: "s-2" }] });
+      await h.forwarder.start();
+      const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+      const hello = secretboxSeal(JSON.stringify({ type: "client.hello", userId: "u-remote", name: "Remote Rita" }), machineKey);
+      h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-remote", ...hello });
+
+      h.socket.emit("viewer.left", { type: "relay.viewer.left", machineId: "m-relay", sessionId: "s-1", userId: "u-remote" });
+      await settle();
+
+      const list = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+      h.socket.emit("frame", { type: "relay.frame", scope: "machine", machineId: "m-relay", senderUserId: "u-remote", ...list });
+      expect(h.handled.at(-1)!.ctx.identity).toEqual({ userId: "u-remote", name: "Remote Rita" });
+    });
+
+    it("ignores a departure for another machine, an unowned session, or a malformed payload", async () => {
+      const h = makeHarness({ machineId: "m-relay" });
+      await h.forwarder.start();
+      h.socket.emit("viewer.left", { type: "relay.viewer.left", machineId: "m-other", sessionId: "s-1", userId: "u-remote" });
+      h.socket.emit("viewer.left", { type: "relay.viewer.left", machineId: "m-relay", sessionId: "not-ours", userId: "u-remote" });
+      h.socket.emit("viewer.left", { machineId: "m-relay", sessionId: "s-1" });
+      await settle();
+      expect(h.released).toEqual([]);
     });
   });
 });

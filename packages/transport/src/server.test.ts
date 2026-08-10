@@ -62,6 +62,40 @@ describe("TransportServer", () => {
     ws.close();
   });
 
+  // The opening hello is the handshake and the host has never seen the connection, so there is
+  // nothing for it to correct. A second one is a rename, and the host caches the identity it
+  // announces in presence — so that one has to reach it, or everybody else keeps seeing the old name.
+  it("hands on a repeat client.hello (a rename) but not the opening handshake", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host);
+    await server.start();
+    const ws = await openClient(server.port);
+    ws.send(JSON.stringify({ type: "client.hello", userId: "u-1", name: "U" }));
+    ws.send(JSON.stringify(INPUT));
+    await waitFor(() => host.received.length === 1);
+    expect(host.received).toEqual([INPUT]);
+
+    ws.send(JSON.stringify({ type: "client.hello", userId: "u-1", name: "Renamed" }));
+    await waitFor(() => host.received.length === 2);
+    expect(host.received[1]).toEqual({ type: "client.hello", userId: "u-1", name: "Renamed" });
+    ws.close();
+  });
+
+  // With no token required a connection may send commands *before* any hello, so the host can already
+  // have cached an identity for it. That first hello is then a rename, not a handshake.
+  it("hands on a first client.hello that follows a dispatched command", async () => {
+    const host = new FakeSessionHost();
+    server = new TransportServer(host);
+    await server.start();
+    const ws = await openClient(server.port);
+    ws.send(JSON.stringify(INPUT));
+    await waitFor(() => host.received.length === 1);
+    ws.send(JSON.stringify({ type: "client.hello", userId: "u-1", name: "Latecomer" }));
+    await waitFor(() => host.received.length === 2);
+    expect(host.received[1]).toEqual({ type: "client.hello", userId: "u-1", name: "Latecomer" });
+    ws.close();
+  });
+
   it("drops malformed frames without crashing", async () => {
     const host = new FakeSessionHost();
     server = new TransportServer(host);

@@ -87,7 +87,8 @@ describe("binary frames over the direct WebSocket", () => {
     const { client, host } = await connected();
     const input: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1" };
     client.send(input);
-    // client.hello is consumed by the transport itself, so only the input reaches the host.
+    // The opening client.hello is the handshake, consumed by the transport itself, so only the input
+    // reaches the host. (A *repeat* hello is a rename and does get handed on — see server.test.ts.)
     await vi.waitFor(() => expect(host.commands).toHaveLength(1), { timeout: 3000 });
     expect(host.commands[0]).toEqual(input);
     expect(host.frames).toHaveLength(0);
