@@ -39,6 +39,10 @@ import type { ProjectEntry } from "./session-list.js";
 export function ProjectSwitcher() {
   const { entries, active } = useChatListModel();
   const setActiveProjectKey = useSessionState((s) => s.setActiveProjectKey);
+  // The subtitle under the trigger is the one line that reports "there is nothing here", so it has
+  // to know whether anything could have arrived yet: with no socket open, "Nothing running yet" is
+  // a statement about the daemon that this client is in no position to make.
+  const connection = useSessionState((s) => s.connection);
   const addTarget = useAddProjectTarget();
   const org = useSessionState((s) => s.org);
   // Snapshotted when the item is chosen, not read live while the dialog is open. The org tree
@@ -109,7 +113,7 @@ export function ProjectSwitcher() {
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium">{active?.name ?? "No project"}</span>
               <span className="block truncate text-[10px] text-muted-foreground" title={active?.path}>
-                {active?.path ?? "Nothing running yet"}
+                {active?.path ?? (connection === "connected" ? "Nothing running yet" : "Not connected")}
               </span>
             </span>
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />

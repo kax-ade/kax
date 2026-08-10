@@ -93,6 +93,26 @@ describe("SharePanel", () => {
     expect(screen.queryByText(/^share$/i)).toBeNull();
   });
 
+  it("a failed load says so and offers a retry instead of loading forever", async () => {
+    // A 500 from `/machines/m-1/shares` rejects `reload()`, which sets `error` and never sets
+    // `shares` - the state the old `!shares` test claimed was "loading...", permanently.
+    let attempt = 0;
+    const fetchImpl = fakeFetch({
+      "/users": () => ({ body: [{ userId: "u-1", displayName: "Owner", online: true }, { userId: "u-2", displayName: "Bea", online: true }] }),
+      "/machines/m-1/shares": () => {
+        attempt += 1;
+        return attempt === 1 ? { status: 500, body: {} } : { body: [] };
+      },
+    });
+    renderPanel(storeWithUser(), fetchImpl);
+
+    await screen.findByText(/could not load the shares/i);
+    expect(screen.queryByText(/loading/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await screen.findByLabelText(/share with/i); // the retry succeeded and the form is back
+  });
+
   it("owner with no other enrolled users: explains instead of an empty picker", async () => {
     const fetchImpl = fakeFetch({
       "/users": () => ({ body: [{ userId: "u-1", displayName: "Owner", online: true }] }),

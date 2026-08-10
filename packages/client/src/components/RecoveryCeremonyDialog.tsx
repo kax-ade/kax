@@ -4,6 +4,7 @@ import { reconstructFromOpenedShares } from "../crypto/shamir.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
+import { FOCUS_RING } from "./ui/focus.js";
 
 export interface RecoveryCeremonyDialogProps {
   flow: "guardians" | "org-key";
@@ -56,7 +57,7 @@ export function RecoveryCeremonyDialog({
               <textarea
                 id={`recovery-share-${index}`}
                 aria-label={`recovery share ${index + 1}`}
-                className="min-h-16 resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className={`min-h-16 resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
                 value={share}
                 onChange={(event) => updateShare(index, event.target.value)}
               />

@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
+  EMPTY_TAIL,
   ReadOnlyTranscript,
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
+  nextAnnouncement,
   windowStart,
 } from "./Transcript.js";
 
@@ -48,6 +50,18 @@ function turnFor(text: string): HTMLElement {
   const root = bubbleFor(text).closest<HTMLElement>("[class*='items-']");
   if (!root) throw new Error(`no aligned turn wrapper around ${text}`);
   return root;
+}
+
+/** Every turn's speaker, in document order, whether or not it is drawn on screen. */
+function allSpeakers(): string[] {
+  return [...document.querySelectorAll("[data-turn-speaker]")].map((el) => el.textContent ?? "");
+}
+
+/** Only the speakers a sighted reader sees: `SpeakerName` hides the rest with `sr-only`. */
+function visibleSpeakers(): string[] {
+  return [...document.querySelectorAll<HTMLElement>("[data-turn-speaker]")]
+    .filter((el) => !el.className.includes("sr-only"))
+    .map((el) => el.textContent ?? "");
 }
 
 describe("transcript rendering", () => {
@@ -148,11 +162,14 @@ describe("transcript rendering", () => {
       ],
       { viewerUserId: "u-9" },
     );
-    // Both turns really are on screen; one label between them, and the continuation sits tight
-    // against the turn it continues rather than opening a new block.
+    // Both turns really are on screen; one *visible* label between them, and the continuation sits
+    // tight against the turn it continues rather than opening a new block.
     expect(screen.getByText("ship it")).toBeDefined();
     expect(screen.getByText("please")).toBeDefined();
-    expect(screen.getAllByText("Grace")).toHaveLength(1);
+    expect(visibleSpeakers()).toEqual(["Grace"]);
+    // Read linearly there is no "between", so every turn still names its speaker for a screen
+    // reader - which is the half the visual grouping cannot carry.
+    expect(allSpeakers()).toEqual(["Grace", "Grace"]);
     expect(turnFor("ship it").className).toContain("mt-4");
     expect(turnFor("please").className).toContain("mt-1");
   });
@@ -384,6 +401,47 @@ describe("transcript composer", () => {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(false);
   });
 
+  /**
+   * Submission was Enter-only, which is not reachable for switch access or some dictation setups,
+   * and is not discoverable at all. The button follows the same send rule Enter does.
+   */
+  it("offers a Send control that follows the same rule as Enter", async () => {
+    const onSend = vi.fn();
+    mount([], { onSend });
+    const send = screen.getByRole("button", { name: "Send message" });
+    // Nothing typed: the same state in which Enter does nothing.
+    expect((send as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "  ship it  " } });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("ship it"));
+  });
+
+  /** The placeholder was the accessible name, and a placeholder is gone as soon as there is text. */
+  it("keeps an accessible name after the first keystroke", () => {
+    mount([], { onSend: vi.fn() });
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(box.getAttribute("aria-label")).toBe("Message");
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    // The placeholder is still the e2e selector, and no longer the only name.
+    expect(box.getAttribute("placeholder")).toBe("Type a message...");
+    expect(screen.getByLabelText("Message")).toBe(box);
+  });
+
+  /** A disabled composer used to explain itself with `opacity-50` and nothing else. */
+  it("says why it cannot be typed in, and points the description at the field", () => {
+    render(
+      <TranscriptRuntimeProvider events={[]} sessionId="s-1" disabled>
+        <TranscriptComposer reason="You are an observer in this session." />
+      </TranscriptRuntimeProvider>,
+    );
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(box.disabled).toBe(true);
+    const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toMatch(/observer/i);
+  });
+
   it("shows a read-only note and a disabled input when marked read-only", () => {
     render(
       <TranscriptRuntimeProvider events={[]} sessionId="s-1" disabled>
@@ -513,5 +571,117 @@ describe("transcript windowing", () => {
     expect(windowStart(80, 0)).toBe(0);
     // A fresh window on a long transcript holds back everything but the newest step.
     expect(windowStart(880, 1000)).toBe(880);
+  });
+});
+
+/**
+ * What the transcript is, and when it speaks.
+ *
+ * A screen reader gets the transcript as one linear stream, so two things have to be true that the
+ * visual design does not need: the region has to identify itself as a log, and each turn has to name
+ * its speaker. And the announcements have to be keyed to *completed* output - a live region over
+ * streaming tokens reads the reader a partial sentence per token and never lets them finish one.
+ */
+describe("transcript accessibility", () => {
+  it("is a log, and does not announce its own content", () => {
+    mount([evt(0, "assistant_text", { text: "hello" })]);
+    const log = screen.getByRole("log");
+    expect(log.getAttribute("aria-label")).toBe("transcript");
+    // The liveness is deliberately off here: the announcer below owns announcements, and `log`
+    // implies `polite`, so leaving it implicit is a per-token flood.
+    expect(log.getAttribute("aria-live")).toBe("off");
+  });
+
+  it("names the speaker of every turn, including the reader's own", () => {
+    mount(
+      [
+        evt(0, "user_message", { userId: "u-1", name: "Ada", text: "ship it" }),
+        evt(1, "assistant_text", { text: "shipping" }),
+      ],
+      { viewerUserId: "u-1" },
+    );
+    // "You" rather than "Ada": the reader's own turns carry no visible label, so the accessible one
+    // has to say whose they are.
+    expect(allSpeakers()).toEqual(["You", "Agent"]);
+    expect(visibleSpeakers()).toEqual([]);
+  });
+
+  it("calls an unattributed human turn what it is instead of inventing a participant", () => {
+    mount([evt(0, "user_message", { text: "mirrored, nobody recorded who typed" })]);
+    expect(allSpeakers()).toEqual(["Another person"]);
+    expect(visibleSpeakers()).toEqual([]); // no invented heading on screen
+  });
+
+  it("announces a turn once it stops arriving, and never mid-token", () => {
+    vi.useFakeTimers();
+    // Fake timers also drive `requestAnimationFrame`, which is where assistant-ui's viewport calls
+    // `scrollTo` - absent in jsdom, and nothing this test is about.
+    const scrollTo = Element.prototype.scrollTo;
+    Element.prototype.scrollTo = () => {};
+    try {
+      const view = render(
+        <TranscriptRuntimeProvider events={[evt(0, "assistant_text", { text: "the answer is " })]} sessionId="s-1">
+          <TranscriptThread />
+        </TranscriptRuntimeProvider>,
+      );
+      const region = view.container.querySelector("[data-transcript-announcer]")!;
+      expect(region.getAttribute("aria-live")).toBe("polite");
+
+      // Mid-stream: nothing has been said yet, so there is nothing to announce.
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(region.textContent).toBe("");
+
+      // The stream goes quiet. Now it is an utterance.
+      act(() => { vi.advanceTimersByTime(600); });
+      expect(region.textContent).toBe("Agent: the answer is");
+    } finally {
+      Element.prototype.scrollTo = scrollTo;
+      vi.useRealTimers();
+    }
+  });
+});
+
+/**
+ * What the announcer decides, at the seam where it can be driven.
+ *
+ * Streaming cannot be reproduced through the component: assistant-ui's external store does not pick
+ * up a re-rendered `events` prop under Testing Library (the windowing tests document the same
+ * limitation), so the debounce is asserted on the component above and the *content* decision here.
+ */
+describe("transcript announcements", () => {
+  const encode = (key: string, speaker: string, text: string) => `${key} ${speaker} ${text}`;
+
+  it("announces a whole new turn", () => {
+    const { words, tail } = nextAnnouncement(encode("m-1", "Agent", "the answer is forty two"), EMPTY_TAIL);
+    expect(words).toBe("the answer is forty two");
+    expect(tail).toEqual({ key: "m-1", speaker: "Agent", text: "the answer is forty two" });
+  });
+
+  it("announces only the new words when a turn resumes", () => {
+    const first = nextAnnouncement(encode("m-1", "Agent", "the answer is"), EMPTY_TAIL);
+    const second = nextAnnouncement(encode("m-1", "Agent", "the answer is forty two"), first.tail);
+    // Not the whole reply again: an `aria-atomic` region would read every word a second time.
+    expect(second.words).toBe("forty two");
+  });
+
+  it("announces a different turn that happens to say the same thing", () => {
+    const first = nextAnnouncement(encode("m-1", "Ada", "again"), EMPTY_TAIL);
+    const second = nextAnnouncement(encode("m-2", "Ada", "again"), first.tail);
+    expect(second.words).toBe("again");
+  });
+
+  it("says nothing when a turn has not grown", () => {
+    const first = nextAnnouncement(encode("m-1", "Agent", "done"), EMPTY_TAIL);
+    expect(nextAnnouncement(encode("m-1", "Agent", "done"), first.tail).words).toBe("");
+  });
+
+  it("keeps text that contains the separator it encodes with", () => {
+    // Agent output is not sanitized, and `split` would have truncated the announcement at the NUL.
+    const { words } = nextAnnouncement(encode("m-1", "Agent", "before after"), EMPTY_TAIL);
+    expect(words).toBe("before after");
+  });
+
+  it("says nothing at all for an empty tail", () => {
+    expect(nextAnnouncement("", EMPTY_TAIL).words).toBe("");
   });
 });

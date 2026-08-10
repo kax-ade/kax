@@ -6,6 +6,7 @@ import { PathPicker } from "./PathPicker.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
+import { FOCUS_RING } from "./ui/focus.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
 /**
@@ -46,7 +47,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
           <Label className="text-xs">Name</Label>
           <input
             aria-label="workspace name"
-            className="rounded border border-border bg-background px-2 py-1 text-sm outline-none"
+            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -116,7 +117,7 @@ export function AddCheckoutDialog({ project, onClose }: { project: OrgProjectNod
             <div className="flex gap-2">
               <input
                 aria-label="checkout path"
-                className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm outline-none"
+                className={`min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
                 value={path}
                 onChange={(event) => setPath(event.target.value)}
                 placeholder="/absolute/path"

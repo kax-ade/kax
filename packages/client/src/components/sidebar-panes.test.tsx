@@ -237,6 +237,31 @@ describe("project switcher", () => {
     expect(within(screen.getByLabelText("chats")).queryByText("Fix the transport race")).toBeNull();
   });
 
+  /**
+   * Emptiness before the socket is open is not a fact about the daemon. Both panes used to report
+   * one anyway - the chat list told a first-run user to add a project, and the switcher said
+   * "Nothing running yet" - from a client that had been told nothing at all.
+   */
+  it("says it is not connected rather than reporting an empty daemon", () => {
+    const store = createSessionStore(); // never connected, nothing seeded
+    renderSidebar(store);
+
+    const chats = screen.getByLabelText("chats");
+    expect(within(chats).queryByText(/no projects yet/i)).toBeNull();
+    expect(within(chats).getByLabelText(/chats unavailable/i).textContent).toMatch(/not connected/i);
+    expect(screen.getByLabelText("active project").textContent).toContain("Not connected");
+    expect(screen.getByLabelText("active project").textContent).not.toContain("Nothing running yet");
+  });
+
+  it("connected with nothing registered: points at the project menu", () => {
+    const store = createSessionStore();
+    act(() => { store.getState().setConnection("connected"); });
+    renderSidebar(store);
+
+    expect(within(screen.getByLabelText("chats")).getByText(/no projects yet/i)).toBeDefined();
+    expect(screen.getByLabelText("active project").textContent).toContain("Nothing running yet");
+  });
+
   it("shows the path once, in the project title, and never on a session row", () => {
     const store = createSessionStore();
     seed(store);
@@ -273,9 +298,14 @@ describe("chat list rows", () => {
       const chats = screen.getByLabelText("chats");
       expect(within(chats).queryByLabelText("read-only")).toBeNull();
 
-      const row = within(chats).getByLabelText("open session Fix the transport race");
-      const cells = [...row.children].map((child) => child.getAttribute("aria-label") ?? child.textContent);
+      const row = within(chats).getByLabelText(/open session Fix the transport race/);
+      const cells = [...row.children].map(
+        (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
+      );
       expect(cells).toEqual(["claude session", "Fix the transport race", "2m ago", "running session"]);
+      // Both facts the dot and the timestamp carry are also in the row's own accessible name, which
+      // an `aria-label` on the button would otherwise have hidden.
+      expect(row.getAttribute("aria-label")).toBe("open session Fix the transport race, running, active 2m ago");
     } finally {
       vi.useRealTimers();
     }
@@ -286,7 +316,7 @@ describe("chat list rows", () => {
     seed(store);
     const { onOpenSession } = renderSidebar(store);
 
-    fireEvent.click(screen.getByLabelText("open session Fix the transport race"));
+    fireEvent.click(screen.getByLabelText(/open session Fix the transport race/));
     expect(onOpenSession).toHaveBeenCalledWith("s-1");
   });
 
@@ -313,7 +343,7 @@ describe("chat list rows", () => {
       seed(store);
       renderSidebar(store);
 
-      const row = screen.getByLabelText("open session Fix the transport race");
+      const row = screen.getByLabelText(/open session Fix the transport race/);
       expect(row.textContent).toContain("just now");
 
       const before = JSON.stringify(store.getState().sessions.get("s-1"));
@@ -348,8 +378,8 @@ describe("chat list rows", () => {
       });
       renderSidebar(store);
 
-      expect(screen.getByLabelText("open session Worked on recently").textContent).toContain("3m ago");
-      expect(screen.getByLabelText("open session Older daemon").textContent).toContain("1h ago");
+      expect(screen.getByLabelText(/open session Worked on recently/).textContent).toContain("3m ago");
+      expect(screen.getByLabelText(/open session Older daemon/).textContent).toContain("1h ago");
     } finally {
       vi.useRealTimers();
     }

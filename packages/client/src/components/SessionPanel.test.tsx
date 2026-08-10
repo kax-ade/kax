@@ -153,6 +153,44 @@ describe("SessionPanel", () => {
     expect(sideOf("ship it")).toContain("items-start");
   });
 
+  /**
+   * A disabled composer used to be `disabled:opacity-50` and nothing else - the explanatory prop
+   * existed but was never passed outside the tests, so in production a user met a field that would
+   * not take typing and no way to find out why.
+   */
+  it("says why the composer is disabled on an ended session", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "ended",
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    // `Message`, not `getByRole("textbox")`: `SessionHeader`'s rename box is one too.
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.disabled).toBe(true);
+    const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toMatch(/no longer running/i);
+  });
+
+  it("says why the composer is disabled for an observer", () => {
+    const store = createSessionStore();
+    seed(store, "app-managed");
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    // `Message`, not `getByRole("textbox")`: `SessionHeader`'s rename box is one too.
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.disabled).toBe(true);
+    const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toMatch(/observer/i);
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({

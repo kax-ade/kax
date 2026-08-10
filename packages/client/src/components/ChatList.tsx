@@ -3,6 +3,7 @@ import { Pencil } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { FOCUS_RING } from "./ui/focus.js";
 import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
@@ -60,6 +61,15 @@ export function ChatList({
   const { entries, hosts } = useChatListModel();
   const transcripts = useSessionState((s) => s.transcripts);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  /**
+   * Whether the emptiness below is a fact or an absence of facts.
+   *
+   * The projects and the sessions both arrive over the socket, so before it is open the entry count
+   * is zero for a reason that has nothing to do with what exists - and the advice keyed on it told a
+   * first-run user to add a project they may well already have. A disconnected sidebar knows nothing
+   * and has to say that instead.
+   */
+  const connection = useSessionState((s) => s.connection);
   const now = useClock();
 
   return (
@@ -76,7 +86,13 @@ export function ChatList({
             needs the advice most is the one where entries exist anyway: a machine whose sessions
             were all discovered on disk shows an inferred directory per cwd, and testing the entry
             count would hide the pointer from precisely the user who has never added a project. */}
-        {entries.every((entry) => entry.kind !== "registered") ? (
+        {connection !== "connected" && entries.length === 0 ? (
+          <p aria-label="chats unavailable" className="px-2 py-3 text-xs text-muted-foreground">
+            {connection === "connecting" || connection === "reconnecting"
+              ? "Connecting to the daemon - your projects and conversations will appear here."
+              : "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show."}
+          </p>
+        ) : entries.every((entry) => entry.kind !== "registered") ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
             No projects yet. Open the project menu at the top of the sidebar and choose "Add project…".
           </p>
@@ -86,8 +102,13 @@ export function ChatList({
         {hosts.map((host) => (
           <div key={host.machineId} className="mb-1">
             <h3 className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              {/* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role
+                  is `generic`, which assistive tech may ignore entirely - and this dot is the only
+                  thing that says whether the machine is reachable. `SessionSidebar` and `VendorIcon`
+                  already do it this way. */}
               <span
-                aria-label={host.online ? "online" : "offline"}
+                role="img"
+                aria-label={host.online ? "machine online" : "machine offline"}
                 className={cn("h-1.5 w-1.5 shrink-0 rounded-full", host.online ? "bg-ok" : "bg-muted-foreground")}
               />
               <span className="min-w-0 truncate">{host.name}</span>
@@ -139,7 +160,7 @@ function SessionRow({
         <input
           autoFocus
           aria-label="session name"
-          className="w-full rounded border border-border bg-background px-2 py-1 text-sm outline-none"
+          className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
@@ -156,7 +177,10 @@ function SessionRow({
     <li className={cn("group relative rounded-md hover:bg-accent/60", active && "bg-accent")}>
       <button
         type="button"
-        aria-label={`open session ${title}`}
+        /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
+           button's children, so the timestamp and the status dot inside it - the two facts that
+           distinguish one row from the next - were invisible to a screen reader. */
+        aria-label={`open session ${title}, ${session.status}, active ${when}`}
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
@@ -165,8 +189,11 @@ function SessionRow({
             is truncated rather than pushing the time and the dot off the end of a narrow sidebar. */}
         <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
         <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{when}</span>
+        {/* Decorative now: the row's own label states the status in words, so a second announcement
+            of it would be the same fact twice. Colour alone is fine for a *duplicate* cue. */}
         <span
-          aria-label={`${session.status} session`}
+          aria-hidden
+          title={`${session.status} session`}
           className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
         />
       </button>

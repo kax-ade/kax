@@ -2,7 +2,7 @@ import { useCallback, useEffect } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
-import { PermissionPrompt } from "./PermissionPrompt.js";
+import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
@@ -11,6 +11,20 @@ import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
+
+/**
+ * Why the composer will not take input, in the order the reasons override each other.
+ *
+ * An ended session is the stronger fact: an observer looking at one cannot send for either reason,
+ * and "the session is over" is the one that tells them not to go looking for a role change.
+ * `undefined` when there is nothing to explain - a sendable composer needs no note.
+ */
+function composerReason(status: string | undefined, isObserver: boolean): string | undefined {
+  if (status !== "running") return "This session is no longer running, so it accepts no more input.";
+  if (isObserver) return "You are an observer in this session. An owner can make you a collaborator if you need to send.";
+  return undefined;
+}
+
 
 /**
  * `onOpenView` is injected rather than imported: `panes.tsx` imports this
@@ -180,7 +194,11 @@ export function SessionPanel({
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-col bg-background">
+    /*
+      `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
+      pending request in *this* pane must not pull focus out of the composer of another one.
+    */
+    <div {...{ [PROMPT_SCOPE_ATTR]: sessionId }} className="flex h-full min-w-0 flex-col bg-background">
       {session ? <SessionHeader session={session} /> : null}
       {canDiff && onOpenView ? (
         <div className="flex gap-1 border-b border-border px-3 py-0.5 text-[10px]">
@@ -190,8 +208,17 @@ export function SessionPanel({
           </button>
         </div>
       ) : null}
+      {/*
+        `role="status"`: who else is in the session changes without the reader doing anything, and a
+        silent change is how you come to be typing in front of an audience you were never told about.
+        Polite, so it never interrupts.
+      */}
       {viewers.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <div
+          role="status"
+          aria-label="viewers"
+          className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
+        >
           <span>Viewing:</span>
           {viewers.map((v) => {
             const role = v.role ?? "collaborator";
@@ -228,8 +255,17 @@ export function SessionPanel({
           })}
         </div>
       ) : null}
+      {/*
+        The turn lock decides whether typing will do anything at all, and it is taken and released by
+        *other people*. A change here that is not announced leaves a reader composing into a session
+        somebody else now holds - so it is a status region too.
+      */}
       {!readOnly && status === "running" ? (
-        <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <div
+          role="status"
+          aria-label="keyboard"
+          className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
+        >
           {holder ? (
             <span><Key className="inline h-3 w-3" aria-hidden /> {holderText}{leaseSuffix}</span>
           ) : (
@@ -340,7 +376,13 @@ export function SessionPanel({
             </p>
           </div>
         ) : (
-          <TranscriptComposer />
+          /*
+            The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing
+            else - no text, and this prop was never passed outside the tests - so a user faced a
+            field that would not accept typing and no way to find out why. Both reasons are
+            enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
+          */
+          <TranscriptComposer reason={composerReason(status, isObserver)} />
         )}
       </TranscriptRuntimeProvider>
     </div>

@@ -47,6 +47,31 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
 
   if (!account) return null;
   if (notOwner) return <p className="px-2 py-1 text-xs text-muted-foreground">only this machine's owner can manage shares</p>;
+  /**
+   * The failure is checked *before* the pending state, and that order is the whole fix.
+   *
+   * A failed `listShares`/`listUsers` sets `error` and never sets `shares`, so a `!shares` test
+   * taken first matches the failure too - and said "loading..." forever, while the error render
+   * below it was unreachable. There is nothing in flight after a rejection; the panel has to say
+   * what went wrong and offer the retry.
+   */
+  if (error !== undefined && !shares) {
+    return (
+      <div className="flex flex-col items-start gap-1 px-2 py-1 text-xs">
+        <p className="text-destructive">Could not load the shares for this machine: {error}</p>
+        <button
+          type="button"
+          className="rounded-md border border-border px-2 py-0.5 hover:bg-accent"
+          onClick={() => {
+            setError(undefined);
+            void reload();
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading...</p>;
 
   return (

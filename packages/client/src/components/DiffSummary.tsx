@@ -23,8 +23,26 @@ const STATUS_CLASS: Record<FileEntryStatus, string> = {
   clean: "",
 };
 
+/**
+ * The file status of one worktree - and, when there is none, which of the two reasons applies.
+ *
+ * `worktreeFiles` is written by an inbound `worktree.status` event and nothing else, and no client
+ * code asks for one. So "the map has no entry" is overwhelmingly the *normal* state of a freshly
+ * opened diff tab, and it is not the same fact as "the daemon told us the worktree is clean":
+ * collapsing the two reported a worktree with twenty modified files as clean, confidently, which is
+ * the one answer a diff view must never give. An absent entry says only that nobody has told us
+ * yet.
+ */
 export function DiffSummary({ worktreeId }: { worktreeId: string }) {
-  const files = useSessionState(useShallow((s) => s.worktreeFiles.get(worktreeId) ?? []));
+  const files = useSessionState(useShallow((s) => s.worktreeFiles.get(worktreeId)));
+  if (files === undefined) {
+    return (
+      <div aria-label="file status unknown" className="p-3 text-xs text-muted-foreground">
+        No file status for this worktree yet. The daemon reports it when the worktree changes; until
+        it does, this tab cannot say whether there are changes.
+      </div>
+    );
+  }
   if (files.length === 0) {
     return <div className="p-3 text-xs text-muted-foreground">No changes - worktree is clean.</div>;
   }

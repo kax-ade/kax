@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
+import { FOCUS_RING } from "./ui/focus.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 
@@ -120,7 +121,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
           <input
             id="new-org-project-name"
             aria-label="project name"
-            className="rounded border border-border bg-background px-2 py-1 text-sm outline-none"
+            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -198,7 +199,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
           <input
             id="new-project-path"
             aria-label="project path"
-            className="rounded border border-border bg-background px-2 py-1 text-sm outline-none"
+            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
             placeholder="/absolute/path"
             value={path}
             onChange={(event) => setPath(event.target.value)}

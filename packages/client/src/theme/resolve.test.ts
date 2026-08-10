@@ -22,10 +22,29 @@ describe("resolveTheme", () => {
     expect(v["--muted-foreground"]).toBe("#999");
     expect(v["--border"]).toBe("#333");
     expect(v["--input"]).toBe("#333");
-    expect(v["--ring"]).toBe("#77f");
+    // Canonical 6-digit hex, not the author's "#77f": the ring is emitted as the value it was
+    // *measured* as, so a notation CSS might reject can never reach `outline`. See `theme/contrast.ts`.
+    expect(v["--ring"]).toBe("#7777ff");
     expect(v["--destructive"]).toBe("#e66");
     expect(v["--color-ok"]).toBe("#3c8");
     expect(v["--color-warn"]).toBe("#ea4");
+  });
+
+  /**
+   * `--ring` is the focus indicator, and every control suppresses the browser's own in favour of it,
+   * so an unchecked accent is the difference between a keyboard user seeing where they are and not.
+   * `resolveTheme` publishes the verdict alongside the colour; see `theme/contrast.ts`.
+   */
+  it("emits a measured focus ring, and says how it is to be drawn", () => {
+    expect(resolveTheme(THEME, "dark")["--ring-style"]).toBe("solid");
+
+    const hostile: Theme = { ...THEME, dark: { ...THEME.dark, accent: "#121212" } }; // bg is #111
+    const v = resolveTheme(hostile, "dark");
+    expect(v["--ring"]).not.toBe("#121212");
+    expect(v["--ring"]).toBe("#eeeeee"); // the palette's own foreground (#eee), which is visible on it
+    expect(v["--ring-style"]).toBe("solid");
+    // `--primary` is a preference and stays the author's; only the ring is overridden.
+    expect(v["--primary"]).toBe("#121212");
   });
 
   it("emits radius", () => {
