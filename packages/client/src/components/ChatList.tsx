@@ -174,7 +174,34 @@ function SessionRow({
   }
 
   return (
-    <li className={cn("group relative rounded-md hover:bg-accent/60", active && "bg-accent")}>
+    <li
+      /**
+       * A wash of `--foreground`, not of `--accent`, and measured rather than picked.
+       *
+       * This row used to be `hover:bg-accent/60` with `bg-accent` for the active one, and **both
+       * were invisible**, for two independent reasons that hid each other. The alpha modifier
+       * compiled to no rule at all (`tailwind.config.js`), and even repaired it would have changed
+       * nothing here: `theme/resolve.ts` gives `--accent` the same `p.surface` value it gives
+       * `--card`, and this list *sits on* `--card` - so 60% of the accent over the sidebar is the
+       * sidebar. Measured in Chromium: `color(srgb 0.968627 0.968627 0.972549 / 0.6)` over
+       * `rgb(247, 247, 248)`, i.e. exactly the same pixels. The active row had the same problem
+       * without even the modifier to blame.
+       *
+       * `--foreground` is the colour a palette guarantees is legible against its own surface, so a
+       * wash of it moves in a visible direction by construction. 0.08 and 0.16 are the numbers
+       * `workbench/theme.ts` calibrated for `list.hoverBackground` and
+       * `list.activeSelectionBackground` - the VS Code trees in the same window - so a chat row and
+       * an Explorer row now highlight by the same amount instead of two unrelated amounts.
+       *
+       * Hover is applied **only when the row is not active**: both classes set `background-color`,
+       * the `hover:` variant wins on specificity order, and an active row would otherwise get
+       * *fainter* under the pointer than it is at rest.
+       */
+      className={cn(
+        "group relative rounded-md",
+        active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]",
+      )}
+    >
       <button
         type="button"
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the

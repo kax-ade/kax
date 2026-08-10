@@ -58,11 +58,11 @@ import type { MathPlugins } from "./math.js";
  *
  * Explicit, because there is no `@tailwindcss/typography` here. Two more constraints shape it:
  *
- * - **Colours are solid tokens only.** The theme tokens are bare `var(--x)` with no
- *   `<alpha-value>` slot, so `bg-muted/30` emits no rule at all (same trap documented in
- *   `transcript/parts.tsx`). And the runtime themes collapse `--muted`/`--accent`/`--card`/
- *   `--secondary` onto one surface value, so only `background`, `surface`, `border` and `primary`
- *   are genuinely distinct.
+ * - **Colours are solid tokens only.** Originally forced: the theme tokens are bare `var(--x)`, so
+ *   `bg-muted/30` emitted no rule at all (the trap documented in `transcript/parts.tsx`, fixed in
+ *   `tailwind.config.js`, which emits `color-mix()` for a modifier now). Still chosen, because the
+ *   runtime themes collapse `--muted`/`--accent`/`--card`/`--secondary` onto one surface value, so
+ *   only `background`, `surface`, `border` and `primary` are genuinely distinct.
  * - **The chat bubble sets `whitespace-pre-wrap`,** which markdown must undo. `hast-util-to-jsx-
  *   runtime` keeps the newline text nodes *between* block elements, and under `pre-wrap` each one
  *   paints as an extra blank line - so the root resets to `whitespace-normal` and `<pre>` opts

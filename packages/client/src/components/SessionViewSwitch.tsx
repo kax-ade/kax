@@ -136,12 +136,14 @@ function TerminalSizeChoice({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(size)}
-            // `bg-accent`, not `bg-primary/10`: measured, an alpha modifier compiles to an invalid
-            // declaration against this palette's `var(--x)` colours and Chrome drops it, so the tint
-            // would be invisible and only the border would mark the choice. See `SessionPanel`.
+            // `bg-primary/10` is the tint this always wanted: a wash of the same accent the border
+            // is drawn in, so the chosen size reads as chosen and not merely outlined. It used to be
+            // a flat `bg-accent` because an alpha modifier emitted **no rule at all** against this
+            // palette's `var(--x)` tokens - and `--accent` is the same value as the surface behind
+            // it, so the "tint" was nothing. `tailwind.config.js` emits `color-mix()` now.
             className={
               selected
-                ? "h-control rounded-md border border-primary bg-accent px-2 text-xs font-medium text-accent-foreground"
+                ? "h-control rounded-md border border-primary bg-primary/10 px-2 text-xs font-medium text-foreground"
                 : "h-control rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             }
           >

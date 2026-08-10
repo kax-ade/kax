@@ -356,19 +356,18 @@ export function SessionPanel({
               className="inline-flex items-center gap-1.5 font-medium text-foreground"
             >
               {/*
-                Solid colours, no `/60`: **measured**, a Tailwind alpha modifier produces nothing at all
-                in this project. The palette is `var(--x)` raw values (`tailwind.config.js`), and
-                Tailwind cannot inject an alpha into a var - `bg-muted-foreground/60` compiled to an
-                invalid declaration that Chrome dropped, so the idle dot was fully transparent and only
-                the screenshot showed it. (The same is true of every `/NN` elsewhere in the app; that is
-                a wider defect than this change, recorded rather than fixed here.)
+                The idle dot is `/60` again, and this time it is a real declaration: `tailwind.config.js`
+                now emits `color-mix()` for an alpha modifier. It could not before - the palette tokens
+                are bare `var(--x)`, Tailwind 3 cannot inject an alpha into a var, and
+                `bg-muted-foreground/60` compiled to **no rule at all**, so the dot was fully transparent
+                and only the screenshot showed it. The solid stand-in that replaced it is no longer needed.
               */}
               <span
                 aria-hidden
                 className={
                   ptyActivity === "busy"
                     ? "inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-ok"
-                    : "inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground"
+                    : "inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground/60"
                 }
               />
               {ptyActivity === "busy" ? "Working now" : "Idle"}

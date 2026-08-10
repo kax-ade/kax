@@ -52,6 +52,30 @@ describe("relay shares REST", () => {
     await expect(listShares("http://relay.test", identity, "m-1", denied)).rejects.toBeInstanceOf(NotOwnerError);
   });
 
+  /**
+   * `SharePanel` renders `err.message` into the panel verbatim, so a bare "listing shares failed
+   * (503)" is what the person is left with: no relay explanation, and no hint that waiting is the
+   * right move. Every other wrapper in this directory goes through `relayFailure`; these did not.
+   */
+  it("carries the relay's own explanation and the advice for the status", async () => {
+    const down = fakeFetch({
+      "/machines/m-1/shares": () => ({ status: 503, body: { error: "share store unavailable" } }),
+    });
+    await expect(listShares("http://relay.test", identity, "m-1", down)).rejects.toThrow(
+      "listing shares failed (503): share store unavailable. The relay is unavailable; try again in a moment",
+    );
+
+    const forbidden = fakeFetch({ "/users": () => ({ status: 403, body: { error: "not in this org" } }) });
+    await expect(listUsers("http://relay.test", identity, forbidden)).rejects.toThrow(
+      "listing users failed (403): not in this org. Your account does not have permission for this",
+    );
+
+    const conflict = fakeFetch({ "/machines/m-1/shares": () => ({ status: 409, body: { error: "already shared" } }) });
+    await expect(
+      createShare("http://relay.test", identity, "m-1", "u-2", "observer", conflict),
+    ).rejects.toThrow("share failed (409): already shared. It conflicts with something already on the relay");
+  });
+
   it("creates a share with the right body and surfaces 401 as NotOwnerError", async () => {
     let posted: { body?: string; method?: string } = {};
     const fetchImpl = fakeFetch({
