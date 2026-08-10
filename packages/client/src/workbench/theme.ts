@@ -1,4 +1,16 @@
 /**
+ * The palette maths lives in `theme/contrast.ts` and is imported, not repeated here.
+ *
+ * It was repeated here - `parseColor`, `luminance`, the contrast ratio, `composite`, `toHex` and the
+ * oklch/hsl conversions all existed twice, because these primitives were module-private when the
+ * focus-ring measurement was written and copying was the only way in. Two copies of colour maths is
+ * two ladders that can be recalibrated independently. The *floors* are still separate and meant to
+ * be (`MIN_SELECTION_CONTRAST` below is a fill-separation judgement; `MIN_RING_CONTRAST` there is
+ * WCAG SC 1.4.11) - it is the arithmetic under them that has to be one thing.
+ */
+import { composite, contrastRatio, parseColor, quantize, toHex, type Rgba } from "../theme/contrast.js";
+
+/**
  * CADRE token -> VS Code colour id.
  *
  * Before the views cutover only the editor was VS Code's, so seven editor ids
@@ -115,160 +127,6 @@ const MIN_SELECTION_CONTRAST = 1.2;
  */
 const SELECTION_SCALES = [1, 1.5, 2, 2.75] as const;
 
-interface Rgba {
-  r: number;
-  g: number;
-  b: number;
-  a: number;
-}
-
-/**
- * A CSS colour, as 0..255 channels plus alpha, or undefined for a form this does
- * not understand.
- *
- * The palette schema is deliberately permissive - `Color` is any non-empty
- * string, documented as "hex or oklch(...)" (`theme/schema.ts`) - and a value
- * this cannot read is not a reason to guess. But *dropping* one is not free
- * either: it used to fall the list ids back to the base `vs`/`vs-dark` greys,
- * which are unrelated to a user's sidebar and may be indistinguishable from it,
- * so an `oklch(...)` palette silently lost the visible-selection fix. Hence the
- * four notations a hand-written theme actually uses. Anything else (a named
- * colour, `color-mix()`, `lab()`) still returns undefined, and the caller says
- * what it does about that.
- */
-function parseColor(input: string): Rgba | undefined {
-  const value = input.trim().toLowerCase();
-  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(value)?.[1];
-  if (hex) {
-    const full = hex.length <= 4 ? [...hex].map((c) => c + c).join("") : hex;
-    return {
-      r: parseInt(full.slice(0, 2), 16),
-      g: parseInt(full.slice(2, 4), 16),
-      b: parseInt(full.slice(4, 6), 16),
-      a: full.length === 8 ? parseInt(full.slice(6, 8), 16) / 255 : 1,
-    };
-  }
-  const call = /^(rgba?|hsla?|oklch)\(([^)]*)\)$/.exec(value);
-  if (!call) return undefined;
-  // One grammar for both the legacy comma form and the CSS Color 4 space form,
-  // including the `/ alpha` slash. Percentages are resolved by the reader below.
-  const parts = call[2]!.split(/[\s,/]+/).filter(Boolean);
-  if (parts.length < 3) return undefined;
-  const num = (raw: string | undefined, scale = 1): number | undefined => {
-    if (raw === undefined) return undefined;
-    // `deg` because `oklch(0.9 0.02 250deg)` is the same colour as `250`; every
-    // other dimension in these notations is unitless or a percentage.
-    const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(%|deg)?$/.exec(raw);
-    if (!match) return undefined;
-    const magnitude = Number(match[1]);
-    return match[2] === "%" ? (magnitude / 100) * scale : magnitude;
-  };
-  const alpha = parts.length > 3 ? num(parts[3], 1) : 1;
-  if (alpha === undefined) return undefined;
-  const a = Math.min(Math.max(alpha, 0), 1);
-  const kind = call[1]!;
-  if (kind === "rgb" || kind === "rgba") {
-    const [r, g, b] = [num(parts[0], 255), num(parts[1], 255), num(parts[2], 255)];
-    if (r === undefined || g === undefined || b === undefined) return undefined;
-    return { r, g, b, a };
-  }
-  if (kind === "hsl" || kind === "hsla") {
-    const [h, s, l] = [num(parts[0]), num(parts[1], 100), num(parts[2], 100)];
-    if (h === undefined || s === undefined || l === undefined) return undefined;
-    return { ...hslToRgb(h, s / 100, l / 100), a };
-  }
-  const [lightness, chroma, hue] = [num(parts[0], 1), num(parts[1], 0.4), num(parts[2])];
-  if (lightness === undefined || chroma === undefined || hue === undefined) return undefined;
-  // CSS clamps both: a negative chroma is zero, not chroma in the opposite hue, and lightness
-  // outside 0..1 is the nearest of black and white.
-  return { ...oklchToRgb(Math.min(Math.max(lightness, 0), 1), Math.max(chroma, 0), hue), a };
-}
-
-function hslToRgb(hue: number, s: number, l: number): { r: number; g: number; b: number } {
-  const h = ((hue % 360) + 360) % 360;
-  const c = (1 - Math.abs(2 * l - 1)) * Math.min(Math.max(s, 0), 1);
-  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const m = l - c / 2;
-  const [r, g, b] = h < 60 ? [c, x, 0]
-    : h < 120 ? [x, c, 0]
-    : h < 180 ? [0, c, x]
-    : h < 240 ? [0, x, c]
-    : h < 300 ? [x, 0, c]
-    : [c, 0, x];
-  return { r: (r! + m) * 255, g: (g! + m) * 255, b: (b! + m) * 255 };
-}
-
-/** sRGB transfer function, linear light -> 0..255. Out-of-gamut channels are clipped. */
-function encodeChannel(linear: number): number {
-  const v = linear <= 0.0031308 ? linear * 12.92 : 1.055 * Math.pow(Math.max(linear, 0), 1 / 2.4) - 0.055;
-  return Math.min(Math.max(v, 0), 1) * 255;
-}
-
-/**
- * Oklch -> sRGB, by the CSS Color 4 matrices (oklch -> oklab -> LMS -> linear
- * sRGB). Out-of-gamut colours are clipped per channel rather than gamut-mapped:
- * this feeds a translucent wash whose job is to be *visible*, and the few tenths
- * of a percent a proper mapping would recover are not worth the algorithm.
- */
-function oklchToRgb(l: number, c: number, hue: number): { r: number; g: number; b: number } {
-  const h = (hue * Math.PI) / 180;
-  const a = c * Math.cos(h);
-  const b = c * Math.sin(h);
-  const lms = [
-    l + 0.3963377774 * a + 0.2158037573 * b,
-    l - 0.1055613458 * a - 0.0638541728 * b,
-    l - 0.0894841775 * a - 1.291485548 * b,
-  ].map((value) => value ** 3) as [number, number, number];
-  return {
-    r: encodeChannel(4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2]),
-    g: encodeChannel(-1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2]),
-    b: encodeChannel(-0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.707614701 * lms[2]),
-  };
-}
-
-/** A parsed colour back as `#RRGGBB` or `#RRGGBBAA`, which is all VS Code parses. */
-function toHex({ r, g, b, a }: Rgba): string {
-  const byte = (value: number) => Math.round(Math.min(Math.max(value, 0), 255)).toString(16).padStart(2, "0");
-  return `#${byte(r)}${byte(g)}${byte(b)}${a >= 1 ? "" : byte(a * 255)}`;
-}
-
-/** WCAG relative luminance. */
-function luminance({ r, g, b }: { r: number; g: number; b: number }): number {
-  const channel = (value: number) => {
-    const c = Math.min(Math.max(value, 0), 255) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-}
-
-function contrast(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): number {
-  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
-  return (high + 0.05) / (low + 0.05);
-}
-
-/**
- * The channels a colour is emitted with, so a contrast measured here is a
- * contrast of the value that ships. `toHex` rounds to bytes, and a pair that
- * clears a floor before rounding can fall under it after.
- */
-function quantize(color: Rgba | undefined): Rgba | undefined {
-  return color && { ...color, r: Math.round(color.r), g: Math.round(color.g), b: Math.round(color.b) };
-}
-
-/**
- * `source` painted over `surface` at `alpha`, as the opaque colour that results.
- * `alpha` is the **effective** coverage - the source's own translucency is
- * already folded in by the caller.
- */
-function composite(source: Rgba, alpha: number, surface: Rgba): { r: number; g: number; b: number } {
-  const weight = Math.min(Math.max(alpha, 0), 1);
-  return {
-    r: source.r * weight + surface.r * (1 - weight),
-    g: source.g * weight + surface.g * (1 - weight),
-    b: source.b * weight + surface.b * (1 - weight),
-  };
-}
-
 /**
  * The three list washes, chosen so a selected row is visible **against this
  * palette's own sidebar**.
@@ -320,7 +178,7 @@ function selectionWash(read: (token: string) => string): Record<string, string> 
   // Black or white, whichever the surface is further from.
   const black: Rgba = { r: 0, g: 0, b: 0, a: 1 };
   const white: Rgba = { r: 255, g: 255, b: 255, a: 1 };
-  const extreme = contrast(black, surface) >= contrast(white, surface) ? black : white;
+  const extreme = contrastRatio(black, surface) >= contrastRatio(white, surface) ? black : white;
   const [, checked] = SELECTION_IDS[1]!;
   for (const source of [...sources, extreme]) {
     for (const scale of SELECTION_SCALES) {
@@ -329,7 +187,7 @@ function selectionWash(read: (token: string) => string): Record<string, string> 
       // floor by a hair before rounding can fall under it afterwards. `quantize`
       // above does the channels; this does the alpha.
       const alpha = Math.round(washAlpha(source, checked, scale) * 255) / 255;
-      if (contrast(composite(source, alpha, surface), surface) >= MIN_SELECTION_CONTRAST) {
+      if (contrastRatio(composite(source, alpha, surface), surface) >= MIN_SELECTION_CONTRAST) {
         return emit(source, scale);
       }
     }

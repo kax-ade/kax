@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_THEMES } from "./builtins/index.js";
-import { MIN_RING_CONTRAST, contrastRatio, parseRgb, resolveFocusRing } from "./contrast.js";
+import {
+  MIN_RING_CONTRAST,
+  composite,
+  contrastRatio,
+  parseColor,
+  parseRgb,
+  quantize,
+  resolveFocusRing,
+  toHex,
+} from "./contrast.js";
 
 /** The measurement the app makes, re-made here against the value that is actually emitted. */
 function ringContrast(ring: string, surface: string): number {
@@ -42,6 +51,75 @@ describe("parseRgb", () => {
     expect(parseRgb("oklch(0.7 0.1 250)")).toBeUndefined();
     expect(parseRgb("rebeccapurple")).toBeUndefined();
     expect(parseRgb("color-mix(in srgb, red, blue)")).toBeUndefined();
+  });
+});
+
+/**
+ * The wide parser, which the workbench uses. It moved here from `workbench/theme.ts` when the two
+ * copies of this file's maths were merged (task #79); these assertions are what stop the merge from
+ * quietly costing the workbench the notations it needs.
+ */
+describe("parseColor", () => {
+  it("reads the notations a hand-written palette uses, keeping alpha", () => {
+    expect(parseColor("#0e0e12")).toEqual({ r: 14, g: 14, b: 18, a: 1 });
+    expect(parseColor("#00000080")).toEqual({ r: 0, g: 0, b: 0, a: 128 / 255 });
+    expect(parseColor("rgba(0, 0, 0, 0.5)")).toEqual({ r: 0, g: 0, b: 0, a: 0.5 });
+    expect(parseColor("hsl(0 100% 50%)")).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    // Checked against the CSS Color 4 conversion computed independently, not against this code.
+    expect(toHex(parseColor("oklch(0.7 0.1 250)")!)).toBe("#6da3da");
+  });
+
+  it("still refuses a notation it does not implement", () => {
+    // Dropping a colour here falls the workbench back to unrelated `vs`/`vs-dark` greys, so the
+    // caller passes an unreadable value through untouched. Guessing would be worse than either.
+    expect(parseColor("rebeccapurple")).toBeUndefined();
+    expect(parseColor("color-mix(in srgb, red, blue)")).toBeUndefined();
+    expect(parseColor("lab(50% 40 59)")).toBeUndefined();
+  });
+
+  /**
+   * **The two parsers are not the same function with a filter, and must not become one.**
+   *
+   * They are different answers to "I cannot read this". `parseRgb` refusing a colour costs the app
+   * nothing - the browser draws its own focus ring, which is *correct*. `parseColor` refusing one
+   * costs the workbench its selection highlight. So the strict one may reject what the wide one
+   * accepts, and expressing one in terms of the other would hand one caller the other's answer.
+   */
+  it("differs from parseRgb exactly where it is meant to", () => {
+    for (const value of ["#00000080", "rgba(0,0,0,0.5)", "oklch(0.7 0.1 250)", "hsl(0 100% 50%)", "rgb(0,,0,,0)"]) {
+      expect(parseRgb(value), `parseRgb should refuse ${value}`).toBeUndefined();
+    }
+    for (const value of ["#00000080", "rgba(0,0,0,0.5)", "oklch(0.7 0.1 250)", "hsl(0 100% 50%)"]) {
+      expect(parseColor(value), `parseColor should read ${value}`).toBeDefined();
+    }
+  });
+});
+
+describe("toHex", () => {
+  it("omits the alpha byte for an opaque colour and writes it for a translucent one", () => {
+    // Both callers emit hex: VS Code's reader is `Color.fromHex`, and an `outline` shorthand with an
+    // invalid colour is invalid as a whole. The `a`-less form is what `resolveFocusRing` emits.
+    expect(toHex({ r: 255, g: 255, b: 255 })).toBe("#ffffff");
+    expect(toHex({ r: 255, g: 255, b: 255, a: 1 })).toBe("#ffffff");
+    expect(toHex({ r: 23, g: 23, b: 28, a: 0.12 })).toBe("#17171c1f");
+    // Channels are clamped and rounded, not wrapped: an out-of-gamut oklch conversion lands here.
+    expect(toHex({ r: -5, g: 300, b: 127.5 })).toBe("#00ff80");
+  });
+});
+
+describe("composite and quantize", () => {
+  it("paints a source over a surface at an effective coverage", () => {
+    expect(composite({ r: 0, g: 0, b: 0 }, 0.5, { r: 255, g: 255, b: 255 })).toEqual({ r: 127.5, g: 127.5, b: 127.5 });
+    // Coverage is clamped, so a caller's arithmetic overshoot cannot invert the mix.
+    expect(composite({ r: 10, g: 20, b: 30 }, 2, { r: 0, g: 0, b: 0 })).toEqual({ r: 10, g: 20, b: 30 });
+  });
+
+  it("rounds to the channels a colour will be emitted with, keeping alpha untouched", () => {
+    // The measurement has to be made on the value that ships: `toHex` rounds channels to bytes, and
+    // a pair that clears a floor before rounding can fall under it after. Alpha is rounded by the
+    // caller instead, because it is derived there.
+    expect(quantize({ r: 1.4, g: 2.5, b: 3.6, a: 0.123 })).toEqual({ r: 1, g: 3, b: 4, a: 0.123 });
+    expect(quantize(undefined)).toBeUndefined();
   });
 });
 

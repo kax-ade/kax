@@ -1,5 +1,17 @@
+/**
+ * The share-management REST calls.
+ *
+ * Failures go through `relayFailure`, like every other wrapper in this directory. `SharePanel`
+ * renders `err.message` straight into the panel, and a bare "listing shares failed (503)" tells the
+ * person nothing they can act on - not the relay's own explanation, not whether waiting would help.
+ *
+ * The one exception is 401, which stays {@link NotOwnerError}: the relay answers "not the owner"
+ * and "your token expired" with the same uniform 401 to avoid enumerating machines, so this layer
+ * cannot say which it was, and `SharePanel` renders it as a different state rather than as an error.
+ */
 import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
 import type { ShareRole } from "@cadre/protocol";
+import { relayFailure } from "./errors.js";
 
 export interface RelayUserInfo {
   userId: string;
@@ -31,7 +43,7 @@ export async function listUsers(
 ): Promise<RelayUserInfo[]> {
   const token = await bearer(relayUrl, identity, fetchImpl);
   const res = await fetchImpl(`${relayUrl}/users`, { headers: { authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`listing users failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("listing users", res);
   return (await res.json()) as RelayUserInfo[];
 }
 
@@ -43,7 +55,7 @@ export async function listShares(
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 401) throw new NotOwnerError();
-  if (!res.ok) throw new Error(`listing shares failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("listing shares", res);
   const raw = (await res.json()) as { machineId: string; userId: string; role: ShareRole; displayName: string }[];
   return raw.map(({ machineId: m, userId, role, displayName }) => ({ machineId: m, userId, role, displayName }));
 }
@@ -59,5 +71,5 @@ export async function createShare(
     body: JSON.stringify({ userId, role }),
   });
   if (res.status === 401) throw new NotOwnerError();
-  if (!res.ok) throw new Error(`share failed (${res.status})`);
+  if (!res.ok) throw await relayFailure("share", res);
 }

@@ -51,6 +51,7 @@
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
+import { FOCUS_RING_ALWAYS } from "../components/ui/focus.js";
 import type { MarkdownImageLoader } from "../components/markdown/images.js";
 import { collectCodeLines, lineAtOffset, previewGeometry } from "../components/markdown/scrollSync.js";
 import {
@@ -175,7 +176,11 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
       className={
         active
           ? "rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
-          : "rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          // `FOCUS_RING_ALWAYS`, not `focus:ring-2 focus:ring-ring`: Tailwind's ring is a
+          // box-shadow, so it does not survive forced-colors mode, and `--ring` unmeasured is the
+          // defect `theme/contrast.ts` exists to prevent. Plain `:focus` because the palette
+          // switch is clicked, and a click on a `<button>` does not always set `:focus-visible`.
+          : `rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
       }
     >
       {MARKDOWN_MODE_LABELS[mode]}

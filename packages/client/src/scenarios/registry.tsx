@@ -424,6 +424,24 @@ function markdownFixturePng(): Uint8Array {
   return Uint8Array.from(atob(MARKDOWN_DOCUMENT_PNG_B64), (character) => character.charCodeAt(0));
 }
 
+/**
+ * `?mode=light|dark`, which **overrides** the scenario's own choice.
+ *
+ * Every scenario fixes a mode, so a state that only exists under the pointer or the keyboard could
+ * only ever be photographed in the one mode its scenario picked - and a palette-dependent defect is
+ * exactly the kind that is visible in one mode and not the other. (The whole class of dead alpha
+ * modifiers this repo just fixed reads as "a slightly different grey" on one surface and as
+ * "nothing at all" on the other.) An override rather than a default because the scenarios that care
+ * pass `themeMode` explicitly; without inverting the precedence the flag would do nothing for them.
+ *
+ * Absent - which is every existing test - it changes nothing.
+ */
+function modeOverride(): "light" | "dark" | undefined {
+  if (typeof window === "undefined") return undefined;
+  const mode = new URLSearchParams(window.location.search).get("mode");
+  return mode === "light" || mode === "dark" ? mode : undefined;
+}
+
 function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   const store = createSessionStore();
   activeScenarioStore = store;
@@ -449,7 +467,7 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveProjectKey(undefined);
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
-  state.setThemeMode(options.themeMode ?? "dark");
+  state.setThemeMode(modeOverride() ?? options.themeMode ?? "dark");
 
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();

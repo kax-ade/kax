@@ -51,9 +51,13 @@ import {
  * tool calls and status - so a bubble drawn once around the whole message would have to swallow
  * all three.
  *
- * Colour note: Tailwind cannot apply an opacity modifier to these tokens (they are bare
- * `var(--x)`, with no `<alpha-value>` slot), so `bg-muted/30` and friends silently emit *no rule
- * at all*. Every colour here is therefore a solid token.
+ * Colour note, superseded: an opacity modifier on these tokens used to emit *no rule at all* -
+ * they are bare `var(--x)` and Tailwind 3 could not inject an alpha into a var - so every colour
+ * here is a solid token, and `bg-muted/30` would have been silently invisible. That is fixed
+ * (`tailwind.config.js` emits `color-mix()` for the modifier now), so a wash is available here if
+ * one is ever wanted. The solid tokens stay because of the *other* constraint above: the runtime
+ * themes collapse four of them onto one surface value, and a 30% wash of the surface over the
+ * background is a distinction that survives a theme switch far less reliably than a solid one.
  */
 
 /** `fromThreadMessageLike` strips the `data-` prefix; `by_name` matches the remainder. */

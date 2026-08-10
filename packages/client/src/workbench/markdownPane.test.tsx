@@ -85,6 +85,27 @@ describe("markdown pane body", () => {
   });
 
   /**
+   * The one focus indicator, here too.
+   *
+   * This switch was the last control still on `focus:ring-2 focus:ring-ring`. Tailwind's ring is a
+   * `box-shadow`, which does not survive forced-colors mode, and `ring-ring` paints `--ring`
+   * whatever it is - whereas `FOCUS_RING_ALWAYS` draws an `outline` and reads `--ring-style`, the
+   * verdict `theme/contrast.ts` reaches when no palette colour can be shown to be visible.
+   */
+  it("draws its focus indicator as the app's measured outline, not a box-shadow ring", () => {
+    const { container } = render(
+      <MarkdownDocument name="a.md" text="x" mode="preview" onSetMode={() => {}} />,
+    );
+    // The inactive buttons are the ones that carry it; the current mode is not a focus target worth
+    // ringing differently, but it must not regress to a shadow either.
+    const source = container.querySelector("[data-markdown-mode-button=source]")!;
+    expect(source.className).toContain("outline:2px_var(--ring-style,solid)_var(--ring,currentColor)");
+    for (const button of container.querySelectorAll("[data-markdown-mode-button]")) {
+      expect(button.className).not.toMatch(/(^|\s|:)ring-/);
+    }
+  });
+
+  /**
    * A document is not a chat turn: its author wrote CommonMark and meant its paragraph reflow, so
    * the soft-break plugin the transcript needs must not be applied here.
    */
