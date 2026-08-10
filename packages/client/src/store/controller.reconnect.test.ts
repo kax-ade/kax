@@ -503,6 +503,40 @@ describe("controller pty reconnect", () => {
     expect(engine.sent.filter((c) => c.type === "pty.attach")).toHaveLength(1);
   });
 
+  /**
+   * The edge-triggered signal across the same drop (§7.2 R1).
+   *
+   * A terminal that was working when the socket died never receives its `idle: true` - the daemon sent
+   * it to a connection that no longer exists. Held across the gap, that last edge leaves the chat view
+   * claiming an agent is working for as long as the window stays open, which is worse than saying
+   * nothing at all. The size goes with it: the re-attach answers with a snapshot, so it comes straight
+   * back for a binding that is still there.
+   */
+  it("forgets what the terminal was doing when the connection went away", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    controller.ptyAttach("s-1", () => {});
+    engine.fire({ type: "pty.activity", sessionId: "s-1", idle: false });
+    engine.fire({ type: "pty.snapshot", sessionId: "s-1", cols: 120, rows: 36, seq: -1, dataB64: "", truncated: false });
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 120, rows: 36 });
+
+    engine.die();
+
+    expect(store.getState().ptyIdle.has("s-1")).toBe(false);
+    expect(store.getState().ptySize.has("s-1")).toBe(false);
+  });
+
+  it("forgets it on a disconnect the user asked for too", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.fire({ type: "pty.activity", sessionId: "s-1", idle: false });
+
+    await controller.disconnect();
+
+    expect(store.getState().ptyIdle.has("s-1")).toBe(false);
+  });
+
   it("subscribes for real on the next live connection when it mounted into a dead one", async () => {
     // A restored terminal tab mounts before boot has connected, which is the ordinary case rather
     // than an edge one.

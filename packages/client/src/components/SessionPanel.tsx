@@ -7,7 +7,7 @@ import { formatLease } from "./turn.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
-import { EnterTerminalAction, SessionViewSwitch } from "./SessionViewSwitch.js";
+import { ChangeTerminalSizeAction, EnterTerminalAction, SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { useController, useSessionState } from "../react/context.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
@@ -98,12 +98,47 @@ export function SessionPanel({
    */
   const isPty = session?.mode === "pty";
   /**
-   * Whether *entering* PTY mode is on offer. A mirror is not ours to rebind (its process belongs to
-   * whoever started it - take over first), an ended session has nothing to restart, and an observer
-   * may not change the binding; the daemon enforces all three, and hiding the button keeps it from
-   * being an invitation to be refused.
+   * Whether *this* reader may rebind this conversation at all - the three facts the daemon enforces
+   * and that both terminal actions share. A mirror's process belongs to whoever started it (take it
+   * over first), an ended session has nothing to restart, and an observer may not change the binding;
+   * hiding the buttons keeps them from being invitations to be refused.
    */
-  const canEnterPty = !readOnly && !isObserver && status === "running" && session?.mode !== undefined && !isPty;
+  const canRebind = !readOnly && !isObserver && status === "running" && session?.mode !== undefined;
+  const canEnterPty = canRebind && !isPty;
+  /**
+   * Changing the size of a terminal that is already running - the same T1 rebind, on its own action
+   * because §7.3 makes size a property of the binding: it cannot change under a live one.
+   */
+  const canResizePty = canRebind && isPty;
+  /**
+   * What the live binding is running at, when a snapshot has said so (§7.3).
+   *
+   * `undefined` whenever no pane in this client has a terminal attached - `SessionSummary` carries
+   * `mode` but not `cols`/`rows`, so there is no second source. Treated as "not known" rather than as
+   * the 80x24 default, so the picker never marks a size that may not be the one in effect.
+   */
+  const ptySize = useSessionState((s) => s.ptySize.get(sessionId));
+  /**
+   * Whether the terminal is working **right now** (§7.2 R1) - the live half of the affordance, as
+   * against the standing note below that says the transcript lags.
+   *
+   * `undefined` is a third state and is rendered as one: a daemon that does not report activity, a
+   * terminal that has produced no edge yet, and a connection that has just come back all look like
+   * this, and none of them is "busy". Protocol's `PtyActivity` holds the contract.
+   */
+  const ptyIdle = useSessionState((s) => s.ptyIdle.get(sessionId));
+  /**
+   * The three states, resolved once.
+   *
+   * `status === "running"` is part of the gate rather than a detail. The daemon does report
+   * `idle: true` when the CLI exits, so the ordinary ending is covered on the wire - but an edge that
+   * arrives after this client stopped listening, or a connection that died with the agent mid-turn,
+   * leaves the last edge saying "working" about a process that is gone. An ended session showing a
+   * live light - of either kind - is the failure an edge-triggered signal invites, so liveness is
+   * gated on the session being alive rather than on having heard the final edge.
+   */
+  const ptyActivity: "busy" | "idle" | undefined =
+    isPty && status === "running" && ptyIdle !== undefined ? (ptyIdle ? "idle" : "busy") : undefined;
   // The current kind is always present - see `SessionViewSwitch`.
   const viewKinds: SessionViewKind[] = ["chat"];
   if (isPty || kind === "terminal") viewKinds.push("terminal");
@@ -180,7 +215,7 @@ export function SessionPanel({
    * much as a reader in the transcript needs the way out. `onOpenView` is what makes it work at all -
    * it is injected (see the component header), and without it there is nothing to render.
    */
-  const viewBar = onOpenView && (viewKinds.length > 1 || canEnterPty) ? (
+  const viewBar = onOpenView && (viewKinds.length > 1 || canEnterPty || canResizePty) ? (
     <div className="flex items-center gap-2 border-b border-border px-3 py-0.5 text-[10px]">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
@@ -192,12 +227,31 @@ export function SessionPanel({
       {canEnterPty && session ? (
         <EnterTerminalAction
           vendor={session.vendor}
-          onConfirm={() => {
+          onConfirm={(size) => {
             // Both halves, in the order §7.1 sets out: the rebind (T1, restarts the process) and the
             // view switch (free). The terminal tab opens straight away and waits for its snapshot -
             // it is the surface that will show the daemon's refusal if the rebind is declined.
-            controller.enterPtyMode(sessionId);
+            controller.enterPtyMode(sessionId, size);
             onOpenView("terminal");
+          }}
+        />
+      ) : null}
+      {canResizePty && session ? (
+        <ChangeTerminalSizeAction
+          vendor={session.vendor}
+          current={ptySize}
+          onConfirm={(size) => {
+            /**
+             * The same command entering PTY mode sends, and deliberately so: a size change on a live
+             * `pty` binding *is* `session.rebind { to: { mode: "pty", cols, rows } }` at `T1`
+             * (`rebindTier` bumps to T1 on a size change), so a second controller method would be two
+             * names for one wire message. What differs is the consent that precedes it, which is why
+             * that has its own dialog.
+             */
+            controller.enterPtyMode(sessionId, size);
+            // No view switch: the reader is already looking at this session. A terminal tab open on it
+            // recovers because the controller re-attaches on `binding_changed` - the new PTY is a new
+            // bridge with its own sequence space, and nothing in the view would notice on its own.
           }}
         />
       ) : null}
@@ -266,29 +320,64 @@ export function SessionPanel({
       {session ? <SessionHeader session={session} /> : null}
       {viewBar}
       {/*
-        §7.2 R1, "terminal leads chat", stated where it can be read.
+        §7.2 R1, "terminal leads chat", in both halves.
 
-        In PTY mode structured events are turn-granular and in SDK mode they are token-granular
-        (§3.2), and the design is explicit that this "is inherent and cannot be closed": an
-        interactive TUI and `--output-format stream-json` are mutually exclusive. So a reader who
+        **The standing fact.** In PTY mode structured events are turn-granular and in SDK mode they are
+        token-granular (§3.2), and the design is explicit that this "is inherent and cannot be closed":
+        an interactive TUI and `--output-format stream-json` are mutually exclusive. So a reader who
         flipped a conversation to a terminal finds their transcript *less* live than it was, and
         without saying so, side-by-side viewing reads as broken.
 
-        This is the standing fact, not the per-turn indicator §7.2 R1 also asks for. A live
-        "turn in progress" light has to be driven by PTY activity, and the only sources of that are a
-        second subscription to the byte stream from a view that would discard every byte, or a
-        daemon-side activity signal that does not exist yet. Neither is worth a render per redraw of
-        the agent's screen, so the affordance here is honest about the lag rather than animated about
-        it, and the gap is recorded instead of quietly dropped.
+        **The live fact**, which the standing one cannot supply: whether the terminal is working at
+        this moment. It is driven by `pty.activity` - an edge-triggered daemon signal, `idle: false`
+        when bytes start after quiet and `idle: true` after a debounce of silence - held as state in the
+        store rather than sampled from the byte stream. That choice is the point: a chat view has no
+        `pty.attach`, and taking one out just to discard every byte would put a TUI's whole redraw
+        traffic on the wire to render one dot.
+
+        Three states, not two. A session that has never reported gets the standing sentence alone -
+        never a light, in either position. A daemon that does not send `pty.activity`, a terminal that
+        has produced no edge yet and a connection that has just come back are all indistinguishable
+        from here, and none of them is evidence that an agent is working.
+
+        One `role="status"` on the row, not one per part: the two facts are one sentence to a reader,
+        and nesting live regions makes what gets announced depend on the screen reader.
       */}
       {isPty ? (
         <p
           role="status"
           aria-label="turn granularity"
-          className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-1.5 border-b border-border px-3 py-1 text-xs text-muted-foreground"
         >
-          Running in a terminal - this transcript arrives a whole turn at a time, so the terminal is
-          ahead of it.{" "}
+          {ptyActivity !== undefined ? (
+            <span
+              aria-label="terminal activity"
+              data-pty-activity={ptyActivity}
+              className="inline-flex items-center gap-1.5 font-medium text-foreground"
+            >
+              {/*
+                Solid colours, no `/60`: **measured**, a Tailwind alpha modifier produces nothing at all
+                in this project. The palette is `var(--x)` raw values (`tailwind.config.js`), and
+                Tailwind cannot inject an alpha into a var - `bg-muted-foreground/60` compiled to an
+                invalid declaration that Chrome dropped, so the idle dot was fully transparent and only
+                the screenshot showed it. (The same is true of every `/NN` elsewhere in the app; that is
+                a wider defect than this change, recorded rather than fixed here.)
+              */}
+              <span
+                aria-hidden
+                className={
+                  ptyActivity === "busy"
+                    ? "inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-ok"
+                    : "inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground"
+                }
+              />
+              {ptyActivity === "busy" ? "Working now" : "Idle"}
+            </span>
+          ) : null}
+          <span>
+            Running in a terminal - this transcript arrives a whole turn at a time, so the terminal is
+            ahead of it.
+          </span>
           {onOpenView ? (
             <button type="button" className="underline hover:text-foreground" onClick={() => onOpenView("terminal")}>
               Open the terminal

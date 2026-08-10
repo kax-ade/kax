@@ -45,6 +45,20 @@ import "@xterm/xterm/css/xterm.css";
  * theme switch for free and a terminal in light mode is not a black rectangle. Only the two base
  * colours are mapped: the sixteen ANSI colours belong to the *program* running in the terminal, and
  * overriding them with UI accents would misreport what the agent printed.
+ *
+ * **`background` is live, and here is where it lands** - measured in Chromium rather than reasoned
+ * about, because this file previously carried the opposite claim. xterm 6 renders through a VS Code
+ * scrollable widget and writes the theme background as an *inline* style on `.xterm-scrollable-element`
+ * (`getDomNode().style.backgroundColor = colors.background.css`), which is the element the screen is
+ * painted on. Measured on `session-terminal` / `session-terminal-light`:
+ * `.xterm-scrollable-element` computes to `rgb(10, 12, 17)` and `rgb(255, 255, 255)` respectively -
+ * exactly the two themes' `--background`.
+ *
+ * What confused this earlier is `.xterm-viewport`: it still exists as a vestigial element and
+ * `xterm.css` hard-codes `background-color: #000` on it, so *that* element measures black in both
+ * themes. It is fully covered by the scrollable element that follows it in the DOM, so nothing black
+ * is ever visible - but read on its own it looks like proof that the theme was ignored. Both facts are
+ * now asserted in `e2e/terminal.spec.ts`, which is what keeps this from having to be re-derived.
  */
 function themeFromDocument(): ITheme {
   if (typeof getComputedStyle !== "function") return {};

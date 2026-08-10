@@ -65,19 +65,62 @@ describe("controller pty channel", () => {
     expect(frames).toEqual(["pty.snapshot:s-1", "pty.output:s-1"]);
   });
 
-  it("keeps the bytes out of the store entirely (I4)", async () => {
-    // Invariant I4: PTY bytes are a display channel and never enter the normalized log. A zustand
-    // write per output chunk would also put a React render on every redraw of the agent's screen.
+  /**
+   * Invariant I4: PTY bytes are a display channel and never enter the normalized log. The cost this
+   * also buys is a render budget - a zustand write per output chunk would put a React render on every
+   * redraw of the agent's screen.
+   *
+   * **A snapshot is the one exception, and it is a size rather than bytes.** `pty.snapshot` carries the
+   * binding's `cols`/`rows`, which `SessionSummary` does not, and the size picker has to be able to
+   * name the size already in effect. One write per *attach* is not one per redraw, the payload is two
+   * integers rather than a screen, and it is value-equal so a re-attach at the same size publishes
+   * nothing. The `pty.output` half - the unbounded one - still writes nothing at all, which is what
+   * this asserts separately.
+   */
+  it("keeps the bytes out of the store, and writes nothing at all for a delta (I4)", async () => {
     const { store, engine, controller } = await connected();
     controller.ptyAttach("s-1", () => {});
     let notifications = 0;
     store.subscribe(() => { notifications += 1; });
 
     engine.fire(snapshot);
+    const afterSnapshot = notifications;
     engine.fire(chunk("s-1", 0));
+    engine.fire(chunk("s-1", 1));
 
     expect(store.getState().transcripts.get("s-1")).toBeUndefined();
+    // One write for the snapshot's size, and none for the deltas. The count is the assertion that
+    // can fail: any store write carrying bytes - under any key, existing or added later - shows up
+    // here as an extra notification. (A previous version scanned `ptySize` for the payload, which
+    // could not fail: it holds two integers.)
+    expect(afterSnapshot).toBe(1);
+    expect(notifications).toBe(afterSnapshot);
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 80, rows: 24 });
+  });
+
+  it("does not republish the size a re-attach reports again", async () => {
+    // Every re-attach answers with a snapshot, and the ordinary case is the same size - a fresh object
+    // per snapshot would re-render every reader of the size for no change.
+    const { store, engine, controller } = await connected();
+    controller.ptyAttach("s-1", () => {});
+    engine.fire(snapshot);
+    let notifications = 0;
+    store.subscribe(() => { notifications += 1; });
+
+    engine.fire(snapshot);
+
     expect(notifications).toBe(0);
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 80, rows: 24 });
+  });
+
+  it("follows a size-changing rebind, which is the size the picker must show", async () => {
+    const { store, engine, controller } = await connected();
+    controller.ptyAttach("s-1", () => {});
+    engine.fire(snapshot);
+
+    engine.fire({ ...snapshot, cols: 120, rows: 36, seq: 4 });
+
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 120, rows: 36 });
   });
 
   it("stops delivering, and detaches, when the last pane releases", async () => {
@@ -170,6 +213,206 @@ describe("controller pty channel", () => {
       acceptTier: "T1",
       interrupt: false,
     });
+  });
+});
+
+/**
+ * Whether a terminal is working *right now* (§7.2 R1).
+ *
+ * The signal is edge-triggered - `idle: false` when bytes start after quiet, `idle: true` after a
+ * debounce of silence - so the client's job is to hold the last edge, not to sample anything. What is
+ * being guarded here is mostly the *absence* of a state: a session that has never reported must be
+ * distinguishable from one that reported `idle: false`, because rendering them the same way is how a
+ * client comes to claim an agent is working forever.
+ *
+ * The frames are fired at the engine seam, which is where a real one arrives from. `pty.activity` is
+ * broadcast rather than sent to byte subscribers (protocol's `PtyActivity`), so nothing here attaches
+ * to a terminal - and one test below asserts exactly that.
+ */
+describe("controller pty activity", () => {
+  const activity = (sessionId: string, idle: boolean): DaemonEventMsg =>
+    ({ type: "pty.activity", sessionId, idle });
+
+  it("holds the last edge per session", async () => {
+    const { store, engine } = await connected();
+
+    engine.fire(activity("s-1", false));
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+
+    engine.fire(activity("s-1", true));
+    expect(store.getState().ptyIdle.get("s-1")).toBe(true);
+  });
+
+  it("keeps two sessions' terminals apart", async () => {
+    const { store, engine } = await connected();
+
+    engine.fire(activity("s-1", false));
+    engine.fire(activity("s-2", true));
+
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+    expect(store.getState().ptyIdle.get("s-2")).toBe(true);
+  });
+
+  it("says nothing about a session that has never reported", async () => {
+    // The three-state contract: absent is not `idle: true` and certainly not `idle: false`. A daemon
+    // that does not send the signal at all lands here, and must not make every terminal look busy.
+    const { store, engine } = await connected();
+
+    engine.fire(chunk("s-1", 0));
+    engine.fire(snapshot);
+
+    expect(store.getState().ptyIdle.has("s-1")).toBe(false);
+  });
+
+  it("does not need a terminal subscription - the chat view is the point", async () => {
+    // A chat view has no `pty.attach`; taking one out to discard every byte would put a TUI's whole
+    // redraw traffic on the wire to render one dot.
+    const { store, engine } = await connected();
+
+    engine.fire(activity("s-1", false));
+
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+    expect(engine.sent.some((command) => command.type === "pty.attach")).toBe(false);
+  });
+
+  it("publishes nothing for an edge that repeats", async () => {
+    const { store, engine } = await connected();
+    engine.fire(activity("s-1", false));
+    let notifications = 0;
+    store.subscribe(() => { notifications += 1; });
+
+    engine.fire(activity("s-1", false));
+
+    expect(notifications).toBe(0);
+  });
+
+  it("forgets a terminal's state once the roster says the binding is no longer a pty", async () => {
+    // Edge-triggered means no closing edge arrives for a binding that ended, so a conversation taken
+    // pty -> sdk would keep the busy light of a process that no longer exists - and would hand it to
+    // the *next* terminal as its starting state.
+    const { store, engine } = await connected();
+    engine.fire(activity("s-1", false));
+    engine.fire(snapshot);
+
+    engine.fire({
+      type: "session.lifecycle",
+      sessionId: "s-1",
+      change: "created",
+      summary: {
+        sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
+        status: "running", startedAt: "t", lastSeq: 0, class: "app-managed", mode: "sdk",
+      },
+    });
+
+    expect(store.getState().ptyIdle.has("s-1")).toBe(false);
+    expect(store.getState().ptySize.has("s-1")).toBe(false);
+  });
+
+  it("keeps it while the roster still says pty", async () => {
+    const { store, engine } = await connected();
+    engine.fire(activity("s-1", false));
+
+    engine.fire({
+      type: "session.list.result",
+      sessions: [{
+        sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
+        status: "running", startedAt: "t", lastSeq: 0, class: "app-managed", mode: "pty",
+      }],
+    });
+
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+  });
+});
+
+/**
+ * A rebind, which is the daemon replacing the terminal under everyone watching it.
+ *
+ * `cadred` disposes the `PtyBridge` and builds a new one, and says whose job the recovery is: "a client
+ * learns of the restart from `binding_changed` and re-attaches, which is what gets it a snapshot of the
+ * *new* terminal" (`manager.ts`). Nothing in this client did, and a **size-only** rebind is the case
+ * that hurts: `mode` stays `pty`, so the view's mode-keyed attach effect never re-runs, and the new
+ * bridge's `seq` starts at 0 while the view expects a higher one - which `ptyAction` classifies as
+ * `ignore`. The screen would freeze and every byte of the new terminal would be dropped in silence.
+ */
+describe("controller pty rebinds", () => {
+  const bindingChanged = (
+    sessionId: string,
+    to: Record<string, unknown>,
+    restarted = true,
+  ): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId,
+    seq: 1,
+    ts: "t",
+    event: {
+      kind: "binding_changed",
+      data: { conversationId: "c-1", tier: "T1", from: { vendor: "claude", mode: "pty", cols: 80, rows: 24 }, to, restarted, lost: [] },
+    },
+  });
+
+  it("re-attaches a terminal it has open, because the bridge it was reading is gone", async () => {
+    const { engine, controller } = await connected();
+    controller.ptyAttach("s-1", () => {});
+    engine.fire(snapshot);
+    engine.sent.length = 0;
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "pty", cols: 120, rows: 36 }));
+
+    expect(engine.sent).toEqual([{ type: "pty.attach", sessionId: "s-1" }]);
+  });
+
+  it("does not subscribe a connection to a terminal nobody here is watching", async () => {
+    const { engine } = await connected();
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "pty", cols: 120, rows: 36 }));
+
+    expect(engine.sent.some((command) => command.type === "pty.attach")).toBe(false);
+  });
+
+  it("takes the new size off the event, which is the only source a chat view has", async () => {
+    // No terminal attached here: `SessionSummary` carries no size and a snapshot only reaches byte
+    // subscribers, so without this the size action would keep naming the binding that was replaced.
+    const { store, engine } = await connected();
+    store.getState().setPtySize("s-1", { cols: 80, rows: 24 });
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "pty", cols: 160, rows: 48 }));
+
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 160, rows: 48 });
+  });
+
+  it("drops the activity edge of the process that was restarted", async () => {
+    const { store, engine } = await connected();
+    engine.fire({ type: "pty.activity", sessionId: "s-1", idle: false });
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "pty", cols: 120, rows: 36 }));
+
+    // Unknown, not busy and not idle: the new terminal has not said anything yet.
+    expect(store.getState().ptyIdle.has("s-1")).toBe(false);
+  });
+
+  it("forgets the size when the rebind left PTY mode altogether", async () => {
+    const { store, engine } = await connected();
+    store.getState().setPtySize("s-1", { cols: 120, rows: 36 });
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "sdk" }));
+
+    expect(store.getState().ptySize.has("s-1")).toBe(false);
+  });
+
+  it("leaves a T0 rebind's terminal alone - nothing restarted", async () => {
+    // A model change in place does not replace the PTY, so re-attaching would cost a snapshot for
+    // nothing and dropping the activity edge would blank a light that is still true.
+    const { store, engine, controller } = await connected();
+    controller.ptyAttach("s-1", () => {});
+    engine.fire(snapshot);
+    engine.fire({ type: "pty.activity", sessionId: "s-1", idle: false });
+    engine.sent.length = 0;
+
+    engine.fire(bindingChanged("s-1", { vendor: "claude", mode: "pty", cols: 80, rows: 24 }, false));
+
+    expect(engine.sent).toEqual([]);
+    expect(store.getState().ptyIdle.get("s-1")).toBe(false);
+    expect(store.getState().ptySize.get("s-1")).toEqual({ cols: 80, rows: 24 });
   });
 });
 
