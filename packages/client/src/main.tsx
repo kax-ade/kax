@@ -13,16 +13,12 @@ import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { createWorkbenchHost } from "./workbench/host.js";
-import {
-  initWorkbench,
-  setWorkbenchFileSystems,
-  setWorkspaceSource,
-  syncWorkspaceRoots,
-} from "./workbench/services.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
-import { detectWindows } from "./workbench/fsProvider.js";
+// From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
+// `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
+import { detectWindows } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import "./fonts.js";
 import "./styles.css";
@@ -106,9 +102,20 @@ function workspaceSnapshot() {
   };
 }
 
-// Module-level, not an effect: StrictMode double-invokes effects and Vite HMR
-// re-runs them, and VS Code can only be initialized once per page.
-setWorkspaceSource(workspaceSnapshot);
+/**
+ * The workbench, off the boot path.
+ *
+ * `services.ts` is the door to `@codingame/monaco-vscode-api`, and `initWorkbench` starts a
+ * cascade of dynamic imports the moment it is called. Held statically and called before
+ * `createRoot().render()`, that cascade was competing with React's first render for the CPU and
+ * saturating the connection with module preloads before the window had drawn anything - and on a
+ * slow machine that is the whole difference between an app that appears and one that hangs.
+ *
+ * `createWorkbenchHost()` deliberately stays synchronous above: it is plain DOM, VS Code appends
+ * its overlays to the element it builds, and React must mount *inside* it - so the element has to
+ * exist before either of them runs. Only the service graph is deferred, not the layout.
+ */
+const workbench = import("./workbench/services.js");
 
 /**
  * Merge and discard, dispatched from the worktree root's Explorer context menu.
@@ -144,15 +151,6 @@ function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
  */
 const fsClient = createDaemonFsClient(engine);
 const machineFileSystems = new Map<string, ReturnType<typeof createDaemonFileSystem>>();
-setWorkbenchFileSystems((machineId) => {
-  const key = machineId.toLowerCase();
-  let fs = machineFileSystems.get(key);
-  if (!fs) {
-    fs = createDaemonFileSystem(fsClient, machineId);
-    machineFileSystems.set(key, fs);
-  }
-  return fs;
-});
 
 /**
  * The `.monaco-workbench` host, built **imperatively before React**.
@@ -165,7 +163,42 @@ setWorkbenchFileSystems((machineId) => {
  * and moved inside, so React mounts *within* the workbench element.
  */
 const host = createWorkbenchHost();
-void initWorkbench(host);
+
+/**
+ * Everything that has to be told to `services.ts`, in the order it used to run at module scope,
+ * and **resolved only once the workbench is up**.
+ *
+ * Registering the seams inside the same continuation as `initWorkbench` is what keeps the
+ * ordering: the workspace source and the filesystem factory were always set before
+ * initialization, and initialization is the first thing that reads them. Awaiting the
+ * initialization before resolving is what keeps the *next* ordering: everything else in this file
+ * that needs the workbench chains off `workbenchReady`, not off the bare import, so nothing calls
+ * a service while `initialize()` is still in flight.
+ */
+const workbenchReady = workbench.then(async (services) => {
+  // Not an effect: StrictMode double-invokes effects and Vite HMR re-runs them, and VS Code can
+  // only be initialized once per page.
+  services.setWorkspaceSource(workspaceSnapshot);
+  services.setWorkbenchFileSystems((machineId) => {
+    const key = machineId.toLowerCase();
+    let fs = machineFileSystems.get(key);
+    if (!fs) {
+      fs = createDaemonFileSystem(fsClient, machineId);
+      machineFileSystems.set(key, fs);
+    }
+    return fs;
+  });
+  await services.initWorkbench(host);
+  return services;
+});
+
+// Reported rather than left to the global handler: a chunk that fails to load is now a way for the
+// editor half of the window to be missing, and "nothing happened" is the worst version of that.
+// The rejection is still observed by every other consumer of `workbenchReady`, which each handle
+// their own.
+workbenchReady.catch((error: unknown) => {
+  console.error("[cadre] the workbench failed to start", error);
+});
 
 /**
  * Keep the Explorer's roots in step with the registered projects, their
@@ -215,10 +248,16 @@ store.subscribe(() => {
   const signature = rootSignature();
   if (signature === syncedRoots) return;
   syncingRoots = true;
-  void syncWorkspaceRoots().then((ok) => {
-    syncingRoots = false;
-    if (ok) syncedRoots = signature;
-  });
+  // The workbench may still be starting; awaiting it here rather than gating the subscription
+  // keeps the very first root set from being dropped on the floor. `catch` is not optional: a
+  // failed start that left `syncingRoots` true would stop the Explorer updating for good.
+  void workbenchReady
+    .then((services) => services.syncWorkspaceRoots())
+    .catch(() => false)
+    .then((ok) => {
+      syncingRoots = false;
+      if (ok) syncedRoots = signature;
+    });
 });
 
 // D9: outside React on purpose. StrictMode double-invokes effects, and switchContext starts with

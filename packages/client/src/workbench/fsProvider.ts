@@ -89,6 +89,10 @@ import {
 import type { FileStat, FileSystem } from "../fs/types.js";
 import { DaemonUnavailableError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
+import { detectWindows } from "./hostPlatform.js";
+
+// Re-exported so that moving it out of this module - see `hostPlatform.ts` - moved nothing else.
+export { detectWindows };
 
 export const CADRE_SCHEME = "cadre";
 
@@ -112,12 +116,6 @@ export const CADRE_SCHEME = "cadre";
  * whereas *not* folding on a case-insensitive volume only risks two URIs naming
  * one file - a cosmetic failure rather than a boundary failure.
  */
-export function detectWindows(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const platform = navigator.platform || "";
-  if (platform) return /^win/i.test(platform);
-  return /windows/i.test(navigator.userAgent || "");
-}
 
 export interface PathOptions {
   /** Force Windows path semantics. Defaults to `detectWindows()`. */

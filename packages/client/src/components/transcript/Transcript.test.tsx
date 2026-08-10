@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { ReadOnlyTranscript, TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
+import {
+  ReadOnlyTranscript,
+  TranscriptComposer,
+  TranscriptRuntimeProvider,
+  TranscriptThread,
+  windowStart,
+} from "./Transcript.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
@@ -454,5 +460,58 @@ describe("transcript markdown", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /show the whole prompt/i }));
     expect(container.querySelector("pre")).not.toBeNull();
+  });
+});
+
+/**
+ * The mounted window.
+ *
+ * `ThreadPrimitive.Messages` mounts every message unconditionally, and the cost of that is the
+ * library's per-message resource graph rather than the DOM, so it is a linear term paid on every
+ * streamed token. `WindowedMessages` keeps the newest slice mounted and grows it upwards as the
+ * reader scrolls; these pin both halves of that, including the case where nothing is held back.
+ */
+describe("transcript windowing", () => {
+  const turns = (count: number): SessionEventMsg[] =>
+    Array.from({ length: count }, (_, i) =>
+      evt(i, "user_message", { userId: "u-1", name: "Ada", text: `turn ${i}` }));
+
+  it("mounts only the newest window of a long transcript", () => {
+    const { container } = mount(turns(400));
+
+    // 400 user turns are 400 messages: a user role flushes the assistant run, so none are joined.
+    expect(container.querySelectorAll("[data-turn=user]")).toHaveLength(120);
+    expect(screen.queryByText("turn 0")).toBeNull();
+    expect(screen.queryByText("turn 279")).toBeNull();
+    expect(screen.getByText("turn 280")).toBeDefined();
+    expect(screen.getByText("turn 399")).toBeDefined();
+    expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("280");
+  });
+
+  /** A transcript that fits must render exactly what it rendered before the window existed. */
+  it("holds nothing back from a transcript that fits, and marks no sentinel", () => {
+    const { container } = mount(turns(20));
+    expect(container.querySelectorAll("[data-turn=user]")).toHaveLength(20);
+    expect(screen.getByText("turn 0")).toBeDefined();
+    expect(container.querySelector("[data-holding-back]")).toBeNull();
+  });
+
+  /**
+   * The window's arithmetic, which the DOM cannot show: assistant-ui's external store does not
+   * pick up a re-rendered `events` prop under Testing Library (it does not today either, with or
+   * without the window), so the two properties that decide whether a reader keeps their place are
+   * asserted on the function that decides them.
+   */
+  it("extends downwards as output arrives, and never slices past a shorter transcript", () => {
+    // 200 messages, window of 120: the reader is looking at 80..199.
+    expect(windowStart(80, 200)).toBe(80);
+    // One more arrives. The start does not move, so nothing on screen moves either.
+    expect(windowStart(80, 201)).toBe(80);
+    expect(windowStart(80, 400)).toBe(80);
+    // The same pane, retargeted at a transcript shorter than the request it accumulated.
+    expect(windowStart(80, 100)).toBe(0);
+    expect(windowStart(80, 0)).toBe(0);
+    // A fresh window on a long transcript holds back everything but the newest step.
+    expect(windowStart(880, 1000)).toBe(880);
   });
 });
