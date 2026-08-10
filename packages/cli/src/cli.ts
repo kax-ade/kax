@@ -26,6 +26,7 @@ import { FileLogSink } from "./daemon-control/log-sink.js";
 import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
 import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
+import { describeOutcome, runWrapped, type WrapperTerminal } from "./run.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 import type { ShutdownSignal } from "./shutdown.js";
 
@@ -63,6 +64,8 @@ export type ParsedCommand =
   | { cmd: "logout"; relayUrl: string; workspaceId?: string }
   | { cmd: "spawn"; vendor: Vendor; cwd: string; adapterId?: string; url: string; permissions: PermissionPolicy; name?: string; lock: boolean; machine?: string; relayOnly: boolean; model?: string; endpoint?: string }
   | { cmd: "ps"; url?: string }
+  /** §3.4's wrapper launch: the real CLI under a daemon-owned PTY, this terminal attached to it. */
+  | { cmd: "run"; vendor: Vendor; cwd: string; url: string; cliArgs: string[]; model?: string; endpoint?: string; name?: string }
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
   | { cmd: "users" }
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
@@ -97,7 +100,30 @@ const USAGE = [
   "  cadre ps [--url <relay-url>]",
   "  cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]",
   "  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]",
+  "  cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]",
+  "    launch the real CLI under a daemon-owned terminal and attach this one to it, so the session",
+  "    is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it",
+  "    running; only the CLI exiting ends it.",
 ].join("\n");
+
+/**
+ * Flags `cadre run`'s `--` passthrough refuses, because the daemon owns what they decide.
+ *
+ * `claudePtyArgv` appends `cliArgs` **after** the `--session-id <uuid>` the daemon minted, so a
+ * caller-supplied identity or resume flag would win at the CLI and quietly decouple the running
+ * process from the session CADRE believes it is tracking: the transcript path would be derived for
+ * one id while the CLI wrote another, the structure channel would tail a file nobody writes, and the
+ * guard that refuses to start a second CLI on a transcript a surviving terminal still holds
+ * (`pinnedNativeId`) would not see it, because it reads the structured args and not this array.
+ *
+ * Refused at the surface that introduced the passthrough rather than in the daemon: `args.cliArgs` is
+ * a deliberate escape hatch for flags this layer has not modelled, and the daemon's job is to forward
+ * what it does not recognise. Any *other* client using that escape hatch can still do this — that is
+ * pre-existing, and closing it needs the daemon to reserve the flag namespace.
+ */
+const DAEMON_OWNED_CLI_FLAGS = new Set([
+  "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session",
+]);
 
 const DAEMON_VERBS = new Set<DaemonVerb>([
   "start", "stop", "restart", "status", "logs",
@@ -247,6 +273,62 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         ...(values.name ? { name: values.name } : {}),
       };
     }
+    if (sub === "run") {
+      // Split on the first `--` before `parseArgs` sees it. The wrapped CLI has its own flags, and
+      // several of them (`--model`, `--resume`) are spelled the same as this command's: folding both
+      // sets into one parse would make `cadre run claude --model x` ambiguous about who the model is
+      // for, and the answer differs (this one records a binding, that one is passthrough).
+      const cut = rest.indexOf("--");
+      const own = cut === -1 ? rest : rest.slice(0, cut);
+      const cliArgs = cut === -1 ? [] : rest.slice(cut + 1);
+      const { values, positionals } = parseArgs({
+        args: own,
+        options: {
+          cwd: { type: "string" },
+          url: { type: "string" },
+          name: { type: "string" },
+          model: { type: "string" },
+          endpoint: { type: "string" },
+        },
+        allowPositionals: true,
+      });
+      const [vendor, extra] = positionals;
+      if (extra !== undefined) {
+        return { cmd: "error", message: `unexpected argument ${extra} — flags for the wrapped CLI go after \`--\`` };
+      }
+      const smuggled = cliArgs.find((arg) => DAEMON_OWNED_CLI_FLAGS.has(arg.split("=")[0] ?? arg));
+      if (smuggled !== undefined) {
+        return {
+          cmd: "error",
+          message: `${smuggled} is the daemon's to pass, not yours: cadre run mints the session id itself `
+            + `(design §3.1) and the passthrough is appended after it, so this would silently point the `
+            + `CLI at a different transcript than the one CADRE is tracking — and past the check that `
+            + `refuses to run two CLIs on one transcript. To continue an existing conversation, use `
+            + `\`cadre attach\`; to branch one, fork it.`,
+        };
+      }
+      // Claude only, and this is a finding rather than an omission: `codex` (0.147.0) has no way to
+      // pin a session id for an interactive TUI, so wrapping it would reintroduce the discovery race
+      // §3.1 exists to remove. See §5.3 of the design spec for the flags and channels checked.
+      if (vendor !== "claude") {
+        return {
+          cmd: "error",
+          message: vendor === "codex"
+            ? "cadre run does not support codex: its CLI cannot pin a session id for an interactive session, so the wrapper would have to guess which transcript is ours (design §5.3). Use `cadre spawn --vendor codex`."
+            : "usage: cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]",
+        };
+      }
+      return {
+        cmd: "run",
+        vendor,
+        cwd: values.cwd ?? process.cwd(),
+        url: values.url ?? "ws://127.0.0.1:7878",
+        cliArgs,
+        ...(values.name === undefined ? {} : { name: values.name }),
+        ...(values.model === undefined ? {} : { model: values.model }),
+        ...(values.endpoint === undefined ? {} : { endpoint: values.endpoint }),
+      };
+    }
     if (sub === "spawn") {
       const { values } = parseArgs({
         args: rest,
@@ -326,6 +408,15 @@ export interface CliIo {
   input: AsyncIterable<string>;
   userId: string;
   name: string;
+  /**
+   * This process's terminal as a byte channel, for `cadre run` (§3.4).
+   *
+   * Separate from `input`, which is lines: a TUI needs the bytes, raw mode and a size, and every
+   * other command needs none of that. Optional because it is only obtainable where there *is* a
+   * terminal — a pipe or a CI runner has no size and no raw mode — and `cadre run` says so rather
+   * than attaching a terminal that cannot render one.
+   */
+  terminal?(): WrapperTerminal | undefined;
   /** Resolves with the signal that asked for the shutdown, when there was one (§7.5). */
   waitForShutdown(): Promise<ShutdownSignal | void>;
 }
@@ -765,6 +856,34 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
       return 1;
     }
+  }
+
+  if (parsed.cmd === "run") {
+    const terminal = io.terminal?.();
+    if (terminal === undefined) {
+      // Refused rather than degraded: a wrapper without a terminal is a `cadre spawn` with extra
+      // steps, and the vendor TUIs behave differently enough on a pipe that pretending otherwise
+      // produces a session nobody can read.
+      io.stderr("error: cadre run needs an interactive terminal (stdin/stdout are not a TTY here). Use `cadre spawn` instead.");
+      return 1;
+    }
+    const outcome = await runWrapped({
+      // Local only. The wrapped terminal is *this* one, so there is no sense in which a CLI on
+      // another machine could be attached to it; `cadre spawn --machine` remains the remote path.
+      client: new TransportClient(parsed.url),
+      vendor: parsed.vendor,
+      cwd: parsed.cwd,
+      terminal,
+      userId: io.userId,
+      name: parsed.name ?? io.name,
+      cliArgs: parsed.cliArgs,
+      ...(parsed.model === undefined ? {} : { model: parsed.model }),
+      ...(parsed.endpoint === undefined ? {} : { endpoint: parsed.endpoint }),
+      stderr: io.stderr,
+    });
+    const described = describeOutcome(outcome);
+    if (described.message !== undefined) io.stderr(described.message);
+    return described.exitCode;
   }
 
   if (parsed.cmd === "attach") {

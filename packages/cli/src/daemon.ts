@@ -218,6 +218,30 @@ export async function startDaemon(
       port: options.port ?? 7878,
       ...(options.requireToken === true ? { requireToken: token } : {}),
     });
+    // **Before `server.start()`**, and that ordering is the point: this is the reader of §2.2's
+    // `live_session` table, and what it populates is a refusal (`SessionManager` declines to launch a
+    // second CLI against a transcript a surviving terminal still holds — invariant I1 across a
+    // restart). Run after the port is answering, it would leave a window in which the very first
+    // `session.spawn` is judged against an empty table, which is precisely the spawn most likely to
+    // be the resume of whatever the dead daemon was running.
+    //
+    // Rows only survive a daemon that *died*, so each is either a PTY whose process went with it —
+    // reaped here — or one somehow still running, which this daemon cannot adopt (a PTY master is not
+    // inheritable). Non-fatal: a metadata read must not stop a daemon from serving.
+    if (manager !== undefined) {
+      try {
+        const foreign = await manager.reconcileLiveSessions();
+        for (const row of foreign) {
+          console.warn(
+            `[cadre] ${row.nativeSessionId} is still running as pid ${row.pid} in ${row.cwd}, from a `
+            + `terminal an earlier daemon owned. CADRE cannot drive it; resuming that conversation is `
+            + `refused until it exits.`,
+          );
+        }
+      } catch (err) {
+        console.warn("[cadre] reconciling live terminal sessions failed:", err);
+      }
+    }
     await server.start();
     boundPort = server.port;
     // The lock record and the log banner are written only once the server is answering, so a client

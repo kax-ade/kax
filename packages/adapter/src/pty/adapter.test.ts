@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudePtyAdapter, claudePtyArgv } from "./adapter.js";
+import { ClaudePtyAdapter, STRIPPED_CHILD_ENV, claudePtyArgv, ptyChildEnv } from "./adapter.js";
 import type { PtyHandle, SpawnPtyOptions } from "./node-pty.js";
 import type { NormalizedEvent } from "../types.js";
 
@@ -102,6 +102,38 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     expect(call?.env?.PATH ?? call?.env?.Path).toBeDefined();
     expect(session.pty).toMatchObject({ cols: 120, rows: 40, pid: 4321 });
     await session.stop();
+  });
+
+  it("drops the inherited CLAUDE_CODE_CHILD_SESSION marker, which turns transcript saving off", async () => {
+    // Measured from a live wrapper launch (`cadre run claude` with the daemon started from inside a
+    // Claude Code session): the TUI came up with "Transcript saving is off — inherited
+    // CLAUDE_CODE_CHILD_SESSION marker". In pty mode the transcript is the *only* structure channel
+    // (§3.1, I4), so the terminal looks healthy while every chat view gets an empty event stream.
+    expect(ptyChildEnv({ PATH: "/usr/bin", CLAUDE_CODE_CHILD_SESSION: "1" }, undefined))
+      .toEqual({ PATH: "/usr/bin" });
+    // Deleted rather than blanked: an empty string is still "set" to the CLI that reads it.
+    expect("CLAUDE_CODE_CHILD_SESSION" in ptyChildEnv({ CLAUDE_CODE_CHILD_SESSION: "1" }, undefined)).toBe(false);
+    // Case-insensitively, because Windows environment names are: a spread of `process.env` carries
+    // whatever case the environment block used, and the child reads it back under the canonical name.
+    expect(ptyChildEnv({ PATH: "/usr/bin", Claude_Code_Child_Session: "1" }, undefined))
+      .toEqual({ PATH: "/usr/bin" });
+    // A binding's own env still wins over the daemon's, and is not filtered.
+    expect(ptyChildEnv({ ANTHROPIC_BASE_URL: "https://a" }, { ANTHROPIC_BASE_URL: "https://b" }))
+      .toEqual({ ANTHROPIC_BASE_URL: "https://b" });
+    expect(STRIPPED_CHILD_ENV).toContain("CLAUDE_CODE_CHILD_SESSION");
+
+    const previous = process.env.CLAUDE_CODE_CHILD_SESSION;
+    process.env.CLAUDE_CODE_CHILD_SESSION = "1";
+    try {
+      const pty = fakePty();
+      const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+      const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1" } });
+      expect(pty.calls[0]?.env).not.toHaveProperty("CLAUDE_CODE_CHILD_SESSION");
+      await session.stop();
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_CODE_CHILD_SESSION;
+      else process.env.CLAUDE_CODE_CHILD_SESSION = previous;
+    }
   });
 
   it("defaults to 80x24 when the caller names no size", async () => {

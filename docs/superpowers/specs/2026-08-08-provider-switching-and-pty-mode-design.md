@@ -362,12 +362,27 @@ Mirror + takeover therefore **downgrade to a legacy import path** for un-wrapped
 They cannot be deleted — plain `claude` still produces an unmanaged session — but they stop
 being the primary workflow.
 
-**The `SessionStart` hook is load-bearing, not a nice-to-have.** Because file-lock detection
-is measurably unavailable (§3.3), a user-level hook in Claude Code's `settings.json` is the
-only exact source of liveness for un-wrapped sessions, and it also replaces the heuristics in
-`mirror-discovery.ts` / `claimedNativeIds`. It improves *discovery and liveness* only — the
-stdin constraint above still denies write access, so it does not remove the need for the
-wrapper.
+~~**The `SessionStart` hook is load-bearing, not a nice-to-have.**~~ **Superseded by §3.3**, which
+was written after this paragraph: `~/.claude/sessions/<pid>.json` is already an accurate live
+registry, measured 21-for-21, so no hook is needed for liveness. The rest of the paragraph's point
+stands and is unaffected: liveness is *discovery*, and the stdin constraint above still denies write
+access, so nothing about liveness removes the need for the wrapper.
+
+**Two lifetimes, decided.** Both follow from I3 — `cadred` owns the PTY master — rather than from
+preference:
+
+- **The daemon's lifetime is an upper bound on the wrapped process's.** A clean shutdown kills the
+  child explicitly; a hard kill closes the master and the child takes EOF/SIGHUP. This is the same
+  fact that makes the lease enforceable, because an arbiter cannot outlive its own process, so a
+  surviving child is *not* adopted — a PTY master cannot be inherited. `cadre run` reports the
+  connection dying as its own outcome (exit 75, `EX_TEMPFAIL`: the work is unbound, not lost, and
+  re-running resumes it), and `live_session` is what lets the next daemon **notice** a survivor and
+  refuse to start a second writer on its transcript (invariant I1 across a restart).
+- **The daemon outliving the wrapped process is ordinary; outliving the *wrapper* is the point.** The
+  CLI exiting ends the binding and `cadre run` exits with its code, while the conversation, transcript
+  and lineage survive as the durable half of §2. The wrapper detaching (Ctrl-`]`) ends nothing: the
+  session stays live and shared, which is what makes `cadre run` "put this terminal on a session
+  everyone can reach" rather than "run the CLI".
 
 ## 4. Rebind
 
@@ -448,6 +463,42 @@ depends on it.
 **Therefore T2 ships Codex→Claude first**, with Claude→Codex on T3 until the Codex side is
 either reverse-engineered or gains a supported hook. This asymmetry must be visible in the
 UI rather than hidden.
+
+### 5.3 Codex under PTY — closed, with evidence
+
+The same asymmetry blocks the *wrapper* (§3.4), for a different reason, and this is measured
+against `codex-cli 0.147.0` rather than inferred. **A wrapper needs the native session id before
+the first byte**; that is the whole content of §3.1's "no discovery race". Claude gives it away
+with `--session-id`. Codex has no equivalent for an interactive session, and every channel that
+looks like one fails for a stated reason:
+
+| Channel | What it does | Verdict |
+|---|---|---|
+| `codex [PROMPT]` (the TUI) | `codex --help` lists no `--session-id` / `--thread-id` | nothing to pin |
+| the TUI's own output | launched under a PTY for 9 s: banner, model, cwd, permissions — **no id printed**, and **no rollout file created** at all | nothing to read |
+| `codex resume <UUID>` | resumes **in place**: `codex exec resume <A>` reported `thread.started thread_id=A` and appended to `rollout-…-A.jsonl` (42 545 → 45 958 bytes) with the session-file count unchanged (708 → 708) | works — *if* an id exists |
+| `thread/start` (app-server) | returns `{ id, sessionId, path }` — the id **and** the exact rollout path, no model call | but writes **no file** |
+| `codex resume <that id>` | `Error: thread/resume failed: no rollout found for thread id … (code -32600)` | a declared thread is not resumable |
+| `codex exec --json` | prints `{"type":"thread.started","thread_id":…}` | `exec` is not a TUI — the same `--print`-vs-interactive bind as §3.2 |
+| `-c originator=…` | `unknown configuration field 'originator' in -c/--config override` | not a config key |
+| env vars | no `CODEX_SESSION_ID`-shaped variable in the binary; the only related internal is `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`, which stamps a *label*, not an id | no pin |
+
+So the id exists only **after the first turn materializes the rollout file**. Seeding one to learn
+it costs a real model call and puts a synthetic turn in the user's transcript before they have typed
+anything — worse than the race it buys off. `cadre run codex` therefore refuses, naming this section.
+
+Two routes remain open, both larger than a follow-up:
+
+1. **`codex --remote <ws://…>`** against `codex app-server --listen` / `codex remote-control start` —
+   a shared app-server the TUI joins as a client, where CADRE sees the `thread/started` notification
+   and thus the id at launch, plus structured events better than a transcript tail. Codex marks it
+   `[experimental]`; it needs daemon lifecycle, ws auth, and correlation of a notification to a PTY.
+2. **CADRE writing the `session_meta` line itself** at the path `thread/start` already declares, then
+   `codex resume <id>` — exactly the reverse-engineering §5.2 calls version-fragile.
+
+What would remove the problem upstream, in order of preference: `codex --session-id <uuid>` for the
+interactive TUI; or `thread/start` materializing its rollout immediately (which makes seed-then-resume
+free and exact); or `thread/start` accepting a caller-supplied id.
 
 ## 6. ACP: what it does and does not solve
 

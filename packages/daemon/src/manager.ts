@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
@@ -6,7 +7,7 @@ import { endpointEnv, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, tie
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
-import type { ConversationStore } from "./conversation/store.js";
+import type { ConversationStore, LiveSessionRecord } from "./conversation/store.js";
 import { CaptureLoop, TranscriptVault } from "./conversation/vault.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
 import { Session } from "./session.js";
@@ -155,6 +156,42 @@ export interface SessionManagerDeps {
   ptyHighWaterBytes?: number;
   /** Per-subscriber backlog at which its terminal subscription is cut. Default 8 MiB. */
   ptySubscriberLimitBytes?: number;
+  /**
+   * Is this pid still running? Injected so {@link SessionManager.reconcileLiveSessions} is testable
+   * without spawning processes; defaults to a signal-0 probe.
+   */
+  isProcessAlive?: (pid: number) => boolean;
+  /**
+   * When this machine last booted, in epoch ms. Injected for the same reason as the clock: a test
+   * that has to reboot a machine to exercise a branch cannot exercise it.
+   */
+  bootedAt?: () => number;
+}
+
+/**
+ * Does a pid still name a running process?
+ *
+ * `kill(pid, 0)` performs the permission check and the existence check and sends nothing. `EPERM`
+ * counts as **alive**: the process exists and belongs to somebody else, which is precisely the case
+ * where deleting the row would be wrong.
+ *
+ * The caveat §3.3 states applies and is why this is a reaper rather than an enforcement gate: pids
+ * are reused, and `live_session` carries no `procStart` to defeat that, so "alive" is really "a
+ * process with that number exists".
+ */
+/** Reads of `live_session` at startup before the guard gives up. See `reconcileLiveSessions`. */
+const LIVE_SESSION_READ_ATTEMPTS = 3;
+/** Base delay between those reads; multiplied by the attempt number. */
+const LIVE_SESSION_READ_RETRY_MS = 50;
+
+function defaultIsProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 export interface SessionForkContext {
@@ -258,6 +295,12 @@ export class SessionManager {
   private readonly ptyHighWaterBytes?: number;
   private readonly ptySubscriberLimitBytes?: number;
   private readonly conversations?: ConversationStore;
+  private readonly isProcessAlive: (pid: number) => boolean;
+  private readonly bootedAt: () => number;
+  // Native session ids whose PTY belonged to a *previous* daemon life and is still running
+  // (see reconcileLiveSessions). Never adopted, and refused as a rebind/resume target: launching a
+  // second CLI against a transcript one is already writing is invariant I1's failure case.
+  private readonly foreignLivePtys = new Map<string, LiveSessionRecord>();
   private readonly vault?: TranscriptVault;
   private readonly locateTranscript?: LocateTranscript;
   private readonly captureIntervalMs: number;
@@ -287,6 +330,11 @@ export class SessionManager {
     this.archiveLocateAttempts = deps.archiveLocateAttempts ?? 6;
     this.archiveLocateDelayMs = deps.archiveLocateDelayMs ?? 500;
     this.conversations = deps.conversations;
+    this.isProcessAlive = deps.isProcessAlive ?? defaultIsProcessAlive;
+    // `os.uptime()` is seconds of uptime, so boot time is "now minus that". Recomputed per call
+    // rather than cached: it drifts by a second either way, and every comparison against it has a
+    // margin far larger than that.
+    this.bootedAt = deps.bootedAt ?? (() => Date.now() - osUptime() * 1000);
     this.vault = deps.vault;
     this.locateTranscript = deps.locateTranscript ?? deps.archive?.locateTranscript;
     this.captureIntervalMs = deps.captureIntervalMs ?? DEFAULT_CAPTURE_INTERVAL_MS;
@@ -533,6 +581,20 @@ export class SessionManager {
       return;
     }
     const sessionId = this.newId();
+    // Invariant I1 across a daemon restart. `conversationOf` enforces one live binding per
+    // conversation only for conversations *this* process started; a PTY that outlived the daemon
+    // that owned it is recorded in `live_session` and in nothing else, so without this check the
+    // first spawn after a crash happily starts a second CLI on the same transcript.
+    const pinned = this.pinnedNativeId(command.args);
+    const foreign = pinned === undefined ? undefined : this.foreignPtyStillRunning(pinned);
+    if (foreign !== undefined) {
+      this.emitError(
+        sessionId,
+        `${pinned} is still being run by pid ${foreign.pid} (a terminal from an earlier daemon, in `
+        + `${foreign.cwd}). End it, or fork instead — two CLIs on one transcript branch it.`,
+      );
+      return;
+    }
     // Pass our own id to the Claude SDK so the persisted transcript stem is a known id
     // (lets discovery skip cadred's own sessions via isClaimed). See spec §5.
     const args = command.vendor === "claude" ? { ...command.args, sessionId } : command.args;
@@ -1128,6 +1190,127 @@ export class SessionManager {
       // Metadata must not affect a live session.
       console.warn(`[daemon] recording live pty for ${sessionId} failed:`, err);
     }
+  }
+
+  /**
+   * Read `live_session` back, and reconcile it with what is actually running.
+   *
+   * **This is the table's reader.** P2 filled it and nothing consumed it, which made it a claim
+   * nobody checked: rows are cleared by `retirePty` and by `stopAll`, so the only way one survives is
+   * a daemon that *died* — a crash, a `taskkill`, a power loss — and after that every row in the table
+   * asserts a PTY this process has no handle for. Left unread the table grows monotonically and lies
+   * with increasing confidence.
+   *
+   * Called once at startup. Three outcomes per row:
+   *
+   * - **pid gone** → delete it. The ordinary case, because §3.4's lifetime rule means the child
+   *   normally dies with the daemon that held its PTY master.
+   * - **pid alive** → keep the row and remember it as *foreign*. It is not adopted, and that is not a
+   *   missing feature: a PTY master cannot be inherited by a process that did not create it, so this
+   *   daemon can neither read that terminal's bytes nor write to it. What it can do is refuse to
+   *   launch a second CLI against the same vendor transcript, which is invariant I1 surviving a
+   *   restart instead of dying with the in-memory map that enforces it.
+   * - **no store, or a store without the table** → nothing to do; the split still works in-memory.
+   *
+   * Returns the foreign survivors, so a caller can say something about them.
+   *
+   * The pid check is `procStart`-less, exactly as §3.3 warns: a reused pid makes a dead process look
+   * alive. The consequence is bounded on purpose — a stale row survives one more daemon life and
+   * blocks *resuming that one transcript*, which is recoverable and legible, whereas the opposite
+   * default (assume dead) would let a second writer loose on a live transcript.
+   */
+  async reconcileLiveSessions(): Promise<LiveSessionRecord[]> {
+    this.foreignLivePtys.clear();
+    const store = this.conversations;
+    if (store?.liveSessions === undefined) return [];
+    let rows: LiveSessionRecord[] | undefined;
+    // Retried, because the realistic failure is `SQLITE_BUSY` from another process touching
+    // `cadre.db` at the same moment — and giving up on the first one would leave the guard empty for
+    // this daemon's whole life, silently, which is the failure mode with no symptom until two CLIs
+    // are writing one transcript. Still fail-*open* after the last attempt: a metadata problem must
+    // not lock a user out of resuming their own conversations, and the in-process I1 check
+    // (`conversationOf`) is unaffected either way.
+    for (let attemptNo = 1; attemptNo <= LIVE_SESSION_READ_ATTEMPTS; attemptNo += 1) {
+      try {
+        rows = await store.liveSessions();
+        break;
+      } catch (err) {
+        if (attemptNo === LIVE_SESSION_READ_ATTEMPTS) {
+          console.warn(
+            `[daemon] reading live_session failed ${attemptNo} times; a terminal surviving from an `
+            + `earlier daemon cannot be detected this run:`,
+            err,
+          );
+          return [];
+        }
+        await new Promise((resolve) => { setTimeout(resolve, LIVE_SESSION_READ_RETRY_MS * attemptNo); });
+      }
+    }
+    for (const row of rows ?? []) {
+      if (this.isLiveSessionRunning(row)) {
+        this.foreignLivePtys.set(row.nativeSessionId, row);
+        continue;
+      }
+      try {
+        await store.clearLiveSession?.(row.nativeSessionId);
+      } catch (err) {
+        console.warn(`[daemon] clearing stale live_session ${row.nativeSessionId} failed:`, err);
+      }
+    }
+    return [...this.foreignLivePtys.values()];
+  }
+
+  /**
+   * Is the process this row describes still the process it describes?
+   *
+   * Two tests, because the pid alone cannot answer it. **`startedAt` before this machine last
+   * booted** settles it outright: whatever holds that pid now, it is not a process that started
+   * before the kernel did. That is what stops pid reuse from locking a conversation *indefinitely* —
+   * without it, an unrelated long-lived process inheriting the number keeps the row alive across
+   * every future daemon restart, and the user is told to end a process that has nothing to do with
+   * them. It is not a substitute for the `procStart` §3.3 names — a pid reused *within* the same boot
+   * still reads as alive — but it bounds the damage to one uptime instead of forever.
+   */
+  private isLiveSessionRunning(row: LiveSessionRecord): boolean {
+    if (!this.isProcessAlive(row.pid)) return false;
+    const startedAt = Date.parse(row.startedAt);
+    // An unparseable timestamp is not evidence of anything; fall back to the pid alone.
+    if (Number.isNaN(startedAt)) return true;
+    return startedAt >= this.bootedAt();
+  }
+
+  /**
+   * The native session id a spawn would bind, when it names one at all.
+   *
+   * A fresh `cadre run` never names one — the daemon mints it — so this is only ever non-empty for a
+   * resume, take-over or rebind, which are exactly the paths that can collide with a CLI that is
+   * still running.
+   */
+  private pinnedNativeId(args: SpawnArgs): string | undefined {
+    for (const key of ["resume", "resumeThreadId"] as const) {
+      const value = (args as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.length > 0) return value;
+    }
+    return undefined;
+  }
+
+  /**
+   * A foreign PTY for this native id, **re-probed now** rather than trusted from boot.
+   *
+   * Without the re-probe the refusal outlives its reason: the previous daemon's CLI exits five
+   * minutes in, and this one keeps refusing to resume that conversation until it is itself restarted.
+   * A row whose process has since gone is dropped here, so the refusal lasts exactly as long as the
+   * process does.
+   */
+  private foreignPtyStillRunning(nativeSessionId: string): LiveSessionRecord | undefined {
+    const row = this.foreignLivePtys.get(nativeSessionId);
+    if (row === undefined) return undefined;
+    if (this.isLiveSessionRunning(row)) return row;
+    this.foreignLivePtys.delete(nativeSessionId);
+    // Not awaited: this runs on a synchronous command path, and a metadata delete must not decide
+    // whether a spawn proceeds.
+    void Promise.resolve(this.conversations?.clearLiveSession?.(nativeSessionId)).catch(() => {});
+    return undefined;
   }
 
   /**

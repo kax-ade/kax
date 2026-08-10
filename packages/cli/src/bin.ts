@@ -2,6 +2,7 @@
 import os from "node:os";
 import readline from "node:readline";
 import { main, type CliIo } from "./cli.js";
+import { nodeTerminal } from "./run.js";
 import { waitForShutdown } from "./shutdown.js";
 
 async function* stdinLines(): AsyncIterable<string> {
@@ -15,6 +16,9 @@ const io: CliIo = {
   input: stdinLines(),
   userId: os.userInfo().username || "cli",
   name: os.userInfo().username || "cli",
+  // This process's terminal as a byte channel, for `cadre run` (§3.4). The shape and the reasons for
+  // each of its decisions live in `run.ts`, next to the wrapper that consumes it.
+  terminal: () => nodeTerminal(process.stdin, process.stdout),
   waitForShutdown,
 };
 
