@@ -25,6 +25,26 @@ export interface ReplyContext {
    * WebSocket and on both relay paths.
    */
   replyBinary?(header: BinaryFrameHeaderMsg, payload: Uint8Array): void;
+  /**
+   * True when {@link replyBinary} puts the payload on the wire **as bytes**.
+   *
+   * Absent means it exists but re-encodes: both relay paths wrap a binary frame in a
+   * `BinaryEnvelope` whose payload is base64 inside the sealed `RelayFrame`, because
+   * `RelayFrame.ciphertext` is a string. So a host choosing between a byte path and a text path for
+   * the *same* content gains nothing by choosing bytes there — it pays for a second wrapper around
+   * the same base64. `pty.output` reads this to decide, which is why the flag is a statement about
+   * the encoding rather than about the presence of the method.
+   */
+  rawBinary?: boolean;
+  /**
+   * Bytes this reply channel has accepted but not yet handed to the network, if it can say.
+   *
+   * The one thing a fan-out over a byte stream cannot do without: `reply()` returns void, so a
+   * subscriber on a slow link is indistinguishable from a fast one until the process runs out of
+   * memory. A WebSocket answers this exactly (`bufferedAmount`); a channel that cannot leaves it
+   * undefined, and a caller then has no pressure signal and must bound itself some other way.
+   */
+  bufferedBytes?(): number;
 }
 
 /** Minimal structural interface the transport server bridges (cadred's SessionManager satisfies it). */

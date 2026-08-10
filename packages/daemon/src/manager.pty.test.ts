@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel, SpawnOptions } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
-import type { DaemonEventMsg, PtyOutputMsg, PtySnapshotMsg, SessionEventMsg } from "@cadre/protocol";
+import type {
+  BinaryFrameHeaderMsg, DaemonEventMsg, PtyOutputMsg, PtySnapshotMsg, SessionEventMsg,
+} from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import type { ConversationStore, LiveSessionRecord } from "./conversation/store.js";
@@ -512,6 +514,143 @@ describe("the terminal channel (§7.4)", () => {
     const [snapshot] = ptyFrames(h.replies("viewer2"));
     expect(snapshot).toMatchObject({ type: "pty.snapshot", cols: 90, seq: -1 });
     expect(fromB64((snapshot as PtySnapshotMsg).dataB64)).toBe("");
+    await h.mgr.stopAll();
+  });
+});
+
+describe("the encoding of pty.output is negotiated, never assumed", () => {
+  /**
+   * A reply channel that can carry raw bytes, as `TransportServer` builds one on the direct
+   * WebSocket. `rawBinary` is the field that distinguishes it from the relay, whose `replyBinary`
+   * re-encodes the payload as base64 inside the sealed envelope.
+   */
+  const byteCapableCtx = (connectionId: string, options: { rawBinary?: boolean } = {}): {
+    connectionId: string;
+    identity: { userId: string; name: string };
+    reply: (e: DaemonEventMsg) => void;
+    replyBinary: (header: BinaryFrameHeaderMsg, payload: Uint8Array) => void;
+    rawBinary?: boolean;
+    text: DaemonEventMsg[];
+    binary: { header: BinaryFrameHeaderMsg; payload: Uint8Array }[];
+  } => {
+    const text: DaemonEventMsg[] = [];
+    const binary: { header: BinaryFrameHeaderMsg; payload: Uint8Array }[] = [];
+    return {
+      connectionId,
+      identity: { userId: "u", name: "U" },
+      reply: (event) => { text.push(event); },
+      replyBinary: (header, payload) => { binary.push({ header, payload: Uint8Array.from(payload) }); },
+      ...(options.rawBinary === false ? {} : { rawBinary: true }),
+      text,
+      binary,
+    };
+  };
+
+  it("sends bytes when the client asked and the channel carries them raw", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
+    const ctx = byteCapableCtx("viewer");
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
+    latest().pty.emit("bytes on the wire");
+    await flush();
+    expect(ctx.binary).toHaveLength(1);
+    expect(ctx.binary[0]?.header).toEqual({
+      type: "pty.output", requestId: "pty:s-1", sessionId: "s-1", seq: 0,
+    });
+    expect(Buffer.from(ctx.binary[0]?.payload as Uint8Array).toString("utf8")).toBe("bytes on the wire");
+    // No base64 copy alongside it: paying for both would defeat the point.
+    expect(ctx.text.filter((e) => e.type === "pty.output")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("stays on base64 for a client that did not ask, even on a channel that could", async () => {
+    // Negotiated, not sniffed: every client shipped so far omits the flag and must keep working.
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
+    const ctx = byteCapableCtx("viewer");
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, ctx);
+    latest().pty.emit("base64 please");
+    await flush();
+    expect(ctx.binary).toEqual([]);
+    const output = ctx.text.filter((e): e is PtyOutputMsg => e.type === "pty.output");
+    expect(output.map((e) => fromB64(e.dataB64))).toEqual(["base64 please"]);
+    await h.mgr.stopAll();
+  });
+
+  it("stays on base64 when the channel's binary path is itself base64 (the relay)", async () => {
+    // Over the relay a binary frame becomes a `BinaryEnvelope` text frame with a base64 payload, so
+    // choosing bytes there buys a second wrapper around the same encoding and saves nothing.
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
+    const ctx = byteCapableCtx("relay-viewer", { rawBinary: false });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
+    latest().pty.emit("through the relay");
+    await flush();
+    expect(ctx.binary).toEqual([]);
+    expect(ctx.text.filter((e) => e.type === "pty.output")).toHaveLength(1);
+    await h.mgr.stopAll();
+  });
+
+  it("keeps the snapshot on the text path for a byte-capable client", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
+    latest().pty.emit("a screen");
+    await flush();
+    const ctx = byteCapableCtx("viewer");
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
+    const snapshot = ctx.text.find((e): e is PtySnapshotMsg => e.type === "pty.snapshot");
+    expect(fromB64(snapshot?.dataB64 ?? "")).toBe("a screen");
+    await h.mgr.stopAll();
+  });
+});
+
+describe("pty.activity reaches a view that never asked for bytes (§7.2 R1)", () => {
+  it("broadcasts the edges, so a chat-only connection sees them without subscribing", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyIdleDebounceMs: 5 });
+    h.mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, h.ctxFor("chat-only"));
+    latest().pty.emit("the agent is working");
+    await flush();
+    await flush();
+    expect(h.events.filter((e) => e.type === "pty.activity")).toEqual([
+      { type: "pty.activity", sessionId: "s-1", idle: false },
+      { type: "pty.activity", sessionId: "s-1", idle: true },
+    ]);
+    // And the chat view still received no terminal bytes — which is the whole point.
+    expect(ptyFrames(h.replies("chat-only"))).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("replays the current state to a connection that attaches mid-burst", async () => {
+    // The signal is an edge, so a client that connects while the terminal is already working would
+    // otherwise render "idle" until the next transition contradicted it.
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyIdleDebounceMs: 10_000 });
+    latest().pty.emit("already working");
+    await flush();
+    h.mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, h.ctxFor("late"));
+    expect(h.replies("late").filter((e) => e.type === "pty.activity")).toEqual([
+      { type: "pty.activity", sessionId: "s-1", idle: false },
+    ]);
+    await h.mgr.stopAll();
+  });
+
+  it("says nothing on attach for a session that has no terminal", async () => {
+    const sdk = sdkAdapter();
+    const h = await spawnPtySession([sdk.adapter], {});
+    h.mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, h.ctxFor("chat"));
+    expect(h.replies("chat").filter((e) => e.type === "pty.activity")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("reports idle when the CLI exits, so nothing animates a dead session", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyIdleDebounceMs: 10_000 });
+    latest().pty.emit("working");
+    await flush();
+    latest().end();
+    await flush();
+    expect(h.events.filter((e) => e.type === "pty.activity").map((e) => e.idle)).toEqual([false, true]);
     await h.mgr.stopAll();
   });
 });

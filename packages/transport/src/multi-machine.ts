@@ -1,6 +1,7 @@
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import { RelayTransportClient, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
+import { canReceiveBinaryFrames } from "./session-transport.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
 export interface MultiMachineTransportOptions {
@@ -313,8 +314,7 @@ export class MultiMachineTransport implements SessionTransport {
     // be unable to deliver right now - a nested pool with a mixed membership is exactly that - and
     // answering from the shape alone reports a capability nobody has, which hangs the read this
     // method exists to fail fast.
-    return clients.length > 0
-      && clients.every((client) => client.canReceiveBinary?.() ?? typeof client.onBinary === "function");
+    return clients.length > 0 && clients.every((client) => canReceiveBinaryFrames(client));
   }
 
   onEvent(handler: (event: DaemonEventMsg) => void): () => void {

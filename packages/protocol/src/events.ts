@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { SessionMode } from "./binding.js";
-import { PtyOutput, PtySnapshot } from "./pty.js";
+import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
   FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
@@ -290,6 +290,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
   PtySnapshot,
   PtyOutput,
+  // Broadcast, unlike the two above: it is what a chat-only view uses instead of subscribing.
+  PtyActivity,
   ProjectListResult,
   ProjectLifecycle,
   WorktreeListResult,

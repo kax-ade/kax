@@ -3,6 +3,8 @@ import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@ca
 import { TransportClient } from "./client.js";
 import type { BinaryFrameMessage, ReplyContext, SessionHost } from "./host.js";
 import { TransportServer } from "./server.js";
+import { MultiMachineTransport } from "./multi-machine.js";
+import { canReceiveBinaryFrames, type SessionTransport } from "./session-transport.js";
 
 /** Echoes every binary frame back with `type` suffixed, so a round trip is observable. */
 class BinaryEchoHost implements SessionHost {
@@ -15,9 +17,11 @@ class BinaryEchoHost implements SessionHost {
     this.handlers.add(handler);
     return () => { this.handlers.delete(handler); };
   }
+  readonly contexts: ReplyContext[] = [];
   handleBinary(frame: BinaryFrameMessage, ctx: ReplyContext): void {
     this.frames.push({ header: frame.header, payload: Uint8Array.from(frame.payload) });
     this.sawReplyBinary.push(typeof ctx.replyBinary === "function");
+    this.contexts.push(ctx);
     ctx.replyBinary?.({ ...frame.header, type: `${frame.header.type}.echo` }, frame.payload);
   }
 }
@@ -131,5 +135,59 @@ describe("binary frames over the direct WebSocket", () => {
     client.sendBinary(HEADER, Uint8Array.from([1, 2, 3]));
     await vi.waitFor(() => expect(host.frames).toHaveLength(1), { timeout: 3000 });
     await client.close();
+  });
+});
+
+describe("what the direct WebSocket tells a host about its own reply channel", () => {
+  it("declares its binary path raw, which is what makes choosing bytes worth it", async () => {
+    // A host with content it could send either way (a terminal's bytes) reads this to decide. The
+    // relay's `replyBinary` exists too but re-encodes as base64 inside the sealed envelope, so
+    // presence of the method is not the question — this flag is.
+    const { client, host } = await connected();
+    client.sendBinary(HEADER, Uint8Array.from([1, 2, 3]));
+    await vi.waitFor(() => expect(host.contexts).toHaveLength(1), { timeout: 3000 });
+    expect(host.contexts[0]?.rawBinary).toBe(true);
+    await client.close();
+  });
+
+  it("reports what it has queued but not flushed, so a host can see a subscriber fall behind", async () => {
+    // Without this a fan-out over a byte stream cannot tell a fast consumer from a stalled one:
+    // `reply()` returns void either way.
+    const { client, host } = await connected();
+    client.sendBinary(HEADER, Uint8Array.from([1, 2, 3]));
+    await vi.waitFor(() => expect(host.contexts).toHaveLength(1), { timeout: 3000 });
+    const buffered = host.contexts[0]?.bufferedBytes;
+    expect(typeof buffered).toBe("function");
+    // A drained loopback socket reports zero; the contract is that it answers a number at all.
+    expect(buffered?.()).toBeGreaterThanOrEqual(0);
+    await client.close();
+  });
+});
+
+describe("canReceiveBinaryFrames", () => {
+  const base = {
+    async connect() {}, send() {}, onEvent() { return () => {}; }, async close() {},
+  } satisfies SessionTransport;
+
+  it("prefers the transport's own answer over its shape", () => {
+    // A pool exposes `onBinary` unconditionally and has nothing behind it until a machine joins.
+    // Reading the shape there reports a capability nobody has.
+    expect(canReceiveBinaryFrames({ ...base, onBinary: () => () => {}, canReceiveBinary: () => false })).toBe(false);
+    expect(canReceiveBinaryFrames({ ...base, onBinary: () => () => {}, canReceiveBinary: () => true })).toBe(true);
+  });
+
+  it("falls back to the shape for a transport whose binary path exists for as long as it does", () => {
+    expect(canReceiveBinaryFrames({ ...base, onBinary: () => () => {} })).toBe(true);
+    expect(canReceiveBinaryFrames(base)).toBe(false);
+  });
+
+  it("is the same rule the pool applies to its members", () => {
+    // One rule, two callers: a client asking `pty.attach { binary }` and the pool aggregating. A
+    // second copy of this logic is how the two would drift.
+    const pool = new MultiMachineTransport({
+      relayUrl: "http://relay.test",
+      identity: { userId: "u-1", publicKey: "pk", secretKey: "sk" },
+    });
+    expect(canReceiveBinaryFrames(pool)).toBe(pool.canReceiveBinary());
   });
 });
