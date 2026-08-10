@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildThemeColors } from "./theme.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { resolveTheme } from "../theme/resolve.js";
+import { resolveAccent } from "../theme/contrast.js";
 
 /** A reader over a palette, for `buildThemeColors`'s one argument. */
 function reader(palette: Record<string, string>): (token: string) => string {
@@ -220,5 +221,142 @@ describe("buildThemeColors selection contrast", () => {
     expect(alpha(colors["list.inactiveSelectionBackground"]!)).toBeLessThan(
       alpha(colors["list.activeSelectionBackground"]!),
     );
+  });
+
+  /**
+   * ## The editor's *unfocused* selection
+   *
+   * `editor.inactiveSelectionBackground` was unmapped, and unmapped normally means "VS Code's own
+   * base value". Not for this id: its default is the `ColorFunction`
+   * `transparent(editorSelectionBackground, 0.5)`, evaluated against whatever the theme says
+   * `editor.selectionBackground` is - so it already tracked `--accent`, at **half** its alpha. Half
+   * of an 8% wash is 4%, which measures 1.070-1.084 against the editor background across the six
+   * built-in theme/mode pairs: below the 1.1 floor that `theme/contrast.ts` took from VS Code's own
+   * `list.hoverBackground`, i.e. fainter than the faintest fill a mature editor draws. Clicking into
+   * the Explorer lost sight of the selection.
+   *
+   * The floor here is the *ordering*, not a ratio: pushing the unfocused selection up until it
+   * cleared a threshold could only take it past the focused one, and an unfocused editor shouting
+   * louder than a focused one is a worse bug than a quiet one.
+   */
+  const ACTIVE_FLOOR = 1.1;
+
+  it("draws the unfocused editor selection quieter than the focused one, but above the fill floor", () => {
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const colors = buildThemeColors(reader(resolveTheme(theme, mode)));
+        const background = colors["editor.background"]!;
+        const active = colors["editor.selectionBackground"]!;
+        const inactive = colors["editor.inactiveSelectionBackground"];
+        const where = `${theme.id}/${mode}`;
+        expect(inactive, `${where}: no unfocused selection emitted`).toBeDefined();
+        const activeContrast = contrastOverSurface(background, active);
+        const inactiveContrast = contrastOverSurface(background, inactive!);
+        // Quieter, so focus is what the louder fill *means*.
+        expect(inactiveContrast, `${where}: ${inactive} vs ${active} on ${background}`).toBeLessThan(activeContrast);
+        // ...and still a fill. This is the half VS Code's own default failed: 0.5 of the accent
+        // lands at 1.07-1.08 here, and every one of these would read under the floor without the
+        // derivation.
+        expect(inactiveContrast, `${where}: ${inactive} on ${background}`).toBeGreaterThanOrEqual(ACTIVE_FLOOR);
+      }
+    }
+  });
+
+  /**
+   * The ordering is a property of the derivation, not of the three shipped palettes.
+   *
+   * The invariant is **"quieter, or absent"** - never "quieter", because it cannot be promised for
+   * every pair (see the counterexample below) and the honest answer where it cannot be established is
+   * to emit nothing and leave VS Code's own default in place.
+   *
+   * Grey *and* chromatic, which is the half the first version of this got wrong: it swept grey
+   * surfaces only, and grey is exactly the family where the naive monotonicity argument happens to
+   * hold. A palette whose channels move in opposite directions is where it does not.
+   */
+  it("keeps the unfocused selection quieter than the focused one, or emits none, for any palette", () => {
+    const grey = (value: number) => `#${value.toString(16).padStart(2, "0").repeat(3)}`;
+    const byte = (value: number) => Math.min(Math.max(value, 0), 255).toString(16).padStart(2, "0");
+    const rotate = (value: number, by: number) => `#${byte(value)}${byte(value + by)}${byte(value - by)}`;
+    const pairs: Array<[string, string]> = [];
+    for (let surface = 0; surface <= 255; surface += 15) {
+      for (const delta of [0, 1, 2, 4, 8, 16, 40, 90, 200]) {
+        for (const sign of [1, -1]) {
+          const foreground = Math.min(Math.max(surface + sign * delta, 0), 255);
+          pairs.push([grey(surface), grey(foreground)]);
+          // The same sweep with the channels pulled apart, so red/green/blue disagree about which
+          // direction the wash moves in.
+          pairs.push([rotate(surface, 60), rotate(foreground, -60)]);
+          pairs.push([rotate(surface, -90), rotate(foreground, 90)]);
+        }
+      }
+    }
+    // The pair a Codex review produced against the proof this replaces: contrast against the plum is
+    // 1.0072 at alpha 0.06 and 1.0018 at 0.078, so a *fraction* of the accent out-contrasts the
+    // accent. Whatever this palette gets, it must not be a louder unfocused selection.
+    pairs.push(["#7f0b36", "#0afc04"]);
+
+    for (const [surface, foreground] of pairs) {
+      // `resolveAccent` is what the app feeds `--accent`, neutral rungs and all, so the probe goes
+      // through it rather than inventing a wash the shipped path would never produce.
+      const accent = resolveAccent({
+        bg: surface, surface, fg: foreground, accent: foreground, muted: foreground,
+      });
+      const colors = buildThemeColors(reader({ "--background": surface, "--accent": accent }));
+      const background = colors["editor.background"]!;
+      const active = colors["editor.selectionBackground"]!;
+      const inactive = colors["editor.inactiveSelectionBackground"];
+      if (inactive === undefined) continue; // the ordering could not be established; nothing asserted
+      expect(
+        contrastOverSurface(background, inactive),
+        `surface ${surface} fg ${foreground}: ${inactive} should be quieter than ${active}`,
+      ).toBeLessThanOrEqual(contrastOverSurface(background, active));
+    }
+  });
+
+  /**
+   * The pathological pair on its own, so the *absence* is asserted rather than skipped.
+   *
+   * `--accent` is set **directly** here rather than through `resolveAccent`, and that is the finding
+   * rather than a shortcut: fed this palette, `resolveAccent` escalates to `#0afc0438` (alpha 0.22)
+   * because 0.078 does not clear its own 1.1 visibility floor - the dip *is* the region that floor
+   * rejects. So the accent the app ships can never sit in it, and the empty return below is a
+   * defensive branch rather than a live one. It is kept, and fenced here, because it is the only thing
+   * standing between a future recalibration of that floor and a silently inverted selection.
+   *
+   * At 0.078 on this plum, every descending fraction is *louder* (the composite's luminance crosses
+   * the surface's), so there is no quieter candidate and the honest output is none at all.
+   */
+  it("emits nothing rather than a louder unfocused selection when no fraction is quieter", () => {
+    const surface = "#7f0b36";
+    const active = "#0afc0414";
+    const colors = buildThemeColors(reader({ "--background": surface, "--accent": active }));
+    expect(colors["editor.selectionBackground"]).toBe(active);
+    // Guard the premise: this only tests what it claims while the accent really does sit in the dip.
+    const quieterExists = [0.75, 0.5, 0.35, 0.25].some((ratio) => {
+      const byte = Math.round((0x14 / 255) * ratio * 255).toString(16).padStart(2, "0");
+      return contrastOverSurface(surface, `${active.slice(0, 7)}${byte}`) <= contrastOverSurface(surface, active);
+    });
+    expect(quieterExists, `premise broken: some fraction of ${active} is quieter after all`).toBe(false);
+    expect(colors["editor.inactiveSelectionBackground"]).toBeUndefined();
+  });
+
+  it("emits nothing when the editor background is a notation it cannot read", () => {
+    // Nothing to measure against, and this function's only guarantee is a measurement.
+    const colors = buildThemeColors(reader({ "--background": "rebeccapurple", "--accent": "#17171c14" }));
+    expect(colors["editor.inactiveSelectionBackground"]).toBeUndefined();
+  });
+
+  /**
+   * With `--accent` unreadable - the `color-mix()` form `resolveAccent` falls back to for a notation
+   * this file cannot parse - `editor.selectionBackground` is unreadable to VS Code too, so both ids
+   * have to fall back *together*. Emitting a derived unfocused selection next to a focused one VS
+   * Code dropped would be the inversion, arrived at from the other side.
+   */
+  it("emits no unfocused selection when the focused one is a notation it cannot read", () => {
+    const colors = buildThemeColors(
+      reader({ "--background": "#101014", "--accent": "color-mix(in srgb, var(--foreground) 8%, transparent)" }),
+    );
+    expect(colors["editor.selectionBackground"]).toBe("color-mix(in srgb, var(--foreground) 8%, transparent)");
+    expect(colors["editor.inactiveSelectionBackground"]).toBeUndefined();
   });
 });

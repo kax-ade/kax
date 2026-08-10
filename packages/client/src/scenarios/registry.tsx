@@ -2187,6 +2187,27 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * The failure that used to have no surface at all: `cadred` refuses a spawn with an error
+     * stamped with a session id it never registers, so there was no row, no panel and no transcript
+     * to carry it - the Spawn dialog closed and nothing happened. The banner sits under the
+     * switcher, which is where the Spawn button that raised it lives.
+     */
+    id: "spawn-failed",
+    title: "Spawn - refused with no session",
+    description:
+      "A spawn the daemon refused before any session existed. The reason is the daemon's own words, "
+      + "and the notice stays until dismissed.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      store.getState().setSpawnFailure({
+        sessionId: "app-7",
+        reason: "no adapter for vendor codex (id codex-app-server)",
+      });
+      return renderApp(store, controller);
+    },
+  },
+  {
     id: "transport-p2p",
     title: "Transport P2P",
     description: "Connected app shell with P2P transport privacy indicator.",
@@ -2750,7 +2771,16 @@ export const SCENARIOS: Scenario[] = [
         { userId: "user-bea", name: "Bea", role: "collaborator", verified: true },
         { userId: "user-cal", name: "Cal", role: "observer", verified: true },
       ]);
-      seedTurn(store, sessionId, { userId: "user-bea", name: "Bea" }, "2026-06-15T09:35:00.000Z");
+      // Relative to now, not a fixed 2026 stamp: the indicator renders a *countdown*, and a fixed
+      // date in the past reads "expired" - which is honest and shows nothing about a live lease. 9.5
+      // minutes so the coarse text ("10m left") is stable for the whole run rather than rolling over
+      // mid-assertion.
+      seedTurn(
+        store,
+        sessionId,
+        { userId: "user-bea", name: "Bea" },
+        new Date(Date.now() + 9.5 * 60_000).toISOString(),
+      );
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },

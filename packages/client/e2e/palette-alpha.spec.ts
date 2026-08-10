@@ -456,6 +456,65 @@ for (const mode of MODES) {
     await badge.screenshot({ path: `screenshots/palette-destructive-badge-${mode}-crop.png` });
   });
 
+  /**
+   * The editor's selection, focused and unfocused, measured where VS Code paints it.
+   *
+   * `editor.inactiveSelectionBackground` was left out of `COLOR_MAP` on the belief that an unmapped
+   * id falls back to VS Code's base palette. It does not: this id's default is the `ColorFunction`
+   * `transparent(editorSelectionBackground, 0.5)`, resolved against our own
+   * `workbench.colorCustomizations` - so the unfocused selection tracked `--accent` at half its
+   * alpha and landed at 1.07-1.08 against the editor background, *below* the 1.1 floor taken from VS
+   * Code's own `list.hoverBackground`. Clicking into the Explorer lost sight of the selection.
+   *
+   * `src/workbench/theme.test.ts` proves the derivation and its ordering for any palette. This is the
+   * other half: the two states are read off the elements VS Code actually draws (`.selected-text` in
+   * the view overlays), so a value the theme emits but the workbench ignores would fail here. And it
+   * writes the two crops, because "quieter but still visible" is a claim only a picture can settle.
+   */
+  test(`the editor's unfocused selection is quieter than its focused one, and still there (${mode})`, async ({ page }) => {
+    await gotoScenarioInMode(page, mode === "dark" ? "editor-theme-dark" : "editor-file", mode);
+    const editor = page.locator(".monaco-editor").first();
+    await expect(editor).toBeVisible();
+
+    // Select the whole buffer from the keyboard rather than by dragging: a drag's end point depends
+    // on the font metrics, and an empty selection paints no `.selected-text` at all - which would
+    // make this test pass for the wrong reason.
+    await page.locator(".monaco-editor .view-lines").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const selection = page.locator(".monaco-editor .view-overlays .selected-text").first();
+    await expect(selection).toBeVisible();
+
+    const focused = await washOverSurface(selection);
+    await editor.screenshot({ path: `screenshots/editor-selection-focused-${mode}.png` });
+
+    /**
+     * Move focus *out of the editor part*, which is what makes the selection inactive.
+     *
+     * The Explorer tree, because it is the neighbour a reader actually clicks into and because it
+     * takes DOM focus for real - `page.keyboard`-driven blur or a click on a non-focusable div
+     * leaves VS Code's `editorFocus` context key set and the selection stays active, which would
+     * silently measure the same state twice.
+     */
+    await page.locator(".explorer-folders-view .monaco-list-row").first().click();
+    await expect(page.locator(".monaco-editor.focused")).toHaveCount(0);
+    await expect(selection).toBeVisible();
+    const unfocused = await washOverSurface(selection);
+    await editor.screenshot({ path: `screenshots/editor-selection-unfocused-${mode}.png` });
+
+    // Quieter, so the louder fill is what "this editor has the keyboard" means.
+    expect(
+      unfocused.contrast,
+      `focused ${focused.blended} (${focused.contrast.toFixed(3)}) -> unfocused ${unfocused.blended} (${unfocused.contrast.toFixed(3)}) on ${unfocused.surface}`,
+    ).toBeLessThan(focused.contrast);
+    // ...and still a fill. This is the assertion the shipped value failed: half of an 8% wash reads
+    // 1.07-1.08 here, under the floor VS Code's own faintest shipped fill sets.
+    expect(
+      unfocused.contrast,
+      `unfocused selection blended to ${unfocused.blended} on ${unfocused.surface}`,
+    ).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(unfocused.delta).toBeGreaterThanOrEqual(MIN_VISIBLE_DELTA);
+  });
+
   test(`a destructive border resolves rather than falling back (${mode})`, async ({ page }) => {
     // `border-destructive/50` on `SendFailureNotice`. `styles.css` defaults *every* element's
     // border-color to `var(--border)`, so a dropped declaration here does not look like a bug - the

@@ -3,7 +3,7 @@ import { Crown, Eye, Key } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
-import { formatLease } from "./turn.js";
+import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
@@ -87,7 +87,6 @@ export function SessionPanel({
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
-  const leaseSuffix = holder && turn?.expiresAt ? ` - lease until ${formatLease(turn.expiresAt)}` : "";
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
   /**
    * The terminal view exists exactly while the live binding is a PTY (§7.1), which is the same shape
@@ -443,7 +442,10 @@ export function SessionPanel({
           className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
         >
           {holder ? (
-            <span><Key className="inline h-3 w-3" aria-hidden /> {holderText}{leaseSuffix}</span>
+            <span>
+              <Key className="inline h-3 w-3" aria-hidden /> {holderText}
+              {turn?.expiresAt ? <LeaseCountdown expiresAt={turn.expiresAt} /> : null}
+            </span>
           ) : (
             <span><Key className="inline h-3 w-3" aria-hidden /> Keyboard free</span>
           )}

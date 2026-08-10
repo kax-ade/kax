@@ -64,6 +64,28 @@ export interface SendFailure {
   reason?: string;
 }
 
+/**
+ * A spawn that never produced a session, and why.
+ *
+ * Deliberately **not** a {@link SendFailure}: that one is keyed by session, and a spawn that fails
+ * has no session to key it by. `cadred` refuses a spawn by `emitError(this.newId(), …)` - a session
+ * event stamped with an id it invents on the spot and then never registers - so the refusal arrives
+ * for a `sessionId` nothing in the store has ever heard of. `applyEvent` files it under
+ * `transcripts`, no panel is watching that id, no sidebar row exists for it, and the whole failure
+ * is **silent**: the Spawn dialog closed, nothing appeared, and no message anywhere said why. Every
+ * refusal on that path lands here - an unresolvable adapter or vendor, a `target` that resolves to
+ * nothing, a conversation already running, a `cwd` the agent cannot start in.
+ *
+ * A single slot rather than a map, because it is keyed by nothing: the failed spawn has no identity,
+ * and a second failed spawn supersedes the first rather than joining a queue nobody can tell apart.
+ */
+export interface SpawnFailure {
+  /** The daemon's own words. It is the only thing that says *which* refusal this was. */
+  reason: string;
+  /** The session id the daemon invented for the refusal, kept so the transcript entry is findable. */
+  sessionId: string;
+}
+
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
 
 /**
@@ -120,6 +142,8 @@ export interface SessionState {
   activeSessionId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
+  /** The last spawn that produced no session, until dismissed. See {@link SpawnFailure}. */
+  spawnFailure?: SpawnFailure;
   /**
    * Per session, the last `pty.activity` edge: `false` = the terminal is working now, `true` = quiet.
    *
@@ -181,6 +205,8 @@ export interface SessionState {
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
   clearSendFailures(): void;
+  /** Record (or, with no `failure`, dismiss) the spawn that produced no session. */
+  setSpawnFailure(failure?: SpawnFailure): void;
   /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
   setPtyIdle(sessionId: string, idle: boolean): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
@@ -509,6 +535,9 @@ export function createSessionStore(): StoreApi<SessionState> {
       return { sendFailures };
     }),
     clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
+    // A no-op when nothing changes, like every other setter here: the banner subscribes to this
+    // field, and publishing an identical value would re-render it on every dismiss of nothing.
+    setSpawnFailure: (failure) => set((s) => (s.spawnFailure === failure ? s : { spawnFailure: failure })),
     setPtyIdle: (sessionId, idle) => set((s) => {
       // Idempotent: the daemon debounces, but a re-attach or a second daemon reporting the same edge
       // must not publish a new Map identity - every consumer of `ptyIdle` would re-render for nothing.

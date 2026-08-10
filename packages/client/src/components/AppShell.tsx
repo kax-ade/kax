@@ -6,6 +6,7 @@ import { SettingsModal } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { LoginPanel } from "./LoginPanel.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
+import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
@@ -232,6 +233,7 @@ export function AppShell() {
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
         <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
           <ProjectSwitcher />
+          <SpawnFailureNotice />
           <div className="relative min-h-0 flex-1">
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
             {everySectionHidden ? (
