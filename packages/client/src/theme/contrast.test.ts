@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
+  ACCENT_ALPHA,
+  MIN_ACCENT_CONTRAST,
+  MIN_ACCENT_FG_CONTRAST,
   MIN_RING_CONTRAST,
   composite,
   contrastRatio,
   parseColor,
   parseRgb,
   quantize,
+  resolveAccent,
   resolveFocusRing,
   toHex,
 } from "./contrast.js";
@@ -17,6 +21,27 @@ function ringContrast(ring: string, surface: string): number {
   const b = parseRgb(surface);
   if (!a || !b) throw new Error(`unmeasurable pair ${ring} / ${surface}`);
   return contrastRatio(a, b);
+}
+
+/**
+ * A wash painted on a surface, as the browser would composite it - which is the only form in which a
+ * translucent fill can be measured at all. Asserting on the *token* would certify nothing: `#17171c14`
+ * and `#f7f7f8` are obviously different strings while being, on that surface, a 1.17 separation or a
+ * 1.00 one depending entirely on what the wash is made of.
+ */
+function washOn(wash: string, surface: string): { separation: number; legibility: (fg: string) => number } {
+  const top = quantize(parseColor(wash));
+  const bottom = quantize(parseColor(surface));
+  if (!top || !bottom) throw new Error(`unmeasurable pair ${wash} / ${surface}`);
+  const blended = composite(top, top.a, bottom);
+  return {
+    separation: contrastRatio(blended, bottom),
+    legibility: (fg: string) => {
+      const text = quantize(parseColor(fg));
+      if (!text) throw new Error(`unmeasurable foreground ${fg}`);
+      return contrastRatio(text, blended);
+    },
+  };
 }
 
 describe("parseRgb", () => {
@@ -198,5 +223,197 @@ describe("resolveFocusRing", () => {
     expect(ringContrast("#000000", palette.bg)).toBeLessThan(MIN_RING_CONTRAST);
 
     expect(resolveFocusRing(palette)).toEqual({ color: palette.accent, style: "auto" });
+  });
+});
+
+describe("resolveAccent", () => {
+  /**
+   * The defect, stated as a measurement.
+   *
+   * `--accent` was `p.surface`, the value `--card` and `--popover` also get, so every
+   * `hover:bg-accent` in the app painted the card colour onto the card. This is the assertion that
+   * fails the moment that comes back, on the surfaces the fill is actually drawn on: `--card` and
+   * `--popover` (both `p.surface`) and `--background` (`p.bg`).
+   */
+  it("separates from every surface it is painted on, for every built-in theme and mode", () => {
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const palette = theme[mode];
+        const accent = resolveAccent(palette);
+        for (const [name, surface] of [["card/popover", palette.surface], ["background", palette.bg]] as const) {
+          const { separation, legibility } = washOn(accent, surface);
+          expect(separation, `${theme.id} ${mode} on ${name}`).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+          // `--accent-foreground` is `p.fg`; it has to stay readable on whatever the fill became.
+          expect(legibility(palette.fg), `${theme.id} ${mode} label on ${name}`).toBeGreaterThanOrEqual(
+            MIN_ACCENT_FG_CONTRAST,
+          );
+        }
+      }
+    }
+  });
+
+  /**
+   * The floor is a floor, not the look: every built-in stops on the *first* rung, which is the alpha
+   * `workbench/theme.ts` calibrated for `list.hoverBackground`. That is what makes a hovered ghost
+   * button and a hovered Explorer row the same colour instead of two unrelated greys, and it is why
+   * this change cannot alter a built-in theme beyond making the invisible states visible.
+   */
+  it("is the base foreground wash for a palette whose foreground is usable", () => {
+    for (const theme of BUILTIN_THEMES) {
+      for (const mode of ["light", "dark"] as const) {
+        const palette = theme[mode];
+        const expected = toHex({ ...parseColor(palette.fg)!, a: Math.round(ACCENT_ALPHA * 255) / 255 });
+        expect(resolveAccent(palette), `${theme.id} ${mode}`).toBe(expected);
+      }
+    }
+  });
+
+  it("stays subtler than a selection, which is the ranking VS Code's own trees use", () => {
+    // 1.2 is `workbench/theme.ts`'s `MIN_SELECTION_CONTRAST`. A hover held to the selection floor
+    // would be as loud as a selected row - and would contradict the trees in the same window.
+    expect(MIN_ACCENT_CONTRAST).toBeLessThan(1.2);
+    // And it is a fill, not text: 4.5:1 against the card would be a slab of colour.
+    expect(MIN_ACCENT_CONTRAST).toBeLessThan(MIN_ACCENT_FG_CONTRAST);
+  });
+
+  it("escalates when a foreground wash at the base alpha would be invisible", () => {
+    // `fg` one step off `surface`: a *configuration*, not a corruption, and the base wash of it is
+    // nothing at all - the same class of palette `resolveFocusRing` has to survive.
+    const palette = { bg: "#101014", surface: "#15151a", fg: "#17171c", accent: "#4f6bff", muted: "#8a8a97" };
+    const base = toHex({ ...parseColor(palette.fg)!, a: Math.round(ACCENT_ALPHA * 255) / 255 });
+    expect(washOn(base, palette.surface).separation).toBeLessThan(MIN_ACCENT_CONTRAST);
+
+    const accent = resolveAccent(palette);
+    expect(accent).not.toBe(base);
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(washOn(accent, palette.bg).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    // The palette's *own* accent, at a stronger alpha - a user's stated colour tinting their hover,
+    // rather than a neutral grey, whenever it can do the job.
+    expect(accent.startsWith("#4f6bff")).toBe(true);
+  });
+
+  it("refuses to certify a wash against only the surface it could read", () => {
+    /**
+     * The dangerous middle case, and the same answer `resolveFocusRing` gives it: a partially
+     * readable palette is an unreadable palette. Measuring against the surface it *can* read would
+     * certify a wash that is invisible on the other one.
+     *
+     * The fallback is not the old `p.surface`, which is the invisible value this whole change exists
+     * to remove - it is the same wash expressed as `color-mix()`, so the engine mixes what this
+     * parser cannot read. Every notation CSS grows keeps its hover states.
+     */
+    const palette = { bg: "lab(50 20 -30)", surface: "#f7f7f8", fg: "#17171c", accent: "#4f6bff", muted: "#70707c" };
+    const accent = resolveAccent(palette);
+    expect(accent).not.toBe(palette.surface);
+    expect(accent).toBe("color-mix(in srgb, var(--foreground) 8%, transparent)");
+  });
+
+  it("prefers a fill the palette's own foreground stays legible on", () => {
+    /**
+     * A mid-grey palette with a white foreground: `#767676` is the canonical 4.5:1 boundary, so the
+     * label is legible on the surface and it is the *fill* that can take it away. A white wash is
+     * visible at the base alpha (1.16) and drops the label to 3.9:1 - under AA. The same alpha of
+     * black is equally visible and *improves* the label to 5.2:1.
+     *
+     * So the ladder's preference order is not the only input: legibility of the text on top can move
+     * the choice to a later source. Visible-only would take the first line here.
+     */
+    const palette = { bg: "#767676", surface: "#767676", fg: "#ffffff", accent: "#ffffff", muted: "#f0f0f0" };
+    const white = toHex({ r: 255, g: 255, b: 255, a: Math.round(ACCENT_ALPHA * 255) / 255 });
+    expect(washOn(white, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(washOn(white, palette.surface).legibility(palette.fg)).toBeLessThan(MIN_ACCENT_FG_CONTRAST);
+
+    const accent = resolveAccent(palette);
+    expect(accent).toBe("#00000014");
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(washOn(accent, palette.surface).legibility(palette.fg)).toBeGreaterThanOrEqual(MIN_ACCENT_FG_CONTRAST);
+  });
+
+  it("keeps a visible fill even when no candidate keeps the label legible", () => {
+    /**
+     * Legibility is a **preference, not a veto**, and this is the case that says why. Every colour of
+     * this palette sits within a few percent of every other, so the label is illegible on the bare
+     * surface already (2.4:1) and no wash can rescue it - a wash of at most 22% cannot move a surface
+     * far enough. Vetoing on legibility here would throw away the working hover as well, leaving the
+     * app with an invisible fill *and* unreadable text.
+     */
+    const palette = { bg: "#808080", surface: "#7d7d7d", fg: "#a8a8a8", accent: "#858585", muted: "#828282" };
+    expect(washOn("#00000014", palette.surface).legibility(palette.fg)).toBeLessThan(MIN_ACCENT_FG_CONTRAST);
+
+    const accent = resolveAccent(palette);
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(washOn(accent, palette.bg).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+  });
+
+  it("multiplies a translucent source's own alpha rather than overwriting it", () => {
+    // A wash *of* a colour that is already a wash has to end up fainter, not as strong: `0.08` is a
+    // strength, and `rgba(23,23,28,0.5)` at that strength is 4% of the ink, not 8%.
+    const palette = { bg: "#ffffff", surface: "#f7f7f8", fg: "rgba(23,23,28,0.5)", accent: "#4f6bff", muted: "#70707c" };
+    const accent = resolveAccent(palette);
+    const opaque = resolveAccent({ ...palette, fg: "#17171c" });
+    // The same ink either way - the source is not swapped for something else, it is thinned.
+    expect(accent.slice(0, 7)).toBe("#17171c");
+    expect(opaque).toBe(toHex({ r: 0x17, g: 0x17, b: 0x1c, a: Math.round(ACCENT_ALPHA * 255) / 255 }));
+    /**
+     * Compared against the *opaque* wash of the same colour, not against `ACCENT_ALPHA`. Comparing
+     * against the constant is the vacuous version of this assertion and it was written that way
+     * first: the emitted alpha is byte-quantized, so 20/255 = 0.0784 is already "less than 0.08" and
+     * the test passed with the multiplication deleted.
+     */
+    expect(parseColor(accent)!.a).toBeLessThan(parseColor(opaque)!.a);
+    // Still measured, and still over the floor - it escalated a rung to pay for the translucency
+    // rather than just coming out fainter.
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+  });
+
+  it("finds a mid-tone when the two surfaces sit at opposite ends of the range", () => {
+    /**
+     * A black window with white cards, and not one mid-tone anywhere in the palette. Every extreme
+     * collapses *by construction*: a black wash is invisible on a black background, a white one is
+     * invisible on white cards. The ladder used to end on the extreme and return `#00000038`, which
+     * measures **1.000** on the background - the exact defect this whole change removes, reintroduced
+     * at the bottom of the ladder where nobody would look for it.
+     */
+    const palette = { bg: "#000000", surface: "#ffffff", fg: "#000000", accent: "#ffffff", muted: "#000000" };
+    for (const extreme of ["#00000038", "#ffffff38"]) {
+      const collapsed = extreme.startsWith("#000") ? palette.bg : palette.surface;
+      expect(washOn(extreme, collapsed).separation).toBeLessThan(MIN_ACCENT_CONTRAST);
+    }
+
+    const accent = resolveAccent(palette);
+    expect(washOn(accent, palette.bg).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+  });
+
+  it("measures the label as painted, not as written, when the foreground is translucent", () => {
+    /**
+     * Two palettes differing **only** in the foreground's alpha. With an opaque white label the black
+     * wash keeps it at 5.2:1 and wins the legibility preference; at 50% alpha the same wash paints the
+     * label at 2.6:1 and nothing on this palette is legible, so the preference must find nothing
+     * rather than being handed a result it measured with the wrong ink.
+     *
+     * Measuring `fg`'s opaque channels overstates by a factor of two here, and `p.fg` is emitted
+     * verbatim as `--accent-foreground` - so the optimistic reading is a claim about a colour that is
+     * never painted.
+     */
+    const base = { bg: "#767676", surface: "#767676", accent: "#ffffff", muted: "#f0f0f0" };
+    expect(resolveAccent({ ...base, fg: "#ffffff" })).toBe("#00000014");
+
+    const faint = resolveAccent({ ...base, fg: "rgba(255,255,255,0.5)" });
+    expect(faint).not.toBe("#00000014");
+    // Still a visible fill: the label being unrescuable is not a reason to give up on the hover.
+    expect(washOn(faint, base.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+  });
+
+  it("reads the notations a hand-written palette actually uses", () => {
+    // `oklch()` is documented in `theme/schema.ts` as a supported spelling. Dropping it here would
+    // mean an oklch palette silently keeps the invisible hover this replaces.
+    const palette = {
+      bg: "oklch(0.15 0.02 260)", surface: "oklch(0.2 0.02 260)", fg: "oklch(0.95 0 0)",
+      accent: "oklch(0.7 0.2 260)", muted: "oklch(0.6 0.02 260)",
+    };
+    const accent = resolveAccent(palette);
+    expect(accent).toMatch(/^#[0-9a-f]{8}$/);
+    expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
   });
 });

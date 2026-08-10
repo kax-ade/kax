@@ -139,6 +139,51 @@ const MIN_SELECTION_CONTRAST = 1.2;
 /** Bytes of per-channel change below which a tint is banding rather than a state. */
 const MIN_VISIBLE_DELTA = 4;
 
+/**
+ * The separation a **hover fill** needs, copied from `theme/contrast.ts`'s `MIN_ACCENT_CONTRAST`.
+ *
+ * Lower than the selection floor above on purpose: 1.1 is what VS Code's own `list.hoverBackground`
+ * measures against its own sidebar in both modes, i.e. the faintest hover a shipped editor draws.
+ * The states below - a ghost button, an outline button, a dropdown row, the settings nav - are the
+ * ones `--accent` used to make **pixel-identical** to the surface behind them, because
+ * `theme/resolve.ts` gave `--accent` the same value as `--card` and `--popover`.
+ */
+const MIN_ACCENT_CONTRAST = 1.1;
+
+/**
+ * A palette token as the browser itself resolves it, by painting it on a throwaway probe.
+ *
+ * Comparing against the *token text* is the trap `a destructive border resolves rather than falling
+ * back` documents: `--accent` is authored `#17171c14` and computes to `rgba(23, 23, 28, 0.078)`, so a
+ * string comparison against the authored value never matches and asserts nothing. Painting it makes
+ * the comparison a comparison of colours - and it is also how these tests know a transition has
+ * *settled* rather than guessing at a tolerance.
+ */
+async function resolvedToken(page: Page, token: string): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = `var(${name})`;
+    document.body.appendChild(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  }, token);
+}
+
+/**
+ * Hover `locator` and wait for `transition-colors` to land exactly on `--accent`.
+ *
+ * Every one of these controls carries `transition-colors`, so a measurement taken on the first frame
+ * reads an interpolated colour - and Chromium may serialise an in-flight one as `oklab(...)`, which
+ * `washOverSurface`'s reader deliberately refuses. Polling for the settled value both fixes the race
+ * and proves the fill really is the token rather than something that merely looks similar.
+ */
+async function hoverToAccent(page: Page, locator: Locator): Promise<void> {
+  const accent = await resolvedToken(page, "--accent");
+  await locator.hover();
+  await expect.poll(async () => (await paintOf(locator)).background, { timeout: 5_000 }).toBe(accent);
+}
+
 for (const mode of MODES) {
   test(`a hovered chat row separates from the sidebar behind it (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "sidebar-default", mode);
@@ -253,6 +298,124 @@ for (const mode of MODES) {
 
     await page.screenshot({ path: `screenshots/palette-hover-primary-${mode}.png` });
     await button.screenshot({ path: `screenshots/palette-hover-primary-${mode}-hover.png` });
+  });
+
+  /**
+   * The four states `--accent` used to erase, measured where they are painted.
+   *
+   * These are not the same defect as the dead alpha modifiers above. The modifiers are fixed and
+   * these were *still* invisible, because the token itself had collapsed: `theme/resolve.ts` gave
+   * `--accent` the same `p.surface` value as `--card` and `--popover`, so `hover:bg-accent` on a card
+   * was the card - a contrast ratio of exactly 1.000 in all six built-in theme/mode pairs. A ghost
+   * button has no other affordance at all, so this was not "a subtle hover": it was a control with no
+   * response to the pointer whatsoever.
+   *
+   * Each measures the composited fill against the surface behind it, because that is the only
+   * question that distinguishes a working state from this bug. `theme/contrast.ts` derives the token;
+   * `theme/contrast.test.ts` proves the derivation; these prove the browser paints it.
+   */
+  test(`a hovered ghost button appears at all (${mode})`, async ({ page }) => {
+    await gotoScenarioInMode(page, "focus-ring-normal", mode);
+    const button = page.getByRole("button", { name: "Ghost", exact: true });
+    await expect(button).toBeVisible();
+
+    // A ghost button's *entire* resting appearance is its label. If the hover is invisible the
+    // control never acknowledges the pointer, which is why this is the worst of the four.
+    expect((await paintOf(button)).alpha, "a ghost button paints nothing at rest").toBe(0);
+
+    await hoverToAccent(page, button);
+    // 0.078 is 20/255: `theme/contrast.ts` emits the wash at the byte-rounded 0.08 that
+    // `workbench/theme.ts` calibrated for a list hover, so this pins the two together end to end.
+    expect((await paintOf(button)).alpha).toBeCloseTo(0.08, 2);
+
+    const wash = await washOverSurface(button);
+    expect(wash.delta, `hover blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_VISIBLE_DELTA,
+    );
+    expect(wash.contrast, `hover blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_ACCENT_CONTRAST,
+    );
+
+    await page.screenshot({ path: `screenshots/accent-hover-ghost-${mode}.png` });
+  });
+
+  test(`a hovered outline button changes more than its border (${mode})`, async ({ page }) => {
+    await gotoScenarioInMode(page, "focus-ring-normal", mode);
+    const button = page.getByRole("button", { name: "Outline", exact: true });
+    await expect(button).toBeVisible();
+
+    // `bg-background` at rest, so - unlike the ghost - this one has an opaque fill, and the hover
+    // *replaces* it with a wash over whatever is behind the button. Both the separation from that
+    // surface and the step away from the resting fill are asserted: the second is what a person
+    // actually perceives when the pointer arrives.
+    const rest = await washOverSurface(button);
+    expect((await paintOf(button)).alpha, "an outline button has an opaque fill at rest").toBe(1);
+
+    await hoverToAccent(page, button);
+    const wash = await washOverSurface(button);
+    expect(wash.contrast, `hover blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_ACCENT_CONTRAST,
+    );
+    const step = Math.max(...[0, 1, 2].map((i) => Math.abs(wash.blended[i]! - rest.blended[i]!)));
+    expect(step, `rest ${rest.blended} -> hover ${wash.blended}`).toBeGreaterThanOrEqual(MIN_VISIBLE_DELTA);
+
+    await page.screenshot({ path: `screenshots/accent-hover-outline-${mode}.png` });
+  });
+
+  test(`a highlighted dropdown row separates from the menu (${mode})`, async ({ page }) => {
+    // A menu with several rows, so the crop shows the highlighted one *against its neighbours*
+    // rather than alone - which is the only way a picture can distinguish "the row is tinted" from
+    // "the whole menu is that colour", the exact confusion this token used to cause.
+    await gotoScenarioInMode(page, "sidebar-project-menu", mode);
+    const item = page.getByRole("menuitem", { name: "select project api" });
+    await expect(item).toBeVisible();
+    expect((await paintOf(item)).alpha, "an unhighlighted menu row paints nothing").toBe(0);
+
+    /**
+     * The menu row is the case that had a *partial* mitigation: `components/ui/focus.ts` gave these
+     * rows `FOCUS_RING_INSET` precisely because `focus:bg-accent` - the shadcn default - was
+     * invisible on a CADRE palette. The ring made the keyboard position visible; it did nothing for
+     * the pointer, which does not draw a focus ring. So the fill had to come back, and this is it.
+     */
+    await hoverToAccent(page, item);
+    const wash = await washOverSurface(item);
+    expect(wash.delta, `row blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_VISIBLE_DELTA,
+    );
+    expect(wash.contrast, `row blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_ACCENT_CONTRAST,
+    );
+
+    // The menu, not the page: a crop is the only way to see that the highlighted row differs from
+    // the rows around it rather than merely from `document.body`.
+    await page.getByRole("menu").screenshot({ path: `screenshots/accent-hover-dropdown-${mode}.png` });
+  });
+
+  test(`the settings nav marks the open section and the row under the pointer (${mode})`, async ({ page }) => {
+    await gotoScenarioInMode(page, "settings-appearance", mode);
+    const nav = page.getByRole("navigation", { name: "settings sections" });
+    await expect(nav).toBeVisible();
+
+    // `bg-accent` at rest for the open section - a *selection*, not a hover, expressed with the same
+    // token. With the token collapsed the nav had no current-section marking at all beyond its
+    // slightly bolder label.
+    const current = nav.locator("button[aria-current=page]");
+    await expect(current).toHaveCount(1);
+    const marked = await washOverSurface(current);
+    expect(marked.delta, `open section blended to ${marked.blended} on ${marked.surface}`).toBeGreaterThanOrEqual(
+      MIN_VISIBLE_DELTA,
+    );
+    expect(marked.contrast).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+
+    const other = nav.getByRole("button", { name: "Connection" });
+    expect((await paintOf(other)).alpha, "an unselected section paints nothing at rest").toBe(0);
+    await hoverToAccent(page, other);
+    const wash = await washOverSurface(other);
+    expect(wash.contrast, `hovered section blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_ACCENT_CONTRAST,
+    );
+
+    await nav.screenshot({ path: `screenshots/accent-settings-nav-${mode}.png` });
   });
 
   test(`the focus ring is drawn on the same controls (${mode})`, async ({ page }) => {

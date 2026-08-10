@@ -297,6 +297,224 @@ export interface FocusRing {
  *    single colour that clears 3:1 against both. The browser's two-tone ring solves that by drawing
  *    two colours, which is the right answer and not one a single token can express.
  */
+/**
+ * How far a hover fill must sit from the surface it is painted on.
+ *
+ * **1.1, and the number is VS Code's.** Its own `list.hoverBackground` over its own
+ * `sideBar.background` measures **1.104** in both the light and the dark built-in
+ * (`#e8e8e8` on `#f3f3f3`, `#2a2d2e` on `#252526` - the same ratio in both modes, which is not a
+ * coincidence but a tuned pair). That is the faintest hover a mature editor ships, so it is the
+ * right place to put the floor: below it and we would certify fills weaker than anything shipped,
+ * above it and we would reject VS Code's own.
+ *
+ * It sits deliberately **below** `MIN_SELECTION_CONTRAST` (1.2 in `workbench/theme.ts`). A hover is
+ * allowed to be subtler than a selection - that is the ranking VS Code's built-ins use and the one
+ * `workbench/theme.ts` already preserves by checking its floor against the *middle* wash level. And
+ * it is nowhere near 4.5:1: this is a fill behind text, not text, and 4.5 between a hover and its
+ * card would be a slab of colour nothing like the trees in the same window.
+ *
+ * The base wash below clears it with headroom on every built-in (1.169 is the worst of the six), so
+ * like every other floor here it changes nothing for a normal palette and engages only for one whose
+ * foreground has collapsed onto its surface.
+ */
+export const MIN_ACCENT_CONTRAST = 1.1;
+
+/**
+ * How legible `--accent-foreground` must stay on the fill derived below.
+ *
+ * WCAG AA for body text: the accent carries menu rows, tab labels and nav entries at 10-12px. It is
+ * a **preference among candidates**, not a veto - see `resolveAccent`.
+ */
+export const MIN_ACCENT_FG_CONTRAST = 4.5;
+
+/**
+ * The strength of the hover fill, as a wash of a palette colour.
+ *
+ * 0.08 is not a fresh judgement: it is the alpha `workbench/theme.ts` calibrated for
+ * `list.hoverBackground`, and `ChatList` already washes `--foreground` at the same value. Using it
+ * here makes a hovered ghost button, a hovered chat row and a hovered Explorer row **the same
+ * colour** rather than three unrelated greys - the two derivations produce a byte-identical value for
+ * a palette whose foreground is usable.
+ */
+export const ACCENT_ALPHA = 0.08;
+
+/**
+ * Multipliers tried on {@link ACCENT_ALPHA}, in order, before giving up on a source. The same ladder
+ * `workbench/theme.ts` uses, for the same reason: a stronger wash of the right colour beats a faint
+ * wash of the wrong one.
+ */
+const ACCENT_SCALES = [1, 1.5, 2, 2.75] as const;
+
+/**
+ * Palette colours a hover fill may be washed from, best first - the same order, and the same
+ * argument, as `workbench/theme.ts`'s `SELECTION_SOURCES`. `fg` is right by construction for a sane
+ * palette (it is the colour already guaranteed legible against the surface, so a wash of it moves in
+ * a visible direction); `accent` and `muted` exist for palettes where it is not.
+ */
+const ACCENT_SOURCES = ["fg", "accent", "muted"] as const;
+
+/** The palette {@link resolveAccent} reads: two surfaces to measure against, three sources to wash. */
+export interface AccentPalette {
+  fg: string;
+  bg: string;
+  surface: string;
+  accent: string;
+  muted: string;
+}
+
+/**
+ * The value `--accent` is set to: the hover/highlight fill, **measured** against the surfaces it is
+ * painted on.
+ *
+ * ## The defect this replaces
+ *
+ * `--accent` was `p.surface`, which is the value `--card`, `--popover`, `--secondary` and `--muted`
+ * also get. So `hover:bg-accent` was *literally the same pixels* as the card behind it, and every
+ * state expressed that way - a ghost button, an outline button, a dropdown row, the settings nav, the
+ * active tab in the session view switch, the whole rail - had no visible hover or selection at all.
+ * Not a subtle one: a contrast ratio of exactly 1.000 in all six built-in theme/mode pairs. Sites
+ * were being repaired one at a time (`ChatList` washes `--foreground` by hand, the menu rows got an
+ * inset focus ring); this fixes the token instead, so a call site can go back to meaning what it says.
+ *
+ * ## Why a translucent wash rather than an opaque colour
+ *
+ * The fill is painted on three surfaces - `--card`, `--popover` and `--background` - and the same
+ * argument `workbench/theme.ts` makes for the list washes applies: *one translucent value is right on
+ * all of them; one opaque value can only be right on the one it was mixed for.* An opaque accent also
+ * has to be shown distinct from each surface **separately**, and a palette whose background and card
+ * sit far apart admits no single opaque colour that is distinct from both. As a wash there is one
+ * condition per surface and it is the condition that matters: what the wash *composites to* differs
+ * from what is underneath it.
+ *
+ * ## Whose colour is this?
+ *
+ * The palette has an `accent` field and this token is called `--accent`, and they are **not the same
+ * thing**. `p.accent` is the brand colour: `theme/resolve.ts` gives it to `--primary` and offers it
+ * to the focus ring, and that is honoured unchanged. shadcn's `--accent` is the low-emphasis
+ * hover/highlight surface - a colour the schema has no field for at all. So nothing a user stated is
+ * being overridden here; a token they cannot express is being computed. Where their stated colour
+ * *can* inform it, it does: `p.accent` is the second rung of the ladder, so a palette whose
+ * foreground is unusable still gets its own brand colour tinting the hover rather than a neutral grey.
+ *
+ * The one thing that is never honoured is a fill that cannot be seen. An invisible hover is a broken
+ * control, reached through configuration rather than through a code change, and "the palette asked
+ * for it" is not a defence a user would recognise as one - they asked for a colour scheme, not for
+ * dead buttons.
+ *
+ * ## The ladder
+ *
+ * Every (source, scale) pair is measured on the value that would actually be **emitted** - channels
+ * and alpha quantized to bytes, because a pair that clears a floor by a hair before rounding can fall
+ * under it after - and judged on two questions:
+ *
+ * - **visible**: the composite differs from *every* surface by at least {@link MIN_ACCENT_CONTRAST}.
+ * - **legible**: `p.fg`, which stays `--accent-foreground`, keeps {@link MIN_ACCENT_FG_CONTRAST}
+ *   against the composite on every surface.
+ *
+ * The first candidate that is both wins; failing that, the first that is visible; failing that, the
+ * strongest neutral. Legibility is a **preference, not a veto**, and that is deliberate: a wash of
+ * `fg` necessarily moves the surface *towards* `fg`, so demanding a fixed text ratio would reject the
+ * base wash for any palette that was already near the 4.5 boundary and trade a working hover for a
+ * hundredth of a contrast point. As a preference it can only improve the outcome - it picks a source
+ * on which the label stays readable when one exists, and otherwise changes nothing.
+ *
+ * ## What this does not promise
+ *
+ * The guarantee is *per surface*: the fill differs from `--card`/`--popover` and from `--background`.
+ * It is **not** a promise about every opaque fill a call site might replace with the hover. A control
+ * that paints `bg-background` at rest and `hover:bg-accent` on hover - the outline button variant,
+ * `ProjectSwitcher`, `WorkspaceRail` - swaps an opaque colour for a wash over its *parent*, because
+ * CSS backgrounds do not stack. If `bg` happened to coincide with what the wash composites to on the
+ * card, that one control would change by nothing under the pointer.
+ *
+ * Deliberately not guarded here. The general form of it - "differ from every opaque fill any call site
+ * might pair this with" - is a property of the pairing, not of the token, and the specific form (also
+ * require the card composite to differ from `bg`) misfires badly: for the entirely reasonable palette
+ * family whose page is slightly darker than its cards, `bg` sits *exactly* where an 8% wash of the
+ * card lands, so the condition would escalate every hover in the app to 16% to fix one button. The
+ * shipped palettes are 1.25-1.32 clear of that coincidence, and `e2e/palette-alpha.spec.ts` measures
+ * the outline button's rest-to-hover step in both modes, which is where a palette that hit it would
+ * show up.
+ *
+ * With an unreadable surface there is nothing to measure against, so the base wash is emitted as
+ * `color-mix()` and the engine does the mixing. That keeps the hover visible for the notations this
+ * file does not parse (`lab()`, `color()`, a named colour) instead of falling back to the invisible
+ * `p.surface` this replaces; the cost is that `workbench/theme.ts` cannot re-read it, so the editor's
+ * text selection falls back to VS Code's own - a reasonable colour, and a strictly better outcome
+ * than the surface-coloured selection that shipped.
+ */
+export function resolveAccent(palette: AccentPalette): string {
+  /**
+   * `parseColor`, the wide parser, not `parseRgb`: this token has no user-agent fallback to hand the
+   * job back to, so an `oklch()` palette losing its hover states is a silent wrong answer rather than
+   * a degraded-but-correct one. Same choice `workbench/theme.ts` makes, and for the same reason. A
+   * surface's own alpha is ignored - what a translucent card composites over is unknowable here.
+   */
+  const surfaces = [parseColor(palette.bg), parseColor(palette.surface)].map(quantize);
+  if (surfaces.some((surface) => surface === undefined)) {
+    // `var(--foreground)` rather than the palette string: `theme/resolve.ts` writes both onto the
+    // same element, so this stays correct if the palette changes, and the raw string only has to be
+    // valid CSS once.
+    return `color-mix(in srgb, var(--foreground) ${ACCENT_ALPHA * 100}%, transparent)`;
+  }
+  const measured = surfaces as Rgba[];
+  const fg = quantize(parseColor(palette.fg));
+  const sources = ACCENT_SOURCES.map((key) => quantize(parseColor(palette[key]))).filter(
+    (color): color is Rgba => color !== undefined,
+  );
+  /**
+   * The two neutrals, tried after every palette colour has failed.
+   *
+   * - **The extreme**: black or white, whichever is further from the *worst* surface for it. It is
+   *   what VS Code's own fixed greys are, and for surfaces that sit near each other - which is every
+   *   sane palette - it is the source that cannot itself have collapsed.
+   * - **Mid-grey**, and it is not redundant. When the two surfaces sit at *opposite ends* of the
+   *   range, both extremes necessarily collapse onto one of them: for a black window with white cards
+   *   a black wash is invisible on the background by construction, and a white one is invisible on the
+   *   cards. A mid-tone is the only thing far from both, and it is what the geometry leaves. Reached
+   *   only when no palette colour and neither extreme works, so it never displaces a better answer.
+   */
+  const black: Rgba = { r: 0, g: 0, b: 0, a: 1 };
+  const white: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+  const grey: Rgba = { r: 128, g: 128, b: 128, a: 1 };
+  const worst = (color: Rgb) => Math.min(...measured.map((surface) => contrastRatio(color, surface)));
+  const extreme = worst(black) >= worst(white) ? black : white;
+
+  const candidates = [...sources, extreme, grey].flatMap((source) =>
+    ACCENT_SCALES.map((scale) => {
+      // The source's own alpha **multiplies**: an already-translucent foreground has to end up
+      // fainter than an opaque one, not as strong.
+      const alpha = Math.round(Math.min(ACCENT_ALPHA * scale, 1) * source.a * 255) / 255;
+      const blends = measured.map((surface) => composite(source, alpha, surface));
+      return {
+        color: toHex({ ...source, a: alpha }),
+        visible: blends.every((blend, index) => contrastRatio(blend, measured[index]!) >= MIN_ACCENT_CONTRAST),
+        /**
+         * The label **as painted**, which for a translucent `fg` is not `fg`.
+         *
+         * `p.fg` is emitted verbatim as `--accent-foreground`, so a half-transparent one composites
+         * over the fill before anyone reads it. Measuring its opaque channels overstates the result by
+         * a factor of two for `rgba(255,255,255,0.5)` (5.19 claimed, 2.56 painted) and can hand the
+         * preference below to a candidate whose text is not in fact legible. Identity for the opaque
+         * foreground every built-in has, so this changes no shipped palette.
+         *
+         * An unmeasurable foreground gets no opinion rather than a veto on every candidate.
+         */
+        legible:
+          fg === undefined ||
+          blends.every((blend) => contrastRatio(composite(fg, fg.a, blend), blend) >= MIN_ACCENT_FG_CONTRAST),
+      };
+    }),
+  );
+  const chosen =
+    candidates.find((candidate) => candidate.visible && candidate.legible) ??
+    candidates.find((candidate) => candidate.visible) ??
+    // Nothing separates from both surfaces at any strength from any source, neutrals included. The
+    // strongest mid-grey is the best available answer and is at least visible on one of them.
+    candidates[candidates.length - 1]!;
+  return chosen.color;
+}
+
 export function resolveFocusRing(palette: { accent: string; fg: string; bg: string; surface: string }): FocusRing {
   const surfaces = [parseRgb(palette.bg), parseRgb(palette.surface)];
   /**

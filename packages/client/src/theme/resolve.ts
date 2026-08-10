@@ -1,4 +1,4 @@
-import { resolveFocusRing } from "./contrast.js";
+import { resolveAccent, resolveFocusRing } from "./contrast.js";
 import type { Theme, ThemePalette } from "./schema.js";
 
 export type Mode = "light" | "dark";
@@ -22,6 +22,21 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
    * `solid` for a colour we have shown to be visible, `auto` to hand the job back to the user agent.
    */
   const ring = resolveFocusRing(p);
+  /**
+   * `--accent` is the second token that cannot be taken on the palette's word, for the same class of
+   * reason and a wider blast radius.
+   *
+   * It used to be `p.surface` - the identical value given to `--card`, `--popover`, `--secondary` and
+   * `--muted` - so every state written as `hover:bg-accent` or `bg-accent` painted the card colour
+   * onto the card: ghost and outline buttons, dropdown and select rows, the settings nav, the session
+   * view switch's active tab, the workspace rail. Exactly 1.000 contrast in all six built-in
+   * theme/mode pairs, which is not a subtle miscalibration but the same pixels. `resolveAccent`
+   * measures a wash instead; see `theme/contrast.ts` for the floor and where it came from.
+   *
+   * `--accent-foreground` stays the palette's own `fg`: the derivation is what adapts, and it prefers
+   * a fill this foreground remains legible on rather than re-colouring the user's text.
+   */
+  const accent = resolveAccent(p);
   return {
     "--radius": theme.radius,
     "--control-h": d.controlH,
@@ -39,7 +54,7 @@ export function resolveTheme(theme: Theme, mode: Mode): Record<string, string> {
     "--secondary-foreground": p.fg,
     "--muted": p.surface,
     "--muted-foreground": p.muted,
-    "--accent": p.surface,
+    "--accent": accent,
     "--accent-foreground": p.fg,
     "--destructive": p.err,
     "--destructive-foreground": p.accentFg,
