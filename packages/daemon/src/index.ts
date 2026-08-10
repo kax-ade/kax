@@ -5,7 +5,10 @@ export { RelayForwarder } from "./forwarder.js";
 export type { RelayForwarderOptions } from "./forwarder.js";
 export type { DaemonEventHandler, LocateTranscript, SessionManagerArchiveDeps, SessionManagerDeps } from "./manager.js";
 export { SqliteConversationStore } from "./conversation/store.js";
-export type { ArtifactRecord, BindingRecord, ConversationRecord, ConversationStore } from "./conversation/store.js";
+export type { ArtifactRecord, BindingRecord, ConversationRecord, ConversationStore, LiveSessionRecord } from "./conversation/store.js";
+export { DEFAULT_PTY_RING_BYTES, PtyRing } from "./pty/ring.js";
+export type { PtySnapshotBytes } from "./pty/ring.js";
+export { PtyBridge, decodePtyInput } from "./pty/bridge.js";
 export {
   CaptureLoop, DEFAULT_CLEANUP_PERIOD_DAYS, TranscriptVault, cleanupThreat, readCleanupPeriodDays,
 } from "./conversation/vault.js";

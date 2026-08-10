@@ -5,6 +5,7 @@ import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpS
 import { endpointEnv, mcpNames, rebindTier, redactEndpoint, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
+import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
 import type { ConversationStore } from "./conversation/store.js";
 import { CaptureLoop, TranscriptVault } from "./conversation/vault.js";
 import type { ContactChannel, ApprovalContext } from "./contact-channel.js";
@@ -121,6 +122,8 @@ export interface SessionManagerDeps {
    * `claudeProjectsRoot` and `claudeProjectHashFor`).
    */
   vendorTranscriptPath?: (vendor: Vendor, nativeSessionId: string, cwd: string) => string | undefined;
+  /** Retained terminal bytes per PTY binding, for late-joiner snapshots (§7.4). Default 256 KiB. */
+  ptyRingBytes?: number;
 }
 
 export interface SessionForkContext {
@@ -205,6 +208,11 @@ export class SessionManager {
   private readonly rebindGates = new Map<string, Promise<unknown>>();
   // Exactly one capture loop per binding (§2.2). Replaced, never doubled, on rebind.
   private readonly captures = new Map<string, CaptureLoop>();
+  // sessionId -> the terminal channel of a `pty` binding (§7.2). Present exactly while a PTY-backed
+  // agent is live, so its presence is what `pty.attach` and `pty.input` test against: a session with
+  // no entry has no terminal, whatever its recorded mode claims.
+  private readonly ptyBridges = new Map<string, PtyBridge>();
+  private readonly ptyRingBytes?: number;
   private readonly conversations?: ConversationStore;
   private readonly vault?: TranscriptVault;
   private readonly locateTranscript?: LocateTranscript;
@@ -238,6 +246,7 @@ export class SessionManager {
     this.locateTranscript = deps.locateTranscript ?? deps.archive?.locateTranscript;
     this.captureIntervalMs = deps.captureIntervalMs ?? DEFAULT_CAPTURE_INTERVAL_MS;
     this.vendorTranscriptPath = deps.vendorTranscriptPath;
+    this.ptyRingBytes = deps.ptyRingBytes;
   }
 
   /**
@@ -312,6 +321,15 @@ export class SessionManager {
       case "turn.release":
         this.releaseTurn(command, ctx);
         return;
+      case "pty.attach":
+        this.ptyAttach(command, ctx);
+        return;
+      case "pty.detach":
+        this.ptyBridges.get(command.sessionId)?.detach(ctx.connectionId);
+        return;
+      case "pty.input":
+        this.ptyInput(command, ctx);
+        return;
     }
   }
 
@@ -342,6 +360,7 @@ export class SessionManager {
     // whose native id arrives late (Codex) would otherwise mirror the transcript under the wrong name.
     const conversation = this.conversationOf.get(sessionId);
     if (conversation !== undefined) conversation.nativeSessionId ??= session?.vendorSessionId;
+    this.retirePty(sessionId, conversation?.nativeSessionId);
     this.liveMirrors.delete(sessionId);
     this.sessions.delete(sessionId);
     if (session) await session.stop(); // its onClose emits the ended lifecycle
@@ -383,6 +402,10 @@ export class SessionManager {
     const captures = [...this.captures.values()];
     this.captures.clear();
     const closing = [...this.conversationOf.values()].map((live) => live.conversationId);
+    // Awaited, unlike in `stop()`: the store is closed at the end of this method, and a delete still in
+    // flight then leaves a row claiming a PTY this daemon no longer runs.
+    const retiring = [...this.ptyBridges.keys()].map((sessionId) =>
+      this.retirePty(sessionId, this.conversationOf.get(sessionId)?.nativeSessionId));
     const all = [...this.sessions.values()];
     this.sessions.clear();
     this.deferredMirrors.clear();
@@ -394,6 +417,7 @@ export class SessionManager {
     // Then the binding rows are closed: a daemon restart must not find a conversation still
     // claiming a live binding it no longer has (invariant I1 across restarts).
     await Promise.all(captures.map((loop) => loop.stop()));
+    await Promise.all(retiring);
     this.conversationOf.clear();
     for (const conversationId of closing) await this.conversations?.closeBinding(conversationId, this.now());
     this.summaries.clear();
@@ -427,10 +451,23 @@ export class SessionManager {
 
   private spawn(command: Extract<ClientCommandMsg, { type: "session.spawn" }>, ctx: ReplyContext): void {
     const adapterId = typeof command.args.adapterId === "string" ? command.args.adapterId : undefined;
-    const adapter = this.registry.resolve(command.vendor, adapterId);
+    const mode = command.args.mode;
+    // Resolved by mode when the caller named one. P1 read `mode` straight into the recorded binding
+    // while resolving the adapter by vendor alone, so `session.spawn` with `mode: "pty"` started the
+    // *sdk* adapter and then recorded `pty` — the same summary-versus-process lie the rebind path
+    // refuses. The two must agree at spawn for the same reason they must agree at rebind.
+    const adapter = mode === undefined
+      ? this.registry.resolve(command.vendor, adapterId)
+      : this.registry.resolveForMode(command.vendor, mode, adapterId);
     if (!adapter) {
       const resolvedId = adapterId ?? defaultIdHint(command.vendor);
-      this.emitError(this.newId(), `no adapter for vendor ${command.vendor} (id ${resolvedId})`);
+      this.emitError(
+        this.newId(),
+        mode === undefined
+          ? `no adapter for vendor ${command.vendor} (id ${resolvedId})`
+          : `no adapter for vendor ${command.vendor} in mode ${mode} `
+            + `(this daemon has: ${this.registry.modesFor(command.vendor).join(", ") || "none"})`,
+      );
       return;
     }
     const sessionId = this.newId();
@@ -447,22 +484,31 @@ export class SessionManager {
    * The alternative — letting the raw escape hatch win — would let the recorded binding disagree
    * with the process actually running, and the whole point of recording it is that it does not.
    */
-  private bindingFrom(vendor: Vendor, args: SpawnArgs): {
+  private bindingFrom(vendor: Vendor, args: SpawnArgs, adapterMode: SessionMode = "sdk"): {
     binding: BindingSpec;
     env?: Record<string, string>;
     mcpServers?: Record<string, McpServerConfig>;
     rest: Record<string, unknown>;
   } {
-    const { model, env, mcpServers, endpoint, mode, ...rest } = args;
+    const { model, env, mcpServers, endpoint, mode, cols, rows, ...rest } = args;
     const merged = { ...(env ?? {}), ...(endpoint === undefined ? {} : endpointEnv(vendor, endpoint)) };
     const names = mcpNames(mcpServers);
+    // The *adapter's* mode is the default, not `sdk`. A caller naming `adapterId: "claude-pty"` and no
+    // mode gets the pty adapter from `resolve`, and defaulting the binding to `sdk` there would record
+    // a binding that disagrees with the process — the same lie the rebind path refuses, arrived at
+    // through the other door.
+    const resolvedMode = (mode as SessionMode | undefined) ?? adapterMode;
     return {
       binding: {
         vendor,
-        mode: (mode as SessionMode | undefined) ?? "sdk",
+        mode: resolvedMode,
         ...(model === undefined ? {} : { model }),
         ...(endpoint === undefined ? {} : { endpoint }),
         ...(names === undefined ? {} : { mcp: names }),
+        // Only for a terminal-backed binding: recording a size on an `sdk` binding would make a
+        // later `{ cols }` rebind compute a restart for a process that has no screen (§7.3).
+        ...(resolvedMode === "pty" && cols !== undefined ? { cols } : {}),
+        ...(resolvedMode === "pty" && rows !== undefined ? { rows } : {}),
       },
       ...(Object.keys(merged).length === 0 ? {} : { env: merged }),
       ...(mcpServers === undefined ? {} : { mcpServers }),
@@ -547,15 +593,28 @@ export class SessionManager {
       conversationId?: string;
     },
   ): Promise<void> {
-    const split = this.bindingFrom(p.vendor, p.args ?? {});
+    const split = this.bindingFrom(p.vendor, p.args ?? {}, adapter.capabilities.mode ?? "sdk");
     try {
       const agentSession = await adapter.start({
         cwd: p.cwd,
-        args: split.rest,
+        // A `pty` binding tails the transcript for its structured events (§3.1), and the daemon is
+        // the only party that knows where the vendor keeps it — the adapter would have to duplicate
+        // the host's directory-layout knowledge to find it. For Claude that path is derivable
+        // because the daemon supplied `--session-id` itself.
+        args: this.withTranscriptPath(split.binding, split.rest, p.vendor, sessionId, p.cwd),
         ...(split.binding.model === undefined ? {} : { model: split.binding.model }),
+        ...(split.binding.cols === undefined ? {} : { cols: split.binding.cols }),
+        ...(split.binding.rows === undefined ? {} : { rows: split.binding.rows }),
         ...(split.env === undefined ? {} : { env: split.env }),
         ...(split.mcpServers === undefined ? {} : { mcpServers: split.mcpServers }),
       });
+      // The size the PTY actually allocated, not the one that was asked for. Recording the request
+      // would let a later rebind that names the *running* size compute a restart, and the point of
+      // recording a binding is that it describes the process.
+      if (agentSession.pty !== undefined && split.binding.mode === "pty") {
+        split.binding.cols = agentSession.pty.cols;
+        split.binding.rows = agentSession.pty.rows;
+      }
       // Claim the vendor-native id so discovery skips cadred's own rollouts
       // (e.g. a Codex thread id == its rollout filename ULID). See spec §5.
       if (agentSession.vendorSessionId) {
@@ -597,6 +656,7 @@ export class SessionManager {
       applyBinding(summary, conversationId, split.binding);
       this.register(sessionId, summary, agentSession, p.bindingId);
       await this.conversations?.openBinding(conversationId, split.binding, startedAt);
+      await this.recordLivePty(sessionId, agentSession, p.cwd, startedAt);
       // Read lazily: for Codex the native thread id only appears once the thread
       // starts, so a snapshot taken here is often still undefined.
       this.launchArchiverFor(summary, () => agentSession.vendorSessionId, p.ownerUserId, p.parentSessionId);
@@ -836,6 +896,11 @@ export class SessionManager {
           if (this.evicting.has(id)) return;
           // Nor is a rebound conversation ending — the process is being replaced under it (§4.1 T1).
           if (this.rebinding.has(id)) return;
+          // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else will retire
+          // its terminal: `stop()` is what disposes bridges and clears `live_session`, and a client
+          // that never calls it would leave a dead pid recorded as live and a bridge holding
+          // subscribers for a process that is gone.
+          void this.retirePty(id, this.conversationOf.get(id)?.nativeSessionId);
           // s is set before sessions in register(), so it is present here; guard is defensive
           const s = this.summaries.get(id);
           if (s) {
@@ -848,10 +913,150 @@ export class SessionManager {
       },
     );
     this.sessions.set(sessionId, session);
+    // The terminal channel, if this agent has one. Replaced rather than added to on a rebind: the
+    // previous binding's PTY is gone, and its retained bytes describe a screen that no longer exists.
+    // Subscribers are not carried across either — a client learns of the restart from
+    // `binding_changed` and re-attaches, which is what gets it a snapshot of the *new* terminal.
+    this.ptyBridges.get(sessionId)?.dispose();
+    if (agentSession.pty !== undefined) {
+      this.ptyBridges.set(sessionId, new PtyBridge(sessionId, agentSession.pty, this.ptyRingBytes));
+    } else {
+      this.ptyBridges.delete(sessionId);
+    }
     if (resumed === undefined) {
       this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
     }
     session.begin();
+  }
+
+  /**
+   * Subscribe a connection to a session's terminal bytes (§7.4).
+   *
+   * Deliberately open to observers: watching is exactly what a read-only role is allowed to do, and
+   * the terminal is a view of the same conversation an observer can already read. `pty.input` is
+   * where the role matters.
+   */
+  private ptyAttach(command: Extract<ClientCommandMsg, { type: "pty.attach" }>, ctx: ReplyContext): void {
+    const bridge = this.ptyBridges.get(command.sessionId);
+    if (bridge === undefined) {
+      this.replyError(ctx, command.sessionId, `session ${command.sessionId} has no terminal`);
+      return;
+    }
+    bridge.attach(ctx.connectionId, ctx.reply);
+  }
+
+  /**
+   * A keystroke for the terminal — §7.2 R3, enforced **here** and never in a client.
+   *
+   * Three gates, in the order that makes the refusal informative: a terminal has to exist, the role
+   * has to permit writing, and the writer has to hold the turn. The last one is what closes the
+   * unarbitrated-second-writer hole: when the write channel is raw bytes there is no message boundary
+   * to attribute, so two people typing at once produce one interleaved line that neither of them
+   * wrote. It is also what makes a Phase 3R observer role enforceable at all in this mode.
+   */
+  private ptyInput(command: Extract<ClientCommandMsg, { type: "pty.input" }>, ctx: ReplyContext): void {
+    const bridge = this.ptyBridges.get(command.sessionId);
+    if (bridge === undefined) {
+      this.replyError(ctx, command.sessionId, `session ${command.sessionId} has no terminal`);
+      return;
+    }
+    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, command.sessionId, "observer role is read-only");
+      return;
+    }
+    const denied = this.claimTurn(command.sessionId, ctx);
+    if (denied !== null) {
+      this.replyError(ctx, command.sessionId, denied);
+      return;
+    }
+    bridge.write(decodePtyInput(command.dataB64));
+  }
+
+  /**
+   * Take or renew the turn lease for this writer, or say who is holding it.
+   *
+   * Renewing without a broadcast is deliberate: a `turn` event per keystroke would put the roster on
+   * the wire at typing speed. The holder is announced when it *changes*, which is the only thing a
+   * viewer's "keyboard" indicator reflects; the expiry it counts down from is refreshed silently and
+   * re-read on the next attach.
+   */
+  private claimTurn(sessionId: string, ctx: ReplyContext): string | null {
+    const who = identityOf(ctx);
+    const existing = this.turns.get(sessionId);
+    if (existing !== undefined && existing.holder.userId !== who.userId) {
+      return `${existing.holder.name} holds the turn; acquire it before writing to this session`;
+    }
+    this.armTurn(sessionId, who, ctx.connectionId);
+    if (existing === undefined) this.emitTurn(sessionId);
+    return null;
+  }
+
+  /** Tear down a session's terminal channel. Idempotent. */
+  private disposePty(sessionId: string): void {
+    this.ptyBridges.get(sessionId)?.dispose();
+    this.ptyBridges.delete(sessionId);
+  }
+
+  /**
+   * Record a PTY-backed process in `live_session` (§2.2).
+   *
+   * This is the one table P1 left empty on purpose: §2.2 specified it from a `SessionStart` hook and
+   * §3.3 then measured the hook unnecessary, because `~/.claude/sessions/<pid>.json` is already an
+   * accurate registry of the vendor's *own* processes. A PTY this daemon launched is not in that
+   * registry, and nothing else can answer for it — so its liveness is CADRE's to record.
+   *
+   * Written, not enforced against. The schema carries `pid` but no `procStart`, and §3.3 names
+   * `procStart` as the field that defeats pid reuse; refusing a spawn on a bare pid check would
+   * eventually block a user because an unrelated process inherited the number. In-process, invariant
+   * I1 is already enforced by `conversationOf`.
+   */
+  private async recordLivePty(
+    sessionId: string,
+    agentSession: AgentSession,
+    cwd: string,
+    startedAt: string,
+    /** True when the binding being replaced had a PTY, so its row must go even if this one has none. */
+    replacedPty = false,
+  ): Promise<void> {
+    const pty = agentSession.pty;
+    const nativeSessionId = agentSession.vendorSessionId ?? sessionId;
+    try {
+      if (pty === undefined) {
+        // A pty -> sdk rebind: the process the row describes is gone. `register` replaced the bridge
+        // without going through `retirePty`, so nothing else will ever clear it — a row left here
+        // claims a live PTY for a conversation that has none.
+        if (replacedPty) await this.conversations?.clearLiveSession?.(nativeSessionId);
+        return;
+      }
+      await this.conversations?.recordLiveSession?.({ nativeSessionId, pid: pty.pid, cwd, startedAt });
+    } catch (err) {
+      // Metadata must not affect a live session.
+      console.warn(`[daemon] recording live pty for ${sessionId} failed:`, err);
+    }
+  }
+
+  /**
+   * Retire a session's terminal: drop the channel, then forget the process.
+   *
+   * The channel goes synchronously and the row is cleared *without being awaited*, deliberately:
+   * `stop()` runs between a lifecycle broadcast and a summary deletion, and inserting a database round
+   * trip in the middle of that would give a re-entrant `stop` (or an eviction racing it) a window it
+   * does not have today — for a metadata write that must not affect a live session either way.
+   *
+   * The promise is returned rather than dropped so `stopAll` can wait for it. Without that, shutdown
+   * closes the store while the delete is still in flight and the row survives as a claim that this
+   * daemon is running a PTY it no longer has.
+   */
+  private retirePty(sessionId: string, nativeSessionId: string | undefined): Promise<void> {
+    const hadPty = this.ptyBridges.has(sessionId);
+    this.disposePty(sessionId);
+    if (!hadPty) return Promise.resolve();
+    return Promise.resolve(this.conversations?.clearLiveSession?.(nativeSessionId ?? sessionId)).then(
+      () => {},
+      () => {
+        // Metadata must not affect a session that is already ending.
+      },
+    );
   }
 
   private attach(
@@ -918,6 +1123,9 @@ export class SessionManager {
 
   /** Called by the transport when a connection closes; drop its attachments. */
   onDisconnect(connectionId: string): void {
+    // Terminal subscriptions first: a bridge holding a dead socket's `reply` would keep base64
+    // chunks flowing into a closed connection for the life of the session.
+    for (const bridge of this.ptyBridges.values()) bridge.detach(connectionId);
     for (const [sessionId, turn] of this.turns) {
       if (turn.connectionId !== connectionId) continue;
       turn.cancel();
@@ -1071,6 +1279,23 @@ export class SessionManager {
       return;
     }
     const who = ctx.identity ?? { userId: command.userId, name: command.userId };
+    // In `pty` mode `send()` is a byte write to the terminal, so it goes through the same lease every
+    // keystroke does (§7.2 R3). Deliberately *not* extended to `sdk` mode, where the lease has always
+    // been advisory: R3 is about arbitrating a channel that has no message boundaries to attribute,
+    // and tightening the sdk path would change behaviour this increment has no evidence about.
+    if (this.ptyBridges.has(command.sessionId)) {
+      const denied = this.claimTurn(command.sessionId, ctx);
+      if (denied !== null) {
+        this.replyError(ctx, command.sessionId, denied);
+        return;
+      }
+      // §7.2 R2: no optimistic rendering in PTY mode. The PTY echoes the keystrokes to every terminal
+      // view and the CLI then writes the user turn to the transcript, which the tail normalizes — so
+      // emitting one here would put the same turn in the log twice, and `clientMsgId` cannot reconcile
+      // them because the transcript does not carry it. The tail is the sole writer (I4).
+      void session.send(command.text);
+      return;
+    }
     session.emitUserMessage(who.userId, who.name, command.text);
     void session.send(command.text);
     const turn = this.turns.get(command.sessionId);
@@ -1291,12 +1516,17 @@ export class SessionManager {
     }
 
     const from = live.binding;
+    const nextMode = to.mode ?? from.mode;
     const next: BindingSpec = {
       vendor: to.vendor ?? from.vendor,
-      mode: to.mode ?? from.mode,
+      mode: nextMode,
       ...pick("model", to.model ?? from.model),
       ...pick("endpoint", to.endpoint ?? from.endpoint),
       ...pick("mcp", to.mcpServers === undefined ? from.mcp : mcpNames(to.mcpServers)),
+      // Carried only into a terminal-backed binding: leaving a size on an `sdk` binding would make
+      // the roster describe a screen that does not exist, and would price the next rebind wrongly.
+      ...(nextMode === "pty" ? pick("cols", to.cols ?? from.cols) : {}),
+      ...(nextMode === "pty" ? pick("rows", to.rows ?? from.rows) : {}),
     };
 
     if (tier === "T0") {
@@ -1341,9 +1571,16 @@ export class SessionManager {
     to: RebindTarget,
     ctx: ReplyContext,
   ): Promise<void> {
-    const adapter = this.registry.resolve(next.vendor, typeof live.args.adapterId === "string" ? live.args.adapterId : undefined);
+    // By mode, not by vendor alone: this is the seam P2 opens. A conversation bound in `sdk` mode
+    // carries no `adapterId`, so resolving by vendor would hand back the sdk adapter and restart it
+    // while recording `pty`. `modeUnavailable` has already confirmed one exists.
+    const adapter = this.registry.resolveForMode(
+      next.vendor,
+      next.mode,
+      typeof live.args.adapterId === "string" ? live.args.adapterId : undefined,
+    );
     if (!adapter) {
-      this.replyError(ctx, sessionId, `no ${next.vendor} adapter available`);
+      this.replyError(ctx, sessionId, `no ${next.vendor} adapter available for mode ${next.mode}`);
       return;
     }
     // For Claude the daemon supplied its own session id at spawn, so the transcript stem *is* the
@@ -1372,8 +1609,10 @@ export class SessionManager {
       };
       const agent = await adapter.start({
         cwd: live.cwd,
-        args,
+        args: this.withTranscriptPath(next, args, next.vendor, nativeId, live.cwd),
         ...pick("model", next.model),
+        ...pick("cols", next.cols),
+        ...pick("rows", next.rows),
         ...(Object.keys(env).length === 0 ? {} : { env }),
         ...(mcpServers === undefined ? {} : { mcpServers }),
       });
@@ -1382,6 +1621,11 @@ export class SessionManager {
       if (this.stoppingAll || this.conversationOf.get(sessionId) !== live) {
         await agent.stop();
         return;
+      }
+      // As at spawn: record the size the PTY allocated, not the one that was requested.
+      if (agent.pty !== undefined) {
+        next.cols = agent.pty.cols;
+        next.rows = agent.pty.rows;
       }
       live.binding = next;
       live.nativeSessionId = nativeId;
@@ -1403,6 +1647,7 @@ export class SessionManager {
         conversationId: live.conversationId, tier: "T1", from: redactBinding(from),
         to: redactBinding(next), restarted: true, lost: [],
       });
+      await this.recordLivePty(sessionId, agent, live.cwd, this.now(), from.mode === "pty");
     } catch (err) {
       // The conversation has no binding now. Retire it rather than leaving a summary that claims to
       // be running a process that does not exist — and retire it through the normal path, so the
@@ -1423,16 +1668,37 @@ export class SessionManager {
   /**
    * Why a mode cannot be a rebind destination on this daemon, or null when it can.
    *
-   * `sdk` is the only mode P1 can execute. This is the seam P2 opens: a registered `pty` adapter
-   * makes `mode: "pty"` a legal T1 destination with no other change here.
+   * `mirror` never can — §3 calls it a staging state, never a destination. Otherwise the question is
+   * whether anything registered here can *execute* the mode, which is a lookup by `(vendor, mode)`:
+   * resolving by `(vendor, adapterId)` and then checking the mode afterwards answers "no" for a
+   * daemon that has a pty adapter, because a conversation bound in `sdk` mode names no adapter at all.
    */
   private modeUnavailable(mode: SessionMode | undefined, vendor: Vendor, args: Record<string, unknown>): string | null {
-    if (mode === undefined || mode === "sdk") return null;
+    if (mode === undefined) return null;
     if (mode === "mirror") return "mirror is a staging state, not a rebind destination";
     const adapterId = typeof args.adapterId === "string" ? args.adapterId : undefined;
-    const adapter = this.registry.resolve(vendor, adapterId);
-    if (adapter?.capabilities.mode === mode) return null;
+    if (this.registry.resolveForMode(vendor, mode, adapterId) !== undefined) return null;
     return `mode ${mode} has no adapter on this daemon`;
+  }
+
+  /**
+   * Tell a `pty` binding where the vendor keeps its transcript (§3.1's structure channel).
+   *
+   * The daemon answers this rather than the adapter because the directory layout is the *host's*
+   * knowledge — `vendorTranscriptPath` is already injected for durability layer 3 — and duplicating
+   * it in the adapter would give two places to be wrong about one path. Absent the injection the
+   * adapter says so in a `status` event rather than silently producing no structured log.
+   */
+  private withTranscriptPath(
+    binding: BindingSpec,
+    args: Record<string, unknown>,
+    vendor: Vendor,
+    nativeId: string,
+    cwd: string,
+  ): Record<string, unknown> {
+    if (binding.mode !== "pty" || args.transcriptPath !== undefined) return args;
+    const transcriptPath = this.vendorTranscriptPath?.(vendor, nativeId, cwd);
+    return transcriptPath === undefined ? args : { ...args, transcriptPath };
   }
 
   /** Durability layer 2 (§2.2): mirror this binding's owned transcript locally, one writer only. */

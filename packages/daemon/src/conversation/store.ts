@@ -67,6 +67,26 @@ export interface ConversationStore {
   liveBinding(conversationId: string): Promise<BindingSpec | null>;
   bindingHistory(conversationId: string): Promise<BindingRecord[]>;
   close(): Promise<void>;
+  /**
+   * PTY-backed processes this daemon owns (§2.2's `live_session`).
+   *
+   * **Optional on the interface**, unlike everything above it. The conversation/binding rows are what
+   * the split *is* — a store that cannot hold them is not a store — whereas this table answers a
+   * question only a daemon that launches processes has, and P1 shipped several in-memory stores (in
+   * tests, and in anything embedding the manager) that have no business growing a process table to
+   * stay valid. A caller that has one records; one that does not, does not.
+   */
+  recordLiveSession?(record: LiveSessionRecord): Promise<void>;
+  clearLiveSession?(nativeSessionId: string): Promise<void>;
+  liveSessions?(): Promise<LiveSessionRecord[]>;
+}
+
+/** One PTY-backed process, keyed by the vendor session it is executing. */
+export interface LiveSessionRecord {
+  nativeSessionId: string;
+  pid: number;
+  cwd: string;
+  startedAt: string;
 }
 
 const SCHEMA = `
@@ -109,15 +129,19 @@ CREATE TABLE IF NOT EXISTS binding (
   started_at TEXT NOT NULL,
   ended_at TEXT
 );
+-- Terminal size (§7.3) is added by MIGRATIONS below as term_cols / term_rows -- not here, because
+-- CREATE TABLE IF NOT EXISTS does nothing to a database that already exists, so a P1 cadre.db would
+-- keep the old shape and every INSERT would fail with "no such column". Named term_* because ROWS is
+-- a SQL keyword (window-frame syntax) and a bare column of that name is a trap for the next query.
 -- Invariant I1, as a database constraint rather than a code convention: at most one row per
 -- conversation may have ended_at IS NULL.
 CREATE UNIQUE INDEX IF NOT EXISTS binding_one_live
   ON binding (conversation_id) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS binding_by_conversation ON binding (conversation_id, started_at);
--- Fed by nothing in P1. §2.2 specifies it as "from the SessionStart hook"; §3.3 then measures that
+-- §2.2 specifies this "from the SessionStart hook"; §3.3 then measures that
 -- ~/.claude/sessions/<pid>.json is already an accurate live registry and the hook is unnecessary
--- for liveness. The table stays because P2's wrapper launch owns real PTY-backed processes whose
--- liveness is CADRE's own to record, which no vendor directory can answer.
+-- for liveness. P2 fills it from the other side: a PTY this daemon launched appears in no vendor
+-- registry, so its liveness is CADRE's own to record.
 CREATE TABLE IF NOT EXISTS live_session (
   native_session_id TEXT PRIMARY KEY,
   pid INTEGER NOT NULL,
@@ -125,6 +149,23 @@ CREATE TABLE IF NOT EXISTS live_session (
   started_at TEXT NOT NULL
 );
 `;
+
+/**
+ * Additive column migrations, applied after {@link SCHEMA} and each ignored when it has already run.
+ *
+ * SQLite has no `ADD COLUMN IF NOT EXISTS`, and it raises a plain error for a duplicate column, so
+ * "try it and swallow the failure" *is* the idempotent form. Kept to additive changes only: anything
+ * that rewrites data needs a version counter, and nothing here does yet.
+ */
+const MIGRATIONS = [
+  "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
+  "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
+];
+
+/** SQLite's own wording for a column that is already there — the one failure a rerun may ignore. */
+function isDuplicateColumn(err: unknown): boolean {
+  return err instanceof Error && /duplicate column/i.test(err.message);
+}
 
 /**
  * `node:sqlite`, loaded through `createRequire` rather than `import`.
@@ -176,6 +217,16 @@ export class SqliteConversationStore implements ConversationStore {
       if (this.path !== ":memory:") mkdirSync(dirname(this.path), { recursive: true });
       const db = new DatabaseSync(this.path);
       db.exec(SCHEMA);
+      for (const migration of MIGRATIONS) {
+        try {
+          db.exec(migration);
+        } catch (err) {
+          // Only "already applied" is tolerable. Swallowing everything would let a locked, corrupt or
+          // permission-denied database open successfully and then fail on the first binding write,
+          // with the error surfacing somewhere that cannot explain it.
+          if (!isDuplicateColumn(err)) throw err;
+        }
+      }
       this.db = db;
       return db;
     })();
@@ -263,11 +314,12 @@ export class SqliteConversationStore implements ConversationStore {
     try {
       db.prepare(`UPDATE binding SET ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL`).run(at, conversationId);
       db.prepare(
-        `INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp, started_at, ended_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        `INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp, term_cols, term_rows, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       ).run(
         conversationId, binding.vendor, binding.mode, binding.model ?? null,
-        binding.endpoint ?? null, binding.mcp === undefined ? null : JSON.stringify(binding.mcp), at,
+        binding.endpoint ?? null, binding.mcp === undefined ? null : JSON.stringify(binding.mcp),
+        binding.cols ?? null, binding.rows ?? null, at,
       );
       db.prepare(`UPDATE conversation SET updated_at = ? WHERE id = ?`).run(at, conversationId);
       db.exec("COMMIT");
@@ -296,7 +348,8 @@ export class SqliteConversationStore implements ConversationStore {
       `SELECT * FROM binding WHERE conversation_id = ? ORDER BY started_at, rowid`,
     ).all(conversationId) as {
       conversation_id: string; vendor: string; mode: string; model: string | null;
-      endpoint: string | null; mcp: string | null; started_at: string; ended_at: string | null;
+      endpoint: string | null; mcp: string | null; term_cols: number | null; term_rows: number | null;
+      started_at: string; ended_at: string | null;
     }[];
     return rows.map((row) => ({
       conversationId: row.conversation_id,
@@ -305,8 +358,38 @@ export class SqliteConversationStore implements ConversationStore {
       ...(row.model === null ? {} : { model: row.model }),
       ...(row.endpoint === null ? {} : { endpoint: row.endpoint }),
       ...(row.mcp === null ? {} : { mcp: JSON.parse(row.mcp) as string[] }),
+      ...(row.term_cols === null || row.term_cols === undefined ? {} : { cols: row.term_cols }),
+      ...(row.term_rows === null || row.term_rows === undefined ? {} : { rows: row.term_rows }),
       startedAt: row.started_at,
       endedAt: row.ended_at,
+    }));
+  }
+
+  /** §2.2's `live_session`: the PTY-backed processes this daemon owns. */
+  async recordLiveSession(record: LiveSessionRecord): Promise<void> {
+    const db = await this.open();
+    db.prepare(
+      `INSERT INTO live_session (native_session_id, pid, cwd, started_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(native_session_id) DO UPDATE SET
+         pid = excluded.pid, cwd = excluded.cwd, started_at = excluded.started_at`,
+    ).run(record.nativeSessionId, record.pid, record.cwd, record.startedAt);
+  }
+
+  async clearLiveSession(nativeSessionId: string): Promise<void> {
+    const db = await this.open();
+    db.prepare(`DELETE FROM live_session WHERE native_session_id = ?`).run(nativeSessionId);
+  }
+
+  async liveSessions(): Promise<LiveSessionRecord[]> {
+    const db = await this.open();
+    const rows = db.prepare(`SELECT * FROM live_session ORDER BY started_at`).all() as {
+      native_session_id: string; pid: number; cwd: string; started_at: string;
+    }[];
+    return rows.map((row) => ({
+      nativeSessionId: row.native_session_id,
+      pid: row.pid,
+      cwd: row.cwd,
+      startedAt: row.started_at,
     }));
   }
 

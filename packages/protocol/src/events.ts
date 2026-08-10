@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { SessionMode } from "./binding.js";
+import { PtyOutput, PtySnapshot } from "./pty.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
   FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
@@ -286,6 +287,9 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionLifecycle,
   Presence,
   Turn,
+  // The terminal channel of `pty` mode — its own stream, never `session.event` (I4).
+  PtySnapshot,
+  PtyOutput,
   ProjectListResult,
   ProjectLifecycle,
   WorktreeListResult,

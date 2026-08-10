@@ -493,14 +493,22 @@ describe("rebind rules", () => {
     await h.mgr.stopAll();
   });
 
-  it("accepts a mode an adapter does advertise — the seam P2 opens", async () => {
+  it("takes its mode from the adapter that is actually running", async () => {
+    // P1 defaulted the binding to `sdk` whatever the resolved adapter was, so pinning an adapter that
+    // advertises `pty` produced a session running one thing and recording another. The mode a summary
+    // reports has to be the mode of the process, so the rebind here is a *no-op*: the conversation is
+    // already in the mode it is being asked to move to.
+    //
+    // The sdk -> pty transition itself is covered in `manager.pty.test.ts`, where two adapters are
+    // registered and resolution has a real choice to make.
     const { adapter, starts } = recordingAdapter({ mode: "pty" });
     const h = await spawn(adapter);
-    h.mgr.handle({ type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false }, h.ctx);
-    await flush();
-    expect(starts).toHaveLength(2);
     expect(h.mgr.bindingOf("s-1")?.mode).toBe("pty");
     expect(h.summary().mode).toBe("pty");
+    h.mgr.handle({ type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false }, h.ctx);
+    await flush();
+    expect(starts).toHaveLength(1);
+    expect(h.errors()).toEqual([]);
     await h.mgr.stopAll();
   });
 

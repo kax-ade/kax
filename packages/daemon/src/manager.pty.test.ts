@@ -1,0 +1,636 @@
+import { describe, expect, it } from "vitest";
+import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel, SpawnOptions } from "@cadre/adapter";
+import { AsyncEventQueue } from "@cadre/adapter";
+import type { DaemonEventMsg, PtyOutputMsg, PtySnapshotMsg, SessionEventMsg } from "@cadre/protocol";
+import { AdapterRegistry } from "./registry.js";
+import { SessionManager } from "./manager.js";
+import type { ConversationStore, LiveSessionRecord } from "./conversation/store.js";
+
+const flush = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 10); });
+const ESC = "\u001b";
+const b64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+const fromB64 = (data: string): string => Buffer.from(data, "base64").toString("utf8");
+
+interface FakePty {
+  channel: PtyChannel;
+  /** Bytes a client wrote to the terminal, decoded. */
+  written: () => string;
+  /** Push output as the PTY would. */
+  emit: (text: string) => void;
+  listeners: () => number;
+}
+
+function fakePtyChannel(cols: number, rows: number, pid: number): FakePty {
+  const listeners: ((chunk: Uint8Array) => void)[] = [];
+  const writes: string[] = [];
+  return {
+    written: () => writes.join(""),
+    emit: (text) => { for (const listener of [...listeners]) listener(new Uint8Array(Buffer.from(text, "utf8"))); },
+    listeners: () => listeners.length,
+    channel: {
+      cols, rows, pid,
+      onData(listener) {
+        listeners.push(listener);
+        return () => { listeners.splice(listeners.indexOf(listener), 1); };
+      },
+      write(data) { writes.push(Buffer.from(data).toString("utf8")); },
+    },
+  };
+}
+
+interface StartedPty {
+  opts: SpawnOptions;
+  pty: FakePty;
+  session: AgentSession;
+  sends: string[];
+  /** End the agent's event stream, as a CLI exiting on its own does. */
+  end: () => void;
+}
+
+/** A `pty`-mode adapter over a fake terminal: everything the daemon touches, no process. */
+function ptyAdapter(options: { id?: string; pid?: number } = {}): {
+  adapter: AgentAdapter;
+  starts: StartedPty[];
+  latest: () => StartedPty;
+} {
+  const starts: StartedPty[] = [];
+  const adapter: AgentAdapter = {
+    id: options.id ?? "claude-pty",
+    vendor: "claude",
+    capabilities: { interactiveApprovals: false, mode: "pty" },
+    async start(opts) {
+      const queue = new AsyncEventQueue<NormalizedEvent>();
+      const pty = fakePtyChannel(opts.cols ?? 80, opts.rows ?? 24, options.pid ?? 1234);
+      const sends: string[] = [];
+      const session: AgentSession = {
+        events: queue,
+        pty: pty.channel,
+        vendorSessionId: "native-1",
+        async send(text) { sends.push(text); },
+        async respondPermission() {},
+        async stop() { queue.close(); },
+      };
+      starts.push({ opts, pty, session, sends, end: () => queue.close() });
+      return session;
+    },
+  };
+  return { adapter, starts, latest: () => starts[starts.length - 1] as StartedPty };
+}
+
+/** An `sdk`-mode adapter, for the rebind-into-pty path. */
+function sdkAdapter(options: { id?: string } = {}): { adapter: AgentAdapter; sends: string[] } {
+  const sends: string[] = [];
+  return {
+    sends,
+    adapter: {
+      id: options.id ?? "claude",
+      vendor: "claude",
+      capabilities: { interactiveApprovals: true },
+      async start() {
+        const queue = new AsyncEventQueue<NormalizedEvent>();
+        return {
+          events: queue,
+          vendorSessionId: "native-1",
+          async send(text: string) { sends.push(text); },
+          async respondPermission() {},
+          async setModel() {},
+          async stop() { queue.close(); },
+        };
+      },
+    },
+  };
+}
+
+function liveSessionStore(): ConversationStore & { live: Map<string, LiveSessionRecord> } {
+  const live = new Map<string, LiveSessionRecord>();
+  return {
+    live,
+    async createConversation() {},
+    async getConversation() { return null; },
+    async recordArtifact() {},
+    async artifactsFor() { return []; },
+    async conversationForNativeId() { return null; },
+    async openBinding() {},
+    async closeBinding() {},
+    async liveBinding() { return null; },
+    async bindingHistory() { return []; },
+    async close() {},
+    async recordLiveSession(record) { live.set(record.nativeSessionId, record); },
+    async clearLiveSession(nativeSessionId) { live.delete(nativeSessionId); },
+    async liveSessions() { return [...live.values()]; },
+  };
+}
+
+interface Harness {
+  mgr: SessionManager;
+  events: DaemonEventMsg[];
+  /** Frames delivered to a named connection (what `ctx.reply` would send it). */
+  replies: (connectionId: string) => DaemonEventMsg[];
+  ctxFor: (connectionId: string, userId?: string) => {
+    connectionId: string;
+    identity: { userId: string; name: string };
+    reply: (e: DaemonEventMsg) => void;
+  };
+  errors: (connectionId?: string) => string[];
+}
+
+async function spawnPtySession(
+  adapters: AgentAdapter[],
+  args: Record<string, unknown>,
+  deps: Partial<ConstructorParameters<typeof SessionManager>[0]> = {},
+): Promise<Harness> {
+  const registry = new AdapterRegistry();
+  for (const adapter of adapters) registry.register(adapter);
+  const events: DaemonEventMsg[] = [];
+  const perConnection = new Map<string, DaemonEventMsg[]>();
+  const mgr = new SessionManager({
+    registry, newId: () => "s-1", newConversationId: () => "c-1", now: () => "T", ...deps,
+  });
+  mgr.onEvent((event) => events.push(event));
+  const ctxFor = (connectionId: string, userId = "u"): Harness["ctxFor"] extends never ? never : {
+    connectionId: string; identity: { userId: string; name: string }; reply: (e: DaemonEventMsg) => void;
+  } => {
+    const sink = perConnection.get(connectionId) ?? [];
+    perConnection.set(connectionId, sink);
+    return {
+      connectionId,
+      identity: { userId, name: userId.toUpperCase() },
+      reply: (event) => { sink.push(event); },
+    };
+  };
+  mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args }, ctxFor("conn"));
+  await flush();
+  return {
+    mgr,
+    events,
+    replies: (connectionId) => perConnection.get(connectionId) ?? [],
+    ctxFor,
+    errors: (connectionId) => {
+      const source = connectionId === undefined
+        ? events
+        : [...events, ...(perConnection.get(connectionId) ?? [])];
+      return source
+        .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "error")
+        .map((e) => JSON.stringify(e.event.data));
+    },
+  };
+}
+
+function ptyFrames(frames: DaemonEventMsg[]): (PtySnapshotMsg | PtyOutputMsg)[] {
+  return frames.filter((f): f is PtySnapshotMsg | PtyOutputMsg => f.type === "pty.snapshot" || f.type === "pty.output");
+}
+
+describe("a pty binding is a real destination (§3.1, §4.1)", () => {
+  it("spawns in pty mode and records the size the PTY allocated (§7.3)", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty", cols: 120, rows: 40 });
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "pty", cols: 120, rows: 40 });
+    expect([latest().opts.cols, latest().opts.rows]).toEqual([120, 40]);
+    await h.mgr.stopAll();
+  });
+
+  it("records the PTY's actual size when the caller named none, so a later resize is priced right", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    // The adapter allocated 80x24; recording "unspecified" would make `{ cols: 80 }` look like a change.
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 80, rows: 24 });
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { cols: 80, rows: 24 }, acceptTier: "T0", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("refuses a spawn in a mode no adapter can execute, rather than lying about the mode", async () => {
+    // P1 read `mode` into the recorded binding while resolving the adapter by vendor alone, so this
+    // spawn started the sdk adapter and reported `pty`.
+    const { adapter } = sdkAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    expect(h.mgr.bindingOf("s-1")).toBeUndefined();
+    expect(h.errors().join()).toMatch(/no adapter for vendor claude in mode pty/);
+    await h.mgr.stopAll();
+  });
+
+  it("rebinds sdk -> pty as a T1 destination, with no adapterId pinned", async () => {
+    // The seam P1 left: a conversation bound in `sdk` mode names no adapter, so resolution has to be
+    // by (vendor, mode) or the daemon refuses a mode it can in fact execute.
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const h = await spawnPtySession([sdk.adapter, pty.adapter], {});
+    expect(h.mgr.bindingOf("s-1")?.mode).toBe("sdk");
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "pty", cols: 100, rows: 30 }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn")).toEqual([]);
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "pty", cols: 100, rows: 30 });
+    expect(pty.starts).toHaveLength(1);
+    // Resume in place, never a fork (§3.3).
+    expect(pty.latest().opts.args).toMatchObject({ resume: "native-1" });
+    expect(pty.latest().opts.args?.forkSession).toBeUndefined();
+    await h.mgr.stopAll();
+  });
+
+  it("announces the restart, because entering PTY mode can never be silent (§4.2)", async () => {
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const h = await spawnPtySession([sdk.adapter, pty.adapter], {});
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    const changed = h.events
+      .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "binding_changed")
+      .map((e) => e.event.data as { tier: string; restarted: boolean; to: { mode: string } });
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatchObject({ tier: "T1", restarted: true, to: { mode: "pty" } });
+    await h.mgr.stopAll();
+  });
+
+  it("refuses to enter PTY mode on a T0 budget", async () => {
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const h = await spawnPtySession([sdk.adapter, pty.adapter], {});
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T0", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn").join()).toMatch(/costs T1 \(restarts the agent process\)/);
+    expect(pty.starts).toHaveLength(0);
+    await h.mgr.stopAll();
+  });
+
+  it("hands the pty adapter the transcript to tail, which is its structure channel (§3.1)", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, {
+      vendorTranscriptPath: (vendor, nativeId, cwd) => `/vendor/${vendor}/${cwd}/${nativeId}.jsonl`,
+    });
+    expect(latest().opts.args?.transcriptPath).toBe("/vendor/claude//work/s-1.jsonl");
+    await h.mgr.stopAll();
+  });
+
+  it("records the PTY process it owns, and forgets it when the session ends (§2.2)", async () => {
+    const store = liveSessionStore();
+    const { adapter } = ptyAdapter({ pid: 4242 });
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { conversations: store });
+    expect([...store.live.values()]).toEqual([
+      { nativeSessionId: "native-1", pid: 4242, cwd: "/work", startedAt: "T" },
+    ]);
+    await h.mgr.stop("s-1");
+    await flush();
+    expect([...store.live.values()]).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("forgets the PTY process when a rebind leaves PTY mode", async () => {
+    // The rebind path replaces the bridge inside `register`, so it never goes through the retire path
+    // that `stop` uses. Without an explicit clear, the row outlives the process it describes and no
+    // later `stop` will remove it, because by then there is no bridge to notice.
+    const store = liveSessionStore();
+    const pty = ptyAdapter({ pid: 4242 });
+    const sdk = sdkAdapter();
+    const h = await spawnPtySession([pty.adapter, sdk.adapter], { mode: "pty" }, { conversations: store });
+    expect([...store.live.keys()]).toEqual(["native-1"]);
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "sdk" }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn")).toEqual([]);
+    expect([...store.live.keys()]).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("forgets the PTY process when the CLI exits on its own", async () => {
+    // A human typing `/exit` ends the session without anyone calling `stop`. A row left behind then
+    // claims a live PTY for a dead pid — and the bridge would keep its subscribers for a gone process.
+    const store = liveSessionStore();
+    const { adapter, latest } = ptyAdapter({ pid: 4242 });
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { conversations: store });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    expect([...store.live.keys()]).toEqual(["native-1"]);
+    latest().end();
+    await flush();
+    expect([...store.live.keys()]).toEqual([]);
+    // And the terminal is gone: a fresh attach is refused rather than answered with a dead screen.
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("later"));
+    await flush();
+    expect(h.errors("later").join()).toMatch(/has no terminal/);
+    await h.mgr.stopAll();
+  });
+
+  it("takes the mode from the adapter when the caller pins one and names no mode", async () => {
+    // `adapterId: "claude-pty"` with no `mode` resolves the pty adapter. Defaulting the binding to
+    // `sdk` there recorded — and persisted — a binding that disagreed with the running process.
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { adapterId: "claude-pty" });
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "pty", cols: 80, rows: 24 });
+    await h.mgr.stopAll();
+  });
+});
+
+describe("a resize is a rebind, not a viewer action (§7.3)", () => {
+  it("refuses a size change that was not paid for", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty", cols: 80, rows: 24 });
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { cols: 200 }, acceptTier: "T0", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn").join()).toMatch(/costs T1/);
+    // Unchanged: one viewer cannot reflow everyone else's screen.
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 80, rows: 24 });
+    await h.mgr.stopAll();
+  });
+
+  it("performs one when the caller accepts the restart", async () => {
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty", cols: 80, rows: 24 });
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { cols: 200, rows: 60 }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn")).toEqual([]);
+    expect(starts).toHaveLength(2);
+    expect([starts[1]?.opts.cols, starts[1]?.opts.rows]).toEqual([200, 60]);
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 200, rows: 60 });
+    await h.mgr.stopAll();
+  });
+
+  it("ignores a size offered to a binding that has no terminal", async () => {
+    const sdk = sdkAdapter();
+    // Recorded at spawn, a size on an `sdk` binding would be persisted as the shape of a screen that
+    // does not exist — and the roster and the `binding` row are supposed to describe the process.
+    const h = await spawnPtySession([sdk.adapter], { cols: 120, rows: 40 });
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "sdk" });
+    expect(h.mgr.bindingOf("s-1")?.cols).toBeUndefined();
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { cols: 200, rows: 60 }, acceptTier: "T0", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    // Not an error and not a restart: a client volunteering its pane size must not relaunch an agent
+    // that has no screen.
+    expect(h.errors("conn")).toEqual([]);
+    expect(h.mgr.bindingOf("s-1")?.cols).toBeUndefined();
+    await h.mgr.stopAll();
+  });
+
+  it("drops the size when a conversation leaves PTY mode", async () => {
+    // The reachable direction of the same rule: a summary that kept `cols` after the terminal was
+    // gone would describe a screen that does not exist, and would price the next rebind against it.
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const h = await spawnPtySession([pty.adapter, sdk.adapter], { mode: "pty", cols: 120, rows: 40 });
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 120, rows: 40 });
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "sdk" }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    expect(h.errors("conn")).toEqual([]);
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "sdk" });
+    expect(h.mgr.bindingOf("s-1")?.cols).toBeUndefined();
+    expect(h.mgr.bindingOf("s-1")?.rows).toBeUndefined();
+    await h.mgr.stopAll();
+  });
+});
+
+describe("the terminal channel (§7.4)", () => {
+  it("answers pty.attach with a snapshot carrying the binding's size", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty", cols: 100, rows: 30 });
+    latest().pty.emit(`${ESC}[2Jhello`);
+    await flush();
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    const [snapshot] = ptyFrames(h.replies("viewer"));
+    expect(snapshot?.type).toBe("pty.snapshot");
+    expect(snapshot).toMatchObject({ cols: 100, rows: 30, seq: 0, truncated: false });
+    expect(fromB64((snapshot as PtySnapshotMsg).dataB64)).toBe(`${ESC}[2Jhello`);
+    await h.mgr.stopAll();
+  });
+
+  it("streams later output only to connections that attached", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    h.mgr.handle({ type: "session.attach", sessionId: "s-1", fromSeq: 0 }, h.ctxFor("chat-only"));
+    latest().pty.emit("output");
+    await flush();
+    const toViewer = ptyFrames(h.replies("viewer"));
+    expect(toViewer.map((f) => f.type)).toEqual(["pty.snapshot", "pty.output"]);
+    expect(fromB64(toViewer[1]?.dataB64 as string)).toBe("output");
+    // A chat view would otherwise receive escape sequences at the rate a TUI redraws.
+    expect(ptyFrames(h.replies("chat-only"))).toEqual([]);
+    // And terminal bytes never enter the normalized log (I4), in *any* encoding: plaintext, base64,
+    // or the numeric-array form a serialized Uint8Array takes. A leak into an existing event kind is
+    // just as much a leak as a new `pty_output` one.
+    const log = h.events.filter((e) => e.type === "session.event").map((e) => JSON.stringify(e.event));
+    for (const form of ["output", b64("output"), JSON.stringify([...Buffer.from("output")]).slice(1, -1)]) {
+      expect(log.filter((entry) => entry.includes(form))).toEqual([]);
+    }
+    await h.mgr.stopAll();
+  });
+
+  it("stops streaming after pty.detach, and after the connection drops", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("a"));
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("b"));
+    h.mgr.handle({ type: "pty.detach", sessionId: "s-1" }, h.ctxFor("a"));
+    latest().pty.emit("one");
+    h.mgr.onDisconnect("b");
+    latest().pty.emit("two");
+    await flush();
+    expect(ptyFrames(h.replies("a")).filter((f) => f.type === "pty.output")).toEqual([]);
+    const toB = ptyFrames(h.replies("b")).filter((f) => f.type === "pty.output");
+    expect(toB.map((f) => fromB64(f.dataB64))).toEqual(["one"]);
+    await h.mgr.stopAll();
+  });
+
+  it("ignores an empty write instead of spending a sequence number on it", async () => {
+    // An empty write is not output. Emitting it would put a payload-free frame on every subscriber's
+    // wire, consume a seq a client uses for gap detection, and cost a ring entry no byte cap reclaims.
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    latest().pty.emit("");
+    latest().pty.emit("real");
+    await flush();
+    const frames = ptyFrames(h.replies("viewer"));
+    expect(frames.map((f) => f.type)).toEqual(["pty.snapshot", "pty.output"]);
+    expect(frames[1]?.seq).toBe(0);
+    await h.mgr.stopAll();
+  });
+
+  it("numbers output frames so a client can see it missed one", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    latest().pty.emit("a");
+    latest().pty.emit("b");
+    await flush();
+    const frames = ptyFrames(h.replies("viewer"));
+    expect(frames.map((f) => f.seq)).toEqual([-1, 0, 1]);
+    await h.mgr.stopAll();
+  });
+
+  it("refuses a terminal on a session that has none", async () => {
+    const sdk = sdkAdapter();
+    const h = await spawnPtySession([sdk.adapter], {});
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("x") }, h.ctxFor("viewer"));
+    await flush();
+    expect(h.errors("viewer").filter((e) => e.includes("has no terminal"))).toHaveLength(2);
+    await h.mgr.stopAll();
+  });
+
+  it("replaces the terminal on a rebind rather than keeping a screen that is gone", async () => {
+    const first = ptyAdapter({ id: "pty-a" });
+    const h = await spawnPtySession([first.adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer"));
+    first.latest().pty.emit("from the first process");
+    await flush();
+    h.mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { cols: 90 }, acceptTier: "T1", interrupt: false },
+      h.ctxFor("conn"),
+    );
+    await flush();
+    // The old PTY's listener is gone, so its bytes reach nobody...
+    first.starts[0]?.pty.emit("stale bytes");
+    await flush();
+    expect(h.replies("viewer").some((e) => e.type === "pty.output" && fromB64(e.dataB64) === "stale bytes")).toBe(false);
+    // ...and a re-attach snapshots the new terminal, which starts empty.
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("viewer2"));
+    const [snapshot] = ptyFrames(h.replies("viewer2"));
+    expect(snapshot).toMatchObject({ type: "pty.snapshot", cols: 90, seq: -1 });
+    expect(fromB64((snapshot as PtySnapshotMsg).dataB64)).toBe("");
+    await h.mgr.stopAll();
+  });
+});
+
+describe("every byte write is lease-gated, server-side (§7.2 R3)", () => {
+  it("lets the first writer take the lease and keeps writing", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("ls") }, h.ctxFor("a", "alice"));
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("\r") }, h.ctxFor("a", "alice"));
+    await flush();
+    expect(latest().pty.written()).toBe("ls\r");
+    expect(h.errors("a")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("rejects a hostile second writer's keystrokes, in the daemon", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("mine") }, h.ctxFor("a", "alice"));
+    // A client that never acquired the turn, and would not be asking permission if it were hostile.
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("rm -rf /") }, h.ctxFor("b", "bob"));
+    await flush();
+    expect(latest().pty.written()).toBe("mine");
+    expect(h.errors("b").join()).toMatch(/ALICE holds the turn/);
+    await h.mgr.stopAll();
+  });
+
+  it("lets the lease pass to the other writer once it is released", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("a") }, h.ctxFor("a", "alice"));
+    h.mgr.handle({ type: "turn.release", sessionId: "s-1" }, h.ctxFor("a", "alice"));
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("b") }, h.ctxFor("b", "bob"));
+    await flush();
+    expect(latest().pty.written()).toBe("ab");
+    await h.mgr.stopAll();
+  });
+
+  it("refuses an observer's keystrokes, which is what makes the role enforceable here", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "obs", role: "observer" }, h.ctxFor("conn", "u"));
+    await flush();
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("nope") }, h.ctxFor("o", "obs"));
+    await flush();
+    expect(latest().pty.written()).toBe("");
+    expect(h.errors("o").join()).toMatch(/observer role is read-only/);
+    await h.mgr.stopAll();
+  });
+
+  it("lets an observer watch the terminal — read-only is exactly watching", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "obs", role: "observer" }, h.ctxFor("conn", "u"));
+    await flush();
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("o", "obs"));
+    latest().pty.emit("visible");
+    await flush();
+    expect(ptyFrames(h.replies("o")).some((f) => f.type === "pty.output")).toBe(true);
+    await h.mgr.stopAll();
+  });
+
+  it("gates session.input through the same lease in pty mode", async () => {
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("typing") }, h.ctxFor("a", "alice"));
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "bob", text: "a turn from a GUI", clientMsgId: "m-1" },
+      h.ctxFor("b", "bob"),
+    );
+    await flush();
+    // `send()` in pty mode is a byte write; a second writer must go through the same arbiter.
+    expect(starts[0]?.sends).toEqual([]);
+    expect(h.errors("b").join()).toMatch(/holds the turn/);
+    await h.mgr.stopAll();
+  });
+
+  it("announces the holder once, not once per keystroke", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    for (const key of ["h", "e", "l", "l", "o"]) {
+      h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64(key) }, h.ctxFor("a", "alice"));
+    }
+    await flush();
+    // A `turn` broadcast per keystroke would put the roster on the wire at typing speed.
+    expect(h.events.filter((e) => e.type === "turn")).toHaveLength(1);
+    await h.mgr.stopAll();
+  });
+});
+
+describe("no optimistic rendering in pty mode (§7.2 R2)", () => {
+  it("logs exactly one user turn for a GUI send — the one the tail will write", async () => {
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "u", text: "hello agent", clientMsgId: "m-1" },
+      h.ctxFor("conn", "u"),
+    );
+    await flush();
+    // Typed into the CLI...
+    expect(starts[0]?.sends).toEqual(["hello agent"]);
+    // ...and *not* echoed into the log: the transcript tail is its sole writer (I4), and clientMsgId
+    // cannot reconcile the two because the transcript does not carry it.
+    const userTurns = h.events.filter((e) => e.type === "session.event" && e.event.kind === "user_message");
+    expect(userTurns).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("still attributes a turn in sdk mode, where nothing echoes it back", async () => {
+    const sdk = sdkAdapter();
+    const h = await spawnPtySession([sdk.adapter], {});
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "u", text: "hello agent", clientMsgId: "m-1" },
+      h.ctxFor("conn", "u"),
+    );
+    await flush();
+    const userTurns = h.events.filter((e) => e.type === "session.event" && e.event.kind === "user_message");
+    expect(userTurns).toHaveLength(1);
+    await h.mgr.stopAll();
+  });
+});

@@ -23,16 +23,34 @@ import {
   type SessionKeyStore,
   type SessionManagerArchiveDeps,
 } from "cadred";
-import { ClaudeAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
+import { ClaudeAdapter, ClaudePtyAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, loadNodePty, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
 import type { Vendor } from "@cadre/protocol";
 import { defaultConfigDir } from "./pair.js";
 
-/** Registry with the three real adapters. Constructing them has no side effects (no session is started). */
+/**
+ * Registry with the real adapters. Constructing them has no side effects (no session is started).
+ *
+ * The `pty` adapter is registered **only if `node-pty` actually loads**, and that probe is deliberate
+ * rather than lazy. Its presence is what makes `mode: "pty"` a legal rebind destination, and a T1
+ * rebind stops the running agent *before* it starts the replacement — so an adapter that fails at
+ * `start()` on a machine with no addon would kill the conversation it was asked to move. Probing here
+ * turns that into an upfront "mode pty has no adapter on this daemon", which is both true and cheap:
+ * `node-pty` ships prebuilds for darwin and win32, so the load is a `require` of an existing binary.
+ */
 export function createAdapterRegistry(): AdapterRegistry {
   const registry = new AdapterRegistry();
   registry.register(new ClaudeAdapter());
   registry.register(new CodexSdkAdapter());
   registry.register(new CodexAppServerAdapter());
+  try {
+    loadNodePty();
+    registry.register(new ClaudePtyAdapter());
+  } catch (err) {
+    // Said once, at boot, naming the consequence — not swallowed, and not fatal.
+    console.warn(
+      `[cadre] terminal (pty) mode is unavailable on this installation: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   return registry;
 }
 

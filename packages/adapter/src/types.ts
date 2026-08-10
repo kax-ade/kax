@@ -33,6 +33,38 @@ export interface SpawnOptions {
   env?: Record<string, string>;
   /** Per-conversation MCP servers, by name. */
   mcpServers?: Record<string, McpServerConfig>;
+  /**
+   * Terminal size for a `pty` binding (design §7.3). Ignored by every other mode.
+   *
+   * Typed here for the same reason `model` is: the daemon reasons about it — a size change is a
+   * rebind — so it cannot live only in the untyped `args` passthrough.
+   */
+  cols?: number;
+  rows?: number;
+}
+
+/**
+ * The byte channel of a PTY-backed session (design §7.2).
+ *
+ * Deliberately not part of `events`: invariant I4 says the normalized log has exactly one writer per
+ * mode, and in `pty` mode that writer is the transcript tail. Terminal bytes are a *display*
+ * channel, so they travel beside the log rather than inside it.
+ *
+ * Deliberately byte-shaped, and deliberately without `resize`. §7.3 fixes the size when the binding
+ * is created and has viewers letterbox, so there is no per-viewer resize to expose: a size change is
+ * a new binding, which the daemon prices as a restart. Handing out a `resize()` here would be
+ * offering the operation the design rejected.
+ */
+export interface PtyChannel {
+  /** Fixed for the life of the binding (§7.3). */
+  readonly cols: number;
+  readonly rows: number;
+  /** The PTY child's process id, so a daemon can record which processes it owns (§2.2). */
+  readonly pid: number;
+  /** Subscribe to terminal output. Returns an unsubscribe. */
+  onData(listener: (chunk: Uint8Array) => void): () => void;
+  /** Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence. */
+  write(data: Uint8Array): void;
 }
 
 export interface AgentSession {
@@ -66,6 +98,13 @@ export interface AgentSession {
   /** Consumed byte offset of a file-tailing session, so the daemon can evict an
    * idle mirror's tailer and resume it later without re-emitting seen lines. */
   tailOffset?(): number;
+  /**
+   * The terminal channel, present exactly when this session runs under a PTY.
+   *
+   * Read as the capability, like `setModel`: presence *is* the advertisement, so there is nothing
+   * that could claim a channel the running process does not have.
+   */
+  readonly pty?: PtyChannel;
 }
 
 export interface AgentAdapter {
