@@ -12,6 +12,22 @@ const DOT: Record<string, string> = {
   disconnected: "text-muted-foreground",
 };
 
+/**
+ * The connection state in words.
+ *
+ * The dot alone could not carry it, in two different ways: it was `aria-hidden` with no text
+ * anywhere, so a screen reader was told nothing at all, and `connecting` and `reconnecting` share
+ * `text-warn`, so they were indistinguishable *sighted* too - which matters because they mean
+ * different things about whether this client has ever been talking to that daemon.
+ */
+const CONNECTION_TEXT: Record<string, string> = {
+  connected: "Connected",
+  connecting: "Connecting",
+  reconnecting: "Reconnecting",
+  error: "Connection failed",
+  disconnected: "Disconnected",
+};
+
 export function ConnectionBar() {
   const controller = useController();
   const connection = useSessionState((s) => s.connection);
@@ -26,7 +42,15 @@ export function ConnectionBar() {
   return (
     <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
       <span className="font-display text-base font-semibold tracking-tight">Gear Cadre</span>
-      <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
+      {/* `role="status"`: the connection changes on its own, and it decides whether anything else in
+          the app can do anything at all. The dot stays decorative - the word beside it is the cue,
+          so the state does not depend on telling two shades of amber apart. */}
+      <span role="status" aria-label="daemon connection" className="inline-flex items-center gap-1.5">
+        <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
+        <span className={cn("text-xs", DOT[connection] ?? "text-muted-foreground")}>
+          {CONNECTION_TEXT[connection] ?? connection}
+        </span>
+      </span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
       {connection === "connected" && transportMode ? (
         <span aria-label="transport" className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">

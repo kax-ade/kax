@@ -13,6 +13,7 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
 import { cn } from "../../lib/utils.js";
+import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
@@ -308,7 +309,7 @@ function ImagePlaceholder({
   return (
     <button
       type="button"
-      className={cn(className, "hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring")}
+      className={cn(className, "hover:text-foreground", FOCUS_RING_ALWAYS)}
       title={src}
       data-markdown-image=""
       onClick={onActivate}

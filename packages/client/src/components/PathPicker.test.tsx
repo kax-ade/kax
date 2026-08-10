@@ -99,5 +99,73 @@ describe("PathPicker", () => {
       </AppProvider>,
     );
     await waitFor(() => expect(screen.getByText(/ENOENT/)).toBeTruthy());
+    // Nothing was ever listed and nothing is in flight, so the box must not claim to be loading.
+    expect(screen.queryByText(/listing this folder/i)).toBeNull();
+  });
+
+  /**
+   * A failed navigation keeps the previous listing on screen - which is right, the user can still
+   * act on it - so the message has to say which path failed and which one is still shown. It used
+   * to print the bare exception under a working listing, which reads as "these entries are broken".
+   */
+  it("names the path that failed and the one still listed", async () => {
+    const controller = stubController({
+      browseDir: vi.fn(async (_m: string, path: string) => {
+        if (path === "/home/u/alpha") throw new Error("EACCES permission denied");
+        return {
+          machineId: "m1", path, parent: null,
+          entries: [{ name: "alpha", path: "/home/u/alpha", isDir: true }],
+        };
+      }),
+    });
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <PathPicker machineId="m1" select="directory" onSelect={vi.fn()} onCancel={vi.fn()} />
+      </AppProvider>,
+    );
+    await waitFor(() => screen.getByText("alpha"));
+    fireEvent.click(screen.getByText("alpha"));
+
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(alert.textContent).toContain("/home/u/alpha");   // the path that failed
+    expect(alert.textContent).toContain("Still showing /home/u"); // the path still on screen
+    expect(alert.textContent).toContain("EACCES");
+  });
+
+  it("tells an empty folder from one that is still listing, and from hidden dotfiles", async () => {
+    const controller = stubController({
+      browseDir: vi.fn(async (_m: string, path: string) => ({
+        machineId: "m1", path, parent: null,
+        entries: path === "/home/u" ? [{ name: ".ssh", path: "/home/u/.ssh", isDir: true }] : [],
+      })),
+    });
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <PathPicker machineId="m1" select="directory" onSelect={vi.fn()} onCancel={vi.fn()} />
+      </AppProvider>,
+    );
+
+    // Everything this folder holds is hidden by the dotfile filter, not absent.
+    await waitFor(() => expect(screen.getByText(/nothing here but dotfiles/i)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText("show dotfiles"));
+    await waitFor(() => screen.getByText(".ssh"));
+
+    fireEvent.click(screen.getByText(".ssh"));
+    await waitFor(() => expect(screen.getByText(/this folder is empty/i)).toBeTruthy());
+  });
+
+  it("does not claim a listbox it has not implemented", () => {
+    const controller = stubController();
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <PathPicker machineId="m1" select="directory" onSelect={vi.fn()} onCancel={vi.fn()} />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByRole("group", { name: "directory entries" })).toBeDefined();
   });
 });

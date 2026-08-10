@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
+import { FOCUS_RING } from "./ui/focus.js";
 
 export function SessionHeader({ session }: { session: SessionSummary }) {
   const controller = useController();
@@ -28,7 +29,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
     <div className="flex items-center gap-2 border-b border-border px-3 py-1">
       <input
         aria-label="session name"
-        className="min-w-0 flex-1 bg-transparent text-sm font-medium outline-none focus:underline"
+        className={`min-w-0 flex-1 bg-transparent text-sm font-medium focus:underline ${FOCUS_RING}`}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={commitRename}

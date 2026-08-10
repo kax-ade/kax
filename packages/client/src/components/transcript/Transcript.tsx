@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
+  useAuiState,
   MessagePrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
@@ -11,6 +12,7 @@ import {
 import type { AppendMessage } from "@assistant-ui/react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { cn } from "../../lib/utils.js";
+import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { ASSISTANT_PART_COMPONENTS, USER_PART_COMPONENTS, useUserTurn } from "./parts.js";
 import { ViewerProvider } from "./viewer.js";
@@ -134,8 +136,33 @@ export function TranscriptRuntimeProvider({
 function AssistantMessage() {
   return (
     <MessagePrimitive.Root className="mt-4 flex w-full flex-col items-start gap-1.5">
+      <SpeakerName name={AGENT_SPEAKER} />
       <MessagePrimitive.Parts components={ASSISTANT_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
+  );
+}
+
+/** What the agent's turns are called when the transcript has to name a speaker. */
+const AGENT_SPEAKER = "Agent";
+
+/**
+ * Who is speaking, on **every** turn - visibly when the design calls for a label, and to assistive
+ * technology always.
+ *
+ * The visual design deliberately says who is speaking with side, colour and grouping: the reader's
+ * own turns are filled and on the right, a run of turns by one person carries one heading, and the
+ * agent gets no heading at all. Read linearly - which is how a screen reader reads it, and the only
+ * way it can be read - none of that survives, so consecutive turns gave no clue whose they were.
+ *
+ * So the name is always in the accessibility tree and only sometimes on screen. `sr-only` rather
+ * than a `title` or an `aria-label` on the bubble, because it has to be *read in sequence, before
+ * the words*, which is exactly what a text node does and what a label on a container does not.
+ */
+function SpeakerName({ name, visible = false }: { name: string; visible?: boolean }) {
+  return (
+    <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary" : "sr-only"}>
+      {name}
+    </span>
   );
 }
 
@@ -156,12 +183,28 @@ function UserMessage() {
         grouped ? "mt-1" : "mt-4",
       )}
     >
-      {mine || grouped || name.length === 0 ? null : (
-        <span className="px-1 text-xs font-medium text-primary">{name}</span>
-      )}
+      {/*
+        The *visible* rule is unchanged - no label on the reader's own turns, none on a continuation
+        of the same person's - and `visible` is what expresses it. The name itself is now always
+        present for a reader who cannot see the sides; see `SpeakerName`.
+      */}
+      <SpeakerName name={humanSpeaker(name, mine)} visible={!mine && !grouped && name.length > 0} />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
+}
+
+/**
+ * What to call the human whose turn this is.
+ *
+ * A mirrored transcript records no identity for whoever typed, so `name` is legitimately empty. The
+ * *visible* label stays absent in that case - inventing a heading would look like a participant -
+ * but a linear reading still has to distinguish this turn from the agent's, so it falls back to a
+ * description of what is known rather than to a fabricated name.
+ */
+function humanSpeaker(name: string, mine: boolean): string {
+  if (mine) return "You";
+  return name.length > 0 ? name : "Another person";
 }
 
 const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
@@ -342,14 +385,156 @@ function WindowedMessages() {
 export function TranscriptThread() {
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+      {/*
+        `role="log"`, because that is what this is: an append-only record whose newest entry is at
+        the end. assistant-ui's `Viewport` renders a bare `div` with no role at all, so the region
+        had no name and no semantics beyond "scrollable box".
+
+        **`aria-live="off"` on purpose.** `log` implies `aria-live="polite"`, and a polite live
+        region around streaming agent output is a per-token flood - the reader is read one partial
+        sentence at a time, over and over, and cannot get a word in. Announcements come from
+        `TranscriptAnnouncer` below, which speaks once a chunk has stopped arriving. Turning the
+        implicit liveness off is what stops the two from fighting.
+      */}
       <ThreadPrimitive.Viewport
+        role="log"
+        aria-live="off"
         aria-label="transcript"
         {...{ [VIEWPORT_ATTR]: "" }}
         className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm"
       >
         <WindowedMessages />
       </ThreadPrimitive.Viewport>
+      <TranscriptAnnouncer />
     </ThreadPrimitive.Root>
+  );
+}
+
+/**
+ * How long the tail of the transcript must stop changing before it is announced.
+ *
+ * The unit that matters to a listener is a *chunk* - a thing the agent finished saying - and the
+ * wire gives us no chunk boundary: `assistant_text` events arrive token by token and are joined into
+ * one message. A quiet period is the boundary. Long enough that mid-sentence pauses in a stream do
+ * not split an utterance in two, short enough that a finished reply is spoken while the reader is
+ * still waiting for it.
+ */
+const ANNOUNCE_QUIET_MS = 900;
+
+/** The thread-level slice the announcer reads. Structural, like the selectors in `parts.tsx`. */
+type ThreadTailState = { thread: { messages: readonly unknown[] } };
+
+interface TailMessage {
+  id?: string;
+  role?: string;
+  content?: readonly unknown[];
+  metadata?: { custom?: Record<string, unknown> };
+}
+
+/** The tail of the transcript: which turn it is, whose, and what has arrived of it so far. */
+export interface Tail {
+  /** Identity, so two turns that happen to say the same thing are still two turns. */
+  key: string;
+  speaker: string;
+  text: string;
+}
+
+export const EMPTY_TAIL: Tail = { key: "", speaker: "", text: "" };
+
+/**
+ * The last turn, as one comparable string.
+ *
+ * A primitive, because `useAuiState` memoizes with `Object.is` - returning the object would re-render
+ * this component on every store tick regardless of whether the tail changed. The pieces are joined
+ * with NUL and taken apart with `indexOf` rather than `split`, so a NUL occurring *inside* the text -
+ * agent output is not sanitized - cannot truncate the announcement.
+ *
+ * The identity prefix is load-bearing: without it two consecutive turns with the same speaker and the
+ * same words produce the same value, the selector never changes, and the second is never announced.
+ */
+const selectTail = (state: ThreadTailState): string => {
+  const messages = state.thread.messages;
+  const index = messages.length - 1;
+  const last = messages[index] as TailMessage | undefined;
+  if (!last) return "";
+  const text = (last.content ?? [])
+    .filter((part): part is { type: "text"; text: string } =>
+      typeof part === "object" && part !== null && (part as { type?: unknown }).type === "text")
+    .map((part) => part.text)
+    .join("")
+    .trim();
+  if (text.length === 0) return "";
+  const author = last.role === "user"
+    ? (last.metadata?.custom?.["author"] as { name?: string; userId?: string } | undefined)
+    : undefined;
+  const speaker = last.role === "user" ? (author?.name ?? author?.userId ?? "A person") : AGENT_SPEAKER;
+  return `${last.id ?? index}\u0000${speaker}\u0000${text}`;
+};
+
+/**
+ * What to say next, given the tail as encoded and what has already been said.
+ *
+ * A pure function, and exported, because it is where the two decisions that matter live and neither
+ * can be driven through the component in jsdom: assistant-ui's external store does not pick up a
+ * re-rendered `events` prop under Testing Library (see the windowing tests for the same limitation).
+ */
+export function nextAnnouncement(encoded: string, spoken: Tail): { words: string; tail: Tail } {
+  const tail = parseTail(encoded);
+  /**
+   * A continuation announces only its own new words.
+   *
+   * A quiet period is the only chunk boundary the wire offers, and a stream that pauses for longer
+   * than one and then resumes is a real case - but re-publishing the whole reply would make an
+   * `aria-atomic` region read every word again, which is the flood this exists to prevent.
+   *
+   * Keyed on turn *identity*, not on the words: two consecutive turns that say the same thing are two
+   * turns, and the second has to be announced rather than mistaken for a repeat of the first.
+   */
+  const continues = tail.key.length > 0 && tail.key === spoken.key && tail.text.startsWith(spoken.text);
+  return { words: continues ? tail.text.slice(spoken.text.length).trim() : tail.text, tail };
+}
+
+/** The inverse of `selectTail`'s encoding. */
+function parseTail(encoded: string): Tail {
+  const first = encoded.indexOf("\u0000");
+  const second = encoded.indexOf("\u0000", first + 1);
+  if (first < 0 || second < 0) return EMPTY_TAIL;
+  return { key: encoded.slice(0, first), speaker: encoded.slice(first + 1, second), text: encoded.slice(second + 1) };
+}
+
+/**
+ * The transcript's announcements, as a live region of their own.
+ *
+ * Separate from the log for the reason documented on the viewport: the log is where the content
+ * *is*, and this is the only place that decides *when* to say it. It publishes one completed turn at
+ * a time, `aria-atomic` so a listener hears a whole utterance rather than the diff between two
+ * partial ones.
+ *
+ * The cost is one selector run and one timer reset per token, on a component that renders nothing -
+ * not per message, and nothing that touches the windowing above.
+ */
+function TranscriptAnnouncer() {
+  const encoded = useAuiState(selectTail);
+  const [announcement, setAnnouncement] = useState("");
+  /** What has already been spoken, so a stream that resumes is continued rather than repeated. */
+  const spoken = useRef<Tail>(EMPTY_TAIL);
+
+  useEffect(() => {
+    if (encoded.length === 0) return undefined;
+    const timer = setTimeout(() => {
+      const { words, tail } = nextAnnouncement(encoded, spoken.current);
+      spoken.current = tail;
+      if (words.length > 0) setAnnouncement(`${tail.speaker}: ${words}`);
+    }, ANNOUNCE_QUIET_MS);
+    // Every token that arrives cancels the pending announcement and starts the wait again, which is
+    // what turns "the stream is still going" into "the turn is over".
+    return () => clearTimeout(timer);
+  }, [encoded]);
+
+  return (
+    <div data-transcript-announcer className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {announcement}
+    </div>
   );
 }
 
@@ -366,25 +551,61 @@ export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
 /**
  * `ComposerPrimitive.Input` is a `<textarea>`, not an `<input>`. The placeholder text is load
  * bearing - `e2e/interactions.spec.ts` and `e2e/workbench.spec.ts` both find the composer by it.
+ *
+ * Three accessibility fixes live here.
+ *
+ * - **A name that survives the first keystroke.** The placeholder *was* the accessible name, and a
+ *   placeholder is gone the moment there is text in the field - so a user who tabbed back to a
+ *   half-written message was told nothing about where they were. `aria-label` names it permanently;
+ *   the placeholder stays exactly as it was, for the tests and for the empty state.
+ * - **A Send control.** Submission was Enter-only, which locks out switch access, some dictation
+ *   setups, and anyone for whom "press Enter to send" is not discoverable. The button is
+ *   `ComposerPrimitive.Send`, so it is disabled on an empty or unsendable composer by the same rule
+ *   Enter follows - one code path, not two.
+ * - **The reason it is disabled.** A disabled composer used to be `disabled:opacity-50` and nothing
+ *   else: no text, and the explanatory prop was never passed in production. `reason` is rendered and
+ *   is the field's description, so "why can I not type" is answerable without guessing.
  */
-export function TranscriptComposer({ readOnly = false }: { readOnly?: boolean }) {
+export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: boolean; reason?: string }) {
+  const note = reason ?? (readOnly ? "Read-only mirror - this session was started outside CADRE." : undefined);
+  // `useId`, not a constant: a split editor mounts two session panes at once, and two elements
+  // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
+  // first.
+  const noteId = useId();
   return (
     <ComposerPrimitive.Root className="p-2">
-      <ComposerPrimitive.Input
-        rows={1}
-        placeholder="Type a message..."
-        submitMode="enter"
-        {...{ [COMPOSER_FOCUS_ATTR]: "" }}
-        className="h-control w-full resize-none rounded-md border border-border bg-background px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-      />
-      {readOnly ? (
-        <p className="px-1 pt-1 text-xs text-muted-foreground">
-          Read-only mirror - this session was started outside CADRE.
+      <div className="flex items-end gap-2">
+        <ComposerPrimitive.Input
+          rows={1}
+          aria-label="Message"
+          {...(note !== undefined ? { "aria-describedby": noteId } : {})}
+          placeholder="Type a message..."
+          submitMode="enter"
+          {...{ [COMPOSER_FOCUS_ATTR]: "" }}
+          className={cn(
+            "h-control min-w-0 flex-1 resize-none rounded-md border border-border bg-background px-3 py-1.5 text-sm disabled:opacity-50",
+            FOCUS_RING_ALWAYS,
+          )}
+        />
+        <ComposerPrimitive.Send
+          aria-label="Send message"
+          className={cn(
+            "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50",
+            FOCUS_RING,
+          )}
+        >
+          Send
+        </ComposerPrimitive.Send>
+      </div>
+      {note !== undefined ? (
+        <p id={noteId} className="px-1 pt-1 text-xs text-muted-foreground">
+          {note}
         </p>
       ) : null}
     </ComposerPrimitive.Root>
   );
 }
+
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */
 export function ReadOnlyTranscript({

@@ -68,4 +68,16 @@ describe("DiffSummary", () => {
 
     expect(screen.getByText(/no changes/i)).toBeDefined();
   });
+
+  it("does not claim a worktree is clean before any status has arrived", () => {
+    // No `worktree.status` event at all - the state every diff tab opens in, since nothing in the
+    // client requests one. Reporting "clean" here is a claim about twenty modified files.
+    const store = createSessionStore();
+
+    render(<AppProvider value={{ store, controller: noop() }}><DiffSummary worktreeId="w-1" /></AppProvider>);
+
+    expect(screen.queryByText(/no changes/i)).toBeNull();
+    expect(screen.queryByText(/clean/i)).toBeNull();
+    expect(screen.getByLabelText(/file status unknown/i)).toBeDefined();
+  });
 });

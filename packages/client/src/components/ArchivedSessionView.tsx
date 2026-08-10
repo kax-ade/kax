@@ -19,10 +19,31 @@ type ArchiveAccount = PersistedRelayAccount & {
   accessToken?: string;
 };
 
+/** The failure the view distinguishes structurally; everything else carries only its message. */
+type ArchiveFailure = ArchiveReadError["reason"] | "no-relay-account";
+
 type ViewState =
   | { status: "loading" }
   | { status: "ok"; events: SessionEventMsg[] }
-  | { status: "error"; error: string };
+  | { status: "error"; reason?: ArchiveFailure; message: string };
+
+/**
+ * What each machine-readable reason means to the person who cannot open their archive.
+ *
+ * The view used to print the reason token itself - "Cannot open this archive: no-unwrap-secret" -
+ * and mapped everything that was not an `ArchiveReadError` to the literal string `"unknown"`,
+ * discarding the message. That threw away exactly the useful half: the relay wrappers already build
+ * human text (`relay/errors.ts`, `relayFailure`), so a failed fetch arrives explaining itself and
+ * was replaced with a word that explains nothing.
+ */
+const FAILURE_TEXT: Record<ArchiveFailure, string> = {
+  "no-relay-account": "This archive lives on a relay and you are not signed in to one. Sign in, then open it again.",
+  "no-key": "None of the keys this archive was sealed to are yours - it has not been shared with this account.",
+  "no-unwrap-secret":
+    "This account holds no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
+  "decrypt-failed": "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
+  "fetch-failed": "The archive's encrypted chunks could not be downloaded from the relay.",
+};
 
 export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   const account = useSessionState(selectArchiveAccount);
@@ -43,7 +64,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     async function load(): Promise<void> {
       setState({ status: "loading" });
       if (!account) {
-        setState({ status: "error", error: "no-relay-account" });
+        setState({ status: "error", reason: "no-relay-account", message: FAILURE_TEXT["no-relay-account"] });
         return;
       }
 
@@ -54,8 +75,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
         if (!cancelled) setState({ status: "ok", events: toSessionEventMsgs(sessionId, result.events) });
       } catch (err) {
         if (cancelled) return;
-        const reason = err instanceof ArchiveReadError ? err.reason : "unknown";
-        setState({ status: "error", error: reason });
+        // A non-`ArchiveReadError` is a relay/REST failure, and `relayFailure` has already turned it
+        // into a sentence with the relay's own detail and what to do about the status. Pass it
+        // through rather than flattening it to a token.
+        setState(
+          err instanceof ArchiveReadError
+            ? { status: "error", reason: err.reason, message: FAILURE_TEXT[err.reason] }
+            : { status: "error", message: err instanceof Error ? err.message : String(err) },
+        );
       }
     }
 
@@ -70,9 +97,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   }
   if (state.status === "error") {
     return (
-      <div className="space-y-2 p-3 text-sm text-muted-foreground">
-        <div>Cannot open this archive: {state.error}</div>
-        {state.error === "no-unwrap-secret" && orgSecretKeyB64 === undefined ? (
+      <div role="alert" className="space-y-2 p-3 text-sm text-muted-foreground">
+        <div className="font-medium text-foreground">Cannot open this archive</div>
+        <div>{state.message}</div>
+        {state.reason === "no-unwrap-secret" && orgSecretKeyB64 === undefined ? (
           <Button type="button" variant="outline" size="sm" onClick={() => setCeremonyOpen(true)}>
             Recover with org key
           </Button>

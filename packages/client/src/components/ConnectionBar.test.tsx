@@ -13,6 +13,25 @@ describe("ConnectionBar", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
+  /**
+   * The state was conveyed by an `aria-hidden` coloured dot and nothing else, and `connecting` and
+   * `reconnecting` share one colour - so the two states a user most needs to tell apart were
+   * indistinguishable both to a screen reader and to a person looking at the bar.
+   */
+  it("says the connection state in words, and distinguishes connecting from reconnecting", () => {
+    const store = createSessionStore();
+    const view = render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+    const status = screen.getByRole("status", { name: "daemon connection" });
+    expect(status.textContent).toBe("Disconnected");
+
+    for (const [state, text] of [["connecting", "Connecting"], ["reconnecting", "Reconnecting"], ["connected", "Connected"], ["error", "Connection failed"]] as const) {
+      store.getState().setConnection(state);
+      view.rerender(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+      expect(screen.getByRole("status", { name: "daemon connection" }).textContent).toBe(text);
+    }
+  });
+
   // §4.3/D5: relay-only chrome is absent, not disabled, when there is nothing to act on.
   it("hides the Relay popover while no relay account exists", () => {
     const store = createSessionStore();

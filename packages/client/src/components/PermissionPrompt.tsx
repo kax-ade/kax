@@ -1,5 +1,34 @@
+import { useEffect, useId, useRef } from "react";
 import { Check, X } from "lucide-react";
 
+/**
+ * The element a prompt may take focus *within*.
+ *
+ * `SessionPanel` marks its root with it. Without a scope the prompt would take focus from wherever it
+ * happened to be, including another pane's composer.
+ */
+export const PROMPT_SCOPE_ATTR = "data-session-panel";
+
+/**
+ * The highest-stakes control in the app: a running agent is asking to do something.
+ *
+ * Three accessibility properties are load-bearing, and it had none of them.
+ *
+ * 1. **It announces itself.** `role="alertdialog"`, named by its heading and described by the
+ *    request, so it is spoken when it appears rather than sitting silently in the page. A plain
+ *    `div` was reachable only by a reader who happened to go looking for it.
+ * 2. **Focus moves to it.** `SessionPanel` renders this *before* the composer in DOM order, so a
+ *    user typing had to Shift+Tab **backwards** past nothing in particular to find a decision they
+ *    were never told existed. Focus goes to **Deny**: an approval must be a deliberate act, and the
+ *    safe default is the one that costs nothing to correct.
+ * 3. **Focus comes back.** Once decided (or when the prompt goes away) focus returns where it came
+ *    from - and *only* if focus is still in here, so a user who has already moved on is not yanked
+ *    back.
+ *
+ * `role="alertdialog"` without `aria-modal` is deliberate: this is an inline bar in the transcript
+ * column, not an overlay, and claiming modality would tell assistive tech the rest of the pane is
+ * inert when it is not.
+ */
 export function PermissionPrompt({
   requestId,
   tool,
@@ -11,15 +40,70 @@ export function PermissionPrompt({
   onDecide: (requestId: string, decision: "allow" | "deny") => void;
   resolution?: { name: string; decision: "allow" | "deny" };
 }) {
+  const container = useRef<HTMLDivElement>(null);
+  const denyButton = useRef<HTMLButtonElement>(null);
+  /** Where focus was when this became actionable, so a decision hands it straight back. */
+  const cameFrom = useRef<HTMLElement | null>(null);
+  const pending = resolution === undefined;
+  /**
+   * Ids rather than a bare `aria-label`: the name and the description are the text already on screen,
+   * and duplicating them into an attribute is how the two drift apart.
+   *
+   * `useId`, not the request id: a split editor can show the same session in two panes, `requestId`
+   * can be empty for a malformed event, and an id containing whitespace is not a valid IDREF - all
+   * three produce an `aria-describedby` that resolves to the wrong element or to none.
+   */
+  const idBase = useId();
+  const titleId = `${idBase}-title`;
+  const bodyId = `${idBase}-body`;
+
+  useEffect(() => {
+    if (!pending) return undefined;
+    const previous = document.activeElement;
+    /**
+     * Take focus, but never *out of somewhere else the user is working*.
+     *
+     * A pane the reader is not looking at can have a pending request too - a second session in a
+     * split, or a background tab's - and yanking focus out of the composer they are typing in, or out
+     * of an open menu, would be the same sin as this prompt being unreachable, in the other
+     * direction. So focus moves only from `<body>` (nobody is anywhere) or from inside this prompt's
+     * own session panel.
+     */
+    const scope = container.current?.closest(`[${PROMPT_SCOPE_ATTR}]`);
+    const mayTake =
+      previous === null ||
+      previous === document.body ||
+      scope === null ||
+      scope === undefined ||
+      scope.contains(previous);
+    cameFrom.current = previous instanceof HTMLElement ? previous : null;
+    if (mayTake) denyButton.current?.focus();
+    return () => {
+      // Restore only if this prompt still holds focus. `document.activeElement` is `<body>` by the
+      // time an unmount's cleanup runs (the nodes are already detached), and it is the Deny button
+      // when the prompt merely stops being actionable - both mean the user has not moved elsewhere.
+      const active = document.activeElement;
+      const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
+      const target = cameFrom.current;
+      cameFrom.current = null;
+      if (heldFocus && target?.isConnected === true) target.focus();
+    };
+  }, [pending, requestId]);
+
   return (
     <div
+      ref={container}
+      {...(pending ? { role: "alertdialog", "aria-labelledby": titleId, "aria-describedby": bodyId } : { role: "status" })}
       className="m-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm"
       style={{
         backgroundColor: "color-mix(in srgb, var(--color-warn) 12%, transparent)",
         border: "1px solid color-mix(in srgb, var(--color-warn) 35%, var(--border))",
       }}
     >
-      <span>Permission requested: {tool}</span>
+      <span className="sr-only" id={titleId}>
+        Permission request
+      </span>
+      <span id={bodyId}>Permission requested: {tool}</span>
       <span className="ml-auto flex gap-2">
         {resolution ? (
           <span className="text-muted-foreground">
@@ -28,7 +112,7 @@ export function PermissionPrompt({
         ) : (
           <>
             <button className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90" onClick={() => onDecide(requestId, "allow")}>Allow</button>
-            <button className="rounded-md border border-border px-3 py-1 hover:bg-accent" onClick={() => onDecide(requestId, "deny")}>Deny</button>
+            <button ref={denyButton} className="rounded-md border border-border px-3 py-1 hover:bg-accent" onClick={() => onDecide(requestId, "deny")}>Deny</button>
           </>
         )}
       </span>

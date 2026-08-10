@@ -107,7 +107,29 @@ describe("ArchivedSessionView", () => {
       </AppProvider>,
     );
 
-    await waitFor(() => expect(screen.getByText("Cannot open this archive: no-key")).toBeDefined());
+    // The reason token is machine-readable, not a message: what a person needs to know is that the
+    // archive was never shared with them.
+    await waitFor(() => expect(screen.getByText(/none of the keys this archive was sealed to are yours/i)).toBeDefined());
+    expect(screen.queryByText(/no-key/)).toBeNull();
+  });
+
+  it("passes a relay failure's own explanation through instead of the word 'unknown'", async () => {
+    const store = activateRelayAccount({
+      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "device-secret", displayName: "User",
+    });
+    // What `relayFailure` builds: status, the relay's detail, and the advice for that status.
+    vi.mocked(getArchiveContents).mockRejectedValue(
+      new Error("getting archive contents failed (403): not a participant. Your account does not have permission for this"),
+    );
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId="s-1" fetchImpl={vi.fn() as unknown as typeof fetch} />
+      </AppProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText(/does not have permission/i)).toBeDefined());
+    expect(screen.queryByText(/unknown/i)).toBeNull();
   });
 
   it("wraps normalized events as SessionEventMsg values", () => {
