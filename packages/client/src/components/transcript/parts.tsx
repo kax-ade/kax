@@ -397,7 +397,7 @@ export function TranscriptToolCall({
     >
       {orphan ? null : <div className="text-muted-foreground">{callBody(toolName, argsText)}</div>}
       {result === undefined ? null : (
-        <div className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result)}</div>
+        <div className={isError === true ? "text-destructive" : "text-ok"}>{resultBody(toolCallId, result, isError === true)}</div>
       )}
     </div>
   );
@@ -410,12 +410,20 @@ function callBody(toolName: string, argsText: string): ReactNode {
   return <Disclosure summary={summary} body={input} open={input.length <= DETAIL_THRESHOLD} />;
 }
 
-function resultBody(toolCallId: string, output: unknown): ReactNode {
-  const summary = `[ok] ${toolCallId}`;
+/**
+ * The tag is read off `isError`, not assumed.
+ *
+ * It used to be `[ok]` unconditionally, so a failed call rendered `[ok] <the error>` - the label
+ * contradicting both the red it was painted in and the text beside it. That also left colour as the
+ * *only* honest signal, which is exactly the cue a reader who cannot see it does not get.
+ */
+function resultBody(toolCallId: string, output: unknown, isError: boolean): ReactNode {
+  const tag = isError ? "[error]" : "[ok]";
+  const summary = `${tag} ${toolCallId}`;
 
   if (typeof output === "string") {
     if (output.length === 0) return summary;
-    if (output.length <= DETAIL_THRESHOLD) return `[ok] ${output}`;
+    if (output.length <= DETAIL_THRESHOLD) return `${tag} ${output}`;
     return <Disclosure summary={summary} body={output} open={false} />;
   }
 

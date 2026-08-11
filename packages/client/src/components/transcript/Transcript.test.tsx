@@ -398,6 +398,18 @@ describe("transcript rendering", () => {
     expect(screen.getByText("[ok] stranded output")).toBeDefined();
     expect(screen.queryByText(/\[tool\]/)).toBeNull();
   });
+
+  it("labels a failed tool result as an error rather than as ok", () => {
+    mount([
+      evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
+      evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
+    ]);
+    // The tag used to be `[ok]` unconditionally, so a failure read `[ok] CADRE refused the call`
+    // in red - the word contradicting the colour it was painted in. That also left the colour as
+    // the only truthful signal, which is the one a reader who cannot see it does not get.
+    expect(screen.getByText("[error] CADRE refused the call")).toBeDefined();
+    expect(screen.queryByText(/\[ok\]/)).toBeNull();
+  });
 });
 
 describe("transcript composer", () => {
