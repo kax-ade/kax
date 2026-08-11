@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ClaudePtyAdapter, STRIPPED_CHILD_ENV, claudePtyArgv, ptyChildEnv } from "./adapter.js";
+import { ClaudePtyAdapter, MAX_QUEUED_SENDS, STRIPPED_CHILD_ENV, claudePtyArgv, ptyChildEnv } from "./adapter.js";
 import type { PtyHandle, SpawnPtyOptions } from "./node-pty.js";
 import type { NormalizedEvent } from "../types.js";
 
@@ -11,6 +11,8 @@ function fakePty(): {
   spawnPty: (options: SpawnPtyOptions) => PtyHandle;
   calls: SpawnPtyOptions[];
   written: () => string;
+  /** Each `write()` separately - the boundary between the text and its CR is the point (§7.2). */
+  writes: () => string[];
   emit: (text: string) => void;
   exit: (code: number) => void;
   killed: () => number;
@@ -23,6 +25,7 @@ function fakePty(): {
   return {
     calls,
     written: () => Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8"),
+    writes: () => chunks.map((c) => Buffer.from(c).toString("utf8")),
     emit: (text) => { for (const listener of listeners) listener(new Uint8Array(Buffer.from(text, "utf8"))); },
     exit: (code) => { for (const listener of exits) listener({ exitCode: code }); },
     killed: () => kills,
@@ -144,13 +147,106 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     await session.stop();
   });
 
-  it("types a GUI turn into the CLI — the fix for a read-only mirror (§3.4)", async () => {
+  /**
+   * The text and the CR are two writes, and the *boundary* is the assertion.
+   *
+   * One write of `${text}\r` is read by Claude Code's TUI as a paste, and a CR inside a paste is a
+   * newline in its editor rather than a submit - measured on the real CLI at 64 characters and up
+   * (see `DEFAULT_SUBMIT_DELAY_MS`). §7.2 R2 forbids an optimistic echo, so the message was lost
+   * with no turn, no error and nothing handed back.
+   *
+   * The *delay* is deliberately not asserted anywhere: it is a guess about somebody else's parser,
+   * and pinning it here would turn a CLI version bump into a failure in this file. What is asserted
+   * against a real `claude` is the consequence - the turn submits - in `adapter.live.test.ts`.
+   */
+  it("types the text and submits with a separate CR, which is what makes a long turn land", async () => {
     const pty = fakePty();
-    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 1,
+    });
     const session = await adapter.start({ cwd: "/work", args: {} });
     await session.send("hello there");
+    expect(pty.writes()).toEqual(["hello there", "\r"]);
+    // The bytes the CLI receives are unchanged; only their grouping is.
     expect(pty.written()).toBe("hello there\r");
     await session.stop();
+  });
+
+  it("serializes two messages, so a race cannot type both and submit twice", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 5,
+    });
+    const session = await adapter.start({ cwd: "/work", args: {} });
+    // Both in flight at once: without the queue the gap before each CR interleaves them into
+    // "first" + "second" on one line, then two bare Returns.
+    await Promise.all([session.send("first"), session.send("second")]);
+    expect(pty.writes()).toEqual(["first", "\r", "second", "\r"]);
+    await session.stop();
+  });
+
+  it("refuses a message rather than queueing an unbounded backlog behind the submit delay", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 50,
+    });
+    const session = await adapter.start({ cwd: "/work", args: {} });
+    // Splitting the write made `send()` take time, and anything that takes time can be queued behind
+    // itself: a client looping on `session.input` would otherwise park every message it ever sent and
+    // keep typing them into the terminal long after the person stopped.
+    const sends = Array.from({ length: MAX_QUEUED_SENDS }, (_, i) => session.send(`m${i}`));
+    await expect(session.send("one too many")).rejects.toThrow(/already waiting/);
+    // Refused *loudly* - the whole subject of the defect the split fixed - and the queue still drains.
+    await Promise.all(sends);
+    expect(pty.writes().filter((w) => w === "\r")).toHaveLength(MAX_QUEUED_SENDS);
+    // ...and the room it frees is real: a send after the backlog drains is accepted.
+    await session.send("after the queue drained");
+    expect(pty.writes().at(-2)).toBe("after the queue drained");
+    await session.stop();
+  });
+
+  it("stops typing when the CLI exits under a message that is half sent", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 50,
+    });
+    const session = await adapter.start({ cwd: "/work", args: {} });
+    const sending = session.send("hello there");
+    const queued = session.send("and another");
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    // A CLI that exits on its own (a human typing /exit, a crash) is not a `stop()` - and the Return
+    // still owed to the message being typed must not be written into the dead PTY, nor the message
+    // queued behind it typed into nothing.
+    pty.exit(0);
+    await Promise.all([sending, queued]);
+    expect(pty.writes()).toEqual(["hello there"]);
+    await session.stop();
+  });
+
+  it("does not submit into a PTY that was stopped while the message was being typed", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 50,
+    });
+    const session = await adapter.start({ cwd: "/work", args: {} });
+    const sending = session.send("hello there");
+    // Long enough for the text to be typed, short enough to land inside the 50 ms before the CR:
+    // that window is what the split created, and a session stopped inside it must not go on to
+    // press Return into a PTY whose process is gone.
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    await session.stop();
+    await sending;
+    expect(pty.writes()).toEqual(["hello there"]);
   });
 
   it("interrupts with Ctrl-C, which is what a TUI understands (§4.2)", async () => {
@@ -220,6 +316,78 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     void drain(session.events, events);
     await flush();
     expect(events[0]).toMatchObject({ kind: "status", data: { structured: false } });
+    await session.stop();
+  });
+
+  /**
+   * The *dynamic* half of "no structure channel": a transcript path that exists and is never written.
+   *
+   * The static check below only covers a missing path. The reachable bug is the other one - the
+   * `CLAUDE_CODE_CHILD_SESSION` marker turns transcript saving off, so `claude` runs perfectly, the
+   * terminal is healthy, and chat is empty for good with nothing said about it.
+   */
+  it("says so when a message was typed and the transcript never produced a line", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 1,
+      transcriptSilenceMs: 30,
+    });
+    const session = await adapter.start({
+      cwd: "/work",
+      args: { sessionId: "s-1", transcriptPath: join(tmpdir(), "cadre-never-written.jsonl"), pollMs: 10 },
+    });
+    const events: NormalizedEvent[] = [];
+    void drain(session.events, events);
+    // Nothing is due before a message is sent: an idle TUI writes no transcript for as long as it
+    // sits at its prompt (measured: 24 s, no file at all), so arming on time alone would cry wolf.
+    await flush();
+    expect(events.filter((e) => e.kind === "status")).toEqual([]);
+
+    await session.send("anything");
+    pty.emit("the CLI is alive and painting");
+    await flush();
+    await flush();
+    const warning = events.find((e) => e.kind === "status" && (e.data as { structured?: boolean }).structured === false);
+    expect(warning, "a binding that typed a message and read nothing said nothing").toBeDefined();
+    expect(String((warning?.data as { reason?: string }).reason)).toContain("the terminal is producing output");
+    await session.stop();
+  });
+
+  it("stays quiet - and retracts - when the transcript does produce lines", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-pty-"));
+    const transcript = join(dir, "s-1.jsonl");
+    writeFileSync(transcript, "");
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: pty.spawnPty,
+      resolveExecutable: () => "/bin/claude",
+      submitDelayMs: 1,
+      transcriptSilenceMs: 30,
+    });
+    const session = await adapter.start({
+      cwd: "/work",
+      args: { sessionId: "s-1", transcriptPath: transcript, pollMs: 10 },
+    });
+    const events: NormalizedEvent[] = [];
+    void drain(session.events, events);
+    await session.send("anything");
+    const line = JSON.stringify({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: "alive" }] },
+    });
+    appendFileSync(transcript, `${line}\n`);
+    await flush();
+    await flush();
+    await flush();
+    expect(events.some((e) => e.kind === "assistant_text")).toBe(true);
+    // A healthy binding is not told it is broken...
+    expect(events.filter((e) => e.kind === "status" && (e.data as { structured?: boolean }).structured === false))
+      .toEqual([]);
+    // ...and neither is it told it recovered from something that never happened.
+    expect(events.filter((e) => e.kind === "status" && (e.data as { structured?: boolean }).structured === true))
+      .toEqual([]);
     await session.stop();
   });
 

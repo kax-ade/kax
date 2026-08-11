@@ -3,7 +3,7 @@ import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
-import { endpointEnv, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds } from "@cadre/protocol";
+import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
@@ -563,11 +563,13 @@ export class SessionManager {
    * banner instead of after the send it refused, and made any two of them collide as one
    * (seq, kind) pair.
    */
-  private emitError(sessionId: string, message: string): void {
+  private emitError(sessionId: string, message: string, answers?: string): void {
     // Correlated when this session is a spawn still waiting for its answer, which is exactly the
     // case the id alone cannot cover: a pre-session refusal names a session nobody has ever heard
     // of. Consumed, so the next error on a session that *did* start is not mistaken for its spawn's.
-    const requestId = this.takeSpawnRequest(sessionId);
+    // An explicit `answers` (the `clientMsgId` of the command being refused) wins: it names the
+    // command outright, where the spawn correlation is inferred from what is outstanding.
+    const requestId = answers ?? this.takeSpawnRequest(sessionId);
     this.emit({
       type: "session.event",
       sessionId,
@@ -1176,16 +1178,43 @@ export class SessionManager {
       this.replyError(ctx, command.sessionId, `session ${command.sessionId} has no terminal`);
       return;
     }
+    const bytes = decodePtyInput(command.dataB64);
+    /**
+     * **A terminal answering the program is not a person typing**, and the difference has to be made
+     * here rather than in a client (§7.2 R3 puts enforcement in `cadred`).
+     *
+     * A terminal view opened to *read* still answers what the TUI asks it: measured against a real
+     * `claude` 2.1.218 in the shipping client, opening one sends two `ESC [ I` focus reports and
+     * nothing else. Every gate below then fired on them — the reader took the 70-second turn lease
+     * without touching a key, every other participant was refused, and the status bar announced "You
+     * hold the keyboard" about an act that never happened. That defeats the rule it was enforcing:
+     * R3 exists to arbitrate *writers*.
+     *
+     * Fixed here and not in `TerminalView` for the reason R3 is a daemon rule at all. A client-side
+     * filter fixes the client that ships with it and no other — `cadre attach`, an older build, a
+     * third-party viewer all keep stealing the lease — and it would have to *drop* the reply, which
+     * is the one thing a terminal must not do: the program asked for it. This path still delivers
+     * every byte; what it declines to infer is intent.
+     *
+     * Forgery buys nothing. `isTerminalReportOnly` admits a grammar no keyboard can produce and no
+     * text can hide inside (whole-chunk, ≤256 bytes), so a lying client can make the daemon deliver
+     * an answer the program was already going to be given, and cannot type a character or press
+     * Return. The role check is *not* skipped: an observer is read-only whatever the bytes are, and
+     * relaxing that would be a change to who may write, not to what counts as writing.
+     */
+    const report = isTerminalReportOnly(bytes);
     if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
-    const denied = this.claimTurn(command.sessionId, ctx);
-    if (denied !== null) {
-      this.replyError(ctx, command.sessionId, denied);
-      return;
+    if (!report) {
+      const denied = this.claimTurn(command.sessionId, ctx);
+      if (denied !== null) {
+        this.replyError(ctx, command.sessionId, denied);
+        return;
+      }
     }
-    bridge.write(decodePtyInput(command.dataB64));
+    bridge.write(bytes);
   }
 
   /**
@@ -1620,13 +1649,24 @@ export class SessionManager {
 
   /** Reply an error to the originating connection only (does NOT broadcast). See {@link emitError}
    *  for why the seq is a sentinel. */
-  private replyError(ctx: ReplyContext, sessionId: string, message: string): void {
+  /**
+   * `answers` is the `clientMsgId` of the command this refuses, echoed as `SessionEvent.requestId`.
+   *
+   * Without it a refusal is a sentence with no subject. `session.input` is the case that hurt: the
+   * daemon says "Alice holds the turn", the client shows it — and the message the reader typed is
+   * gone, because assistant-ui cleared the composer on send and nothing on this path knew *which*
+   * send failed, so no draft could be handed back. `SessionEvent.requestId` already exists for
+   * exactly this shape of correlation (it carries a spawn's `requestId` on a spawn refusal); this
+   * extends it to the commands that carry a `clientMsgId`.
+   */
+  private replyError(ctx: ReplyContext, sessionId: string, message: string, answers?: string): void {
     ctx.reply({
       type: "session.event",
       sessionId,
       seq: OUT_OF_BAND_SEQ,
       ts: this.now(),
       event: { kind: "error", data: { message } },
+      ...(answers === undefined ? {} : { requestId: answers }),
     });
   }
 
@@ -1646,17 +1686,17 @@ export class SessionManager {
   private input(command: Extract<ClientCommandMsg, { type: "session.input" }>, ctx: ReplyContext): void {
     // Class first: a mirror is read-only whether or not its tailer is materialised.
     if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+      this.emitError(command.sessionId, "session is read-only (human-started); use takeover", command.clientMsgId);
       return;
     }
     const session = this.sessions.get(command.sessionId);
     if (!session) {
-      this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
+      this.emitError(command.sessionId, `unknown session ${command.sessionId}`, command.clientMsgId);
       return;
     }
     const who = identityOf(ctx, command.userId);
     if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
-      this.replyError(ctx, command.sessionId, "observer role is read-only");
+      this.replyError(ctx, command.sessionId, "observer role is read-only", command.clientMsgId);
       return;
     }
     // In `pty` mode `send()` is a byte write to the terminal, so it goes through the same lease every
@@ -1666,14 +1706,37 @@ export class SessionManager {
     if (this.ptyBridges.has(command.sessionId)) {
       const denied = this.claimTurn(command.sessionId, ctx);
       if (denied !== null) {
-        this.replyError(ctx, command.sessionId, denied);
+        this.replyError(ctx, command.sessionId, denied, command.clientMsgId);
         return;
       }
       // §7.2 R2: no optimistic rendering in PTY mode. The PTY echoes the keystrokes to every terminal
       // view and the CLI then writes the user turn to the transcript, which the tail normalizes — so
       // emitting one here would put the same turn in the log twice, and `clientMsgId` cannot reconcile
       // them because the transcript does not carry it. The tail is the sole writer (I4).
-      void session.send(command.text);
+      //
+      // **But who typed it is not the tail's to know, and was being thrown away here.** The vendor
+      // transcript records no identity, so the `user_message` that comes back carries only text, and
+      // every reader — including the person who typed it — saw their own turn drawn as somebody
+      // else's: left, outlined, "Another person" to a screen reader. R2 forbids *emitting* a turn
+      // here; it does not forbid remembering who sent one. So the sender is parked and stamped onto
+      // the tail's own event when it arrives (`Session.expectUserMessage`). The tail stays the sole
+      // writer — nothing is added to the log, one field is filled in on the way past — and because
+      // the daemon does it rather than the sending client, a *second* participant sees "Alice" and
+      // not a turn that looks unattributed to them and mine to her.
+      session.expectUserMessage(who.userId, who.name, command.text);
+      // Failures are reported, not dropped. `send()` in this mode types into a PTY and can refuse -
+      // the terminal has stopped taking writes, too many messages are already queued behind the
+      // submit delay - and a `void`ed rejection would leave the sender with an empty composer and no
+      // reason, which is the exact shape of the defect the refusal path exists to close. Stamped with
+      // the `clientMsgId` so the client hands the words back.
+      void session.send(command.text).catch((err: unknown) => {
+        this.replyError(
+          ctx,
+          command.sessionId,
+          err instanceof Error ? err.message : String(err),
+          command.clientMsgId,
+        );
+      });
       return;
     }
     session.emitUserMessage(who.userId, who.name, command.text);

@@ -33,6 +33,7 @@ import { AdapterRegistry, SessionManager } from "cadred";
 import { ClaudePtyAdapter } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, SpawnOptions } from "@cadre/adapter";
 import { TransportClient, TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
+import { isTerminalReportOnly } from "@cadre/protocol";
 import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
 // The daemon's own answer to "where does Claude keep this session's transcript", not a copy of it.
 import { vendorTranscriptPath } from "../../cli/src/host.js";
@@ -441,55 +442,59 @@ test("a turn typed in chat lands once, in order, and the tail is its only writer
   await shot(page, "pty-live-04-chat-composer-turn");
 
   /**
-   * **Attribution - and this is a defect, pinned rather than asserted away.**
+   * **Attribution.** The turn the reader typed in *this* composer is rendered as theirs.
    *
-   * The reader typed this in *this* composer, and the app rendered it as somebody else's: on the
-   * left, outlined instead of filled, and named "Another person" to a screen reader. Measured, not
-   * inferred - the expectation below is the *observed* value.
+   * This assertion was pinned to the wrong values - `{ "Another person", left, outlined }` - because
+   * that is what the app really did, and the note here said to invert it rather than delete it when
+   * the defect was fixed. This is that inversion.
    *
-   * Why it happens, all three links verified in the source:
+   * What was broken, and where it is fixed:
    *
-   * 1. §7.2 R2 forbids an optimistic echo, so the client throws away the one thing that knows who
-   *    typed this (`manager.input`, the `ptyBridges` branch: `void session.send(...)` and no
-   *    `emitUserMessage`). The turn reaches the client only via the tail.
-   * 2. The vendor transcript records no identity, so `humanTurn` emits
-   *    `user_message { text }` with no author (`adapter/src/mirror/transcript.ts:86`).
-   * 3. `useUserTurn` therefore falls through to the session-level rule, and that rule -
-   *    `ownsUnattributed`, which exists for exactly this - is `class === "human-started"` in
-   *    `SessionPanel.tsx:79`. An app-managed PTY session is never that, so it claims nothing.
+   * 1. §7.2 R2 forbids an optimistic echo, so nothing the *client* knows about who typed this
+   *    survives: the turn reaches it only through the transcript tail.
+   * 2. The vendor transcript records no identity, so `humanTurn` emits `user_message { text }` with
+   *    no author (`adapter/src/mirror/transcript.ts`).
+   * 3. `useUserTurn` therefore fell through to `ownsUnattributed`, which is gated on
+   *    `class === "human-started"` - and an app-managed PTY session never is.
    *
-   * The right rendering is `{ speaker: "You", align: "right", filled: true }`: this session's PTY is
-   * on this machine, the reader is the only writer the daemon let through (they hold the lease), and
-   * the client sent the text itself. **If this expectation starts failing because the values are the
-   * "You" ones, the defect has been fixed and this assertion should be inverted, not deleted.**
+   * The fix is at (1), in the daemon: `manager.input` parks the sender and `Session.expectUserMessage`
+   * stamps it onto the tail's own `user_message` when the text comes back. R2 still holds - the tail
+   * is still the only writer of the log, and nothing is emitted on send - and because the *daemon*
+   * does it, a second participant sees "Alice" rather than a turn that looks unattributed to them
+   * and self-authored to her. Widening the client-side `ownsUnattributed` gate would have got this
+   * one screen right and that one wrong.
    */
   const mine = rendered[promptAt]!;
   expect(
     { speaker: mine.speaker, align: mine.align, filled: mine.filled },
-    "the rendering of the reader's own PTY turn changed - see the defect note above",
-  ).toEqual({ speaker: "Another person", align: "left", filled: false });
+    "the reader's own PTY turn is no longer rendered as theirs - see the note above",
+  ).toEqual({ speaker: "You", align: "right", filled: true });
 
   expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
 });
 
 /**
- * A message the composer accepted, typed into the TUI, and never submitted.
+ * A message over the CLI's paste threshold, which used to be typed and never submitted.
  *
- * `PtySession.send` writes `${text}\r` as **one** PTY write (`adapter/src/pty/adapter.ts:234`), and
- * Claude Code's TUI treats a burst that size as a *paste*: the CR lands in the composer as a newline
- * instead of submitting. Measured against the real CLI (2.1.218) through the real adapter: 40, 56 and
- * 60 characters submit; 64 and 72 do not, 0/3 and 0/4 respectively; splitting the same 72 characters
- * into a text write and a separate CR 80 ms later submits 3/3. So the boundary is a burst size, not
- * anything about the text.
+ * `PtySession.send` wrote `${text}\r` as **one** PTY write, and Claude Code's TUI treats a burst that
+ * size as a *paste*: the CR landed in its composer as a newline instead of submitting. Measured
+ * against the real CLI (2.1.218) through the real adapter: 40, 56 and 60 characters submit; 64 and 72
+ * do not, 0/3 and 0/4 respectively; splitting the same 72 characters into a text write and a separate
+ * CR 80 ms later submits 3/3. The boundary is a burst size, not anything about the text.
  *
- * What makes it a *silent* loss rather than a slow send is §7.2 R2: the client renders nothing of its
- * own for a PTY turn, so a chat-only reader sees an empty composer, no turn, no error, and no reply.
+ * §7.2 R2 is what made it *silent*: the client renders nothing of its own for a PTY turn, so a
+ * chat-only reader saw an empty composer, no turn, no error, no draft and no reply.
+ *
+ * This test was pinned to that loss and its note said to invert it, not delete it. So it now asserts
+ * the consequence of the fix - **the turn submits** - and deliberately not the delay that achieves
+ * it: `DEFAULT_SUBMIT_DELAY_MS` is a guess about somebody else's paste heuristic, which may move by
+ * version and by platform, and a test that pinned the number would fail for a CLI that still works.
  */
-const LOST_PROMPT = "Reply with the plural of goose only, one single word, lower case";
+const LONG_PROMPT = "Reply with the plural of goose only, one single word, lower case";
 
-test("a chat message over the CLI's paste threshold is typed but never sent, and nothing says so", async ({ page }) => {
+test("a chat message over the CLI's paste threshold is submitted, not left in the editor", async ({ page }) => {
   test.setTimeout(600_000);
-  expect(LOST_PROMPT.length, "the prompt has to be over the measured boundary").toBeGreaterThanOrEqual(64);
+  expect(LONG_PROMPT.length, "the prompt has to be over the measured boundary").toBeGreaterThanOrEqual(64);
 
   await bootAgainstRealDaemon(page);
   const summary = await spawnTerminalSession(page);
@@ -498,45 +503,48 @@ test("a chat message over the CLI's paste threshold is typed but never sent, and
   await waitForTui(page);
 
   await show(page, "Chat", summary.sessionId);
-  await sendFromComposer(page, LOST_PROMPT);
+  await sendFromComposer(page, LONG_PROMPT);
 
-  // Long enough for a turn to complete twice over. Nothing arrives, because nothing was submitted.
-  await page.waitForTimeout(30_000);
-  expect(
-    daemonEvents.filter((e) => e.kind === "user_message"),
-    "the CLI did submit the turn - the paste threshold has moved",
-  ).toEqual([]);
-  expect((await turns(page)).filter((t) => t.text.includes(LOST_PROMPT))).toEqual([]);
-  // ...and the app says nothing at all about it: no error, no pending state, no draft handed back.
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByPlaceholder(/Type a message/)).toHaveValue("");
-  await shot(page, "pty-live-05-chat-lost-message-defect");
-
-  // The proof it was *typed*: the text is sitting in the TUI's own composer, one view away.
-  await show(page, "Terminal", summary.sessionId);
-  await expect(screen(page), "the keystrokes never reached the CLI either").toContainText("plural of goose", {
-    timeout: 20_000,
-  });
-  await shot(page, "pty-live-06-terminal-holds-the-unsent-message");
-
-  /**
-   * **The positive control**, added after a review pointed out what silence alone cannot distinguish:
-   * a healthy CLI that is merely slow would also produce no `user_message` for 30 seconds.
-   *
-   * So press Return, alone, into the same terminal - nothing else, no retyped text. The turn submits
-   * within seconds, which proves three things at once: the CLI was responsive the whole time, the
-   * text really was sitting in its editor unsubmitted, and the only thing missing from
-   * `PtySession.send` was a CR that did not arrive in the same write as the text.
-   */
-  await page.locator(".xterm-helper-textarea").focus();
-  await page.keyboard.press("Enter");
+  // The turn reaches the log - which in this mode can only mean the CLI submitted it and wrote it to
+  // its transcript, since §7.2 R2 forbids the client and the daemon from putting it there.
   await expect
     .poll(() => daemonEvents.filter((e) => e.kind === "user_message").map((e) => e.data.text), { timeout: 120_000 })
-    .toEqual([LOST_PROMPT]);
+    .toEqual([LONG_PROMPT]);
+  // ...and it is rendered, once, as the reader's own.
+  await expect.poll(async () => (await turns(page)).filter((t) => t.text.includes(LONG_PROMPT)).length, {
+    timeout: 60_000,
+  }).toBe(1);
+  // Nothing was refused and nothing was handed back: this is the success path end to end.
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByPlaceholder(/Type a message/)).toHaveValue("");
+  await shot(page, "pty-live-05-chat-long-message-submitted");
+
+  /**
+   * And the model answers it, which no amount of text sitting unsent in an editor could produce.
+   *
+   * Polled through a state machine rather than asserted with `toBeVisible`, so that the one other
+   * way this can fail is *named*: a CLI that dies mid-turn produces exactly the same "element not
+   * found", and a timeout that blames the renderer for a process which exited sends the next reader
+   * looking in the wrong place. The exit code is what tells a crash from a `/exit`.
+   */
+  await expect
+    .poll(
+      async () => {
+        const exited = daemonEvents.find((e) => e.kind === "status" && e.data.phase === "exited");
+        if (exited !== undefined) return `the CLI exited (code ${String(exited.data.exitCode)}) before answering`;
+        const answered = (await turns(page)).some((t) => t.roles.includes("assistant") && TUI_ANSWER.test(t.text));
+        return answered ? "answered" : "waiting";
+      },
+      { timeout: 180_000 },
+    )
+    .toBe("answered");
+  await show(page, "Terminal", summary.sessionId);
+  await shot(page, "pty-live-06-terminal-shows-the-submitted-turn");
 });
 
 /**
- * Typing in chat while somebody else holds the turn must be **visibly refused** (§7.2 R3).
+ * Typing in chat while somebody else holds the turn must be **visibly refused** (§7.2 R3) - and the
+ * message must come back.
  *
  * The other writer is a **real second WebSocket** to the same daemon, not a hand-built `ReplyContext`
  * passed to `manager.handle`. A review pointed out that the shortcut bypasses the transport's own
@@ -544,10 +552,18 @@ test("a chat message over the CLI's paste threshold is typed but never sent, and
  * `anon-<connectionId>` for a direct connection with no relay account. Over a real socket the
  * connection id is minted by the server, so the contest is a genuine one between two identities.
  *
- * Chat only, and the terminal view is deliberately never opened: opening it takes the lease for this
- * connection (see the test below), which would make the contest disappear before it started. The PTY
- * bridge the lease check keys on (`manager.input`: `if (this.ptyBridges.has(...))`) is armed when the
- * session is registered (`manager.ts:1104`), not when a client attaches, so nothing is missing here.
+ * Chat only, and the terminal view is deliberately never opened: opening it used to take the lease
+ * for this connection, which would have made the contest disappear before it started. (It no longer
+ * does - see the test below - but the contest is cleaner without a second claimant either way.) The
+ * PTY bridge the lease check keys on (`manager.input`: `if (this.ptyBridges.has(...))`) is armed when
+ * the session is registered, not when a client attaches, so nothing is missing here.
+ *
+ * **The draft assertion is new**, and is the other half of a defect this file used to record only in
+ * passing: the refusal was visible and the reader's message was *gone*. `controller.sendInput`'s
+ * failure callback fires only when the transport could not carry the command, a daemon-side refusal
+ * arrives as an ordinary `error` event, and assistant-ui clears its composer on submit - so the text
+ * existed nowhere in the app by the time the error landed. `cadred` now echoes the refused
+ * `session.input`'s `clientMsgId` on the refusal, which is what lets the notice carry the words back.
  */
 test("typing in chat while another connection holds the turn is refused out loud", async ({ page }) => {
   test.setTimeout(300_000);
@@ -568,8 +584,17 @@ test("typing in chat while another connection holds the turn is refused out loud
     });
     await sendFromComposer(page, "this must not reach the agent");
 
-    // Refused, and said so - not swallowed.
-    await expect(page.getByText(/holds the turn/), "the refusal was swallowed").toBeVisible({ timeout: 20_000 });
+    // Refused, and said so - not swallowed. In the transcript, in the daemon's own words.
+    await expect(
+      page.getByText(/\[error\].*holds the turn/),
+      "the refusal was swallowed",
+    ).toBeVisible({ timeout: 20_000 });
+    // ...and handed back, which is what stops the reader retyping it from memory.
+    const notice = page.getByRole("alert", { name: "not sent" });
+    await expect(notice, "the refusal reached no dismissable notice").toContainText(/holds the turn/, {
+      timeout: 20_000,
+    });
+    await expect(notice, "the refused message was not handed back").toContainText("this must not reach the agent");
     await shot(page, "pty-live-07-chat-refused-while-lease-held");
     /**
      * ...and it really did not reach the CLI. Given time to arrive: the transcript tail polls every
@@ -584,23 +609,28 @@ test("typing in chat while another connection holds the turn is refused out loud
 });
 
 /**
- * **Opening a terminal view takes the turn lease, with nobody having typed.** Pinned as a defect.
+ * **Opening a terminal view to read it leaves the keyboard alone.**
  *
- * Found while writing the test above, which could not create a contested lease because the app had
- * already claimed it. The chain, all of it verified:
+ * Pinned the other way round first: opening a terminal *took* the turn lease with nobody having
+ * typed, so a reader held the keyboard for 70 seconds and everyone else was refused, under a status
+ * bar claiming "You hold the keyboard" about an act they never performed. The note said to invert
+ * this assertion when it was fixed rather than delete it, because the byte channel below it is the
+ * only place the regression can be caught.
  *
- * - the Claude TUI queries the terminal on startup (`\e[>0q`, XTVERSION, among others);
- * - `xterm.js` answers such queries *itself*, and dispatches the answer through the same `onData`
- *   event as a keystroke;
- * - `TerminalView` forwards every `onData` chunk as `pty.input` (`TerminalView.tsx:230`);
- * - `manager.ptyInput` calls `claimTurn` for every `pty.input` (§7.2 R3, `manager.ts:1184`).
+ * The chain, with the first link corrected by measurement (the original said "capability queries";
+ * the bytes below say otherwise, and are printed by this test's own assertion):
  *
- * So a person who opens a terminal tab to *read* it holds the keyboard for the next 70 seconds, and
- * every other participant is refused. The bar even says "You hold the keyboard", which is a claim
- * about an action the user did not take. The lease is supposed to be taken deliberately - there is a
- * "Take the keyboard" button for it.
+ * - the Claude TUI turns **focus reporting** on, and `xterm.js` reports focus through the same
+ *   `onData` event as a keystroke - two `ESC [ I` chunks per opened terminal, and nothing else;
+ * - `TerminalView` forwards every `onData` chunk as `pty.input`, which is right: the program asked;
+ * - `manager.ptyInput` called `claimTurn` on every one of them, which was not.
+ *
+ * The fix is in `cadred` (§7.2 R3 puts enforcement there and nowhere else): `isTerminalReportOnly`
+ * classifies a chunk that is *nothing but* emulator reports, and those are delivered without being
+ * read as an act of typing. A client-side filter would have fixed this client only - and would have
+ * had to drop the answer, which a terminal must not do.
  */
-test("merely opening the terminal view claims the keyboard, without a keystroke", async ({ page }) => {
+test("merely opening the terminal view does not claim the keyboard", async ({ page }) => {
   test.setTimeout(300_000);
 
   await bootAgainstRealDaemon(page);
@@ -610,29 +640,36 @@ test("merely opening the terminal view claims the keyboard, without a keystroke"
 
   await show(page, "Terminal", summary.sessionId);
   await waitForTui(page);
-  // Nothing was typed - and yet `pty.input` was sent. These are xterm's *answers* to the TUI's
-  // terminal-capability queries, not keystrokes, which is exactly why claiming a lease on them is
-  // wrong: the daemon cannot tell one from the other, so it must not treat either as intent.
+  // Nothing was typed - and yet `pty.input` was sent. That is still true and still has to be: these
+  // are the terminal's own answers, the daemon must deliver them, and it must not read intent into
+  // them. If this count ever reaches zero the test below proves nothing at all.
   const unsolicited = seen.filter((c) => c.type === "pty.input");
-  expect(unsolicited.length, "no unsolicited pty.input - the terminal query hypothesis is wrong").toBeGreaterThan(0);
+  expect(unsolicited.length, "no unsolicited pty.input - the report hypothesis is wrong").toBeGreaterThan(0);
+  // Named, so a CLI that starts sending something *else* unsolicited is a visible change here rather
+  // than a silent one: every byte of it has to be a report, or the lease is claimed again.
+  expect(
+    unsolicited.every((c) => isTerminalReportOnly(Buffer.from((c as { dataB64: string }).dataB64, "base64"))),
+    "the CLI sent unsolicited input that is not a terminal report",
+  ).toBe(true);
 
   await show(page, "Chat", summary.sessionId);
   await expect(
     page.getByRole("status", { name: "keyboard" }),
-    "opening a terminal no longer takes the lease - the defect may be fixed",
-  ).toContainText("You hold the keyboard", { timeout: 20_000 });
-  await shot(page, "pty-live-09-lease-taken-by-opening-the-terminal");
+    "opening a terminal took the turn lease again",
+  ).toContainText("Keyboard free", { timeout: 20_000 });
+  await shot(page, "pty-live-09-reading-a-terminal-leaves-the-keyboard-free");
 });
 
 /**
- * Defect #93: a PTY binding with no transcript to tail says so, and the client renders none of it.
+ * Defect #93: a PTY binding with no transcript to tail says so - **to the user**, now.
  *
- * `adapter/src/pty/adapter.ts:210` emits `status { phase: "running", structured: false, reason: … }`
- * for exactly this case. `convert.ts`'s `status` branch keeps `phase` and `detail` and drops
- * everything else, and `grep structured packages/client/src` finds only comments - so the reason
- * cannot reach a renderer. The user gets a chat view that is empty for good and never says why.
+ * `adapter/src/pty/adapter.ts` emits `status { phase: "running", structured: false, reason: … }` for
+ * exactly this case, and `convert.ts`'s `status` branch used to keep `phase` and `detail` and drop
+ * everything else, so the reason could not reach a renderer: the user got `[status] running` over a
+ * chat view that would stay empty for the life of the session, beside a perfectly healthy terminal.
+ * The two "the client shows none of it" assertions below were pinned to that and are inverted here.
  */
-test("a pty binding with no transcript explains itself to the daemon and not to the user", async ({ page }) => {
+test("a pty binding with no transcript explains itself, in the chat view that has nothing in it", async ({ page }) => {
   test.setTimeout(300_000);
 
   await bootAgainstRealDaemon(page, { withTranscript: false });
@@ -651,11 +688,13 @@ test("a pty binding with no transcript explains itself to the daemon and not to 
     .toEqual(["no transcript path; terminal bytes only"]);
 
   await show(page, "Chat", summary.sessionId);
-  await expect(page.getByText("[status] running")).toBeVisible({ timeout: 20_000 });
-  // ...and the client shows the phase and throws the reason away.
-  await expect(page.getByText(/terminal bytes only/)).toHaveCount(0);
-  await expect(page.getByText(/no transcript/i)).toHaveCount(0);
-  await shot(page, "pty-live-08-chat-blank-no-transcript-defect");
+  // ...and so does the client, where the conversation would have been - the daemon's own reason,
+  // verbatim, plus the pointer to the view that does work.
+  await expect(page.getByText(/terminal bytes only/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/no transcript to show/i)).toBeVisible();
+  // The bare phase line is gone: `[status] running` was the whole of what a user used to be told.
+  await expect(page.getByText("[status] running")).toHaveCount(0);
+  await shot(page, "pty-live-08-chat-says-why-there-is-no-transcript");
   // Deliberately *no* approval assertions here. This session never runs a tool, so "no Allow button
   // appeared" would hold in a build where approvals worked perfectly - a review called that out, and
   // it was right. The approvals claim is made on a session that really uses a tool, below.

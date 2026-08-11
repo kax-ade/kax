@@ -30,6 +30,24 @@ const APPROX_NODE_BUDGET = 512;
 const APPROX_DEPTH_BUDGET = 8;
 /** Flat charge for a non-string scalar (number/bool/null) — V8 pays roughly this. */
 const APPROX_SCALAR_BYTES = 16;
+/**
+ * How many un-matched senders a session remembers. See {@link Session.expectUserMessage}.
+ *
+ * Small on purpose: these are turns typed through CADRE that the transcript has not reported yet,
+ * and the CLI writes a submitted turn within about half a second (measured). More than a handful
+ * outstanding means they are not coming — a message the TUI never submitted, or a transcript that is
+ * not being written — and holding those forever is a leak, not a longer memory.
+ */
+const MAX_PENDING_AUTHORS = 16;
+/**
+ * How long a parked sender is still believed to belong to the next matching turn.
+ *
+ * Measured: a real `claude` writes a submitted turn to its transcript within about 450 ms, and the
+ * tail normalizes it a few hundred milliseconds after that. A minute is well over a hundred times
+ * that, and short enough that a name cannot outlive the message it was parked for and be spent on an
+ * identical one typed later at the terminal by somebody else.
+ */
+const PENDING_AUTHOR_TTL_MS = 60_000;
 
 /** Wraps one AgentSession: owns sessionId + monotonic seq, builds protocol session.events,
  * retains a bounded ring of emitted events for replay-on-attach. */
@@ -41,6 +59,9 @@ export class Session {
   private readonly bufferLimit: number;
   private readonly bufferBytesLimit: number;
   private readonly onClose?: (sessionId: string, status: "ended" | "error") => void;
+  /** Senders of turns typed through CADRE, waiting for the tail to report them. See
+   * {@link expectUserMessage}. */
+  private readonly pendingAuthors: { userId: string; name: string; text: string; at: number }[] = [];
 
   constructor(
     readonly sessionId: string,
@@ -120,7 +141,7 @@ export class Session {
     let status: "ended" | "error" = "ended";
     try {
       for await (const ev of this.agent.events) {
-        this.emitEvent(ev.kind, ev.data);
+        this.emitEvent(ev.kind, this.attributed(ev));
       }
     } catch (err) {
       status = "error";
@@ -164,6 +185,69 @@ export class Session {
    * so late-joiners replay who-said-what. Does NOT forward to the agent. */
   emitUserMessage(userId: string, name: string, text: string): void {
     this.emitEvent("user_message", { userId, name, text });
+  }
+
+  /**
+   * "The next `user_message` reading exactly this text is theirs" — attribution for a mode where the
+   * log's only writer cannot know it.
+   *
+   * In `pty` mode §7.2 R2 forbids emitting a turn when it is sent, and the vendor transcript the tail
+   * reads records no identity at all, so a turn typed in CADRE came back anonymous and rendered as
+   * somebody else's to the very person who typed it. This is the missing half: the caller (the
+   * manager, which knows the sender) parks an identity, and {@link attributed} spends it on the
+   * matching event as it goes past.
+   *
+   * **Matched on the text, and only exactly.** A `clientMsgId` would be better and does not survive:
+   * the transcript is the vendor's file and carries nothing of ours. Text is what both sides have.
+   * A turn the CLI rewrote before writing it down (a slash command expanded) simply does not match
+   * and stays unattributed, which is the honest outcome — the alternative, spending the oldest
+   * pending identity on whatever arrives, would eventually put one person's name on another's words.
+   *
+   * The queue is FIFO among equal texts and bounded: an entry that never matches (a message the CLI
+   * never submitted, a session whose transcript is dead) would otherwise sit here for the life of the
+   * daemon, and the oldest is dropped rather than the newest, because the newest is the one still
+   * plausibly in flight.
+   */
+  expectUserMessage(userId: string, name: string, text: string): void {
+    this.dropStaleAuthors();
+    this.pendingAuthors.push({ userId, name, text, at: Date.parse(this.now()) });
+    while (this.pendingAuthors.length > MAX_PENDING_AUTHORS) this.pendingAuthors.shift();
+  }
+
+  /**
+   * Forget identities whose turn never came back. See {@link PENDING_AUTHOR_TTL_MS}.
+   *
+   * Not merely hygiene: an entry that is never matched is an entry that can be matched by the *wrong*
+   * event later. A message the CLI swallowed (a trust dialog took the keystrokes, the send failed
+   * after the text was typed) leaves a name parked against a string, and somebody typing the same
+   * words at the terminal an hour later would be handed that name. A turn is written within about
+   * half a second of being submitted, so anything this old is not the turn it was parked for.
+   */
+  private dropStaleAuthors(): void {
+    if (this.pendingAuthors.length === 0) return;
+    const cutoff = Date.parse(this.now()) - PENDING_AUTHOR_TTL_MS;
+    // `Date.parse` of an injected clock can be NaN in a test that hands back a fixed label; NaN
+    // comparisons are false, so a bad clock keeps entries rather than dropping them all.
+    while (this.pendingAuthors.length > 0 && this.pendingAuthors[0]!.at < cutoff) this.pendingAuthors.shift();
+  }
+
+  /**
+   * Fill in the author of a tail-derived `user_message`, when this session parked one for it.
+   *
+   * Deliberately narrow: only `user_message`, only when the event carries **no** identity of its
+   * own, and only on an exact text match. Anything else is passed through untouched — this is a
+   * field being filled in on the way past, not a rewrite of the log (I4: the tail stays the sole
+   * writer, and it wrote everything here except the name).
+   */
+  private attributed(ev: NormalizedEvent): unknown {
+    if (ev.kind !== "user_message" || this.pendingAuthors.length === 0) return ev.data;
+    const data = ev.data as { text?: unknown; userId?: unknown } | undefined;
+    if (typeof data?.text !== "string" || data.userId !== undefined) return ev.data;
+    this.dropStaleAuthors();
+    const index = this.pendingAuthors.findIndex((pending) => pending.text === data.text);
+    if (index === -1) return ev.data;
+    const [author] = this.pendingAuthors.splice(index, 1);
+    return { ...data, userId: author!.userId, name: author!.name };
   }
 
   respondPermission(

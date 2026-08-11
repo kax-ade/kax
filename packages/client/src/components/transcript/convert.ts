@@ -54,7 +54,16 @@ export const DATA_PART = {
   unknown: "data-cadre-unknown",
 } as const;
 
-export type CadreStatusData = { phase: string; detail?: unknown };
+/**
+ * `structured` and `reason` are the *degradation* half of a status, and dropping them was defect #93.
+ *
+ * A `pty` binding with no transcript to tail emits
+ * `status { phase: "running", structured: false, reason: … }` precisely so the silence is explained
+ * (`adapter/src/pty/adapter.ts`) - and this converter used to keep `phase` and `detail` and discard
+ * the rest, so the client rendered `[status] running` over a chat view that would stay empty for the
+ * life of the session, with a perfectly healthy terminal beside it. The reason is the whole message.
+ */
+export type CadreStatusData = { phase: string; detail?: unknown; structured?: boolean; reason?: string };
 export type CadreTranscriptLineData = { text: string; parsed?: unknown };
 export type CadreErrorData = { message: string };
 /** Informational only - the interactive approval lives in the pinned `PermissionPrompt` (§8.2). */
@@ -353,6 +362,10 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       case "status": {
         const data: CadreStatusData = { phase: str(d.phase, "status") };
         if (d.detail !== undefined) data.detail = d.detail;
+        // Carried, not folded into `detail`: a renderer has to be able to *style* the difference
+        // between "here is what happened" and "this view is degraded, and here is why".
+        if (typeof d.structured === "boolean") data.structured = d.structured;
+        if (typeof d.reason === "string" && d.reason.length > 0) data.reason = d.reason;
         out.push(dataMessage(id(), DATA_PART.status, data));
         break;
       }

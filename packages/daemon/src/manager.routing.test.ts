@@ -43,7 +43,16 @@ describe("SessionManager routing", () => {
     await flush();
     expect(out).toEqual([
       // OUT_OF_BAND_SEQ, not 0: a refusal has no position in the session's numbered stream.
-      { type: "session.event", sessionId: "ghost", seq: OUT_OF_BAND_SEQ, ts: "T", event: { kind: "error", data: { message: "unknown session ghost" } } },
+      // `requestId` echoes the refused command's `clientMsgId`, which is what lets a client hand the
+      // typed message back instead of leaving the reader to retype it from memory.
+      {
+        type: "session.event",
+        sessionId: "ghost",
+        seq: OUT_OF_BAND_SEQ,
+        ts: "T",
+        event: { kind: "error", data: { message: "unknown session ghost" } },
+        requestId: "c-2",
+      },
     ]);
   });
 

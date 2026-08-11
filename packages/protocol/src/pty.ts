@@ -113,6 +113,101 @@ export const PtyInput = z.object({
 export type PtyInputMsg = z.infer<typeof PtyInput>;
 
 /**
+ * One *report* a terminal emulator sends upstream on its own initiative — an answer, not a keystroke.
+ *
+ * Every alternative below is unreachable from a keyboard, which is the property that makes this
+ * classification safe to act on (see {@link isTerminalReportOnly}):
+ *
+ * - `CSI I` / `CSI O` — **focus in/out** (DECSET 1004). The whole reason this function exists:
+ *   measured against `claude` 2.1.218 in the shipping client, the only unsolicited `pty.input` a
+ *   terminal view sends is a pair of `ESC [ I`. The TUI turns focus reporting *on*, xterm.js reports
+ *   focus through the same `onData` as a keystroke, and the daemon then read "somebody is typing".
+ * - `CSI ? … c` / `CSI > … c` — Primary/Secondary Device Attributes **replies**. The private-marker
+ *   prefix is required: a bare `CSI c` is the *request*, which a program sends downstream.
+ * - `CSI <digits> n`, `CSI ? <digits> n` — Device Status Report replies (`CSI 0 n`).
+ * - `CSI [?]<digits> $ y` — DECRPM, the reply to a DECRQM mode query.
+ * - `CSI <digits> t` — the window/cell/text-area size reports xterm.js sends for `CSI 14/16/18 t`.
+ * - `DCS [01] $ r … ST` — DECRPSS, the reply to DECRQSS. The payload is restricted to the characters
+ *   the settings it can report are spelled with, so the sequence cannot smuggle arbitrary text.
+ * - `OSC <n> ; rgb:… ST` — the colour report for an `OSC 10/11/…` query.
+ *
+ * **Cursor Position Report (`CSI <row> ; <col> R`) is deliberately absent**, and its absence is the
+ * one interesting decision here. It is the single report a keyboard *can* also produce: xterm encodes
+ * modified F3 as `CSI 1 ; 2 R`, and nothing in the bytes distinguishes that keystroke from a cursor at
+ * row 1, column 2. Admitting it would let one keypress bypass the turn lease; excluding it means that
+ * *if* a future TUI asks for the cursor position, the reply claims the keyboard again and this defect
+ * returns for that CLI. Between a re-appearing nuisance and an unarbitrated keystroke, the nuisance
+ * wins — and it is why this is an allowlist rather than "anything that starts with ESC".
+ */
+/**
+ * Above this, a chunk is not an answer whatever it looks like.
+ *
+ * The longest report the grammar admits is a few dozen bytes, and a terminal emits them one or two
+ * at a time. The cap is what keeps this cheap on the path it actually sits on: `pty.input` carries
+ * pastes of up to 48 KiB, and a chunk that size can be rejected on its length instead of being
+ * decoded and scanned. It is a second bound as well as an optimisation — nothing large can be
+ * *shaped* like an answer, however many reports it concatenates.
+ */
+const MAX_REPORT_BYTES = 256;
+
+const TERMINAL_REPORT = new RegExp(
+  "^(?:"
+  + "\\x1b\\[[IO]"
+  + "|\\x1b\\[[?>][0-9;]*c"
+  + "|\\x1b\\[\\??[0-9][0-9;]*n"
+  + "|\\x1b\\[\\??[0-9][0-9;]*\\$y"
+  + "|\\x1b\\[[0-9][0-9;]*t"
+  + "|\\x1bP[01]\\$r[0-9;\"' pqrm]*\\x1b\\\\"
+  + "|\\x1b\\][0-9]{1,3};rgb:[0-9a-fA-F/]+(?:\\x1b\\\\|\\x07)"
+  + ")",
+);
+
+/**
+ * Is this chunk **nothing but** terminal reports — i.e. did the emulator write it, rather than a
+ * person (§7.2 R3)?
+ *
+ * The question matters because `pty.input` carries both. A terminal view opened to *read* still
+ * answers the program's questions, and `cadred` used to take that as an act of typing: the reader
+ * took the turn lease without touching the keyboard, every other participant was refused for the
+ * next 70 seconds, and the status bar claimed "You hold the keyboard" about something they did not
+ * do. Arbitrating writers is the whole point of R3, so counting the emulator as a writer defeats it.
+ *
+ * **Whole-chunk, and that is the security property.** One non-report byte anywhere — a `\r` appended
+ * to a focus report, a keystroke batched behind it — makes the whole chunk ordinary input again, so
+ * nothing can ride in behind a report. Everything the grammar admits is unreachable from a keyboard:
+ * a client that lies here cannot type a character, press Return, or send a control code.
+ *
+ * **What it *can* do, stated rather than implied.** Nothing here correlates an answer with a question,
+ * because nothing in this process saw the question — the query went to the emulators, not through the
+ * daemon. So a participant who is already allowed to write (an observer is refused before this is
+ * consulted) can deliver an *unsolicited* answer while somebody else holds the keyboard: a fabricated
+ * terminal size, a fabricated colour, a device-attributes reply for a query nobody made. A TUI may act
+ * on one — redraw at the wrong width, say. That is a nuisance available only to a collaborator, who
+ * can take the turn legitimately anyway; the alternative, admitting only the one report a `claude`
+ * was measured to send, re-creates the original defect for every other CLI and emulator. The
+ * narrowing that would remove it is query correlation, which needs the daemon to parse the *output*
+ * stream, and that is a bigger instrument than this problem justifies today.
+ *
+ * Empty is **not** a report: an empty write is not an answer to anything, and treating it as one
+ * would hand every client a free "does this session exist" probe that skips the lease.
+ */
+export function isTerminalReportOnly(bytes: Uint8Array): boolean {
+  if (bytes.length === 0 || bytes.length > MAX_REPORT_BYTES) return false;
+  // One char per byte, by hand rather than through `Buffer` (this package is imported by the browser
+  // client) or `TextDecoder` (which would fold invalid UTF-8 into U+FFFD and could merge two bytes
+  // into one character). The grammar is pure ASCII, so a 1:1 mapping is both exact and sufficient:
+  // anything above 0x7f simply fails to match, which is the answer it should get.
+  let rest = "";
+  for (const byte of bytes) rest += String.fromCharCode(byte);
+  while (rest.length > 0) {
+    const match = TERMINAL_REPORT.exec(rest);
+    if (match === null) return false;
+    rest = rest.slice(match[0].length);
+  }
+  return true;
+}
+
+/**
  * What a late joiner needs to render a coherent screen (§7.4).
  *
  * `dataB64` is a byte prefix chosen so that replaying it into a fresh terminal reproduces the

@@ -475,3 +475,103 @@ describe("controller pty refusals", () => {
     expect(store.getState().sendFailures.size).toBe(0);
   });
 });
+
+/**
+ * A **refused chat message**, handed back with the words that were typed.
+ *
+ * The half `send()`'s own failure callback cannot cover: that one fires when the *transport* could
+ * not carry the command, and a daemon-side refusal is the opposite case - the command arrived and was
+ * turned down. It comes back as an ordinary error event, so the reader used to get "Alice holds the
+ * turn" and an empty composer, with their message gone: assistant-ui clears the composer on submit,
+ * and at that instant the draft exists nowhere else in the app.
+ *
+ * `cadred` now echoes the refused `session.input`'s `clientMsgId` as `SessionEvent.requestId`, which
+ * is what makes this a correlation and not a guess.
+ */
+describe("controller input refusals", () => {
+  const refusalFor = (sessionId: string, message: string, requestId?: string): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId,
+    seq: -1,
+    ts: "t",
+    event: { kind: "error", data: { message } },
+    ...(requestId === undefined ? {} : { requestId }),
+  });
+
+  const sentIdFor = (engine: ReturnType<typeof fakeEngine>): string => {
+    const input = engine.sent.find((c) => c.type === "session.input");
+    return (input as { clientMsgId: string }).clientMsgId;
+  };
+
+  it("hands the typed message back when the daemon refuses it", async () => {
+    const { store, engine, controller } = await connected();
+
+    controller.sendInput("s-1", "this must not be retyped from memory");
+    engine.fire(refusalFor("s-1", "ALICE holds the turn; acquire it before writing", sentIdFor(engine)));
+
+    expect(store.getState().sendFailures.get("s-1")).toEqual({
+      sessionId: "s-1",
+      what: "Your message was not sent",
+      reason: "ALICE holds the turn; acquire it before writing",
+      draft: "this must not be retyped from memory",
+    });
+  });
+
+  it("hands nothing back for an error that names no message of ours", async () => {
+    // A refused rebind, a refused takeover, another client's refusal: all arrive on this connection,
+    // and none of them is evidence that *this* message failed. With a terminal open they still get
+    // the untargeted notice; without one they stay where they were, in the transcript.
+    const { store, engine, controller } = await connected();
+
+    controller.sendInput("s-1", "a message that went through");
+    engine.fire(refusalFor("s-1", "no idle turn to rebind"));
+
+    expect(store.getState().sendFailures.size).toBe(0);
+  });
+
+  it("spends the correlation once, so a later error does not re-report a delivered message", async () => {
+    const { store, engine, controller } = await connected();
+    controller.sendInput("s-1", "the refused one");
+    const id = sentIdFor(engine);
+    engine.fire(refusalFor("s-1", "observer role is read-only", id));
+    store.getState().setSendFailure("s-1");
+
+    engine.fire(refusalFor("s-1", "observer role is read-only", id));
+
+    expect(store.getState().sendFailures.size).toBe(0);
+  });
+
+  it("ignores a matching id that names a different session", async () => {
+    // `emitError` **broadcasts** two of the refusals it stamps (an unknown session, a read-only
+    // mirror), so a second tab signed in as the same user puts its own `clientMsgId` on this
+    // connection's wire. If the two ever mint the same id, an error about *their* session must not
+    // hand back *this* session's delivered message.
+    const { store, engine, controller } = await connected();
+    controller.sendInput("s-1", "this one really went through");
+
+    engine.fire(refusalFor("s-2", "unknown session s-2", sentIdFor(engine)));
+
+    expect(store.getState().sendFailures.size).toBe(0);
+  });
+
+  it("mints ids a second client cannot collide with by counting", async () => {
+    const a = await connected();
+    const b = await connected();
+    a.controller.sendInput("s-1", "from one tab");
+    b.controller.sendInput("s-1", "from the other");
+    expect(sentIdFor(a.engine)).not.toBe(sentIdFor(b.engine));
+  });
+
+  it("reports the refusal against the session that was written to", async () => {
+    // Scoped per session in both directions: one session's refusal must not erase another's draft.
+    const { store, engine, controller } = await connected();
+    controller.sendInput("s-1", "for one");
+    const first = sentIdFor(engine);
+    controller.sendInput("s-2", "for the other");
+
+    engine.fire(refusalFor("s-1", "ALICE holds the turn", first));
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("for one");
+    expect(store.getState().sendFailures.get("s-2")).toBeUndefined();
+  });
+});

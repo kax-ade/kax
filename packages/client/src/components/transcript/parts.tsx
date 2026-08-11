@@ -468,6 +468,47 @@ const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({
 );
 
 /**
+ * **Why this chat view has no conversation in it** - rendered where the conversation would be.
+ *
+ * `pty` mode has two channels (§3.1): the terminal's bytes, and the vendor's own transcript, which
+ * is the *only* source of structured events. When the second one is missing or dead, chat is empty
+ * for the life of the session while the terminal beside it looks perfectly healthy - which reads as
+ * a broken app, and is the single hardest thing about this mode to diagnose from the outside.
+ *
+ * The daemon has always said so (`status { structured: false, reason }`, emitted for exactly this).
+ * What was missing was anywhere for it to land: the converter kept `phase` and dropped the rest, so
+ * the user got `[status] running` and no explanation. This is that place.
+ *
+ * Deliberately a **transcript entry** and not a banner. It happened at a moment - the binding
+ * started without a structure channel, or ten seconds after a message was typed nothing had been
+ * written - and the recovery notice that may follow it only makes sense in sequence. A pinned banner
+ * would also have to be dismissed, and it would still be there after the thing it describes healed.
+ *
+ * Left-aligned prose rather than a centred `[status] …` line, and coloured: this is the one status
+ * a reader has to actually read, and it is the difference between "no data yet" and "no data ever".
+ */
+function StructureNotice({ structured, reason }: { structured: boolean; reason?: string }) {
+  const headline = structured
+    ? "Chat is receiving this session's transcript again."
+    : "This session's chat has no transcript to show.";
+  // The reason is the daemon's own sentence and is not written to be concatenated - it ends without
+  // punctuation, and running the hint straight onto it produced "…terminal bytes only The terminal
+  // view still…". Terminated here rather than there: the wording belongs to whoever emitted it.
+  const detail = reason === undefined ? undefined : /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  return (
+    <Meta justify="left" className={structured ? "text-ok" : "text-warn"}>
+      <span className="font-medium">{headline}</span>
+      {detail === undefined ? null : <span className="text-muted-foreground">{` ${detail}`}</span>}
+      {structured ? null : (
+        <span className="text-muted-foreground">
+          {" The terminal view still shows everything the agent does."}
+        </span>
+      )}
+    </Meta>
+  );
+}
+
+/**
  * A status line, and its detail when it carries one.
  *
  * The detail is where the mirror normalizers put content that has no better home: a model's
@@ -480,6 +521,7 @@ const TranscriptLinePart: DataMessagePartComponent<CadreTranscriptLineData> = ({
  */
 const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
   const summary = `[status] ${data.phase}`;
+  if (data.structured !== undefined) return <StructureNotice structured={data.structured} reason={data.reason} />;
   if (data.detail === undefined || data.detail === null) return <Meta>{summary}</Meta>;
   const text = typeof data.detail === "string" ? data.detail : prettyJson(data.detail);
   if (!text) return <Meta>{summary}</Meta>;

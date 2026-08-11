@@ -45,6 +45,8 @@ interface StartedPty {
   pty: FakePty;
   session: AgentSession;
   sends: string[];
+  /** Push a normalized event as the transcript tail would, which is the only writer of the log (I4). */
+  tail: (event: NormalizedEvent) => void;
   /** End the agent's event stream, as a CLI exiting on its own does. */
   end: () => void;
 }
@@ -72,7 +74,7 @@ function ptyAdapter(options: { id?: string; pid?: number } = {}): {
         async respondPermission() {},
         async stop() { queue.close(); },
       };
-      starts.push({ opts, pty, session, sends, end: () => queue.close() });
+      starts.push({ opts, pty, session, sends, tail: (event) => queue.push(event), end: () => queue.close() });
       return session;
     },
   };
@@ -726,6 +728,70 @@ describe("every byte write is lease-gated, server-side (§7.2 R3)", () => {
     // `send()` in pty mode is a byte write; a second writer must go through the same arbiter.
     expect(starts[0]?.sends).toEqual([]);
     expect(h.errors("b").join()).toMatch(/holds the turn/);
+    /**
+     * ...and the refusal **names the message it refused**.
+     *
+     * Without this the reader was told "Alice holds the turn" and their own words were gone:
+     * assistant-ui clears the composer on send, the client's `failure` callback only fires when the
+     * *transport* could not carry the command, and a daemon-side refusal arrives as an ordinary
+     * error event that nothing could tie back to a particular send. `SessionEvent.requestId` already
+     * exists to correlate an out-of-band event with the command that caused it.
+     */
+    const refusal = h.replies("b")
+      .find((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "error");
+    expect(refusal?.requestId).toBe("m-1");
+    await h.mgr.stopAll();
+  });
+
+  /**
+   * **A terminal answering the program is not a person typing.**
+   *
+   * Measured against a real `claude` 2.1.218 through the shipping client: opening a terminal view
+   * sends two `ESC [ I` focus reports and no other unsolicited `pty.input`. Both used to take the
+   * turn lease, so opening a terminal *to read* locked every other participant out for 70 seconds
+   * and the status bar claimed "You hold the keyboard" about an act nobody performed.
+   */
+  it("does not hand the keyboard to a reader whose terminal merely answered the program", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64(`${ESC}[I`) }, h.ctxFor("a", "alice"));
+    await flush();
+    // Delivered - the program asked for it, and a viewer that swallowed the answer would be a
+    // broken terminal rather than a careful one.
+    expect(latest().pty.written()).toBe(`${ESC}[I`);
+    // ...and nobody was announced as holding anything.
+    expect(h.events.filter((e) => e.type === "turn")).toEqual([]);
+    // ...so the next person to actually type is not refused.
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("x") }, h.ctxFor("b", "bob"));
+    await flush();
+    expect(h.errors("b")).toEqual([]);
+    expect(latest().pty.written()).toBe(`${ESC}[Ix`);
+    await h.mgr.stopAll();
+  });
+
+  it("still gates a keystroke that arrives in the same chunk as a report", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    // The forgery the whole-chunk rule closes: a genuine report with a Return appended to it.
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64(`${ESC}[I\r`) }, h.ctxFor("a", "alice"));
+    await flush();
+    expect(h.events.filter((e) => e.type === "turn")).toHaveLength(1);
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64(`${ESC}[I\r`) }, h.ctxFor("b", "bob"));
+    await flush();
+    expect(h.errors("b").join()).toMatch(/holds the turn/);
+    expect(latest().pty.written()).toBe(`${ESC}[I\r`);
+    await h.mgr.stopAll();
+  });
+
+  it("keeps an observer read-only, reports included - that rule is about who may write", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "obs", role: "observer" }, h.ctxFor("conn", "u"));
+    await flush();
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64(`${ESC}[I`) }, h.ctxFor("o", "obs"));
+    await flush();
+    expect(latest().pty.written()).toBe("");
+    expect(h.errors("o").join()).toMatch(/observer role is read-only/);
     await h.mgr.stopAll();
   });
 
@@ -757,6 +823,87 @@ describe("no optimistic rendering in pty mode (§7.2 R2)", () => {
     // cannot reconcile the two because the transcript does not carry it.
     const userTurns = h.events.filter((e) => e.type === "session.event" && e.event.kind === "user_message");
     expect(userTurns).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  /**
+   * R2 forbids *emitting* a turn on send. It does not forbid remembering who sent one.
+   *
+   * The vendor transcript records no identity, so the `user_message` the tail produces carries text
+   * and nothing else - and every reader, the sender included, saw their own turn rendered as
+   * somebody else's. The sender is parked on send and stamped onto the tail's own event as it goes
+   * past: still one turn, still written by the tail (I4), now with a name on it.
+   */
+  it("stamps the sender onto the turn the tail reports back", async () => {
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "alice", text: "hello agent", clientMsgId: "m-1" },
+      h.ctxFor("conn", "alice"),
+    );
+    await flush();
+    // Nothing yet - the log still has exactly one writer.
+    expect(h.events.filter((e) => e.type === "session.event" && e.event.kind === "user_message")).toEqual([]);
+    starts[0]!.tail({ kind: "user_message", data: { text: "hello agent" } });
+    await flush();
+    const turns = h.events.filter((e) => e.type === "session.event" && e.event.kind === "user_message");
+    expect(turns).toHaveLength(1);
+    expect((turns[0] as SessionEventMsg).event.data)
+      .toEqual({ text: "hello agent", userId: "alice", name: "ALICE" });
+    await h.mgr.stopAll();
+  });
+
+  it("attributes each sender's own turn, and only theirs", async () => {
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "alice", text: "from alice", clientMsgId: "m-1" },
+      h.ctxFor("a", "alice"),
+    );
+    await flush();
+    h.mgr.handle({ type: "turn.release", sessionId: "s-1" }, h.ctxFor("a", "alice"));
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "bob", text: "from bob", clientMsgId: "m-2" },
+      h.ctxFor("b", "bob"),
+    );
+    await flush();
+    // Reported by the tail in the other order, which is what makes this a match rather than a queue.
+    starts[0]!.tail({ kind: "user_message", data: { text: "from bob" } });
+    starts[0]!.tail({ kind: "user_message", data: { text: "from alice" } });
+    // ...and a turn typed in the TUI itself, which nobody can attribute and which must not be given
+    // a name that happens to be waiting.
+    starts[0]!.tail({ kind: "user_message", data: { text: "typed at the terminal" } });
+    await flush();
+    const turns = h.events
+      .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "user_message")
+      .map((e) => e.event.data);
+    expect(turns).toEqual([
+      { text: "from bob", userId: "bob", name: "BOB" },
+      { text: "from alice", userId: "alice", name: "ALICE" },
+      { text: "typed at the terminal" },
+    ]);
+    await h.mgr.stopAll();
+  });
+
+  it("forgets a sender whose turn never came back, rather than spending it later", async () => {
+    // The mis-attribution an unbounded park would allow: a message the CLI swallowed (a trust dialog
+    // took the keystrokes, the send failed after the text was typed) leaves a name against a string,
+    // and somebody typing the same words at the terminal an hour later would be handed that name.
+    let clock = Date.parse("2026-08-11T00:00:00.000Z");
+    const { adapter, starts } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { now: () => new Date(clock).toISOString() });
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "alice", text: "the same words", clientMsgId: "m-1" },
+      h.ctxFor("a", "alice"),
+    );
+    await flush();
+    clock += 10 * 60_000;
+    starts[0]!.tail({ kind: "user_message", data: { text: "the same words" } });
+    await flush();
+    const turns = h.events
+      .filter((e): e is SessionEventMsg => e.type === "session.event" && e.event.kind === "user_message")
+      .map((e) => e.event.data);
+    expect(turns).toEqual([{ text: "the same words" }]);
     await h.mgr.stopAll();
   });
 

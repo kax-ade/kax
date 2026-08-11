@@ -3,7 +3,7 @@ import { ClientCommand, DaemonEvent, EventKind } from "./index.js";
 import { BindingSpec, RebindTarget, rebindTier, SpawnArgs } from "./binding.js";
 import {
   DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS, PTY_OUTPUT_BINARY_TYPE, PtyActivity, PtyAttach, PtyInput,
-  PtyOutput, PtySnapshot, ptyStreamRequestId,
+  PtyOutput, PtySnapshot, isTerminalReportOnly, ptyStreamRequestId,
 } from "./pty.js";
 import { BinaryFrameHeader } from "./binary.js";
 import { FS_READ_CHUNK, FS_WRITE_CHUNK } from "./fs.js";
@@ -146,5 +146,64 @@ describe("terminal size as a binding property (§7.3)", () => {
     expect(SpawnArgs.safeParse({ cols: 100_000 }).success).toBe(false);
     expect(SpawnArgs.safeParse({ rows: "24" }).success).toBe(false);
     expect(BindingSpec.safeParse({ vendor: "claude", mode: "pty", rows: 0 }).success).toBe(false);
+  });
+});
+
+/**
+ * The emulator's own answers, told apart from a person's keystrokes (§7.2 R3).
+ *
+ * Measured rather than imagined: opening a terminal view on a real `claude` 2.1.218 through the
+ * shipping client sends exactly two unsolicited `pty.input` chunks, both `ESC [ I` - xterm.js
+ * reporting focus through the same `onData` a keystroke arrives on. `cadred` took that as an act of
+ * typing and handed the reader a 70-second turn lease they never asked for.
+ */
+describe("isTerminalReportOnly (§7.2 R3)", () => {
+  const bytes = (text: string): Uint8Array => Uint8Array.from(text, (c) => c.charCodeAt(0));
+
+  it("accepts the reports a terminal emulator sends upstream on its own", () => {
+    // The measured one, and the only one this CLI actually produces.
+    expect(isTerminalReportOnly(bytes("\u001b[I"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001b[O"))).toBe(true);
+    // Two in one chunk is still nothing but reports.
+    expect(isTerminalReportOnly(bytes("\u001b[I\u001b[O"))).toBe(true);
+    // Device attributes: xterm.js answers DA1 with `CSI ? 1 ; 2 c`, DA2 with `CSI > 0 ; 276 ; 0 c`.
+    expect(isTerminalReportOnly(bytes("\u001b[?1;2c"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001b[>0;276;0c"))).toBe(true);
+    // Device status, mode report, window size report, DECRPSS, colour report.
+    expect(isTerminalReportOnly(bytes("\u001b[0n"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001b[?2004;1$y"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001b[8;36;120t"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001bP1$r0m\u001b\\"))).toBe(true);
+    expect(isTerminalReportOnly(bytes("\u001b]11;rgb:1e1e/1e1e/1e1e\u001b\\"))).toBe(true);
+  });
+
+  it("refuses everything a person can type", () => {
+    expect(isTerminalReportOnly(bytes("a"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("\\r"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("\\u0003"))).toBe(false);
+    // Arrow keys, function keys and their modified forms are CSI too - none of them is a report.
+    expect(isTerminalReportOnly(bytes("\u001b[A"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("\u001b[3~"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("\u001bOR"))).toBe(false);
+    // A bare `CSI c` is the *request* a program sends; only a prefixed reply comes back upstream.
+    expect(isTerminalReportOnly(bytes("\u001b[c"))).toBe(false);
+    // Cursor Position Report is excluded on purpose: modified F3 is `CSI 1 ; 2 R`, and admitting it
+    // would let one keystroke past the turn lease. See the grammar's comment in `pty.ts`.
+    expect(isTerminalReportOnly(bytes("\u001b[1;2R"))).toBe(false);
+  });
+
+  it("is whole-chunk, so nothing rides in behind a report", () => {
+    // The forgery this closes: a real report with a keystroke appended to it.
+    expect(isTerminalReportOnly(bytes("\u001b[I\\r"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("\u001b[Ils -la\\r"))).toBe(false);
+    expect(isTerminalReportOnly(bytes("x\u001b[I"))).toBe(false);
+    // A DCS payload may only spell the settings DECRPSS reports - not arbitrary text.
+    expect(isTerminalReportOnly(bytes("\u001bP1$rrm -rf /\u001b\\"))).toBe(false);
+  });
+
+  it("calls an empty write, and anything big, ordinary input", () => {
+    expect(isTerminalReportOnly(new Uint8Array())).toBe(false);
+    // A paste is not an answer however it is shaped, and is rejected on its length alone.
+    expect(isTerminalReportOnly(bytes("\u001b[I".repeat(200)))).toBe(false);
   });
 });
