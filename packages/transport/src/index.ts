@@ -6,7 +6,7 @@ export {
   isBinaryFrame, toBinaryEnvelope, toBytes, toBytesAsync,
   type BinaryFrame,
 } from "./binary-frame.js";
-export { TransportServer, type TransportServerOptions } from "./server.js";
+export { TransportServer, isLoopbackAddress, type TransportServerOptions } from "./server.js";
 export { TransportClient, type BinaryCapableSocket, type ClientSocket, type SocketFactory } from "./client.js";
 export { canReceiveBinaryFrames } from "./session-transport.js";
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";

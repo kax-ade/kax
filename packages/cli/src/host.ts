@@ -16,6 +16,8 @@ import {
   PerforceProvider,
   ProjectManager,
   SessionManager,
+  ShellManager,
+  ShellProcessRegistry,
   SqliteConversationStore,
   TranscriptVault,
   VcsRegistry,
@@ -169,6 +171,7 @@ export interface SessionHostHandle {
   discovery?: MirrorDiscovery;
   projectManager: ProjectManager;
   fsManager: FsManager;
+  shellManager: ShellManager;
 }
 
 export function createSessionHost(options: SessionHostOptions = {}): SessionManager {
@@ -234,9 +237,23 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   if (options.onSessionKeyRotated !== undefined) managerDeps.onSessionKeyRotated = options.onSessionKeyRotated;
   if (mirrorConfig.maxLiveMirrors !== undefined) managerDeps.maxLiveMirrors = mirrorConfig.maxLiveMirrors;
   const manager = new SessionManager(managerDeps);
+  // Plain shell terminals. The role resolver is deliberately the *same* one the filesystem uses -
+  // relay principals get whatever the machine-level share said, everyone else is this machine's own
+  // user - and it is deliberately **not** the locality check. `ShellManager` requires both an
+  // owner-role principal and a server-verified local transport (`ReplyContext.local`, set from the
+  // accepted socket), so a relay principal that has been shared this machine as `owner` still cannot
+  // open a terminal on it. Two facts, two sources: the share table here, the peer address there.
+  const shellManager = new ShellManager({
+    roleFor: localOwnerRoleResolver((userId) => manager.machineRoleFor(userId)),
+    // A shell opened for a project starts in the project's directory; anything else starts in the
+    // user's home, which is where a terminal opened from a menu bar starts everywhere else.
+    cwdForProject: (projectId) => projectManager.listProjects().find((p) => p.projectId === projectId)?.path,
+    defaultCwd: () => homedir(),
+    registry: new ShellProcessRegistry(join(stateDir, "shells.json")),
+  });
   const availableVendors = () => registry.availableVendors();
   // --no-mirror (options.mirror === false) wins over config.json, which wins over the default on.
-  if (!options.mirror || mirrorConfig.enabled === false) return { manager, availableVendors, projectManager, fsManager };
+  if (!options.mirror || mirrorConfig.enabled === false) return { manager, availableVendors, projectManager, fsManager, shellManager };
   const discoveryOptions: ConstructorParameters<typeof MirrorDiscovery>[0] = {
     manager,
     machineId: options.machineId ?? "local",
@@ -251,7 +268,7 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   if (mirrorConfig.backfillBytes !== undefined) discoveryOptions.backfillBytes = mirrorConfig.backfillBytes;
   if (mirrorConfig.rescanMs !== undefined) discoveryOptions.rescanMs = mirrorConfig.rescanMs;
   const discovery = new MirrorDiscovery(discoveryOptions);
-  return { manager, availableVendors, discovery, projectManager, fsManager };
+  return { manager, availableVendors, discovery, projectManager, fsManager, shellManager };
 }
 
 async function jsonlFiles(root: string): Promise<string[]> {

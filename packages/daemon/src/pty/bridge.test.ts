@@ -4,7 +4,7 @@ import type { BinaryFrameHeaderMsg, DaemonEventMsg, PtyActivityMsg, PtyOutputMsg
 import { decodeBinaryFrame, encodeBinaryFrame } from "@cadre/transport";
 import {
   DEFAULT_PTY_COALESCE_MS, DEFAULT_PTY_IDLE_DEBOUNCE_MS, MAX_PENDING_BATCH_BYTES, PtyBridge,
-  type PtyBridgeOptions, type PtySubscriber,
+  type BridgeActivityMsg, type PtyBridgeOptions, type PtySubscriber,
 } from "./bridge.js";
 
 const bytes = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "utf8"));
@@ -115,11 +115,11 @@ function harness(options: Omit<PtyBridgeOptions, "scheduleTimeout"> & { pausable
   bridge: PtyBridge;
   channel: FakeChannel;
   advance: (ms: number) => void;
-  broadcast: PtyActivityMsg[];
+  broadcast: BridgeActivityMsg[];
 } {
   const clock = fakeClock();
   const channel = fakeChannel({ pausable: options.pausable !== false });
-  const broadcast: PtyActivityMsg[] = [];
+  const broadcast: BridgeActivityMsg[] = [];
   const bridge = new PtyBridge("s-1", channel, {
     ...options,
     scheduleTimeout: clock.schedule,
@@ -648,5 +648,95 @@ describe("the bridge stops when the binding does", () => {
     expect(channel.pauses()).toBe(1);
     bridge.dispose();
     expect(channel.resumes()).toBe(1);
+  });
+});
+
+/**
+ * The same bridge, serving a **shell**.
+ *
+ * §3 of the shell design: every internal key gains the kind, not just the stamped message. What is
+ * checked here is the stamping half - that a shell never travels as a `pty.*` message with an absent
+ * session id, which is what would let it into session bookkeeping.
+ */
+describe("a shell target", () => {
+  function shellBridge(options: PtyBridgeOptions = {}, channelOverrides: Partial<PtyChannel> = {}) {
+    const clock = fakeClock();
+    const channel = fakeChannel();
+    Object.assign(channel, channelOverrides);
+    const broadcast: BridgeActivityMsg[] = [];
+    const bridge = new PtyBridge({ kind: "shell", terminalId: "t-1" }, channel, {
+      coalesceMs: 0,
+      ...options,
+      scheduleTimeout: clock.schedule,
+      now: () => "T",
+      onActivity: (activity) => broadcast.push(activity),
+    });
+    return { bridge, channel, broadcast, advance: clock.advance };
+  }
+
+  it("stamps its snapshot, output and activity with a terminal id and no session id", () => {
+    const { bridge, channel, broadcast } = shellBridge();
+    const viewer = sink();
+    bridge.attach("c-1", viewer.subscriber);
+    channel.emit("hello");
+    expect(viewer.frames.map((f) => f.type)).toEqual(["shell.snapshot", "shell.activity", "shell.output"]);
+    for (const frame of viewer.frames) {
+      expect("sessionId" in frame, frame.type).toBe(false);
+      expect((frame as { terminalId?: string }).terminalId).toBe("t-1");
+    }
+    expect(broadcast.every((a) => a.type === "shell.activity")).toBe(true);
+    bridge.dispose();
+  });
+
+  it("gives its binary frames a stream id that cannot be read as a session's", () => {
+    const { bridge, channel } = shellBridge();
+    const viewer = sink({ binary: true });
+    bridge.attach("c-1", viewer.subscriber);
+    channel.emit("bytes");
+    expect(viewer.binary).toHaveLength(1);
+    expect(viewer.binary[0]!.header).toMatchObject({ type: "shell.output", requestId: "shell:t-1" });
+    // The relay routes a binary frame by `sessionId`. A sessionless stream carrying one would be
+    // routed by somebody else's session membership.
+    expect(viewer.binary[0]!.header.sessionId).toBeUndefined();
+    bridge.dispose();
+  });
+
+  it("tells a cut-loose shell subscriber on its own channel, not through session.event", () => {
+    const { bridge, channel } = shellBridge({ subscriberLimitBytes: 10 });
+    const viewer = sink();
+    viewer.backlog = 999;
+    bridge.attach("c-1", viewer.subscriber);
+    channel.emit("x");
+    channel.emit("y");
+    expect(viewer.frames.find((f) => f.type === "shell.error")).toMatchObject({ terminalId: "t-1" });
+    expect(viewer.frames.some((f) => f.type === "session.event")).toBe(false);
+    bridge.dispose();
+  });
+
+  it("resizes, and reports that a channel without one cannot", () => {
+    // An agent binding's channel offers no `resize` at all: §7.3 makes the size a property of the
+    // binding, so a caller is told no rather than believing a resize happened.
+    const fixed = shellBridge();
+    expect(fixed.bridge.resize(120, 40)).toBe(false);
+    fixed.bridge.dispose();
+
+    const resized: { cols: number; rows: number }[] = [];
+    const resizable = shellBridge({}, { resize: (cols, rows) => resized.push({ cols, rows }) });
+    expect(resizable.bridge.resize(120, 40)).toBe(true);
+    expect(resized).toEqual([{ cols: 120, rows: 40 }]);
+    resizable.bridge.dispose();
+  });
+
+  it("forgets its retained bytes on demand, keeping its subscribers", () => {
+    const { bridge, channel } = shellBridge();
+    const viewer = sink();
+    bridge.attach("c-1", viewer.subscriber);
+    channel.emit("export TOKEN=sk-secret");
+    bridge.clearRing();
+    expect(fromB64((bridge.snapshot() as { dataB64: string }).dataB64)).toBe("");
+    channel.emit("after");
+    const outputs = viewer.frames.filter((f) => f.type === "shell.output");
+    expect(fromB64((outputs.at(-1) as { dataB64: string }).dataB64)).toBe("after");
+    bridge.dispose();
   });
 });

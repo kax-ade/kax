@@ -13,6 +13,7 @@ export * from "./binary.js";
 export * from "./primitives.js";
 export * from "./binding.js";
 export * from "./pty.js";
+export * from "./shell.js";
 export * from "./commands.js";
 export * from "./events.js";
 export * from "./vcs.js";

@@ -16,12 +16,14 @@ import {
   // filesystem command list, so every operation added to the daemon after `fs.listDir` fell
   // through to the session host and was answered by nobody.
   isFsCommand,
+  isShellCommand,
   type AdapterRegistry,
   type FsManager,
   type MirrorDiscovery,
   type ProjectManager,
   type SessionManager,
   type SessionManagerArchiveDeps,
+  type ShellManager,
 } from "cadred";
 import { defaultConfigDir, type Binding, readBindings, readUserConfig, type UserConfig } from "./pair.js";
 
@@ -151,6 +153,7 @@ export async function startDaemon(
   let manager: SessionManager | undefined;
   let projectManager: ProjectManager | undefined;
   let fsManager: FsManager | undefined;
+  let shellManager: ShellManager | undefined;
   const forwarders: RelayForwarder[] = [];
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
@@ -196,8 +199,11 @@ export async function startDaemon(
       availableVendors = handle.availableVendors;
       projectManager = handle.projectManager;
       fsManager = handle.fsManager;
+      shellManager = handle.shellManager;
     }
-    const composite = projectManager && fsManager ? compositeHost(host, projectManager, fsManager) : host;
+    const composite = projectManager && fsManager && shellManager
+      ? compositeHost(host, projectManager, fsManager, shellManager)
+      : host;
     let boundPort = 0;
     const info = (): DaemonInfoResultMsg => ({
       type: "daemon.info.result",
@@ -249,6 +255,11 @@ export async function startDaemon(
     // own `SessionManager`. The hole was invisible because it had no symptom until two CLIs were
     // writing one transcript.
     await reconcileLiveSessionsOn(host);
+    // Same ordering and the same reason: a shell a crashed daemon left running must be gone before
+    // this daemon starts handing out terminals, or the machine accumulates one orphan per crash.
+    for (const orphan of shellManager?.reconcileOrphans() ?? []) {
+      console.warn(`[cadre] killed terminal ${orphan.terminalId} (pid ${orphan.pid}) left running by an earlier daemon`);
+    }
     await server.start();
     boundPort = server.port;
     // The lock record and the log banner are written only once the server is answering, so a client
@@ -277,7 +288,18 @@ export async function startDaemon(
           handleBinary: (frame, ctx) => composite.handleBinary?.(frame, ctx),
           listLocalPresence: () => relayManager.listLocalPresence(),
           emitExternalPresence: (msg) => relayManager.emitExternalPresence(msg),
-          setDefaultRole: (userId, role) => relayManager.setDefaultRole(userId, role),
+          setDefaultRole: (userId, role) => {
+            relayManager.setDefaultRole(userId, role);
+            // A machine-level share takes that principal's terminals **and the output they
+            // retained** with them (spec §7): a ring cleared only on close would otherwise hand the
+            // pre-revocation screen back the next time access was regained.
+            //
+            // Unconditional, because `ShareRole` is `collaborator | observer` and never `owner` -
+            // so a share can only ever *lower* what `machineRoleFor` reports, never raise it to
+            // what a terminal needs. Writing `if (role !== "owner")` would read as though `owner`
+            // were a share the relay can issue, which it is not.
+            shellManager?.revoke(userId);
+          },
           releaseRelayViewer: (connectionId, sessionId) => relayManager.releaseRelayViewer(connectionId, sessionId),
           handleSessionFork: (event) => {
             void relayManager.handleSessionFork(event, {
@@ -316,6 +338,9 @@ export async function startDaemon(
         for (const forwarder of forwarders) forwarder.stop();
         await discovery?.stop();
         await projectManager?.stopAll();
+        // §5: all shells die with `cadred`. Before the session manager, so a terminal is never left
+        // running while the daemon is already refusing to answer for it.
+        await shellManager?.stopAll();
         await manager?.stopAll();
         await server.stop();
         lock?.release();
@@ -380,11 +405,22 @@ async function archiveDepsFor(bindings: Binding[], user: UserConfig | null): Pro
   };
 }
 
-function compositeHost(host: SessionHost, projectManager: ProjectManager, fsManager: FsManager): SessionHost {
+function compositeHost(
+  host: SessionHost,
+  projectManager: ProjectManager,
+  fsManager: FsManager,
+  shellManager: ShellManager,
+): SessionHost {
   return {
     handle(command, ctx) {
       if (isVcsCommand(command)) { void projectManager.handle(command, ctx); return; }
       if (isFsCommand(command)) { void fsManager.handle(command, ctx); return; }
+      // Plain shell terminals. Routed here rather than into `SessionManager` because a shell has no
+      // session: every lookup there is keyed by one, and `undefined` is a key - which is how two
+      // terminals end up sharing an entry. Reached over the relay too, deliberately, so that a
+      // remote caller is *refused by the authorizer* rather than by a routing gap that a later
+      // refactor could close by accident.
+      if (isShellCommand(command)) { shellManager.handle(command, ctx); return; }
       // Cancellation is registry-wide, not fs-specific; FsManager happens to own the registry
       // because it is the only thing registering work in it today.
       if (command.type === "request.cancel") { fsManager.cancel(command, ctx); return; }
@@ -400,6 +436,9 @@ function compositeHost(host: SessionHost, projectManager: ProjectManager, fsMana
       host.onDisconnect?.(connectionId);
       // A closed connection cancels everything it was waiting for: nothing will read the replies.
       fsManager.onDisconnect(connectionId);
+      // A terminal is *not* closed here: ownership is by principal, so a panel survives a reload.
+      // What goes is the byte subscription and the keyboard.
+      shellManager.onDisconnect(connectionId);
     },
     handleBinary(frame, ctx) {
       // File content arrives here, not in `handle`: `fs.readFile` replies in binary frames and

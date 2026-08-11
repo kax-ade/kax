@@ -2,6 +2,10 @@ import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { SessionMode } from "./binding.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
+import {
+  ShellActivity, ShellClosed, ShellError, ShellListResult, ShellOpened, ShellOutput, ShellSnapshot,
+  ShellWriter,
+} from "./shell.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
   FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
@@ -400,6 +404,16 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PtyOutput,
   // Broadcast, unlike the two above: it is what a chat-only view uses instead of subscribing.
   PtyActivity,
+  // The shell terminal's own stream. Never `pty.*` with an absent session id: a shell's activity must
+  // not be able to enter session bookkeeping, and a message that could name either object would.
+  ShellOpened,
+  ShellListResult,
+  ShellSnapshot,
+  ShellOutput,
+  ShellActivity,
+  ShellWriter,
+  ShellClosed,
+  ShellError,
   ProjectListResult,
   ProjectLifecycle,
   WorktreeListResult,

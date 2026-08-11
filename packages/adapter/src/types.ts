@@ -50,13 +50,18 @@ export interface SpawnOptions {
  * mode, and in `pty` mode that writer is the transcript tail. Terminal bytes are a *display*
  * channel, so they travel beside the log rather than inside it.
  *
- * Deliberately byte-shaped, and deliberately without `resize`. §7.3 fixes the size when the binding
- * is created and has viewers letterbox, so there is no per-viewer resize to expose: a size change is
- * a new binding, which the daemon prices as a restart. Handing out a `resize()` here would be
- * offering the operation the design rejected.
+ * Deliberately byte-shaped. `resize` is **optional, and absent on an agent binding**: §7.3 fixes the
+ * size when the binding is created and has viewers letterbox, so a size change there is a new
+ * binding, which the daemon prices as a restart. That was always CADRE's policy rather than a
+ * constraint of the technology — `SIGWINCH` exists — so a channel that is *not* a binding (a plain
+ * shell terminal) offers it and a channel that is one does not. A caller therefore learns which it
+ * holds by asking, rather than by being refused at a layer above.
  */
 export interface PtyChannel {
-  /** Fixed for the life of the binding (§7.3). */
+  /**
+   * The current size. Fixed for the life of an agent binding (§7.3); on a channel that implements
+   * {@link PtyChannel.resize} these follow it, so a consumer must read them rather than cache them.
+   */
   readonly cols: number;
   readonly rows: number;
   /** The PTY child's process id, so a daemon can record which processes it owns (§2.2). */
@@ -81,6 +86,14 @@ export interface PtyChannel {
   pause?(): void;
   /** Resume reading after {@link pause}. Idempotent, and safe on a channel that was never paused. */
   resume?(): void;
+  /**
+   * Change the terminal's size, which the child learns as `SIGWINCH`.
+   *
+   * Present only where a size change is meaningful — see the class comment. A caller must treat its
+   * absence as "this terminal does not resize" rather than as an error to report: an agent binding
+   * genuinely does not, and asking is how that is discovered.
+   */
+  resize?(cols: number, rows: number): void;
 }
 
 /**

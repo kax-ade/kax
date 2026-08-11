@@ -44,6 +44,11 @@ export type { ApprovalHookSettings } from "./pty/approval-hook.js";
 export { MAX_DECIDER_CHARS, SessionApprovals, describeDecider } from "./pty/session-approvals.js";
 export { PtyUnavailableError, loadNodePty, setNodePtyForTest, spawnPty } from "./pty/node-pty.js";
 export type { PtyHandle, SpawnPtyOptions } from "./pty/node-pty.js";
+export {
+  SHELL_ENV_ALLOWLIST, SHELL_KILL_GRACE_MS, defaultShellFor, isElevated, killProcessTree,
+  shellChildEnv, spawnShell,
+} from "./pty/shell.js";
+export type { ShellHandle, SpawnShellDeps, SpawnShellOptions } from "./pty/shell.js";
 
 export { CodexTailAdapter } from "./codex-tail/adapter.js";
 export { locateCodex } from "./codex-tail/locate.js";

@@ -209,6 +209,14 @@ export const createXtermSink: TerminalSinkFactory = async (host, { cols, rows })
       if (!element) return { width: 0, height: 0 };
       return { width: element.offsetWidth, height: element.offsetHeight };
     },
+    resize(nextCols, nextRows) {
+      // Guarded, because xterm throws on a zero or negative grid and a pane that has not been laid
+      // out measures as nothing. A terminal that is momentarily unmeasurable keeps its old size,
+      // which is right: the alternative is a screen collapsing to one cell on every hidden tab.
+      if (nextCols < 1 || nextRows < 1) return;
+      if (term.cols === nextCols && term.rows === nextRows) return;
+      term.resize(nextCols, nextRows);
+    },
     dispose() {
       term.dispose();
     },

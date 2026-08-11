@@ -41,5 +41,16 @@ export {
 export type {
   FsAccess, FsAuthorizerDeps, FsDecision, FsRequester, FsRoleResolver, FsRootGrant, FsRootKind,
 } from "./fs/authorizer.js";
+export {
+  DEFAULT_MAX_SHELLS_GLOBAL, DEFAULT_MAX_SHELLS_PER_PRINCIPAL, DEFAULT_MAX_SHELLS_PER_PROJECT,
+  DEFAULT_SHELL_OPEN_BURST, DEFAULT_SHELL_OPEN_WINDOW_MS, ShellManager, isShellCommand,
+} from "./shell/manager.js";
+export type { ShellLimits, ShellManagerDeps } from "./shell/manager.js";
+export { authorizeShell, ownsTerminal, shellDenial } from "./shell/authorizer.js";
+export type {
+  ShellAuthorizerDeps, ShellDecision, ShellDenialReason, ShellRequester,
+} from "./shell/authorizer.js";
+export { ShellProcessRegistry, imageMatches } from "./shell/registry.js";
+export type { ShellProcessRecord, ShellProcessRegistryDeps } from "./shell/registry.js";
 export { RequestRegistry, type RequestHandle } from "./requests.js";
 export * from "./archive/index.js";

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket } from "ws";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { SessionHost } from "./host.js";
-import { TransportServer } from "./server.js";
+import { TransportServer, isLoopbackAddress } from "./server.js";
 
 async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
   const start = Date.now();
@@ -194,4 +194,86 @@ describe("TransportServer loopback token", () => {
     await waitFor(() => closed, 4000);
     expect(closed).toBe(true);
   }, 10_000);
+});
+
+/**
+ * Locality, as the server measures it (`ReplyContext.local`).
+ *
+ * The reason this is a socket fact and not a claim: a capability may need *both* an owner-role
+ * principal and a connection that is genuinely on this machine, and a remote connection can
+ * authenticate as the owner. If locality were derived from anything the caller sends, the second half
+ * of that check would be decoration.
+ */
+describe("ReplyContext.local", () => {
+  it("marks a loopback connection local, from the accepted socket", async () => {
+    const host = new FakeSessionHost();
+    const seen: (boolean | undefined)[] = [];
+    const spy: SessionHost = {
+      handle: (command, ctx) => { seen.push(ctx.local); host.handle(command); },
+      onEvent: (h) => host.onEvent(h),
+    };
+    server = new TransportServer(spy);
+    await server.start();
+    const ws = await openClient(server.port);
+    ws.send(JSON.stringify(INPUT));
+    await waitFor(() => seen.length > 0);
+    expect(seen[0]).toBe(true);
+    ws.close();
+  });
+
+  it("treats an unknown peer address as not local", () => {
+    // `undefined` is what `ws` reports for a socket already destroyed. Answering "local" to "I do not
+    // know" would make ignorance the permissive case.
+    expect(isLoopbackAddress(undefined)).toBe(false);
+    expect(isLoopbackAddress("")).toBe(false);
+  });
+
+  it("accepts every loopback spelling and no other address", () => {
+    for (const local of ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1", "::ffff:127.0.0.1"]) {
+      expect(isLoopbackAddress(local), local).toBe(true);
+    }
+    for (const remote of [
+      "10.0.0.4", "192.168.1.9", "8.8.8.8", "::ffff:10.0.0.4", "fe80::1", "2001:db8::1",
+      // `127` has to be the **first octet**, not a substring: `192.168.127.1` is a perfectly
+      // ordinary machine on somebody's LAN, and a check that looked for "127" anywhere would hand
+      // it a local-only capability.
+      "192.168.127.1", "10.127.0.1", "127.0.0.1.example.com",
+      // Not loopback however much it looks like one: a hostname is not an address, and a first
+      // octet that merely *contains* 127 is a different network again.
+      "localhost", "1127.0.0.1", "127.0.0", "227.0.0.1", "127.0.0.999",
+    ]) {
+      expect(isLoopbackAddress(remote), remote).toBe(false);
+    }
+  });
+
+  /**
+   * The one property the loopback bind makes unreachable through a real socket, and therefore the
+   * one that has to be driven at the seam.
+   *
+   * `ws` will never hand this server a non-loopback peer while it binds 127.0.0.1 — which is exactly
+   * why "we measure it anyway" needs evidence: without this, changing the bind address would turn a
+   * local-only capability into an open one and every test would stay green.
+   */
+  it("marks a connection from a non-loopback peer as not local", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const host = new FakeSessionHost();
+    const spy: SessionHost = {
+      handle: (command, ctx) => { seen.push(ctx.local); host.handle(command); },
+      onEvent: (h) => host.onEvent(h),
+    };
+    const created = new TransportServer(spy);
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const socket = {
+      on: (event: string, cb: (...args: unknown[]) => void) => { listeners.set(event, cb); },
+      send: () => {},
+      close: () => {},
+      bufferedAmount: 0,
+    };
+    (created as unknown as {
+      onConnection(socket: unknown, request?: { socket?: { remoteAddress?: string } }): void;
+    }).onConnection(socket, { socket: { remoteAddress: "203.0.113.7" } });
+    listeners.get("message")?.(Buffer.from(JSON.stringify(INPUT)), false);
+    await waitFor(() => seen.length > 0);
+    expect(seen[0]).toBe(false);
+  });
 });

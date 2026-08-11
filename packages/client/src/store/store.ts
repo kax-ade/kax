@@ -109,6 +109,24 @@ export interface RelayUser {
   relayOnly?: boolean;
 }
 
+/**
+ * One plain shell terminal, as a panel.
+ *
+ * Mirrors `ShellInfo` off the wire, plus nothing: there is no status, no mode and no lineage,
+ * because a shell has none of those. `controlling` is **per connection** — it says whether *this*
+ * client holds the keyboard, not who does — which is why it is not a user id.
+ */
+export interface ShellPanelState {
+  terminalId: string;
+  cwd: string;
+  projectId?: string;
+  cols: number;
+  rows: number;
+  shell: string;
+  createdAt: string;
+  controlling: boolean;
+}
+
 export interface SessionState {
   daemonUrl: string;
   userId: string;
@@ -180,6 +198,20 @@ export interface SessionState {
    */
   ptySize: Map<string, { cols: number; rows: number }>;
   /**
+   * Plain shell terminals this client has open, in the order the daemon reported them.
+   *
+   * **Not sessions**, and kept in a separate map for the same reason the daemon keeps them in a
+   * separate manager: a shell has no conversation, no transcript, no binding and no turn, so every
+   * lookup in `sessions` would be a miss, and a miss keyed by `undefined` is how two of them end up
+   * sharing an entry.
+   *
+   * Only the *metadata* lives here. The bytes never do — the same rule as `pty.output` (invariant
+   * I4), and for the same reason: a zustand write per output chunk is a React render per redraw.
+   */
+  shells: Map<string, ShellPanelState>;
+  /** The last refusal or failure the daemon reported about terminals. Cleared when one opens. */
+  shellError: string | undefined;
+  /**
    * Machines the fan-out cannot reach, keyed by `machineId`.
    *
    * Not part of `MachineInfo` and not per context, for the same reason `sendFailures` is not: this
@@ -211,6 +243,16 @@ export interface SessionState {
   setPtyIdle(sessionId: string, idle: boolean): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
   setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
+  /** Add or update one shell terminal. Used for `shell.opened` and every row of `shell.list.result`. */
+  putShell(shell: ShellPanelState): void;
+  /** Replace the whole set — what `shell.list.result` means, including "you have none". */
+  setShells(shells: ShellPanelState[]): void;
+  /** Forget one, on `shell.closed`. */
+  removeShell(terminalId: string): void;
+  /** Record which view holds a terminal's keyboard (§6). */
+  setShellControlling(terminalId: string, controlling: boolean): void;
+  setShellSize(terminalId: string, size: { cols: number; rows: number }): void;
+  setShellError(message?: string): void;
   /**
    * Forget one session's terminal state - what a rebind does to it.
    *
@@ -508,6 +550,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     machineDialFailures: new Map<string, MachineDialFailure>(),
     ptyIdle: new Map<string, boolean>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
+    shells: new Map<string, ShellPanelState>(),
+    shellError: undefined as string | undefined,
 
     setConnection: (state, error, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
@@ -555,6 +599,35 @@ export function createSessionStore(): StoreApi<SessionState> {
       ptySize.set(sessionId, size);
       return { ptySize };
     }),
+    putShell: (shell) => set((s) => {
+      const shells = new Map(s.shells);
+      shells.set(shell.terminalId, shell);
+      return { shells, shellError: undefined };
+    }),
+    setShells: (list) => set(() => ({ shells: new Map(list.map((shell) => [shell.terminalId, shell])) })),
+    removeShell: (terminalId) => set((s) => {
+      if (!s.shells.has(terminalId)) return s;
+      const shells = new Map(s.shells);
+      shells.delete(terminalId);
+      return { shells };
+    }),
+    setShellControlling: (terminalId, controlling) => set((s) => {
+      const shell = s.shells.get(terminalId);
+      // Idempotent for the same reason `setPtyIdle` is: the daemon tells every viewer on every
+      // transfer, and most of them are being told what they already believed.
+      if (shell === undefined || shell.controlling === controlling) return s;
+      const shells = new Map(s.shells);
+      shells.set(terminalId, { ...shell, controlling });
+      return { shells };
+    }),
+    setShellSize: (terminalId, size) => set((s) => {
+      const shell = s.shells.get(terminalId);
+      if (shell === undefined || (shell.cols === size.cols && shell.rows === size.rows)) return s;
+      const shells = new Map(s.shells);
+      shells.set(terminalId, { ...shell, cols: size.cols, rows: size.rows });
+      return { shells };
+    }),
+    setShellError: (message) => set((s) => (s.shellError === message ? s : { shellError: message })),
     forgetPtySession: (sessionId) => set((s) => {
       if (!s.ptyIdle.has(sessionId) && !s.ptySize.has(sessionId)) return s;
       const ptyIdle = new Map(s.ptyIdle);
