@@ -105,6 +105,45 @@ export function SessionPanel({
   const canRebind = !readOnly && !isObserver && status === "running" && session?.mode !== undefined;
   const canEnterPty = canRebind && !isPty;
   /**
+   * What to say when a running conversation offers no way into a terminal - and what to do about it.
+   *
+   * Every clause of `canRebind` is a real rule the daemon enforces, so none of them is loosened here.
+   * What was missing is that they were enforced **silently**: the view bar renders only when it has
+   * an action to put in it, so a reader looking at a mirror - which is most of a roster, since every
+   * `claude`/`codex` a human starts in a terminal becomes one - saw no switch, no button and no
+   * sentence, and had no way to learn that a terminal exists at all. A control that is absent for a
+   * reason nobody states is indistinguishable from one that is broken, which is exactly how this was
+   * reported.
+   *
+   * Ordered by which fact the reader must act on first, not by how `canRebind` happens to be
+   * written. An observer is told about their role rather than about takeover, because takeover is
+   * refused for observers too (`manager.ts`: "observer role is read-only") and pointing them at it
+   * would be an invitation to be refused - the thing hiding the buttons was meant to avoid.
+   *
+   * Nothing is said about an ended session or one already in a terminal: the first is already
+   * explained by the composer, and the second has the switch.
+   */
+  const terminalNote: { why: string; takeover: boolean } | undefined =
+    status !== "running" || isPty || canEnterPty
+      ? undefined
+      : isObserver
+        ? { why: "Only a collaborator can run this in a terminal.", takeover: false }
+        : readOnly
+          ? {
+              // The caveat travels with the action. The take-over under the transcript carries it
+              // ("only if the terminal session is idle or closed") and it is not decoration: two CLIs
+              // on one transcript is what §2.1 calls corruption, so a second trigger that dropped it
+              // would be a quieter way to do the damage.
+              why: "Mirrors a session started outside CADRE. Take it over to run it in a terminal here"
+                + " - only if that terminal is idle or closed.",
+              takeover: true,
+            }
+          : session?.mode === undefined
+            ? { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false }
+            : undefined;
+  /** Ties the take-over button to the sentence that qualifies it. Per pane, so two panes never collide. */
+  const noteId = `terminal-unavailable-${sessionId}`;
+  /**
    * Changing the size of a terminal that is already running - the same T1 rebind, on its own action
    * because §7.3 makes size a property of the binding: it cannot change under a live one.
    */
@@ -211,19 +250,67 @@ export function SessionPanel({
    * The `chat | terminal | diff` switch, and the one action that is not a view change.
    *
    * Rendered in every kind of tab, because a reader who has opened a terminal needs the way back as
-   * much as a reader in the transcript needs the way out. `onOpenView` is what makes it work at all -
-   * it is injected (see the component header), and without it there is nothing to render.
+   * much as a reader in the transcript needs the way out. `onOpenView` is what gates the *navigation*
+   * in it - it is injected (see the component header) - but not the bar itself: {@link terminalNote}
+   * changes no view, and a pane that could not switch views would be the last place to drop the one
+   * sentence explaining why there is nothing to switch to.
    */
-  const viewBar = onOpenView && (viewKinds.length > 1 || canEnterPty || canResizePty) ? (
+  const viewBar = (onOpenView && (viewKinds.length > 1 || canEnterPty || canResizePty)) || terminalNote ? (
     <div className="flex items-center gap-2 border-b border-border px-3 py-0.5 text-[10px]">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
         the tab title does not. It appears when there is somewhere to go.
       */}
-      {viewKinds.length > 1 ? (
+      {onOpenView && viewKinds.length > 1 ? (
         <SessionViewSwitch current={kind} kinds={viewKinds} onOpenView={onOpenView} />
       ) : null}
-      {canEnterPty && session ? (
+      {/*
+        Where the "Run in a terminal…" button would be, saying why it is not. The take-over is offered
+        from here rather than only from the bottom of the transcript, because that button says nothing
+        about terminals - a reader hunting for one has no reason to read it as the way there.
+
+        `text-xs`, against the bar's own 10px: the bar is that small because a `Chat | Terminal`
+        switch is orientation a reader glances at, and this is a sentence they have to read. It sizes
+        with the other standing notes in this pane (turn granularity, viewers, the turn lock), which
+        is what it is - an explanation, not a control label.
+      */}
+      {terminalNote ? (
+        /*
+          `role="note"`, not a bare `<p>`: ARIA forbids naming the implicit `paragraph` role, so an
+          `aria-label` on one may simply be dropped - the label would exist for the tests and for
+          nobody else. `note` is what this is (ancillary to the transcript) and it takes a name.
+          Not `role="status"` like the bands below it: those announce changes, and a standing fact
+          re-read aloud is noise.
+        */
+        <p
+          role="note"
+          aria-label="terminal unavailable"
+          className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
+        >
+          {/*
+            Wraps rather than truncates. The take-over caveat is the *end* of this sentence, so an
+            ellipsis in a narrow pane would drop the one clause that stops a reader restarting an
+            agent under a live terminal - a taller row is the cheaper failure by far.
+          */}
+          <span id={noteId}>{terminalNote.why}</span>
+          {terminalNote.takeover ? (
+            <button
+              type="button"
+              /*
+                Described by the sentence beside it, so the caveat reaches a reader who arrives on
+                this button by keyboard or reads only the control. Visible text stays "Take over" so
+                the accessible name still matches what is on screen.
+              */
+              aria-describedby={noteId}
+              className="shrink-0 rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              onClick={() => controller.takeover(sessionId)}
+            >
+              Take over
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      {onOpenView && canEnterPty && session ? (
         <EnterTerminalAction
           vendor={session.vendor}
           onConfirm={(size) => {

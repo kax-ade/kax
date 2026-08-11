@@ -2373,6 +2373,26 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-no-terminal-mirror",
+    title: "Session - why a mirror has no terminal",
+    description:
+      "The view bar used to render nothing at all when it had no action to hold, so a mirror - which "
+      + "is most of a real roster - showed no switch, no button and no sentence about terminals. It "
+      + "now says which rule applies and offers the take-over that lifts it, caveat included.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = mirrorSession("session-mirror-no-terminal");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, mirrorTranscriptSample());
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={session.sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
     id: "session-terminal-busy",
     title: "Session - the terminal is working right now",
     description:

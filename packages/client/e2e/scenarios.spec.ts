@@ -212,7 +212,11 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
 test("read-only mirror shows badge and takeover control", async ({ page }) => {
   await gotoScenario(page, "read-only-mirror");
   await expect(page.getByLabel(/read-only/i)).toBeVisible();
-  await expect(page.getByRole("button", { name: /take over/i })).toBeVisible();
+  // Named in full: the view bar now carries a second take-over beside its explanation of why a
+  // mirror offers no terminal, so a loose /take over/i matches two controls rather than this one.
+  await expect(page.getByRole("button", { name: /take over \(resume/i })).toBeVisible();
+  // And the explanation itself, which is what a reader hunting for the terminal actually needs.
+  await expect(page.getByLabel("terminal unavailable")).toContainText(/terminal/i);
 });
 
 /**

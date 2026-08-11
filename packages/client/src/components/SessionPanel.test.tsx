@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { SessionPanel } from "./SessionPanel.js";
 import { AppProvider } from "../react/context.js";
@@ -77,7 +77,9 @@ describe("SessionPanel", () => {
     const store = createSessionStore(); seed(store, "human-started");
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    fireEvent.click(screen.getByText(/Take over/));
+    // The full control, named exactly: the view bar offers a second take-over beside its explanation
+    // of why a mirror has no terminal, and a loose /Take over/ would no longer say which was pressed.
+    fireEvent.click(screen.getByText(/Take over \(resume/));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
@@ -445,6 +447,102 @@ describe("entering PTY mode", () => {
     const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
+  });
+});
+
+/**
+ * Each of those refusals, *said out loud*.
+ *
+ * The block above is the whole of what this pane used to do about them: hide the button and render
+ * nothing in its place. The view bar only appears when it has an action to hold, so a mirror - which
+ * is most of a real roster, since every `claude` or `codex` a human starts in a terminal becomes one
+ * - showed no switch, no button and no sentence. That was reported as "where is the terminal / chat
+ * switch, I cannot find it", and it was unanswerable from the screen: an absent control and a broken
+ * one look the same.
+ *
+ * The gates are not loosened here - the daemon enforces every one of them - so these tests assert the
+ * *explanation*, and that the one refusal with an escape offers it.
+ */
+describe("saying why there is no terminal", () => {
+  function panel(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SessionPanel sessionId="s-1" onOpenView={vi.fn()} />
+      </AppProvider>,
+    );
+  }
+
+  function note(): HTMLElement | null {
+    return screen.queryByLabelText("terminal unavailable");
+  }
+
+  it("tells a reader of a mirror to take it over, and takes it over from there", () => {
+    const store = createSessionStore(); seed(store, "human-started", { mode: "mirror" });
+    const controller = noop();
+    panel(store, controller);
+
+    expect(note()?.textContent).toMatch(/mirror/i);
+    expect(note()?.textContent).toMatch(/terminal/i);
+    // The escape lives beside the explanation. The button at the bottom of the transcript says
+    // nothing about terminals, so a reader hunting for one has no reason to read it as the way there.
+    const button = within(note()!).getByRole("button", { name: /take over/i });
+    fireEvent.click(button);
+    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+
+    /**
+     * The caveat reaches the button, not just the pane.
+     *
+     * The take-over under the transcript carries "only if the terminal session is idle or closed",
+     * and two CLIs on one transcript is what §2.1 calls corruption - so this second trigger states
+     * the same condition, and `aria-describedby` is what makes it arrive for a reader who lands on
+     * the button by keyboard rather than reading the row.
+     */
+    const describedBy = button.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toMatch(/idle or closed/i);
+  });
+
+  it("tells an observer it is their role, and does not offer them a takeover that would be refused", () => {
+    // `manager.ts` refuses takeover for observers too ("observer role is read-only"), so offering it
+    // here would be exactly the invitation-to-be-refused that hiding the buttons was meant to avoid.
+    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+    });
+    panel(store, noop());
+
+    expect(note()?.textContent).toMatch(/collaborator/i);
+    expect(within(note()!).queryByRole("button")).toBeNull();
+  });
+
+  it("names the daemon when the daemon is what cannot say how the session runs", () => {
+    const store = createSessionStore(); seed(store, "app-managed");
+    panel(store, noop());
+    expect(note()?.textContent).toMatch(/daemon/i);
+  });
+
+  it("says nothing when the button is there to be pressed", () => {
+    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    panel(store, noop());
+    expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
+    expect(note()).toBeNull();
+  });
+
+  it("says nothing when the session is already in a terminal - the switch is the answer", () => {
+    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    panel(store, noop());
+    expect(note()).toBeNull();
+  });
+
+  it("says nothing about an ended session, which the composer already explains", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "ended",
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "human-started", mode: "mirror" },
+    });
+    panel(store, noop());
+    expect(note()).toBeNull();
   });
 });
 
