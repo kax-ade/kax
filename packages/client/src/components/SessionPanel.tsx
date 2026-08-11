@@ -271,7 +271,7 @@ export function SessionPanel({
 
         `text-xs`, against the bar's own 10px: the bar is that small because a `Chat | Terminal`
         switch is orientation a reader glances at, and this is a sentence they have to read. It sizes
-        with the other standing notes in this pane (turn granularity, viewers, the turn lock), which
+        with the other standing notes in this pane (transcript granularity, viewers, the turn lock), which
         is what it is - an explanation, not a control label.
       */}
       {terminalNote ? (
@@ -408,11 +408,20 @@ export function SessionPanel({
       {/*
         §7.2 R1, "terminal leads chat", in both halves.
 
-        **The standing fact.** In PTY mode structured events are turn-granular and in SDK mode they are
-        token-granular (§3.2), and the design is explicit that this "is inherent and cannot be closed":
-        an interactive TUI and `--output-format stream-json` are mutually exclusive. So a reader who
-        flipped a conversation to a terminal finds their transcript *less* live than it was, and
-        without saying so, side-by-side viewing reads as broken.
+        **The standing fact, and it is a block rather than a turn.** The spec calls PTY events
+        "turn-granular" and this note used to repeat that ("a whole turn at a time"). Measured against a
+        real Claude Code transcript, that is wrong: of 3,416 assistant records in one file, 3,415 carry
+        exactly **one content block**, and consecutive lines inside a single turn advance in time as they
+        are produced (thinking at +0.00s, tool_use at +1.42s, tool_result at +1.57s; median intra-turn gap
+        1.4s). `claude-tail/normalize.ts` emits one event per block; `mirror/tail.ts` polls at
+        `pollMs ?? 250`.
+
+        But the correction must not become its own overstatement, which a first pass at this sentence did
+        by calling the terminal "slightly ahead". A `text` block is a whole message segment, sometimes
+        several paragraphs, and **nothing is written until it is finished** - so on a long answer chat sits
+        empty for as long as that answer takes while the TUI streams it token by token. The 250ms poll is
+        the cost *on top*, not the wait. Hence "only when a whole block finishes" and "can be well ahead":
+        the unit is exact and the delay is honestly unbounded.
 
         **The live fact**, which the standing one cannot supply: whether the terminal is working at
         this moment. It is driven by `pty.activity` - an edge-triggered daemon signal, `idle: false`
@@ -432,7 +441,12 @@ export function SessionPanel({
       {isPty ? (
         <p
           role="status"
-          aria-label="turn granularity"
+          /*
+            Renamed from "turn granularity" with the sentence it names: a blind reader heard the one
+            version of this claim that nobody could correct by looking at it, so leaving the old label
+            would have preserved the error exactly where it was least visible.
+          */
+          aria-label="transcript granularity"
           className="flex flex-wrap items-center gap-x-1.5 border-b border-border px-3 py-1 text-xs text-muted-foreground"
         >
           {ptyActivity !== undefined ? (
@@ -460,8 +474,8 @@ export function SessionPanel({
             </span>
           ) : null}
           <span>
-            Running in a terminal - this transcript arrives a whole turn at a time, so the terminal is
-            ahead of it.
+            Running in a terminal - this transcript updates only when a whole block finishes, so the
+            terminal can be well ahead of it.
           </span>
           {onOpenView ? (
             <button type="button" className="underline hover:text-foreground" onClick={() => onOpenView("terminal")}>

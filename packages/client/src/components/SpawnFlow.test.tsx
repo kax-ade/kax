@@ -148,3 +148,159 @@ describe("SpawnFlow (plain project)", () => {
     expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
   });
 });
+
+/**
+ * The reachability half of PTY mode (§7.1).
+ *
+ * `SpawnArgs.mode` and `cols`/`rows` existed in the protocol and `SessionManager.spawn` resolved the
+ * adapter by mode, but no spawn surface ever set one - so every session was born `sdk`, a mode with no
+ * terminal, and the only way to one was a T1 rebind that restarts the agent. This dialog is the surface
+ * a user actually reaches (`ProjectSwitcher` -> `SpawnButton` -> here), which is why the choice has to
+ * work *here* and not only in the sidebar.
+ */
+describe("SpawnFlow (interface choice)", () => {
+  function renderFlow(controller = makeController()) {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    render(<AppProvider value={{ store, controller }}><SpawnFlow project={plainProject} onClose={vi.fn()} /></AppProvider>);
+    return controller;
+  }
+
+  it("is born in chat by default, sending no mode - the pre-existing default, unchanged", () => {
+    const controller = renderFlow();
+    expect(screen.getByRole("radio", { name: "Chat" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /^spawn$/i }));
+    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
+  });
+
+  it("sends mode pty with the chosen size when a terminal is asked for", async () => {
+    const user = userEvent.setup();
+    const controller = renderFlow();
+
+    await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
+    await user.click(screen.getByRole("radio", { name: /120 × 36/ }));
+    // The button names what it is about to fix for the life of the binding (§7.3).
+    await user.click(screen.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }));
+
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "project", projectId: "p-2" },
+      "claude",
+      { mode: "pty", cols: 120, rows: 36 },
+      "m-1",
+    );
+  });
+
+  it("reverts to chat when the vendor is switched to one with no pty adapter", async () => {
+    const user = userEvent.setup();
+    const controller = renderFlow();
+
+    await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
+    await user.click(screen.getByLabelText(/vendor/i));
+    await user.click(await screen.findByText("codex"));
+
+    /**
+     * The radio has to *follow*, not merely be ignored at send time. `effectiveSpawnInterface` is
+     * applied in render as well as in the args for exactly this reason: reconciling it in an effect
+     * would leave one render where the control says "Terminal + chat" and the outgoing args say
+     * otherwise - and that is the render the user clicks Spawn in.
+     */
+    expect(screen.getByRole("radio", { name: "Chat" }).getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByRole("radio", { name: "Terminal + chat" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("note", { name: "terminal unavailable for vendor" }).textContent)
+      .toMatch(/Only Claude can run in a terminal/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /^spawn$/i }));
+    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "codex", {}, "m-1");
+  });
+
+  /**
+   * The **checkout** branch, which merges the mode args into a populated object rather than an empty one.
+   *
+   * Found by review: every other terminal test goes through the plain-project branch, whose args are
+   * `{ ...modeArgs() }` alone - so deleting the spread from *this* branch left the entire suite, unit and
+   * end-to-end, green. Two merge sites means two tests.
+   */
+  it("merges the mode args alongside a checkout's own, without displacing them", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    const controller = makeController();
+    const checkout = {
+      checkoutId: "c-1",
+      projectId: "org-p-1",
+      machineId: "m-remote",
+      path: "/remote/notes",
+      daemonProjectId: "p-2",
+      createdAt: "2026-08-10T00:00:00.000Z",
+    };
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow project={plainProject} checkout={checkout} onClose={vi.fn()} />
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
+    await user.click(screen.getByRole("radio", { name: /100 × 30/ }));
+    await user.click(screen.getByRole("button", { name: /Spawn in a terminal at 100 × 30/ }));
+
+    // The checkout's own keys survive, and the mode keys arrive beside them - neither clobbers the other.
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "project", projectId: "p-2" },
+      "claude",
+      { permissionMode: "prompt", checkoutId: "c-1", orgProjectId: "org-p-1", mode: "pty", cols: 100, rows: 30 },
+      "m-remote",
+    );
+  });
+
+  /**
+   * The third merge site: "Browse new path…", which registers a daemon project and a checkout and *then*
+   * spawns. Its own test because it is a different call site with its own object literal, and the review
+   * point applies to it identically.
+   */
+  it("carries the mode args through the browse-and-create path", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    const controller = makeController();
+    (controller.addDaemonProject as ReturnType<typeof vi.fn>).mockResolvedValue({ projectId: "p-new", path: "/picked" });
+    (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
+      home: "/picked", roots: [{ name: "picked", path: "/picked" }], separator: "/",
+    });
+    (controller.browseDir as ReturnType<typeof vi.fn>).mockResolvedValue({
+      machineId: "m-1", path: "/picked", parent: null, entries: [],
+    });
+    (controller.createCheckout as ReturnType<typeof vi.fn>).mockResolvedValue({
+      checkoutId: "c-new", projectId: "org-p-9", machineId: "m-1", path: "/picked",
+      daemonProjectId: "p-new", createdAt: "2026-08-10T00:00:00.000Z",
+    });
+    const orgProject = {
+      projectId: "org-p-9", workspaceId: "w-1", name: "notes",
+      createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
+    };
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow project={plainProject} orgProject={orgProject} onClose={vi.fn()} />
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
+    await user.click(screen.getByRole("radio", { name: /120 × 36/ }));
+    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    /*
+      Driven through `PathPicker`'s own Select button rather than by calling the handler: this branch only
+      runs after the picker resolves, and a test that skipped the picker would not be exercising the path
+      the user takes. `browseDir` is stubbed above to land the picker on `/picked`.
+    */
+    const select = await screen.findByRole("button", { name: "Select" });
+    await user.click(select);
+
+    await vi.waitFor(() => {
+      expect(controller.spawnTo).toHaveBeenCalledWith(
+        { kind: "project", projectId: "p-new" },
+        "claude",
+        { permissionMode: "prompt", checkoutId: "c-new", orgProjectId: "org-p-9", mode: "pty", cols: 120, rows: 36 },
+        "m-1",
+      );
+    });
+  });
+});

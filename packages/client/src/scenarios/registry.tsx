@@ -34,6 +34,7 @@ import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js"
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
+import { SpawnFlow } from "../components/SpawnFlow.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
@@ -679,6 +680,81 @@ function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string):
       { path: "packages/client/src/components/SessionPanel.tsx", status: "modified" },
     ],
   });
+}
+
+/**
+ * The spawn dialog, on the surface a user actually reaches, with the interface choice on `chosen`.
+ *
+ * Driven rather than posed: the radio is **clicked**, so a screenshot of the terminal variant is
+ * evidence that choosing it really reveals the costs and the size picker - not that a plausible-looking
+ * control exists. `SpawnFlow` is reached through `ProjectSwitcher` -> `SpawnButton` in the app; rendered
+ * directly here because the dialog is what the shot is of.
+ */
+function OpenSpawnFlow({ chosen }: { chosen: "chat" | "terminal" }) {
+  /**
+   * `document`, not a host ref - and the first screenshot is why.
+   *
+   * `SpawnFlow` renders inside a Radix `Dialog`, which **portals to `document.body`**, so the radios are
+   * never descendants of anything this component returns. Scoped to a ref (the way
+   * {@link OpenEnterTerminalDialog} correctly is, because its button is in the panel itself) the click
+   * silently found nothing and the shot showed `Chat` selected while claiming to show the terminal
+   * variant - a plausible-looking control proving nothing, which is the exact failure these screenshots
+   * exist to catch.
+   *
+   * `useEffect` rather than `useLayoutEffect`: the portal's children are mounted by the time passive
+   * effects run, and a layout effect can race them.
+   */
+  useEffect(() => {
+    if (chosen !== "terminal") return;
+    let frame = 0;
+    let cancelled = false;
+    const tryClick = () => {
+      if (cancelled) return;
+      const radios = [...document.querySelectorAll<HTMLButtonElement>("[role='radio']")];
+      const target = radios.find((radio) => radio.textContent === "Terminal + chat");
+      if (target) {
+        target.click();
+        return;
+      }
+      // Bounded, and it has to be a *retry* rather than a single attempt: Radix mounts the dialog's
+      // portalled children through `Presence`, so they are not reliably in the document by the time this
+      // parent's effect runs. `markReady` in `scenarios/main.tsx` waits for the loading gate and two
+      // frames before the shot is taken, which is comfortably more than this needs.
+      if ((frame += 1) < 60) requestAnimationFrame(tryClick);
+      else throw new Error("OpenSpawnFlow: the 'Terminal + chat' radio never appeared");
+    };
+    tryClick();
+    return () => {
+      cancelled = true;
+    };
+  }, [chosen]);
+
+  return <SpawnFlow project={SIDEBAR_PROJECT} onClose={() => {}} />;
+}
+
+/**
+ * A session **born** in a terminal: `mode: "pty"` and nothing else.
+ *
+ * No worktree, so the switch holds exactly `Chat | Terminal` - the two views the user asked to be able
+ * to move between, and the whole render the spawn-time choice produces. Distinct from
+ * {@link seedPtySession} on purpose: that one adds a diffable worktree to show all three entries, which
+ * is a different claim.
+ */
+function seedBornInTerminal(store: StoreApi<SessionState>, sessionId = "session-born-pty"): string {
+  seedMachines(store, [MACHINES[0]]);
+  seedSession(
+    store,
+    claudeSession(sessionId, "C:/work/cadre", {
+      machineId: "machine-studio",
+      name: "port the tail to blocks",
+      lastSeq: 5,
+      mode: "pty",
+      model: "claude-opus-4",
+    }),
+    { active: true },
+  );
+  seedTranscript(store, sessionId, transcriptSample());
+  return sessionId;
 }
 
 /**
@@ -2301,12 +2377,98 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "spawn-interface-chat",
+    title: "Spawn - the interface choice, defaulting to chat",
+    description:
+      "The gap this closes: `SpawnArgs.mode` and cols/rows have always been on the wire and the daemon "
+      + "has always resolved the adapter by mode, but no spawn surface ever set one - so every session was "
+      + "born `sdk`, where no terminal exists, and reaching one cost a T1 restart. Chat stays the default "
+      + "(§3), and the default's own trade is stated rather than left to be discovered.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
+    id: "spawn-interface-chat-light",
+    title: "Spawn - the interface choice, defaulting to chat (light)",
+    description: "The same choice on a light theme.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
+    id: "spawn-interface-terminal",
+    title: "Spawn - a session born with a terminal, and what it costs",
+    description:
+      "Choosing `Terminal + chat` needs no confirmation dialog, because nothing is running yet - that is "
+      + "the whole point of choosing here rather than rebinding later. What it does need is the costs, "
+      + "since none of them is discoverable afterwards: no Allow / Deny prompt exists in this mode at all "
+      + "(no `permission_request` event is produced, so 3c routing and 3e escalation are inert, not "
+      + "degraded), the Permissions select above stops applying, and chat fills in a block at a time. The "
+      + "size is the same picker the rebind surfaces use (§7.3), fixed for the binding's life.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="terminal" />);
+    },
+  },
+  {
+    id: "spawn-interface-terminal-light",
+    title: "Spawn - a session born with a terminal (light)",
+    description: "The same costs and size picker on a light theme.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="terminal" />);
+    },
+  },
+  {
+    id: "session-born-in-terminal",
+    title: "Session - born in a terminal, both views reachable with no restart",
+    description:
+      "What the spawn-time choice produces, and the user's actual request: one agent process, `Chat` and "
+      + "`Terminal` both in the switch, and moving between them free. Note what is *absent* - there is no "
+      + "\"Run in a terminal…\" button, because there is nothing to enter. That button is the T1 rebind this "
+      + "whole increment exists to make unnecessary.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedBornInTerminal(store);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "session-born-in-terminal-light",
+    title: "Session - born in a terminal (light)",
+    description: "The same two-entry switch on a light theme.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "quiet-editorial" });
+      const sessionId = seedBornInTerminal(store);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
     id: "session-views-terminal",
     title: "Session views - the transcript of a PTY session",
     description:
       "The chat | terminal | diff switch with all three available, on the transcript. The status line "
-      + "is §7.2 R1: PTY events are turn-granular, so the terminal runs ahead of this view and saying "
-      + "so is what keeps side-by-side viewing from reading as broken.",
+      + "is §7.2 R1: PTY events arrive a content block at a time, so the terminal runs slightly ahead of "
+      + "this view, and saying so is what keeps side-by-side viewing from reading as broken.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedPtySession(store);
@@ -2396,7 +2558,7 @@ export const SCENARIOS: Scenario[] = [
     id: "session-terminal-busy",
     title: "Session - the terminal is working right now",
     description:
-      "§7.2 R1's live half. A PTY transcript lags the terminal by a whole turn, so the chat view also "
+      "§7.2 R1's live half. A PTY transcript trails the terminal by a block boundary, so the chat view also "
       + "says whether the terminal is working at this moment - driven by the daemon's edge-triggered "
       + "pty.activity, not by a second subscription to the byte stream.",
     render() {

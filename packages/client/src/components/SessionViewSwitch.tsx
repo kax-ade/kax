@@ -1,8 +1,14 @@
 import { useState } from "react";
-import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
+import {
+  DEFAULT_TERMINAL_SIZE,
+  TerminalSizeChoice,
+  sameSize,
+  sizeLabel,
+  type TerminalSize,
+} from "./terminalSize.js";
 
 const LABELS: Record<SessionViewKind, string> = {
   chat: "Chat",
@@ -66,96 +72,6 @@ export function SessionViewSwitch({
   );
 }
 
-/** A terminal size, in cells. The pair is the unit: `cols` alone is not a screen. */
-export interface TerminalSize {
-  cols: number;
-  rows: number;
-}
-
-/**
- * The sizes on offer, and why it is a short list rather than two number fields.
- *
- * §7.3 makes the size a property of the **binding**: fixed when PTY mode is entered, with every
- * viewer letterboxing against it. So this is not a window setting to be nudged - it is a decision
- * taken once per binding, whose cost is a restart of the agent. A list of named sizes says that; a
- * pair of spinners invites the user to arrive at 143x37 by trial and error, at one T1 rebind per try.
- *
- * 80x24 first because it is the protocol's default (`DEFAULT_PTY_COLS`/`ROWS`) and the VT100 size
- * every CLI still lays out for. The rest are wider screens at the aspect ratios a real terminal
- * window tends to have; the daemon caps each axis at 1000, and nothing here is near that.
- */
-export const TERMINAL_SIZES: readonly TerminalSize[] = [
-  { cols: DEFAULT_PTY_COLS, rows: DEFAULT_PTY_ROWS },
-  { cols: 100, rows: 30 },
-  { cols: 120, rows: 36 },
-  { cols: 160, rows: 48 },
-];
-
-/** `120 × 36`, with a real multiplication sign - `120x36` reads as an identifier. */
-function sizeLabel({ cols, rows }: TerminalSize): string {
-  return `${cols} × ${rows}`;
-}
-
-function sameSize(a: TerminalSize | undefined, b: TerminalSize | undefined): boolean {
-  return a !== undefined && b !== undefined && a.cols === b.cols && a.rows === b.rows;
-}
-
-/**
- * Pick one size (§7.3).
- *
- * A radio group, deliberately: one of a fixed set, chosen before anything happens. There is no
- * resize handle and nothing that tracks a drag anywhere in this component, because a control that
- * *looked* continuous would be a control that restarts the agent on every frame - and the design
- * settles that trade in the other direction, with viewers letterboxing rather than reflowing.
- *
- * `current` is the size the live binding is already running at, when this client knows it (it comes
- * off a `pty.snapshot`, the only frame that carries one). It is both marked in the list and appended
- * to it: a binding started elsewhere at a size that is not one of the presets must still be able to
- * say so, or the picker would report a size the session is not running at.
- */
-function TerminalSizeChoice({
-  value,
-  current,
-  onChange,
-}: {
-  value: TerminalSize;
-  current?: TerminalSize;
-  onChange: (size: TerminalSize) => void;
-}) {
-  const options = TERMINAL_SIZES.some((size) => sameSize(size, current))
-    ? TERMINAL_SIZES
-    : [...TERMINAL_SIZES, ...(current ? [current] : [])].sort((a, b) => a.cols - b.cols || a.rows - b.rows);
-  return (
-    <div role="radiogroup" aria-label="terminal size" className="flex flex-wrap gap-1">
-      {options.map((size) => {
-        const selected = sameSize(size, value);
-        return (
-          <button
-            key={`${size.cols}x${size.rows}`}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            onClick={() => onChange(size)}
-            // `bg-primary/10` is the tint this always wanted: a wash of the same accent the border
-            // is drawn in, so the chosen size reads as chosen and not merely outlined. It used to be
-            // a flat `bg-accent` because an alpha modifier emitted **no rule at all** against this
-            // palette's `var(--x)` tokens - and `--accent` is the same value as the surface behind
-            // it, so the "tint" was nothing. `tailwind.config.js` emits `color-mix()` now.
-            className={
-              selected
-                ? "h-control rounded-md border border-primary bg-primary/10 px-2 text-xs font-medium text-foreground"
-                : "h-control rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-            }
-          >
-            {sizeLabel(size)}
-            {sameSize(size, current) ? <span className="pl-1 text-[10px] opacity-70">(current)</span> : null}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /**
  * The consent that makes entering PTY mode legal (§7.1, §4.2).
  *
@@ -169,8 +85,10 @@ function TerminalSizeChoice({
  * The three consequences listed are the ones a user cannot discover afterwards. The restart is
  * lossless (the vendor's own resume carries the conversation), but the other two are real
  * regressions that PTY mode accepts deliberately: approvals move inside the TUI, where
- * `PermissionPrompt` goes inert (§8.1), and structured events become turn-granular instead of
- * token-granular (§3.2), which is what makes the transcript lag the terminal.
+ * `PermissionPrompt` goes inert (§8.1) - and it is inert rather than degraded, because no
+ * `permission_request` event is produced in this mode at all - and structured events arrive one finished
+ * content block at a time instead of token by token, which is what makes the transcript trail the
+ * terminal by however long a block takes to write.
  *
  * **The size is chosen here rather than on a second surface** (§7.3). It is a property of the binding
  * being created, fixed for its life, so the moment it can be chosen without costing anything is this
@@ -204,10 +122,28 @@ function EnterTerminalDialog({
             conversation natively, so nothing said in it is lost.
           </p>
           <ul className="list-disc space-y-1 pl-5">
-            <li>Approvals move into the terminal. The Allow / Deny prompt here stops appearing.</li>
+            {/*
+              The bullet used to stop at "the prompt here stops appearing", which is true and not
+              enough. Verified: `permission_request` is emitted only by `claude/adapter.ts` and
+              `codex-app-server/adapter.ts`, and a PTY session's structure channel is the transcript
+              tail, which produces none - so `manager.ts` never reaches `trackPendingRequest` or
+              `scheduleEscalation` either. Multi-viewer routing and async escalation are inert, not
+              degraded, and a colleague watching Chat is the person who pays for it without being told.
+            */}
             <li>
-              The transcript updates one turn at a time instead of token by token, so the terminal
-              runs ahead of it.
+              Approvals move into the terminal. No Allow / Deny prompt appears in CADRE for anyone, and
+              approval requests are no longer routed or escalated to other people.
+            </li>
+            {/*
+              §3.2 calls this "turn-granular"; measured, the unit is a content **block** (3,415 of 3,416
+              assistant records in a real transcript carry exactly one), and `mirror/tail.ts` polls at
+              `pollMs ?? 250` on top. But a block is a whole message segment written only when finished,
+              so the wait is however long that segment takes - not "slightly", which an earlier pass at
+              this wording wrongly implied. Both the unit and the unboundedness are stated.
+            */}
+            <li>
+              The transcript updates only when a whole block finishes - a message or a tool call, never
+              part of one - so the terminal can be well ahead of it.
             </li>
             <li>
               The size below is fixed for as long as this terminal runs, and everyone watching sees
@@ -330,7 +266,7 @@ export function ChangeTerminalSizeAction({
   onConfirm: (size: TerminalSize) => void;
 }) {
   const [asking, setAsking] = useState(false);
-  const [size, setSize] = useState<TerminalSize>(current ?? TERMINAL_SIZES[0]!);
+  const [size, setSize] = useState<TerminalSize>(current ?? DEFAULT_TERMINAL_SIZE);
   return (
     <>
       <button
@@ -339,7 +275,7 @@ export function ChangeTerminalSizeAction({
         onClick={() => {
           // Opened afresh each time at the size the binding is actually on, so a reader who cancelled
           // on one choice does not reopen holding it - the dialog is a statement about *now*.
-          setSize(current ?? TERMINAL_SIZES[0]!);
+          setSize(current ?? DEFAULT_TERMINAL_SIZE);
           setAsking(true);
         }}
       >
@@ -376,7 +312,7 @@ export function EnterTerminalAction({
   onConfirm: (size: TerminalSize) => void;
 }) {
   const [asking, setAsking] = useState(false);
-  const [size, setSize] = useState<TerminalSize>(TERMINAL_SIZES[0]!);
+  const [size, setSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   return (
     <>
       <button
@@ -386,7 +322,7 @@ export function EnterTerminalAction({
           // Back to the default on every open, like the size action. A pane retargets to another
           // session by changing props rather than remounting (`workbench/panes.tsx`), so a choice
           // held across opens is one a reader made about a *different* conversation.
-          setSize(TERMINAL_SIZES[0]!);
+          setSize(DEFAULT_TERMINAL_SIZE);
           setAsking(true);
         }}
       >

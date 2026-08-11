@@ -337,7 +337,7 @@ describe("entering PTY mode", () => {
     // The three consequences a user cannot discover afterwards.
     expect(screen.getByText(/The agent process restarts/)).toBeDefined();
     expect(screen.getByText(/Approvals move into the terminal/)).toBeDefined();
-    expect(screen.getByText(/one turn at a time/)).toBeDefined();
+    expect(screen.getByText(/only when a whole block finishes/)).toBeDefined();
   });
 
   it("rebinds and opens the terminal once the restart is accepted", () => {
@@ -711,19 +711,20 @@ describe("changing a running terminal's size", () => {
 
 describe("a transcript of a session running in a terminal", () => {
   it("says the terminal is ahead of it (§7.2 R1)", () => {
-    // §3.2: PTY events are turn-granular where SDK events are token-granular, and the design says
-    // that gap "is inherent and cannot be closed". Unsaid, side-by-side viewing reads as broken.
+    // §3.2 calls PTY events turn-granular; measured, the unit is one content block per JSONL line (tail
+    // polling at 250ms on top) - and a block is written only when finished, so the wait is however long
+    // that block takes. Either way this view trails the TUI, and unsaid that reads as broken.
     const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    const note = screen.getByLabelText("turn granularity");
-    expect(note.textContent).toMatch(/a whole turn at a time/);
+    const note = screen.getByLabelText("transcript granularity");
+    expect(note.textContent).toMatch(/only when a whole block finishes/);
     expect(note.getAttribute("role")).toBe("status");
   });
 
   it("says nothing of the kind for an sdk session, which is live already", () => {
     const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(screen.queryByLabelText("turn granularity")).toBeNull();
+    expect(screen.queryByLabelText("transcript granularity")).toBeNull();
   });
 
   /**
@@ -751,7 +752,7 @@ describe("a transcript of a session running in a terminal", () => {
       expect(light?.getAttribute("data-pty-activity")).toBe("busy");
       expect(light?.textContent).toMatch(/Working now/);
       // Inside the status region, so a reader is told rather than having to look.
-      expect(screen.getByLabelText("turn granularity").contains(light)).toBe(true);
+      expect(screen.getByLabelText("transcript granularity").contains(light)).toBe(true);
     });
 
     it("says it is idle once the terminal has gone quiet", () => {
@@ -767,8 +768,8 @@ describe("a transcript of a session running in a terminal", () => {
       // must not be busy forever, and must not be claimed to be idle either.
       const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
       expect(chat(store)).toBeNull();
-      // ...while the standing fact about turn granularity is still there, which is the other half.
-      expect(screen.getByLabelText("turn granularity").textContent).toMatch(/a whole turn at a time/);
+      // ...while the standing fact about transcript granularity is still there, the other half.
+      expect(screen.getByLabelText("transcript granularity").textContent).toMatch(/only when a whole block finishes/);
     });
 
     it("does not carry a busy light into a session that has ended", () => {
