@@ -332,10 +332,11 @@ the shim binary itself cannot start, run `D` is the result: fail open.
 6. **Turn-lease interaction is unchanged** — approving happens out-of-band of the TUI
    keyboard, so a remote approval no longer needs the lease.
 
-Not investigated: whether `--settings` survives `/resume`; the `statusMessage` field
-(configured in runs `C`/`E`/`I`/`J`, never observed in the rendered stream); `ask` and
-`updatedInput` behaviour; sibling-hook `updatedInput` composition; whether hook timeouts
-can exceed 900 s.
+Not investigated: the `statusMessage` field (configured in runs `C`/`E`/`I`/`J`, never observed in
+the rendered stream); `ask` and `updatedInput` behaviour; sibling-hook `updatedInput` composition;
+whether hook timeouts can exceed 900 s. **The two questions that were security-relevant — whether
+`--setting-sources` can drop an explicit `--settings`, and whether `--settings` survives `/resume` —
+are measured in the addendum below.**
 
 ## Consequence for the spawn default
 
@@ -357,3 +358,100 @@ hook probe or the HTTP endpoint). Scratch tree `%TEMP%\cadre-hook-spike` was del
 API spend: 18 turns (`A`–`P2`), each provoking one or two tool calls on the smallest prompt
 that would provoke them; runs `M` and `P` were re-run as `M2`/`P2` after a probe
 misconfiguration and are not cited.
+
+---
+
+# Addendum (2026-08-12): the two open questions, measured
+
+Both were left open above, and both decide whether the gate can be *dropped* — which is why they
+were worth an API call each rather than a guess. Same method as the original spike: `claude 2.1.218`
+(the WinGet native build) under **node-pty 1.1.0 ConPTY**, driven from a throwaway
+`HOME` / `USERPROFILE` / `CLAUDE_CONFIG_DIR` under `%TEMP%\cadre-hook-spike2`. `~/.claude/settings.json`
+was **read only**, for the endpoint and token; nothing under the real home was written. The isolated
+user-level `settings.json` again carried a second, observer-only `PreToolUse` hook, and this time it
+is not a curiosity — it is the **control** for Q1.
+
+The probe was a `command` hook that appended one JSON line per invocation (its tag, the
+`hook_event_name`, `tool_name`, `session_id`, `tool_use_id`) and then returned `allow`. Every run
+asked the model for the same thing: `Run this exact command with the Bash tool: echo spike2-marker`.
+
+## Q1 — can `--setting-sources` drop an explicit `--settings`?
+
+**No.** The reservation in `RESERVED_CLI_FLAGS` was written against this possibility ("whether
+narrowing it also drops an explicit `--settings` was not tested… the uncertainty is resolved in the
+fail-closed direction"). The uncertainty is now resolved by measurement, in the other direction:
+`--settings` is not one of the *sources* that `--setting-sources` gates.
+
+| Run | added argv | CADRE's `--settings` hook | user-source observer hook |
+| --- | --- | --- | --- |
+| `Q1a` | `--settings <json>` | **fired** | fired (1st) |
+| `Q1b` | `--setting-sources user,project,local --settings <json>` | **fired** | fired (2nd) |
+| `Q1c` | `--setting-sources "" --settings <json>` | **fired** | **did not fire** |
+
+The observer column is what makes this an answer rather than a coincidence. Without it, `Q1c` would
+be consistent with the CLI having *ignored* an empty `--setting-sources` altogether. It did not:
+the user-level hook stopped firing at `Q1c` and the session hook kept firing.
+
+Probe log, verbatim (`out/probe.log`; one line per hook invocation, in order):
+
+```json
+{"tag":"user-observer","at":"2026-08-11T20:19:34.872Z","hook":"PreToolUse","tool":"Bash","sid":"1cb5da6f-5962-457b-b775-663b7a639eec","tuid":"toolu_016MREyqr36h5Gpsy16owgp2"}
+{"tag":"q1a","at":"2026-08-11T20:19:34.872Z","hook":"PreToolUse","tool":"Bash","sid":"1cb5da6f-5962-457b-b775-663b7a639eec","tuid":"toolu_016MREyqr36h5Gpsy16owgp2"}
+{"tag":"user-observer","at":"2026-08-11T20:20:32.029Z","hook":"PreToolUse","tool":"Bash","sid":"86435c32-a317-41f2-995d-7326b12ca2ce","tuid":"toolu_01KC9LBT6ZDaZg6Yc2p2PYS7"}
+{"tag":"q1b","at":"2026-08-11T20:20:32.029Z","hook":"PreToolUse","tool":"Bash","sid":"86435c32-a317-41f2-995d-7326b12ca2ce","tuid":"toolu_01KC9LBT6ZDaZg6Yc2p2PYS7"}
+{"tag":"q1c","at":"2026-08-11T20:21:27.034Z","hook":"PreToolUse","tool":"Bash","sid":"4b4edac3-f613-4442-8292-2b79b4115f77","tuid":"toolu_01C9YaAc6ThE6wCiFt4jo2M1"}
+```
+
+Note the run `Q1c` pair: one line, `q1c`, and no `user-observer` beside it.
+
+**Consequence for the code: none required.** `--setting-sources` is *already* in
+`RESERVED_CLI_FLAGS.claude` (`packages/protocol/src/binding.ts`), so the flag was never reachable
+through `args.cliArgs` anyway. What changes is the *justification*: the reservation was fail-closed
+insurance against an untested hypothesis, and the hypothesis is now false. It is retained
+deliberately — the flag still silently changes which settings a session runs under, and one measured
+version of somebody else's CLI is not a contract — but the comment there no longer claims a danger
+that was measured away.
+
+## Q2 — does `--settings` survive `/resume`?
+
+**Yes, in both senses of the question, and the second is the one that mattered.**
+
+One session id was minted (`b8f99e15-24cb-40b1-a23c-b41c94d4b2fb`) and used three ways:
+
+| Run | how | hook fired | payload `session_id` |
+| --- | --- | --- | --- |
+| `Q2a` | fresh: `--session-id <id> --settings <json>` | yes | `b8f99e15-…` |
+| `Q2b` | **new process**: `--resume <id> --settings <json>` | yes | `b8f99e15-…` |
+| `Q2c` | **same process**, `/resume` typed in the TUI, picking another conversation | **yes** | `4b4edac3-…` |
+
+```json
+{"tag":"q2a","at":"2026-08-11T20:22:39.482Z","hook":"PreToolUse","tool":"Bash","sid":"b8f99e15-24cb-40b1-a23c-b41c94d4b2fb","tuid":"toolu_01U2LMapvoGY9xqHpHSPj8Qv"}
+{"tag":"q2b","at":"2026-08-11T20:23:02.420Z","hook":"PreToolUse","tool":"Bash","sid":"b8f99e15-24cb-40b1-a23c-b41c94d4b2fb","tuid":"toolu_01Y6YdfEKsSCCstfjJiwq6Yt"}
+{"tag":"q2b","at":"2026-08-11T20:23:29.970Z","hook":"PreToolUse","tool":"Bash","sid":"4b4edac3-f613-4442-8292-2b79b4115f77","tuid":"toolu_01CndM789DtncCsT2j7TtzoM"}
+```
+
+`Q2b` is the shape `cadred` produces on a T1 rebind (`claudePtyArgv` emits `--resume` and then
+appends `--settings`), so that path is confirmed rather than assumed.
+
+`Q2c` is the interesting one. The `/resume` slash command switches conversation **inside the running
+process** — the third line's `sid` is a different conversation entirely (it is the one run `Q1c`
+created) — and the hook fired anyway. So `--settings` is a property of the **process**, not of the
+conversation, and a person typing `/resume` inside a CADRE-gated terminal does not escape the gate.
+The user-level observer fired on that call too, so both hook sources survived the switch.
+
+**But it does not keep working, and the way it fails is worth knowing.** `PtyApprovalGate` checks the
+payload's `session_id` against the id the session's token was minted for
+(`ApprovalTarget.expectedVendorSessionId`). After an in-TUI `/resume` that id no longer matches, so
+the gate answers **403**, the shim exits **2**, and the tool call is **blocked**. That is
+fail-*closed*, which is the right direction and the opposite of the failure this question was asked
+about — approvals do not silently stop gating, they stop allowing. The visible symptom is a terminal
+in which every matched tool call is refused with CADRE's "the approval service could not be reached"
+text until the session is rebound. Not fixed here: it is a correct refusal of an unexpected state,
+and the alternative (following the CLI into a conversation CADRE is not tracking) is worse.
+
+## Housekeeping
+
+`claude.exe` and `node.exe` process sets were compared before and after; every spawned CLI was killed
+and the count returned to its pre-run baseline. The scratch tree `%TEMP%\cadre-hook-spike2` — harness,
+probes, raw terminal captures and the isolated home — was deleted. Six runs, one or two tool calls
+each.

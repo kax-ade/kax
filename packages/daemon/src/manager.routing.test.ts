@@ -7,8 +7,13 @@ import { SessionManager } from "./manager.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function spawnOne(scripted: ConstructorParameters<typeof FakeAdapter>[0]["scripted"] = []) {
-  const fake = new FakeAdapter({ scripted });
+async function spawnOne(
+  scripted: ConstructorParameters<typeof FakeAdapter>[0]["scripted"] = [],
+  // Off by default so the sessions here end as they always did; on for the one test that answers a
+  // permission request, which needs the agent to still exist when the decision arrives.
+  keepOpen = false,
+) {
+  const fake = new FakeAdapter({ scripted, keepOpen });
   const registry = new AdapterRegistry();
   registry.register(fake);
   const out: DaemonEventMsg[] = [];
@@ -30,7 +35,7 @@ describe("SessionManager routing", () => {
 
   it("routes permission.decision to the adapter session", async () => {
     // The agent has to have *asked*: a decision only reaches the adapter for an outstanding request.
-    const { fake, mgr } = await spawnOne([{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }]);
+    const { fake, mgr } = await spawnOne([{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }], true);
     mgr.handle({ type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u-1", decision: "allow", scope: "once" });
     await flush();
     expect(fake.decisions).toEqual([{ requestId: "r-1", decision: "allow", scope: "once" }]);

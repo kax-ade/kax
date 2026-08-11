@@ -28,6 +28,15 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
   let counter = 0;
   const buffered: string[] = [];
   let awaitingPromptAnswer: ((line: string) => void) | undefined;
+  /**
+   * The request the y/N above is waiting on, so a withdrawal can take the question back.
+   *
+   * Held beside the closure rather than inside it: the closure's job is to answer, and the thing
+   * that has to be compared against an incoming `permission_withdrawn` is the id. Without it the
+   * next line the user typed - a message, most likely - would be eaten as an answer to a request
+   * that no longer exists, and sent as a decision the daemon then refuses.
+   */
+  let awaitingRequestId: string | undefined;
   let turnAcquired = false;
 
   const acquireTurn = (): void => {
@@ -85,7 +94,20 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       if (permissions === "allow") return respond(requestId, "allow");
       if (permissions === "deny") return respond(requestId, "deny");
       stderr(`${formatEvent(event)} — approve? [y/N]`);
+      awaitingRequestId = requestId;
       awaitingPromptAnswer = (line) => respond(requestId, /^y(es)?$/i.test(line.trim()) ? "allow" : "deny");
+      return;
+    }
+    if (kind === "permission_withdrawn") {
+      // Said out loud, because the alternative is a prompt that silently stops meaning anything: a
+      // user who has been staring at `? Bash — approve? [y/N]` for ten minutes needs to be told the
+      // question was taken away, not left to discover it by answering.
+      const requestId = String(d.requestId ?? "");
+      stderr(`↩ ${requestId} withdrawn: ${String(d.reason ?? "it can no longer be answered")}`);
+      if (awaitingRequestId === requestId) {
+        awaitingRequestId = undefined;
+        awaitingPromptAnswer = undefined;
+      }
       return;
     }
     if (kind === "approval_resolved") {
@@ -124,6 +146,7 @@ export async function runSession(options: RunSessionOptions): Promise<void> {
       if (awaitingPromptAnswer) {
         const answer = awaitingPromptAnswer;
         awaitingPromptAnswer = undefined;
+        awaitingRequestId = undefined;
         answer(line);
         continue;
       }

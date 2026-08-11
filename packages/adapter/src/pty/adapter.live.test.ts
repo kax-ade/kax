@@ -237,6 +237,55 @@ describe.skipIf(!RUN)("ClaudePtyAdapter remote approvals against a real claude",
   }, 420_000);
 
   /**
+   * **Expiry, end to end: nobody answers, the call is refused, and the question is withdrawn.**
+   *
+   * The refusal half was already true. The withdrawal half is what this test exists for: before it,
+   * "the CLI has been told no" was known only inside `SessionApprovals`, so `cadred` kept the id in
+   * its pending ledger, an escalation could still be in flight, and every attached client kept
+   * rendering an actionable Allow / Deny for a decision that could no longer land. A user could
+   * click Allow on a tool call that had been refused ten minutes earlier and learn so only
+   * afterwards.
+   *
+   * Deliberately against the real binary rather than a fake: what is being claimed is that the CLI
+   * really was blocked for the whole deadline and really did refuse the call at the end of it, and
+   * that the withdrawal describes something that actually happened rather than a timer firing beside
+   * a tool that ran anyway. `~/.claude/settings.json` here sets `defaultMode: bypassPermissions`, so
+   * fail-open would mean the marker in the output.
+   */
+  it("withdraws the request when nobody answers, and refuses the call", async () => {
+    // Compressed but still legally ordered (daemon < shim < hook, ≥ 10 s apart): a live test may not
+    // wait ten minutes for the production deadline.
+    const live = await startClaude({ approvalDeadlineMs: 15_000, shimDeadlineMs: 25_000, hookTimeoutSeconds: 40 });
+    try {
+      await live.session.send(TOOL_PROMPT);
+      const request = await until(() => firstRequest(live), "the tool call to reach CADRE", 180_000);
+      expect(request.tool).toBe("Bash");
+      // Nobody decides. Nothing below is triggered by this test other than the passage of time.
+      const withdrawn = await until(
+        () => live.events.find((e) => e.kind === "permission_withdrawn"),
+        "the withdrawal",
+        120_000,
+      );
+      expect(withdrawn.data).toEqual({
+        requestId: request.requestId,
+        cause: "expired",
+        reason: "nobody answered within 15s, so Bash was refused",
+      });
+      // No identity, ever: that is the whole reason this is not an `approval_resolved`.
+      expect(JSON.stringify(withdrawn.data)).not.toContain("userId");
+
+      // ...and the CLI really refused it, under `bypassPermissions`.
+      const result = await until(() => resultFor(live, request.requestId), "the tool result", 180_000);
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain("no one answered within 15s");
+      expect(result.output).not.toContain(`${MARKER}
+`);
+    } finally {
+      await stop(live);
+    }
+  }, 420_000);
+
+  /**
    * **The security property: the daemon dies mid-prompt and the tool is refused, not run.**
    *
    * This is the case the spike could not close. It measured that hook failure is fail-*open* three

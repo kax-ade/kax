@@ -1,5 +1,7 @@
 import type { AgentSession, ApprovalDecider, NormalizedEvent } from "@cadre/adapter";
-import type { ApprovalResolvedData, BindingChangedData, DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
+import type {
+  ApprovalResolvedData, BindingChangedData, DaemonEventMsg, PermissionWithdrawnData, SessionEventMsg,
+} from "@cadre/protocol";
 
 type Emit = (event: DaemonEventMsg) => void;
 
@@ -117,6 +119,17 @@ export class Session {
     return typeof this.agent.setModel === "function";
   }
 
+  /**
+   * Whether `scope: "session"` would actually persist a rule in this agent, rather than behaving as
+   * a one-shot under a name that promises otherwise.
+   *
+   * From the live agent for the same reason {@link canSetModel} is: an advertisement on the adapter
+   * could disagree with the process that is running.
+   */
+  canScopeApprovals(): boolean {
+    return this.agent.sessionScopedApprovals === true;
+  }
+
   async setModel(model: string): Promise<void> {
     if (this.agent.setModel === undefined) throw new Error("agent cannot change model in place");
     await this.agent.setModel(model);
@@ -141,7 +154,7 @@ export class Session {
     let status: "ended" | "error" = "ended";
     try {
       for await (const ev of this.agent.events) {
-        this.emitEvent(ev.kind, this.attributed(ev));
+        this.emitEvent(ev.kind, this.fromAgent(ev));
       }
     } catch (err) {
       status = "error";
@@ -232,6 +245,18 @@ export class Session {
   }
 
   /**
+   * The two adjustments an event gets on its way out of an agent and into the log.
+   *
+   * Both are narrow and neither invents anything: one fills in an author the tail could not know,
+   * the other removes an identity a withdrawal may not carry. Everything else passes through
+   * untouched — I4 keeps the agent as the sole writer of its own events.
+   */
+  private fromAgent(ev: NormalizedEvent): unknown {
+    if (ev.kind === "permission_withdrawn") return withdrawalOnly(ev.data);
+    return this.attributed(ev);
+  }
+
+  /**
    * Fill in the author of a tail-derived `user_message`, when this session parked one for it.
    *
    * Deliberately narrow: only `user_message`, only when the event carries **no** identity of its
@@ -272,6 +297,23 @@ export class Session {
   }
 
   /**
+   * Record that a permission request can no longer be answered.
+   *
+   * In the seq stream rather than out of band, for the same reason `approval_resolved` is: the
+   * `permission_request` this retires **is** in the replay ring and in the archive, so a withdrawal
+   * delivered out of band would reach whoever happened to be attached at that instant and nobody
+   * else — leaving a reconnecting client, a replay and the permanent record all still showing an
+   * open question with buttons under it.
+   *
+   * Emitted by the manager, not by the agent's own pump, because the events this answers arrive from
+   * both directions: a `pty` gate withdraws its own (through the pump, like any adapter event), and
+   * the manager withdraws the ones nobody is left to speak for.
+   */
+  emitPermissionWithdrawn(data: PermissionWithdrawnData): void {
+    this.emitEvent("permission_withdrawn", data);
+  }
+
+  /**
    * Emit an error **into the session's stream**, so it is replayed and archived like any other event.
    *
    * Distinct from the manager's out-of-band `emitError`, which carries a sentinel seq and is neither
@@ -288,6 +330,30 @@ export class Session {
     await this.agent.stop();
     await this.pumping;
   }
+}
+
+/**
+ * A withdrawal, and **only** the three fields a withdrawal has.
+ *
+ * The whole design rests on one claim: a `permission_withdrawn` can never be mistaken for a decision,
+ * for as long as the record exists. That claim was true by convention — every emitter here writes the
+ * right shape — and convention is not an invariant. `emitEvent` does not validate anything (no event
+ * kind does), so an adapter that put `userId`, `name` or `decision` on a withdrawal would have them
+ * land in the seq stream, the replay ring and the archive, where a later reader has no way to know
+ * they were never meant to be there. Narrowed **here**, at the one boundary where agent-authored data
+ * enters the log, so the guarantee holds regardless of what an adapter emits.
+ *
+ * A missing field is left missing rather than defaulted: the protocol schema is what says a
+ * withdrawal needs all three, and quietly inventing a `cause` would be this function committing the
+ * sin it exists to prevent.
+ */
+function withdrawalOnly(data: unknown): unknown {
+  const d = (data ?? {}) as Record<string, unknown>;
+  return {
+    ...(d["requestId"] === undefined ? {} : { requestId: d["requestId"] }),
+    ...(d["cause"] === undefined ? {} : { cause: d["cause"] }),
+    ...(d["reason"] === undefined ? {} : { reason: d["reason"] }),
+  };
 }
 
 /** Estimate an event payload's retained size without a JSON.stringify per event

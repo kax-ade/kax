@@ -116,11 +116,17 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  *   "the caller's". `claudePtyArgv` also appends CADRE's copy *after* `cliArgs` so the ordering
  *   cannot be lost — two locks, because this one lives in a different package from the adapter and
  *   a caller reaching the adapter directly passes only through that one.
- *   `--setting-sources` is reserved on an **unmeasured** risk rather than a measured one: it selects
- *   which setting *sources* load (`user,project,local`), and whether narrowing it also drops an
- *   explicit `--settings` was not tested. Reserving costs a caller a flag with a modelled
- *   alternative; not reserving costs a silently ungated session if the guess is wrong, so the
- *   uncertainty is resolved in the fail-closed direction.
+ *   `--setting-sources` was reserved on an **unmeasured** risk — it selects which setting *sources*
+ *   load (`user,project,local`), and whether narrowing it also drops an explicit `--settings` had
+ *   not been tested, so the uncertainty was resolved in the fail-closed direction. **It has since
+ *   been measured, and the risk is not real.** Against 2.1.218, `--setting-sources ""` beside
+ *   `--settings <json>`: the `--settings` hook still fired, while a hook installed in the *user*
+ *   source stopped firing — which is what proves the flag was honoured rather than ignored, and that
+ *   an explicit `--settings` is not one of the sources it gates
+ *   (`docs/superpowers/specs/2026-08-11-pty-approval-hook-spike-findings.md`, addendum Q1).
+ *   The reservation is kept anyway, now on a smaller and honestly-stated ground: the flag silently
+ *   changes which settings a session runs under, and one measured build of somebody else's CLI is
+ *   not a contract. It no longer stands on a danger that turned out not to exist.
  * - `--` — the end-of-options marker, and the reason "append CADRE's `--settings` last" is not on
  *   its own a defence. **Measured** against 2.1.218: `claude -- --version` printed no version and
  *   started a session instead, so everything after `--` is a positional prompt. A caller passing

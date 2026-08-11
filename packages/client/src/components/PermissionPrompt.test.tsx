@@ -56,6 +56,37 @@ describe("PermissionPrompt", () => {
     composer.remove();
   });
 
+  /**
+   * A withdrawal ends the decision exactly as a resolution does, so it has to hand focus back and
+   * stop being an alert dialog. It used not to exist at all: the prompt stayed live and actionable
+   * for a request the gate had already refused.
+   */
+  it("stops being a decision, and returns focus, when the request is withdrawn", () => {
+    const composer = document.createElement("textarea");
+    document.body.appendChild(composer);
+    composer.focus();
+
+    const view = pendingPrompt();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" }));
+
+    view.rerender(
+      <PermissionPrompt
+        requestId="r-1"
+        tool="Bash"
+        onDecide={vi.fn()}
+        withdrawal={{ reason: "nobody answered within 600s, so Bash was refused" }}
+      />,
+    );
+
+    expect(document.activeElement).toBe(composer);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    // The reason, and nobody's name against it.
+    expect(screen.getByRole("status").textContent).toContain("nobody answered within 600s");
+    expect(screen.getByRole("status").textContent).not.toMatch(/ by /);
+    composer.remove();
+  });
+
   it("does not yank focus back from somewhere the user has since moved to", () => {
     const composer = document.createElement("textarea");
     const elsewhere = document.createElement("button");

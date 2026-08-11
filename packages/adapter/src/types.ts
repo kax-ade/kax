@@ -109,6 +109,30 @@ export interface AgentSession {
     scope: "once" | "session",
     by?: ApprovalDecider,
   ): Promise<void>;
+  /**
+   * Whether `scope: "session"` means anything to this agent — i.e. whether an "allow, and stop
+   * asking" really persists a rule for the rest of the session.
+   *
+   * **Absent means no, and the daemon refuses the request rather than downgrading it.** Only one
+   * adapter can do this: `codex-app-server` maps the scope onto the vendor's own
+   * `acceptForSession`. The Claude SDK's `canUseTool` has no equivalent, and neither does the
+   * `PreToolUse` hook the `pty` adapter gates on — its measured output schema is
+   * `permissionDecision`, `permissionDecisionReason`, `updatedInput`, `additionalContext`, and
+   * nothing that persists anything ("allow for this session" lives on `PermissionRequest`'s
+   * `updatedPermissions`, an event disqualified for the reasons in `pty/approval-hook.ts`).
+   *
+   * The alternative to refusing was a daemon-side memo, and it is worse than it sounds. The vendor's
+   * own "don't ask again" is a *rule* — a tool plus a command prefix or a path pattern — and none of
+   * that is reconstructable from a hook payload. A memo keyed on the tool name would turn one
+   * approved `Bash(npm test)` into a standing allow for `Bash(rm -rf /)`; keyed on the exact input
+   * it would match almost nothing and honour the scope in name only. So the honest answer is to say
+   * the capability is absent, and the daemon's job is to say so out loud instead of accepting a
+   * decision whose recorded `scope` would then be a claim about something that never happened.
+   *
+   * Read from the live session rather than advertised on the adapter, for the same reason
+   * `setModel` is: a capability the running process does not have must not be claimable.
+   */
+  readonly sessionScopedApprovals?: boolean;
   stop(): Promise<void>;
   /**
    * Change the model without restarting the process — the T0 tier of a rebind (design §4.1).

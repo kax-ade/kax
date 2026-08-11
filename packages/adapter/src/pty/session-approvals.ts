@@ -1,3 +1,4 @@
+import type { PermissionWithdrawalCause } from "@cadre/protocol";
 import type { ApprovalDecider, NormalizedEvent } from "../types.js";
 import type { ApprovalTarget, HookDecision, HookRequest } from "./approval-gate.js";
 
@@ -21,25 +22,40 @@ import type { ApprovalTarget, HookDecision, HookRequest } from "./approval-gate.
  * unanswered `canUseTool` blocks the turn); `pty` was the anomaly. Callers who want the old
  * behaviour pass `approvals: "off"` at spawn.
  *
- * ## Known gap: an expired request leaves a stale prompt on screen
+ * ## Withdrawal: a question this session can no longer be asked about
  *
- * When the deadline denies, the CLI is answered and this session forgets the id — but `cadred` is
- * not told. `SessionManager.pendingRequests` still holds it, an escalation may still be in flight,
- * and a client still renders an actionable Allow / Deny. Clicking it is *caught* rather than
- * believed — `respond` below throws for a settled id, `resolveDecision`'s `unrecordDecision` undoes
- * the audit entry and emits a retraction into the stream — so nothing false survives; what a user
- * gets is a button that answers a question already answered, and an explanation afterwards instead
- * of before. The `error` event raised on expiry says so, which is the mitigation, not the fix.
+ * A request settled by anything other than a human is *withdrawn*, on the wire, as a
+ * `permission_withdrawn` event ({@link PermissionWithdrawnData}). Two things here produce one — the
+ * deadline ({@link deadlineMs}) and {@link close} — and the daemon adds the cases it owns rather than
+ * this class (a session ending, a rebind).
  *
- * The fix is a protocol-level "this request is withdrawn" event that the daemon can act on
- * (dropping the pending id and cancelling escalation) and clients can render. That is a new
- * `EventKind` plus daemon and client handling, and it is deliberately not smuggled in as an
- * `approval_resolved` carrying a synthetic approver: the audit log's whole value is that every row
- * in it names a real person who really decided.
+ * Without it, "the CLI has been told no" was a fact known only inside this object. `cadred` kept the
+ * id in `pendingRequests`, an escalation could still be in flight, and every attached client kept
+ * rendering an **actionable** Allow / Deny for a decision that could no longer land. Clicking it was
+ * caught rather than believed — `respond` below throws for a settled id, `resolveDecision`'s
+ * `unrecordDecision` undoes the audit entry and emits a retraction into the stream — so nothing
+ * false survived; what a user got was a button that answered a question already answered, and the
+ * explanation afterwards instead of before.
+ *
+ * It is deliberately **not** an `approval_resolved` carrying a synthetic approver. The audit log's
+ * whole value is that every row in it names a real person who really decided, and that value is
+ * spent the moment one row does not.
  */
+/**
+ * Answer one open question.
+ *
+ * The optional second argument is the whole distinction between the two ways a question ends: a
+ * human's decision omits it, everything else supplies one and gets a `permission_withdrawn` emitted
+ * on its behalf.
+ */
+type Settle = (
+  decision: HookDecision,
+  withdrawal?: { cause: PermissionWithdrawalCause; reason: string },
+) => void;
+
 export class SessionApprovals implements ApprovalTarget {
   private emit: ((event: NormalizedEvent) => void) | undefined;
-  private readonly pending = new Map<string, (decision: HookDecision) => void>();
+  private readonly pending = new Map<string, Settle>();
   /** Ids already answered, so a replayed `tool_use_id` cannot be decided twice. */
   private readonly settled = new Set<string>();
   private closed = false;
@@ -75,26 +91,48 @@ export class SessionApprovals implements ApprovalTarget {
     }
     const emit = this.emit;
     return new Promise<HookDecision>((resolve) => {
-      const settle = (decision: HookDecision): void => {
+      /**
+       * Answer the CLI, and — when nobody decided — retire the question everywhere else too.
+       *
+       * `withdrawal` is what separates the two ways a request can end. A human's decision leaves it
+       * absent, because `approval_resolved` is already the record of that; anything else supplies
+       * one, and the `permission_withdrawn` it emits is what lets the daemon drop the pending id and
+       * a client take its buttons away.
+       */
+      const settle = (
+        decision: HookDecision,
+        withdrawal?: { cause: PermissionWithdrawalCause; reason: string },
+      ): void => {
         if (!this.pending.delete(request.requestId)) return;
         this.settled.add(request.requestId);
         clearTimeout(timer);
         resolve(decision);
+        if (withdrawal === undefined) return;
+        emit({
+          kind: "permission_withdrawn",
+          data: { requestId: request.requestId, cause: withdrawal.cause, reason: withdrawal.reason },
+        });
       };
       const timer = setTimeout(() => {
         const seconds = Math.round(this.deadlineMs / 1000);
-        settle(deny(`no one answered within ${seconds}s, so CADRE refused the call`));
+        settle(
+          deny(`no one answered within ${seconds}s, so CADRE refused the call`),
+          {
+            cause: "expired",
+            reason: `nobody answered within ${seconds}s, so ${request.tool} was refused`,
+          },
+        );
         // Said out loud in the session's own log, because the alternative is a tool that failed for
         // reasons visible only inside the TUI's error line. The spike found no durable operator
-        // signal for any hook failure; this is CADRE's.
+        // signal for any hook failure; this is CADRE's. The withdrawal above takes the prompt away;
+        // this says what to do so the next one is answered.
         emit({
           kind: "error",
           data: {
             message:
               `${request.tool} was refused: nobody approved ${request.requestId} within ${seconds}s, `
-              + "so the CLI has already been told no. Any Allow / Deny still on screen for it will "
-              + "be rejected. Attach to this session (or configure an escalation contact) to answer "
-              + "tool calls it makes.",
+              + "so the CLI has already been told no. Attach to this session (or configure an "
+              + "escalation contact) to answer tool calls it makes.",
           },
         });
       }, this.deadlineMs);
@@ -115,11 +153,15 @@ export class SessionApprovals implements ApprovalTarget {
    * decision that reached no CLI at all — for instance one clicked after the gate's deadline already
    * denied the call.
    *
-   * `scope` is not honoured, and cannot be: the measured `PreToolUse` output schema has
-   * `permissionDecision`, `permissionDecisionReason`, `updatedInput` and `additionalContext`, and no
-   * way to persist a rule. ("allow for this session" lives on `PermissionRequest`'s
-   * `updatedPermissions`, an event disqualified for the reasons in `approval-hook.ts`.) The SDK
-   * adapter ignores `scope` too, so this is parity rather than a new gap.
+   * `scope` never reaches here, and that is now enforced rather than assumed. It cannot be honoured:
+   * the measured `PreToolUse` output schema has `permissionDecision`, `permissionDecisionReason`,
+   * `updatedInput` and `additionalContext`, and no way to persist a rule ("allow for this session"
+   * lives on `PermissionRequest`'s `updatedPermissions`, an event disqualified for the reasons in
+   * `approval-hook.ts`). So `PtySession` leaves {@link AgentSession.sessionScopedApprovals} absent
+   * and the daemon **refuses** a `scope: "session"` decision for this binding, instead of accepting
+   * it, behaving as a one-shot, and recording `scope: "session"` in the audit trail as though a
+   * standing rule had been applied. The SDK adapter is in the same position; only
+   * `codex-app-server` can honour it, through the vendor's own `acceptForSession`.
    */
   respond(requestId: string, decision: "allow" | "deny", by?: ApprovalDecider): void {
     const settle = this.pending.get(requestId);
@@ -132,10 +174,20 @@ export class SessionApprovals implements ApprovalTarget {
     settle(decision === "allow" ? allow(allowReason(by)) : deny(denyReason(by)));
   }
 
-  /** End every open question with a refusal. Called when the session stops. */
+  /**
+   * End every open question with a refusal. Called when the session stops.
+   *
+   * Each one is *withdrawn* as well as refused, and that is not the same statement: the refusal is
+   * for the CLI (which may already be gone), the withdrawal is for everyone still looking at a
+   * prompt for it. The daemon sweeps a stopped session's ledger too — see
+   * `SessionManager.withdrawPending` — so this is the precise half of a belt-and-braces pair rather
+   * than the only one; it fires first and carries this session's own account of what happened.
+   */
   close(reason: string): void {
     this.closed = true;
-    for (const settle of [...this.pending.values()]) settle(deny(reason));
+    for (const settle of [...this.pending.values()]) {
+      settle(deny(reason), { cause: "session_ended", reason });
+    }
     this.pending.clear();
   }
 }

@@ -202,6 +202,64 @@ describe("SessionPanel", () => {
     expect(described?.textContent).toMatch(/observer/i);
   });
 
+  /**
+   * **A prompt nobody can answer any more must stop offering to be answered.**
+   *
+   * This is the defect the `permission_withdrawn` event exists for. The session is still `running`,
+   * so none of the older guards (ended, read-only, observer) applies; the gate's deadline denied the
+   * tool call ten minutes ago and the buttons were still live.
+   */
+  it("replaces the buttons with the reason when a request is withdrawn", () => {
+    const store = createSessionStore(); seed(store, "app-managed");
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:10:01Z",
+      event: {
+        kind: "permission_withdrawn",
+        data: { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s, so Bash was refused" },
+      },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    // ...and it says why, rather than vanishing and leaving the reader to wonder what they missed.
+    // Twice, deliberately: the pinned bar (which is where the buttons were) and the transcript line
+    // that a reader scrolling back will find at the point it happened.
+    expect(screen.getAllByText(/nobody answered within 600s/).length).toBeGreaterThanOrEqual(1);
+    // Never phrased as somebody's decision: there is no one to name.
+    expect(screen.queryByText(/Denied by/)).toBeNull();
+    expect(screen.queryByText(/Approved by/)).toBeNull();
+  });
+
+  /**
+   * The bar picks the *latest* request that is still a question, so the withdrawn one here is the
+   * newer of the two. Withdrawing the older one would prove nothing: the search runs newest-first,
+   * so it would skip it either way.
+   */
+  it("falls back to an older open request when the newest was withdrawn", () => {
+    const store = createSessionStore(); seed(store, "app-managed");
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:00:02Z",
+      event: { kind: "permission_request", data: { requestId: "r-2", tool: "Write" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 3, ts: "2026-06-09T10:00:03Z",
+      event: { kind: "permission_withdrawn", data: { requestId: "r-2", cause: "expired", reason: "it expired" } },
+    });
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByText("Permission requested: Bash")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(controller.decide).toHaveBeenCalledWith("s-1", "r-1", "allow");
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({

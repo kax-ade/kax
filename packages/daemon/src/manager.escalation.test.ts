@@ -50,7 +50,9 @@ async function managerWithChannel(opts: {
   sessionIds?: string[];
 } = {}) {
   const fake = opts.adapter
-    ?? new FakeAdapter({ scripted: [{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }] });
+    // `keepOpen`: these tests escalate and answer this request, which needs an agent that is still
+    // there. A closed stream withdraws it instead (see `FakeAdapterOptions.keepOpen`).
+    ?? new FakeAdapter({ scripted: [{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }], keepOpen: true });
   const registry = new AdapterRegistry();
   registry.register(fake);
   const out: DaemonEventMsg[] = [];
@@ -237,6 +239,7 @@ describe("SessionManager decision rollback", () => {
     const adapter = new FakeAdapter({
       scripted: [{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }],
       respondPermissionError: "app-server closed",
+      keepOpen: true,
     });
     const { mgr, out } = await managerWithChannel({ adapter });
     mgr.handle(
@@ -268,6 +271,7 @@ describe("SessionManager decision rollback", () => {
     const adapter = new FakeAdapter({
       scripted: [{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }],
       respondPermissionError: "app-server closed",
+      keepOpen: true,
     });
     const { mgr, out } = await managerWithChannel({ adapter });
     mgr.handle(

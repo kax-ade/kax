@@ -187,13 +187,35 @@ export function SessionPanel({
       .filter((e) => e.event.kind === "approval_resolved")
       .map((e) => String((e.event.data as { requestId?: string }).requestId ?? "")),
   );
+  /**
+   * Requests that were retired without anyone deciding them - a gate's deadline refused the call,
+   * the agent went away, the conversation was rebound (`permission_withdrawn`).
+   *
+   * Kept apart from `resolvedIds` all the way through, rather than merged into one "settled" set,
+   * because the two mean opposite things to a reader: one names a person who decided, the other
+   * exists precisely because nobody did. Merging them here is how a withdrawal would end up
+   * rendered as somebody's decision.
+   */
+  const withdrawnById = new Map<string, { reason: string }>();
+  for (const e of events) {
+    if (e.event.kind !== "permission_withdrawn") continue;
+    const d = e.event.data as { requestId?: string; reason?: string };
+    // First withdrawal wins: a session's own gate withdraws with the reason only it knows, and a
+    // later sweep would otherwise overwrite it with the daemon's more generic one.
+    const id = String(d.requestId ?? "");
+    if (!withdrawnById.has(id)) withdrawnById.set(id, { reason: String(d.reason ?? "no longer answerable") });
+  }
   const requests = events.filter((e) => e.event.kind === "permission_request");
-  // Prefer the latest still-unresolved request; fall back to the most recent request so
-  // its decided badge stays visible. Picking the first match would stick on an already-
-  // decided prompt and hide a later one (deferred-followups, 3c).
-  const pending =
-    [...requests].reverse().find((e) => !resolvedIds.has(String((e.event.data as { requestId?: string }).requestId ?? ""))) ??
-    requests.at(-1);
+  // Prefer the latest request that is still a *question*; fall back to the most recent request so
+  // its decided (or withdrawn) badge stays visible. Picking the first match would stick on an
+  // already-decided prompt and hide a later one (deferred-followups, 3c). A withdrawn request
+  // counts as settled here for the same reason a decided one does: it is no longer the thing this
+  // bar should be offering to answer.
+  const settled = (e: (typeof requests)[number]): boolean => {
+    const id = String((e.event.data as { requestId?: string }).requestId ?? "");
+    return resolvedIds.has(id) || withdrawnById.has(id);
+  };
+  const pending = [...requests].reverse().find((e) => !settled(e)) ?? requests.at(-1);
   const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
   const requestId = String(pendingData.requestId ?? "");
   const resolvedEvent = events.find(
@@ -205,6 +227,7 @@ export function SessionPanel({
         return { name: String(d.name ?? d.userId ?? "?"), decision: d.decision };
       })()
     : undefined;
+  const withdrawal = withdrawnById.get(requestId);
 
   /**
    * Only attach a session the daemon has told us about.
@@ -591,6 +614,20 @@ export function SessionPanel({
               tool={String(pendingData.tool ?? "tool")}
               onDecide={() => {}}
               resolution={resolution}
+            />
+          ) : withdrawal ? (
+            /*
+              Ahead of the `status !== "running"` branch below, which says only "Session ended -
+              decision no longer applicable". That line is right about an ended session and says
+              nothing about the far more common case this event was written for: a session still
+              running, whose gate refused the call on a deadline. The withdrawal's own reason covers
+              both, and names the actual cause instead of inferring one from the session's state.
+            */
+            <PermissionPrompt
+              requestId={requestId}
+              tool={String(pendingData.tool ?? "tool")}
+              onDecide={() => {}}
+              withdrawal={withdrawal}
             />
           ) : status !== "running" ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">

@@ -15,6 +15,7 @@ import {
   type CadreAuthor,
   type CadreErrorData,
   type CadrePermissionRequestData,
+  type CadrePermissionWithdrawnData,
   type CadreSentPayload,
   type CadreStatusData,
   type CadreTranscriptLineData,
@@ -555,6 +556,16 @@ const ApprovalResolvedPart: DataMessagePartComponent<CadreApprovalResolvedData> 
   </Meta>
 );
 
+/**
+ * A question that stopped being one without anybody answering it.
+ *
+ * Muted rather than `text-ok`, and worded as a fact about the *request* rather than about a person:
+ * `ApprovalResolvedPart` above names whoever decided, and this one must never look like it does.
+ */
+const PermissionWithdrawnPart: DataMessagePartComponent<CadrePermissionWithdrawnData> = ({ data }) => (
+  <Meta className="text-muted-foreground">{`[withdrawn] ${data.requestId}: ${data.reason}`}</Meta>
+);
+
 /** An event kind off the wire this build does not know. Prints the kind, as the old log did. */
 const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Meta mono>{data.kind}</Meta>;
 
@@ -569,6 +580,7 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.error)]: ErrorPart as DataMessagePartComponent,
   [partName(DATA_PART.permissionRequest)]: PermissionRequestPart as DataMessagePartComponent,
   [partName(DATA_PART.approvalResolved)]: ApprovalResolvedPart as DataMessagePartComponent,
+  [partName(DATA_PART.permissionWithdrawn)]: PermissionWithdrawnPart as DataMessagePartComponent,
   [partName(DATA_PART.unknown)]: UnknownPart as DataMessagePartComponent,
 };
 
