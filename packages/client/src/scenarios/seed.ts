@@ -123,6 +123,10 @@ export function mirrorSession(id: string, overrides: Partial<SessionSummary> = {
   return claudeSession(id, "C:/work/cadre", {
     machineId: "machine-studio",
     class: "human-started",
+    // What the daemon actually stamps on a tailed transcript (`mirrorSummary`, `manager.ts`): the
+    // process is not CADRE's, so there is no binding to rebind. Fixtures that omitted it were a
+    // shape no daemon produces, which is how a roster made entirely of mirrors stayed untested.
+    mode: "mirror",
     lastSeq: 2,
     ...overrides,
   });

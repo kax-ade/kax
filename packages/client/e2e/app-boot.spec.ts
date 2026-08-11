@@ -13,11 +13,6 @@
  * under it).
  */
 import { test, expect, type Page } from "@playwright/test";
-import { createServer, type Server } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
-import { extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { AddressInfo } from "node:net";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type {
   ClientCommandMsg,
@@ -25,45 +20,18 @@ import type {
   ProjectInfo,
   SessionSummary,
 } from "@cadre/protocol";
+import { startDistServer, type DistServer } from "./_dist-server.js";
 
-const DIST = resolve(fileURLToPath(new URL("../dist", import.meta.url)));
-
-const MIME: Record<string, string> = {
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".css": "text/css",
-  ".wasm": "application/wasm",
-  ".json": "application/json",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".ttf": "font/ttf",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-};
-
-let server: Server;
+let server: DistServer;
 let origin: string;
 
 test.beforeAll(async () => {
-  server = createServer((req, res) => {
-    const url = (req.url ?? "/").split("?")[0]!;
-    const rel = url === "/" ? "index.html" : decodeURIComponent(url).replace(/^\//, "");
-    const file = normalize(join(DIST, rel));
-    // Refuse anything that escapes the build directory.
-    if (!file.startsWith(DIST) || !existsSync(file)) {
-      res.writeHead(404);
-      res.end("not found");
-      return;
-    }
-    res.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream" });
-    res.end(readFileSync(file));
-  });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  server = await startDistServer();
+  origin = server.origin;
 });
 
 test.afterAll(async () => {
-  await new Promise<void>((done) => server.close(() => done()));
+  await server.close();
 });
 
 test("the application entry renders rather than leaving a blank page", async ({ page }) => {

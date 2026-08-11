@@ -177,7 +177,10 @@ describe("SessionPanel take-over button for human-started running sessions", () 
       </AppProvider>,
     );
 
-    const button = screen.getByRole("button", { name: /take over/i });
+    // The full control under the transcript, named exactly. The view bar carries a second take-over
+    // beside its explanation of why a mirror offers no terminal, so a loose /take over/i would no
+    // longer say which one this asserts.
+    const button = screen.getByRole("button", { name: /take over \(resume/i });
     expect(button).toBeDefined();
     fireEvent.click(button);
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
