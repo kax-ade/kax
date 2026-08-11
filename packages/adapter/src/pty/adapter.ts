@@ -4,7 +4,15 @@ import { defaultClaudeExecutableDeps, resolveClaudeExecutable } from "../claude/
 import { normalizeClaudeTranscriptLine } from "../claude-tail/normalize.js";
 import { FileTailer, tailerOptionsFromArgs, type FileTailerOptions } from "../mirror/tail.js";
 import { spawnPty, type PtyHandle, type SpawnPtyOptions } from "./node-pty.js";
-import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel, SpawnOptions } from "../types.js";
+import { PtyApprovalGate } from "./approval-gate.js";
+import { SessionApprovals } from "./session-approvals.js";
+import {
+  DEFAULT_APPROVAL_DEADLINE_MS, DEFAULT_HOOK_TIMEOUT_S, DEFAULT_SHIM_DEADLINE_MS,
+  MIN_DEADLINE_MARGIN_MS, approvalHookSettings, type ApprovalHookSettings,
+} from "./approval-hook.js";
+import type {
+  AgentAdapter, AgentSession, ApprovalDecider, NormalizedEvent, PtyChannel, SpawnOptions,
+} from "../types.js";
 
 /**
  * `pty` mode: the real vendor CLI under a daemon-owned PTY (design §3.1).
@@ -50,6 +58,22 @@ interface PtyArgs {
    */
   cliArgs?: string[];
   rawUnknownLines?: boolean;
+  /**
+   * Whether this session's tool calls are gated on a CADRE approval (`remote`, the default) or run
+   * under the CLI's own rules (`off`).
+   *
+   * `off` is the behaviour every `pty` session had before remote approvals existed, and it is kept
+   * reachable rather than removed because the default now has a cost: with no viewer attached and no
+   * `ContactChannel` configured, the first matched tool call blocks for the gate's deadline and is
+   * then refused. An unattended terminal session that is meant to run on its own wants `off`; a
+   * session a colleague is watching wants the default.
+   */
+  approvals?: "remote" | "off";
+  /**
+   * Which tool names are gated, as a regex the CLI matches. Defaults to
+   * {@link DEFAULT_APPROVAL_MATCHER}; a caller that wants every call reviewed passes `".*"`.
+   */
+  approvalMatcher?: string;
 }
 
 function readArgs(args: Record<string, unknown> | undefined): PtyArgs {
@@ -69,11 +93,22 @@ function readArgs(args: Record<string, unknown> | undefined): PtyArgs {
       ? { cliArgs: args.cliArgs as string[] }
       : {}),
     ...(args?.rawUnknownLines === true ? { rawUnknownLines: true } : {}),
+    ...(args?.approvals === "off" || args?.approvals === "remote" ? { approvals: args.approvals } : {}),
+    ...(str("approvalMatcher") === undefined ? {} : { approvalMatcher: str("approvalMatcher") }),
   };
 }
 
-/** The CLI invocation for a binding, so the flag mapping is testable without launching anything. */
-export function claudePtyArgv(opts: SpawnOptions): string[] {
+/**
+ * The CLI invocation for a binding, so the flag mapping is testable without launching anything.
+ *
+ * `settings` is appended **after** `cliArgs`, and that ordering is a security property rather than a
+ * style. `cliArgs` is the caller's verbatim escape hatch; a `--settings` in it that landed after
+ * CADRE's would replace the approval hook with the caller's own file and silently un-gate every tool
+ * call. `--settings` is refused upstream for the same reason (`RESERVED_CLI_FLAGS` in
+ * `@cadre/protocol`) — this is the second lock on the same door, because the reservation lives in a
+ * different package and a caller reaching this function directly bypasses it.
+ */
+export function claudePtyArgv(opts: SpawnOptions, settings?: ApprovalHookSettings): string[] {
   const args = readArgs(opts.args);
   const argv: string[] = [];
   // Resume wins: a rebind carries both the original `sessionId` (from the spawn that created the
@@ -87,6 +122,7 @@ export function claudePtyArgv(opts: SpawnOptions): string[] {
   }
   if (opts.model !== undefined) argv.push("--model", opts.model);
   if (args.cliArgs !== undefined) argv.push(...args.cliArgs);
+  if (settings !== undefined) argv.push("--settings", JSON.stringify(settings));
   return argv;
 }
 
@@ -201,6 +237,19 @@ export interface ClaudePtyDeps {
   sleep?: (ms: number) => Promise<void>;
   /** How long a silent transcript is tolerated after a send. See {@link DEFAULT_TRANSCRIPT_SILENCE_MS}. */
   transcriptSilenceMs?: number;
+  /**
+   * The loopback endpoint the `PreToolUse` shim asks. Defaults to one gate per adapter instance,
+   * started on the first `pty` spawn that wants approvals and stopped when the last one ends.
+   */
+  approvalGate?: PtyApprovalGate;
+  /** How long CADRE waits for a human before refusing. See {@link DEFAULT_APPROVAL_DEADLINE_MS}. */
+  approvalDeadlineMs?: number;
+  /** How long the shim waits for the gate. Must exceed {@link approvalDeadlineMs}. */
+  shimDeadlineMs?: number;
+  /** How long the CLI lets the hook run. Seconds, and must exceed {@link shimDeadlineMs}. */
+  hookTimeoutSeconds?: number;
+  /** The interpreter that runs the shim. Defaults to the one running cadred. */
+  execPath?: string;
 }
 
 function timerSleep(ms: number): Promise<void> {
@@ -216,28 +265,53 @@ export class ClaudePtyAdapter implements AgentAdapter {
   readonly id = "claude-pty";
   readonly vendor = "claude" as const;
   /**
-   * `mode: "pty"` is the whole registration: it is what makes this a legal rebind destination, and
-   * `interactiveApprovals: false` is the honest statement of §8.1 — the TUI owns its own prompt, so
-   * there is no `canUseTool` to intercept and no structured `PermissionPrompt` to render.
+   * `mode: "pty"` is the whole registration: it is what makes this a legal rebind destination.
+   *
+   * `interactiveApprovals` used to be `false` here, and §8.1 was right at the time: the TUI owned its
+   * own prompt, so there was no `canUseTool` to intercept. A `PreToolUse` hook restores exactly that
+   * interception point — same `tool_use_id`, blocking, honoured against `bypassPermissions` — so the
+   * claim is now true. It reverts to `false` for a session spawned with `approvals: "off"`, but a
+   * *capability* describes the adapter rather than one binding, and this adapter can.
    */
-  readonly capabilities = { interactiveApprovals: false, mode: "pty" as const };
+  readonly capabilities = { interactiveApprovals: true, mode: "pty" as const };
 
-  constructor(private readonly deps: ClaudePtyDeps = {}) {}
+  /** Lazily created: a daemon that never spawns a gated `pty` session never opens a socket. */
+  private readonly gate: PtyApprovalGate;
+
+  constructor(private readonly deps: ClaudePtyDeps = {}) {
+    this.gate = deps.approvalGate ?? new PtyApprovalGate();
+  }
 
   async start(opts: SpawnOptions): Promise<AgentSession> {
     const args = readArgs(opts.args);
     const executable = args.pathToClaudeCodeExecutable
       ?? (this.deps.resolveExecutable ?? (() => resolveClaudeExecutable(defaultClaudeExecutableDeps())))();
     const spawn = this.deps.spawnPty ?? spawnPty;
-    const handle = spawn({
-      file: executable,
-      args: claudePtyArgv(opts),
-      cwd: opts.cwd,
-      cols: opts.cols ?? DEFAULT_PTY_COLS,
-      rows: opts.rows ?? DEFAULT_PTY_ROWS,
-      env: ptyChildEnv(process.env, opts.env),
-    });
+    // Registered *before* the spawn, because the endpoint's URL and token have to be in the child's
+    // environment and the hook has to be on its command line — both are fixed once the process
+    // exists. `undefined` when this binding is ungated.
+    const gated = args.approvals === "off" ? undefined : await this.arm(args);
+    let handle: PtyHandle;
+    try {
+      handle = spawn({
+        file: executable,
+        args: claudePtyArgv(opts, gated?.settings),
+        cwd: opts.cwd,
+        cols: opts.cols ?? DEFAULT_PTY_COLS,
+        rows: opts.rows ?? DEFAULT_PTY_ROWS,
+        env: ptyChildEnv(process.env, { ...(opts.env ?? {}), ...(gated?.env ?? {}) }),
+      });
+    } catch (err) {
+      // The endpoint is open and a token is live for a CLI that does not exist. Nothing will ever
+      // retire them — `PtySession.disarm` is the only other caller and there is no session — so a
+      // daemon that failed to spawn repeatedly would accumulate valid tokens and keep a listener up
+      // for the rest of its life. Found by review; the `spawn` here really can throw (a missing
+      // executable, a `node-pty` that will not allocate a PTY).
+      if (gated !== undefined) await this.gate.unregister(gated.token);
+      throw err;
+    }
     return new PtySession(handle, args, args.sessionId ?? args.resume, {
+      ...(gated === undefined ? {} : { approvals: gated.approvals, retire: () => this.gate.unregister(gated.token) }),
       submitDelayMs: this.deps.submitDelayMs ?? DEFAULT_SUBMIT_DELAY_MS,
       sleep: this.deps.sleep ?? timerSleep,
       transcriptSilenceMs: this.deps.transcriptSilenceMs ?? DEFAULT_TRANSCRIPT_SILENCE_MS,
@@ -250,6 +324,50 @@ export class ClaudePtyAdapter implements AgentAdapter {
       tailerOptions: tailerOptionsFromArgs(opts.args),
     });
   }
+
+  /**
+   * Open this session's approval endpoint and build the `--settings` that points the CLI at it.
+   *
+   * The three deadlines are checked here rather than trusted, because getting their *order* wrong is
+   * the one configuration mistake that fails open: if the CLI kills the hook before CADRE has
+   * refused, the session falls through to its own permission logic and — under `bypassPermissions`,
+   * the mode a CADRE terminal most often runs in — runs the tool. A misconfiguration that silently
+   * disables a security control is not a thing to discover from a log line.
+   */
+  private async arm(args: PtyArgs): Promise<{
+    approvals: SessionApprovals;
+    settings: ApprovalHookSettings;
+    env: Record<string, string>;
+    token: string;
+  }> {
+    const deadlineMs = this.deps.approvalDeadlineMs ?? DEFAULT_APPROVAL_DEADLINE_MS;
+    const shimMs = this.deps.shimDeadlineMs ?? DEFAULT_SHIM_DEADLINE_MS;
+    const hookSeconds = this.deps.hookTimeoutSeconds ?? DEFAULT_HOOK_TIMEOUT_S;
+    const hookMs = hookSeconds * 1000;
+    const ordered = [deadlineMs, shimMs, hookMs].every((ms) => Number.isFinite(ms) && ms > 0)
+      && shimMs - deadlineMs >= MIN_DEADLINE_MARGIN_MS
+      && hookMs - shimMs >= MIN_DEADLINE_MARGIN_MS;
+    if (!ordered) {
+      throw new Error(
+        "approval deadlines must be ordered daemon < shim < hook timeout with at least "
+        + `${MIN_DEADLINE_MARGIN_MS}ms between each, got ${deadlineMs}ms / ${shimMs}ms / ${hookMs}ms; `
+        + "a margin smaller than a node start-up lets the outer timer fire first, and the CLI then "
+        + "decides for itself — which under bypassPermissions runs the tool",
+      );
+    }
+    const approvals = new SessionApprovals(args.sessionId ?? args.resume, deadlineMs);
+    const { token, env } = await this.gate.register(approvals, shimMs);
+    return {
+      approvals,
+      env,
+      token,
+      settings: approvalHookSettings({
+        execPath: this.deps.execPath ?? process.execPath,
+        timeoutSeconds: hookSeconds,
+        ...(args.approvalMatcher === undefined ? {} : { matcher: args.approvalMatcher }),
+      }),
+    };
+  }
 }
 
 interface PtySessionDeps {
@@ -257,6 +375,10 @@ interface PtySessionDeps {
   sleep: (ms: number) => Promise<void>;
   transcriptSilenceMs: number;
   tailerOptions: FileTailerOptions;
+  /** Present exactly when this binding's tool calls are gated. */
+  approvals?: SessionApprovals;
+  /** Hand this session's token back to the gate when it ends. */
+  retire?: () => Promise<void>;
 }
 
 /**
@@ -315,6 +437,10 @@ class PtySession implements AgentSession {
     private readonly deps: PtySessionDeps,
   ) {
     this.pty = handle.channel;
+    // Before anything can produce a question: a `PreToolUse` hook that fires while this is unset is
+    // refused, and the CLI cannot have run a tool this early, but "cannot" is not a thing to rely on
+    // in a constructor that also starts a tailer.
+    deps.approvals?.attach((event) => this.events.push(event));
     handle.onExit(({ exitCode }) => {
       // The CLI exiting ends the session, exactly as an SDK query completing does. Said as a status
       // rather than an error even for a non-zero code: a human typing `/exit` in the TUI is the
@@ -420,6 +546,11 @@ class PtySession implements AgentSession {
     this.clearSilenceTimer();
     this.unwatchBytes?.();
     this.unwatchBytes = undefined;
+    // Refuse, rather than leave the shim holding a socket until its own deadline. The CLI whose tool
+    // call this was is the process that just died, so the refusal reaches nobody — but a hook from a
+    // CLI that somehow outlived us reaches a closed door immediately instead of in twelve minutes.
+    this.deps.approvals?.close("the terminal session ended before anyone could answer");
+    void this.deps.retire?.().catch(() => undefined);
   }
 
   tailOffset(): number {
@@ -483,10 +614,31 @@ class PtySession implements AgentSession {
     return typed;
   }
 
-  async respondPermission(): Promise<void> {
-    // §8.1: the approval prompt lives inside the TUI. What is genuinely lost is attribution, not the
-    // ability to approve — a client sends the keystroke like any other, through the lease.
-    throw new Error("pty mode answers approvals in the terminal; send the keystroke as pty.input");
+  /**
+   * Answer a tool call the `PreToolUse` hook is holding open.
+   *
+   * This used to throw unconditionally — §8.1's "approvals live in the TUI, send the keystroke". It
+   * does not any more for a gated binding, and the difference is the whole feature: the decision now
+   * arrives from an identified client over the CADRE protocol, so it is recorded, routable and
+   * escalatable, where a keystroke was none of those things.
+   *
+   * An **ungated** binding still throws, and the message still points at the terminal, because that
+   * is exactly what a session spawned with `approvals: "off"` is.
+   */
+  async respondPermission(
+    requestId: string,
+    decision: "allow" | "deny",
+    _scope: "once" | "session",
+    by?: ApprovalDecider,
+  ): Promise<void> {
+    const approvals = this.deps.approvals;
+    if (approvals === undefined) {
+      throw new Error(
+        "this terminal session was spawned with approvals off, so it answers them in the terminal; "
+        + "send the keystroke as pty.input",
+      );
+    }
+    approvals.respond(requestId, decision, by);
   }
 
   /** §4.2's explicit interrupt: for a TUI that is Ctrl-C, not an API call. */

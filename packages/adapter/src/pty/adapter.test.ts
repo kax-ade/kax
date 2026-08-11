@@ -1,8 +1,10 @@
 import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ClaudePtyAdapter, MAX_QUEUED_SENDS, STRIPPED_CHILD_ENV, claudePtyArgv, ptyChildEnv } from "./adapter.js";
+import { APPROVAL_TOKEN_HEADER } from "./approval-gate.js";
+import { APPROVAL_TOKEN_ENV, APPROVAL_URL_ENV } from "./approval-hook.js";
 import type { PtyHandle, SpawnPtyOptions } from "./node-pty.js";
 import type { NormalizedEvent } from "../types.js";
 
@@ -61,8 +63,15 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     expect(adapter.capabilities.mode).toBe("pty");
     expect(adapter.vendor).toBe("claude");
     expect(adapter.id).toBe("claude-pty");
-    // §8.1: the TUI owns its own approval prompt, so there is nothing to intercept.
-    expect(adapter.capabilities.interactiveApprovals).toBe(false);
+    /**
+     * Pinned to `false` while §8.1 held — "the TUI owns its own approval prompt, so there is nothing
+     * to intercept" — and inverted here rather than deleted, because the sentence stopped being true
+     * for a measurable reason. A `PreToolUse` hook is the interception point: it fires under
+     * `bypassPermissions`, carries `tool_use_id`, and blocks (spike findings, 2026-08-11). What the
+     * capability describes is the *adapter*, so it stays true for a binding spawned with
+     * `approvals: "off"`, which cannot intercept — the test below covers that one.
+     */
+    expect(adapter.capabilities.interactiveApprovals).toBe(true);
   });
 
   it("names the session it is starting, so no discovery race is needed (§3.1)", () => {
@@ -258,11 +267,28 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     await session.stop();
   });
 
-  it("refuses a structured approval, saying where the prompt actually is (§8.1)", async () => {
+  /**
+   * The §8.1 refusal, kept alive for the one binding it is still true of.
+   *
+   * This used to be unconditional: `pty` mode answered approvals in the terminal and
+   * `respondPermission` had nothing to answer. A gated binding now does (see `approvals.test.ts`),
+   * so the refusal narrowed to `approvals: "off"` — and it has to *keep* naming the terminal,
+   * because that is where a person on an ungated session really does answer.
+   */
+  it("refuses a structured approval on an ungated binding, saying where the prompt actually is", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { approvals: "off" } });
+    await expect(session.respondPermission("r-1", "allow", "once")).rejects.toThrow(/answers them in the terminal/);
+    await session.stop();
+  });
+
+  /** A gated binding refuses an id nothing is waiting on — and says which of the three it was. */
+  it("refuses an approval for a request no tool call is waiting on", async () => {
     const pty = fakePty();
     const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
     const session = await adapter.start({ cwd: "/work", args: {} });
-    await expect(session.respondPermission("r-1", "allow", "once")).rejects.toThrow(/answers approvals in the terminal/);
+    await expect(session.respondPermission("r-1", "allow", "once")).rejects.toThrow(/no tool call is waiting on r-1/);
     await session.stop();
   });
 
@@ -421,5 +447,195 @@ describe("ClaudePtyAdapter (§3.1)", () => {
     const session = await adapter.start({ cwd: "/work", args: { pathToClaudeCodeExecutable: "/opt/claude" } });
     expect(pty.calls[0]?.file).toBe("/opt/claude");
     await session.stop();
+  });
+});
+
+/**
+ * Remote approvals: the wiring between a spawn and the endpoint, driven over a real socket.
+ *
+ * The CLI is faked here — what a fake PTY cannot judge (does `claude` honour the hook? does it block?
+ * does exit 2 beat `bypassPermissions`?) is proven against the real binary in `adapter.live.test.ts`.
+ * What *this* file can prove is everything on CADRE's side of the socket: that the hook is on the
+ * command line, that the token is in the environment and not on the command line, that a POST becomes
+ * a `permission_request`, and that a decision becomes a reply.
+ */
+describe("ClaudePtyAdapter remote approvals", () => {
+  async function ask(url: string, token: string, over: Record<string, unknown> = {}): Promise<Response> {
+    return fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", [APPROVAL_TOKEN_HEADER]: token },
+      body: JSON.stringify({
+        session_id: "s-1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "rm -rf /" },
+        tool_use_id: "toolu_01",
+        ...over,
+      }),
+    });
+  }
+
+  function endpoint(call: SpawnPtyOptions | undefined): { url: string; token: string } {
+    return {
+      url: String(call?.env?.[APPROVAL_URL_ENV]),
+      token: String(call?.env?.[APPROVAL_TOKEN_ENV]),
+    };
+  }
+
+  it("installs the hook on the command line and the secret in the environment", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1" } });
+    try {
+      const call = pty.calls[0];
+      const argv = call?.args ?? [];
+      expect(argv.slice(0, 2)).toEqual(["--session-id", "s-1"]);
+      expect(argv[argv.length - 2]).toBe("--settings");
+      const settings = JSON.parse(argv[argv.length - 1]!) as { hooks: { PreToolUse: unknown[] } };
+      expect(settings.hooks.PreToolUse).toHaveLength(1);
+      // **The token is nowhere on the command line.** A command line is world-readable
+      // (`Win32_Process.CommandLine`, `/proc/pid/cmdline`); an environment block is not.
+      const { url, token } = endpoint(call);
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      expect(argv.join(" ")).not.toContain(token);
+      expect(argv.join(" ")).not.toContain(url);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  /**
+   * `cliArgs` is the caller's verbatim escape hatch and is appended *last* by design — so CADRE's own
+   * `--settings` has to come after it, or a caller-supplied one would replace the approval hook and
+   * silently un-gate the session. `RESERVED_CLI_FLAGS` refuses it a layer up; this is the other lock.
+   */
+  it("appends its --settings after cliArgs, so a caller's cannot win", () => {
+    const argv = claudePtyArgv(
+      { cwd: "/x", args: { sessionId: "s-1", cliArgs: ["--settings", "{}"] } },
+      { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x", timeout: 900 }] }] } },
+    );
+    expect(argv.slice(0, 4)).toEqual(["--session-id", "s-1", "--settings", "{}"]);
+    expect(argv[4]).toBe("--settings");
+    expect(JSON.parse(argv[5]!)).toMatchObject({ hooks: { PreToolUse: [{ matcher: "Bash" }] } });
+  });
+
+  it("turns a hook POST into a permission_request and a decision into its reply", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1" } });
+    const events: NormalizedEvent[] = [];
+    void drain(session.events, events);
+    try {
+      const { url, token } = endpoint(pty.calls[0]);
+      const pending = ask(url, token);
+      await vi.waitFor(() => expect(events.filter((e) => e.kind === "permission_request")).toHaveLength(1));
+      expect(events.find((e) => e.kind === "permission_request")?.data).toEqual({
+        requestId: "toolu_01", tool: "Bash", input: { command: "rm -rf /" },
+      });
+      await session.respondPermission("toolu_01", "deny", "once", { userId: "u-1", name: "Alice" });
+      const reply = await pending;
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "CADRE: Alice (u-1) denied this tool call in CADRE",
+        },
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("refuses a hook that names a different CLI session than the token was minted for", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1" } });
+    try {
+      const { url, token } = endpoint(pty.calls[0]);
+      expect((await ask(url, token, { session_id: "someone-else" })).status).toBe(403);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("closes the endpoint when the session ends, so a late hook is refused at once", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1" } });
+    const { url, token } = endpoint(pty.calls[0]);
+    await session.stop();
+    // The listener is gone; the shim's connect fails, which is its exit-2 path.
+    await vi.waitFor(async () => { await expect(ask(url, token)).rejects.toThrow(); });
+  });
+
+  it("spawns no hook and opens no socket when approvals are off", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1", approvals: "off" } });
+    try {
+      expect(pty.calls[0]?.args).toEqual(["--session-id", "s-1"]);
+      expect(pty.calls[0]?.env?.[APPROVAL_TOKEN_ENV]).toBeUndefined();
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("honours a caller's matcher", async () => {
+    const pty = fakePty();
+    const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" });
+    const session = await adapter.start({ cwd: "/work", args: { sessionId: "s-1", approvalMatcher: ".*" } });
+    try {
+      const argv = pty.calls[0]?.args ?? [];
+      expect(JSON.parse(argv[argv.length - 1]!)).toMatchObject({ hooks: { PreToolUse: [{ matcher: ".*" }] } });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  /**
+   * **The one configuration mistake that fails open.** If the CLI kills the hook before CADRE has
+   * refused, the session falls through to its own permission logic — under `bypassPermissions`, that
+   * runs the tool. So an out-of-order set of deadlines must refuse to start rather than produce a
+   * session that looks gated and is not.
+   */
+  it("refuses to spawn when the three deadlines are out of order", async () => {
+    const pty = fakePty();
+    for (const deps of [
+      { approvalDeadlineMs: 700_000, shimDeadlineMs: 600_000, hookTimeoutSeconds: 900 },
+      { approvalDeadlineMs: 600_000, shimDeadlineMs: 700_000, hookTimeoutSeconds: 600 },
+      // Ordered, and useless: a review pointed out that `<` alone accepts a one-millisecond margin.
+      // The outer timers belong to other processes — Claude starts counting before it has launched a
+      // node interpreter — so a margin under a process start-up is one the *outer* timer wins, and
+      // the outer timer firing first is fail-open.
+      { approvalDeadlineMs: 600_000, shimDeadlineMs: 600_001, hookTimeoutSeconds: 600.002 },
+      { approvalDeadlineMs: Number.NaN, shimDeadlineMs: 700_000, hookTimeoutSeconds: 900 },
+      { approvalDeadlineMs: -1, shimDeadlineMs: 700_000, hookTimeoutSeconds: 900 },
+    ]) {
+      const adapter = new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude", ...deps });
+      await expect(adapter.start({ cwd: "/work", args: { sessionId: "s-1" } }))
+        .rejects.toThrow(/deadlines must be ordered daemon < shim < hook timeout/);
+    }
+    expect(pty.calls).toEqual([]);
+  });
+
+  /**
+   * A spawn that throws must not leave the endpoint open with a live token for a CLI that does not
+   * exist. `PtySession.disarm` is the only other thing that retires one, and there is no session
+   * here — so without this the listener stayed up for the life of the daemon and the token stayed
+   * valid. Found by review.
+   */
+  it("retires the endpoint when the spawn itself fails", async () => {
+    const adapter = new ClaudePtyAdapter({
+      spawnPty: () => { throw new Error("node-pty could not allocate a terminal"); },
+      resolveExecutable: () => "/bin/claude",
+    });
+    await expect(adapter.start({ cwd: "/work", args: { sessionId: "s-1" } }))
+      .rejects.toThrow(/could not allocate/);
+    // Nothing left listening: the next connection to any port this gate had is refused because the
+    // gate closed with its last registration.
+    const gate = (adapter as unknown as { gate: { boundPort: number; registered: number } }).gate;
+    expect(gate.registered).toBe(0);
+    expect(gate.boundPort).toBe(0);
   });
 });

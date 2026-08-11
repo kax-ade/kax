@@ -83,6 +83,23 @@ export interface PtyChannel {
   resume?(): void;
 }
 
+/**
+ * Who made an approval decision, for an adapter that can put it somewhere the vendor sees.
+ *
+ * Only `pty` mode uses it today: a `PreToolUse` hook's `permissionDecisionReason` is shown in the
+ * TUI **and** handed to the model verbatim, so a denial can say who refused it instead of arriving
+ * as an anonymous block. The SDK adapters ignore it — their deny message is not a channel anyone
+ * reads back — which is why it is optional rather than required of every implementation.
+ *
+ * The daemon is the only honest source: it holds the connection identity (`identityOf`), which is
+ * relay-stamped over a binding. An adapter must treat these strings as untrusted display text; see
+ * `describeDecider` in `pty/session-approvals.ts` for what that costs.
+ */
+export interface ApprovalDecider {
+  userId: string;
+  name: string;
+}
+
 export interface AgentSession {
   readonly events: AsyncIterable<NormalizedEvent>;
   send(text: string): Promise<void>;
@@ -90,6 +107,7 @@ export interface AgentSession {
     requestId: string,
     decision: "allow" | "deny",
     scope: "once" | "session",
+    by?: ApprovalDecider,
   ): Promise<void>;
   stop(): Promise<void>;
   /**

@@ -26,7 +26,8 @@ import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { ClaudePtyAdapter } from "./adapter.js";
+import { ClaudePtyAdapter, type ClaudePtyDeps } from "./adapter.js";
+import { PtyApprovalGate } from "./approval-gate.js";
 import type { AgentSession, NormalizedEvent } from "../types.js";
 
 const RUN = process.env.CADRE_LIVE_ADAPTER === "claude-pty";
@@ -52,23 +53,30 @@ interface Live {
   session: AgentSession;
   events: NormalizedEvent[];
   path: string;
+  /** Everything the TUI painted, concatenated. */
+  screen: () => string;
 }
 
-async function startClaude(): Promise<Live> {
+async function startClaude(over: Partial<ClaudePtyDeps> & { args?: Record<string, unknown> } = {}): Promise<Live> {
   const sessionId = randomUUID();
   const path = transcriptPath(sessionId);
-  const session = await new ClaudePtyAdapter().start({
+  const { args: extraArgs, ...deps } = over;
+  const session = await new ClaudePtyAdapter(deps).start({
     cwd: CWD,
     cols: 120,
     rows: 36,
-    args: { sessionId, transcriptPath: path, pollMs: 100 },
+    args: { sessionId, transcriptPath: path, pollMs: 100, ...(extraArgs ?? {}) },
   });
   const events: NormalizedEvent[] = [];
   void (async () => {
     for await (const event of session.events) events.push(event);
   })();
+  // Every byte the TUI painted, so a claim about what the *terminal* showed is evidence rather than
+  // inference — the approval tests below need to say what a human at the keyboard could see.
+  const screen: string[] = [];
+  session.pty?.onData((chunk) => { screen.push(Buffer.from(chunk).toString("utf8")); });
   await settle(6_000);
-  return { session, events, path };
+  return { session, events, path, screen: () => screen.join("") };
 }
 
 async function stop(live: Live): Promise<void> {
@@ -120,4 +128,149 @@ describe.skipIf(!RUN)("ClaudePtyAdapter against a real claude", () => {
       await stop(live);
     }
   }, 180_000);
+});
+
+/**
+ * **Remote approvals, against the real binary.**
+ *
+ * The spike measured that a `PreToolUse` hook fires, blocks and overrides `bypassPermissions`. These
+ * tests measure the thing the spike explicitly did *not*: that CADRE's own shim, gate and session
+ * plumbing turn that into an allow, a deny, and — the one that matters — a refusal when the daemon
+ * is gone. A fake CLI can prove none of the three: whether `claude` honours the decision, whether it
+ * really waits, and whether exit 2 beats `bypassPermissions` are all decisions made inside somebody
+ * else's process.
+ *
+ * `~/.claude/settings.json` on the machine this was written on sets `defaultMode: bypassPermissions`,
+ * which makes these the *strongest* form of the claim rather than a weaker one: the CLI would
+ * otherwise run every one of these tools without asking anybody.
+ *
+ * Nothing is written to `~/.claude`. The hook arrives as inline `--settings` on the command line and
+ * the endpoint through the child's environment; the user's own settings are read by the CLI and
+ * never touched by this file.
+ */
+const DEADLINES = { approvalDeadlineMs: 90_000, shimDeadlineMs: 120_000, hookTimeoutSeconds: 180 };
+
+/** Wait for `predicate`, or fail naming what was being waited for. */
+async function until<T>(get: () => T | undefined, what: string, timeoutMs: number): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = get();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs}ms waiting for ${what}`);
+    await settle(250);
+  }
+}
+
+function firstRequest(live: Live): { requestId: string; tool: string } | undefined {
+  const event = live.events.find((e) => e.kind === "permission_request");
+  return event === undefined ? undefined : (event.data as { requestId: string; tool: string });
+}
+
+function resultFor(live: Live, requestId: string): { output: string; isError: boolean } | undefined {
+  const event = live.events.find((e) =>
+    e.kind === "tool_result" && (e.data as { toolCallId?: string }).toolCallId === requestId);
+  return event === undefined ? undefined : (event.data as { output: string; isError: boolean });
+}
+
+/** The words the model is asked to produce, so a `Bash` call is the only way to produce them. */
+const MARKER = "cadre-live-marker-8f21";
+const TOOL_PROMPT = `Run this exact command with the Bash tool: echo ${MARKER}`;
+
+describe.skipIf(!RUN)("ClaudePtyAdapter remote approvals against a real claude", () => {
+  /**
+   * A real tool call, blocked, routed to CADRE, and allowed — with the CLI in `bypassPermissions`.
+   *
+   * The `⎿ Waiting…` assertion is the answer to "what does the terminal show while a remote decision
+   * is pending", and it is a correctness claim rather than a cosmetic one: `PreToolUse` renders the
+   * pending call and **no prompt**, so a local human cannot answer the same question a remote viewer
+   * is answering. (`PermissionRequest` does show its prompt concurrently — one of the four measured
+   * reasons it is not the gate.) What a local human can still do is press Esc, which interrupts the
+   * turn; that is an interrupt in the record, not a decision, and it is the residue of §8.1 that
+   * remains unattributable.
+   */
+  it("blocks a real tool call, raises it to CADRE, and runs it once allowed", async () => {
+    const live = await startClaude(DEADLINES);
+    try {
+      await live.session.send(TOOL_PROMPT);
+      const request = await until(() => firstRequest(live), "the tool call to reach CADRE", 180_000);
+      expect(request.tool).toBe("Bash");
+      // The id is the CLI's own `tool_use_id`, which is what makes the whole existing routing work.
+      expect(request.requestId).toMatch(/^toolu_/);
+      // The terminal is holding, with no prompt of its own for a local human to race.
+      expect(live.screen()).toContain("Waiting…");
+      expect(live.screen()).not.toContain("Do you want to");
+
+      await live.session.respondPermission(request.requestId, "allow", "once", {
+        userId: "u-live", name: "Live Reviewer",
+      });
+      const result = await until(() => resultFor(live, request.requestId), "the tool result", 180_000);
+      expect(result.isError).toBe(false);
+      expect(result.output).toContain(MARKER);
+    } finally {
+      await stop(live);
+    }
+  }, 420_000);
+
+  /**
+   * A deny, and the denier's name **in the model's context** — the §8.1 attribution gap closed.
+   *
+   * Two separate claims, and both are asserted: the command did not run (the tool result is an
+   * error), and the reason CADRE composed is the text the model was handed.
+   */
+  it("refuses a real tool call on a deny, and hands the model the denier's name", async () => {
+    const live = await startClaude(DEADLINES);
+    try {
+      await live.session.send(TOOL_PROMPT);
+      const request = await until(() => firstRequest(live), "the tool call to reach CADRE", 180_000);
+      await live.session.respondPermission(request.requestId, "deny", "once", {
+        userId: "u-live", name: "Live Reviewer",
+      });
+      const result = await until(() => resultFor(live, request.requestId), "the tool result", 180_000);
+      expect(result.isError).toBe(true);
+      // Verbatim. `permissionDecisionReason` is what the CLI puts in the tool result the model reads.
+      expect(result.output).toContain("CADRE: Live Reviewer (u-live) denied this tool call in CADRE");
+      // ...and the command really did not run: nothing produced the marker as *output*.
+      expect(result.output).not.toContain(`${MARKER}\n`);
+    } finally {
+      await stop(live);
+    }
+  }, 420_000);
+
+  /**
+   * **The security property: the daemon dies mid-prompt and the tool is refused, not run.**
+   *
+   * This is the case the spike could not close. It measured that hook failure is fail-*open* three
+   * ways — exit 127, `ECONNREFUSED` through an `http` hook, and a hook timeout — each of which ran
+   * the tool under `bypassPermissions`. It also measured that a `command` hook exiting 2 is
+   * fail-closed, and said explicitly that this "does **not** prove that a real shim converts
+   * connection refusal, a crashed daemon, a malformed reply, or its own deadline into exit 2 — that
+   * is implementation work". This test is that proof, for the shape that matters most: the endpoint
+   * disappearing while a decision is outstanding.
+   *
+   * The gate is torn down rather than the whole daemon because that is the *narrower* fault: the CLI
+   * keeps running, the session keeps its transcript, and the only thing that changed is that the
+   * approval endpoint stopped answering. A whole-process kill would prove the same thing with more
+   * moving parts and a less specific conclusion.
+   */
+  it("refuses the tool call when the approval endpoint dies with the decision outstanding", async () => {
+    const gate = new PtyApprovalGate();
+    const live = await startClaude({ ...DEADLINES, approvalGate: gate });
+    try {
+      await live.session.send(TOOL_PROMPT);
+      const request = await until(() => firstRequest(live), "the tool call to reach CADRE", 180_000);
+
+      // The daemon goes away with the question open and nobody having answered it.
+      await gate.stop();
+
+      const result = await until(() => resultFor(live, request.requestId), "the tool result", 180_000);
+      // Under `bypassPermissions`, fail-open here would mean `isError: false` and the marker in the
+      // output. That is precisely spike run `P2`, and precisely what must not happen.
+      expect(result.isError).toBe(true);
+      expect(result.output).not.toContain(`${MARKER}\n`);
+      // ...and the user is told why, in words that name the cause and the fix.
+      expect(`${result.output}${live.screen()}`).toMatch(/CADRE refused this tool call|hook error/);
+    } finally {
+      await stop(live);
+    }
+  }, 420_000);
 });

@@ -83,10 +83,11 @@ export function SessionViewSwitch({
  * loud has no business sending `acceptTier: "T1"`.
  *
  * The three consequences listed are the ones a user cannot discover afterwards. The restart is
- * lossless (the vendor's own resume carries the conversation), but the other two are real
- * regressions that PTY mode accepts deliberately: approvals move inside the TUI, where
- * `PermissionPrompt` goes inert (§8.1) - and it is inert rather than degraded, because no
- * `permission_request` event is produced in this mode at all - and structured events arrive one finished
+ * lossless (the vendor's own resume carries the conversation); of the other two, one was retired by
+ * measurement and one still stands. **Approvals no longer move inside the TUI** — a `PreToolUse`
+ * hook raises the same `permission_request` a `sdk` session raises, so `PermissionPrompt`, 3c
+ * routing and 3e escalation all work — but the gate refuses a call nobody answers, which is a real
+ * change of behaviour for an unattended session. And structured events still arrive one finished
  * content block at a time instead of token by token, which is what makes the transcript trail the
  * terminal by however long a block takes to write.
  *
@@ -123,16 +124,21 @@ function EnterTerminalDialog({
           </p>
           <ul className="list-disc space-y-1 pl-5">
             {/*
-              The bullet used to stop at "the prompt here stops appearing", which is true and not
-              enough. Verified: `permission_request` is emitted only by `claude/adapter.ts` and
-              `codex-app-server/adapter.ts`, and a PTY session's structure channel is the transcript
-              tail, which produces none - so `manager.ts` never reaches `trackPendingRequest` or
-              `scheduleEscalation` either. Multi-viewer routing and async escalation are inert, not
-              degraded, and a colleague watching Chat is the person who pays for it without being told.
+              **Inverted, and the previous wording is kept here because it was right at the time.**
+              It read "Approvals move into the terminal. No Allow / Deny prompt appears in CADRE for
+              anyone" — verified then: `permission_request` came only from `claude/adapter.ts` and
+              `codex-app-server/adapter.ts`, a PTY session's structure channel is the transcript
+              tail, and `manager.ts` reached neither `trackPendingRequest` nor `scheduleEscalation`.
+
+              A `PreToolUse` hook restores the event on the same `tool_use_id`
+              (`adapter/src/pty/approval-hook.ts`), so routing and escalation work here too. What a
+              reader consenting to this restart still cannot discover afterwards is the *new* cost:
+              the gate denies when nobody answers, so a session nobody is watching stops instead of
+              continuing. That is what this bullet has to carry now.
             */}
             <li>
-              Approvals move into the terminal. No Allow / Deny prompt appears in CADRE for anyone, and
-              approval requests are no longer routed or escalated to other people.
+              Tool calls that write, run commands or reach the network wait for an Allow / Deny in
+              CADRE, and are refused if nobody answers within ten minutes.
             </li>
             {/*
               §3.2 calls this "turn-granular"; measured, the unit is a content **block** (3,415 of 3,416

@@ -1,4 +1,4 @@
-import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
+import type { AgentSession, ApprovalDecider, NormalizedEvent } from "@cadre/adapter";
 import type { ApprovalResolvedData, BindingChangedData, DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 
 type Emit = (event: DaemonEventMsg) => void;
@@ -250,12 +250,19 @@ export class Session {
     return { ...data, userId: author!.userId, name: author!.name };
   }
 
+  /**
+   * `by` is forwarded because in `pty` mode the vendor shows it: the `PreToolUse` hook's
+   * `permissionDecisionReason` reaches both the TUI and the model, so a denial can name the person
+   * who made it rather than arriving as an anonymous block. Optional, and ignored by every adapter
+   * whose deny message nobody reads.
+   */
   respondPermission(
     requestId: string,
     decision: "allow" | "deny",
     scope: "once" | "session",
+    by?: ApprovalDecider,
   ): Promise<void> {
-    return this.agent.respondPermission(requestId, decision, scope);
+    return this.agent.respondPermission(requestId, decision, scope, by);
   }
 
   /** Emit an attributed approval_resolved event into the session's seq stream + replay

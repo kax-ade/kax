@@ -19,24 +19,22 @@ import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
  *
  * ## Why `chat` is still the default
  *
- * §3 says so ("`sdk` remains the default. `pty` is opt-in per conversation"), and §8.1 names the
- * reason it is not a style preference. §8.1 understates it, though, and the measured version is what
- * settles the question: **in `pty` mode no `permission_request` event is produced at all.** Only
- * `claude/adapter.ts` and `codex-app-server/adapter.ts` emit one; a PTY session's structure channel is
- * the transcript tail, which has no permission handling. So it is not that approval is unattributed -
- * it is that CADRE's whole approval apparatus has nothing to fire on. `PermissionPrompt` never
- * renders, and `manager.ts` gates both `trackPendingRequest` and `scheduleEscalation` on that event,
- * so Phase 3c's multi-viewer routing and Phase 3e's async escalation are **inert, not degraded**.
+ * §3 says so ("`sdk` remains the default. `pty` is opt-in per conversation").
  *
- * Approving still *works* - the TUI draws its own prompt in the PTY bytes and a lease-holder answers
- * it with a keystroke - but only for somebody looking at the Terminal view. A remote human watching
- * Chat sees the agent stop with no prompt and no control.
+ * **The strongest reason it used to give is gone, and saying so is the point of this paragraph.**
+ * The argument was that `pty` mode produced no `permission_request` at all — only
+ * `claude/adapter.ts` and `codex-app-server/adapter.ts` emitted one, a PTY session's structure
+ * channel is the transcript tail, and `manager.ts` gates both `trackPendingRequest` and
+ * `scheduleEscalation` on that event — so CADRE's whole approval apparatus was **inert, not
+ * degraded**. Remote approvals now restore it through a `PreToolUse` hook (`pty/approval-hook.ts`),
+ * on the same `tool_use_id`, so multi-viewer routing and async escalation work in a terminal
+ * session exactly as they do in an SDK one.
  *
- * Multi-human, audited approval is the product's core differentiator, so making every session give it
- * up by default would trade the differentiator for a click - and the failure mode is a silent one: an
- * agent waiting on an approval nobody is shown looks exactly like an agent that has hung.
+ * What replaces it is smaller but real: the gate **denies when nobody answers**, so a terminal
+ * session left unattended stops rather than continuing. That is a cost of the mode a chooser should
+ * know about, not a reason it cannot be chosen — and it is stated on the control below.
  *
- * Three smaller reasons point the same way, and they are recorded because each of them would be a
+ * Three smaller reasons still point at `chat`, and they are recorded because each of them would be a
  * *regression in the default path* rather than a preference:
  *
  * - `pty` exists for `claude` only, so it cannot be the default for `codex` and a default that changes
@@ -49,8 +47,9 @@ import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
  * The liveness cost is **not** the reason, though §3.2's "turn-granular" would make it sound like one.
  * Measured, chat updates per content block rather than per turn - but a block is a whole message
  * segment and is written only when finished, so on a long answer chat can still sit empty while the TUI
- * streams. It is a real cost, sometimes a large one, and it is *not* what decides the default: it
- * degrades one reader's experience, where the approval gap removes a guarantee the product is built on.
+ * streams. It is a real cost, sometimes a large one, and with the approval gap closed it is now the
+ * *largest* remaining one — but it degrades one reader's experience rather than removing a guarantee,
+ * which is why it still does not decide the default on its own.
  *
  * `chat` stays the default and the terminal is one radio button away, which is the whole of what was
  * missing. Changing the default is a spec-and-daemon decision (§3 states it), not one for whichever GUI
@@ -245,37 +244,35 @@ export function SpawnModeChoice({
               so it can trail the terminal by however long that takes. The terminal streams as it types.
             </li>
             {/*
-              §8.1, and the wording here is load-bearing in **both** directions - it took a correction to
-              get right, so the verified facts are recorded rather than paraphrased.
+              **This bullet said the opposite until remote approvals landed, and the history matters.**
 
-              What is *not* true: "approvals stop working". They do not. The TUI renders its own prompt
-              in the PTY bytes, and a client answers it by sending the keystroke through the turn lease
-              like any other write - which is what `PtySession.respondPermission` says when it refuses
-              ("what is genuinely lost is attribution, not the ability to approve").
+              It used to read "No Allow / Deny prompt appears in CADRE … approval requests are never
+              routed or escalated", and that was correct: `permission_request` was emitted by exactly
+              two adapters (`claude/adapter.ts`, `codex-app-server/adapter.ts`), a PTY session's
+              structure channel is the transcript tail, and `manager.ts` gates *both*
+              `trackPendingRequest` and `scheduleEscalation` on that event — so 3c routing and 3e
+              escalation were inert rather than degraded.
 
-              What is true, and worse than that comment admits: **no `permission_request` event is ever
-              produced in this mode.** It is emitted by exactly two places, `claude/adapter.ts` and
-              `codex-app-server/adapter.ts`, both structured-API adapters. A PTY session's structure
-              channel is the transcript tail through `normalizeClaudeTranscriptLine`, which has no
-              permission handling at all. So the event never exists, and everything keyed on it is
-              inert rather than degraded:
+              What changed is a measurement, not an opinion (spike findings, 2026-08-11): Claude
+              Code's `PreToolUse` hook fires in the interactive TUI, carries the same `tool_use_id`
+              the SDK path keys on, blocks for 700s measured, and honours a deny even under
+              `bypassPermissions`. `pty/approval-hook.ts` installs it per session, so the *same*
+              `permission_request` is raised and everything keyed on it arms unchanged.
 
-              - `PermissionPrompt` never renders, in this window or anyone else's;
-              - `manager.ts` gates `trackPendingRequest` *and* `scheduleEscalation` on that event
-                arriving, so Phase 3e's async escalation never arms and 3c's multi-viewer routing has
-                nothing to route.
+              So the cost this bullet now has to carry is the opposite one, and it is just as
+              undiscoverable: the gate **denies on expiry**. That is deliberate (a gate that allowed
+              on expiry is defeated by waiting), and it means an unattended terminal session now
+              stops where it used to carry on. Ten minutes is `DEFAULT_APPROVAL_DEADLINE_MS`.
 
-              A remote viewer watching Chat therefore sees the agent stop with no prompt and no control.
-              That is the fact these two bullets have to carry, because it is the one nobody can discover
-              afterwards - a missing prompt looks like a stalled agent.
+              Not stated on this control, because it is not a property of choosing a terminal: the
+              matcher covers what writes, executes or reaches the network plus every MCP tool, and
+              not `Read`/`Glob`/`Grep` — `PreToolUse` fires for those too, and gating them would put
+              a remote round trip in front of every file the agent opens.
             */}
             <li>
-              No Allow / Deny prompt appears in CADRE. You answer the agent by typing in the Terminal
-              view, so anyone watching only Chat sees it stop with nothing to act on.
-            </li>
-            <li>
-              Approval requests are never routed or escalated to other people, and CADRE records that
-              somebody typed rather than who approved.
+              Tool calls that write, run commands or reach the network wait for an Allow / Deny here,
+              for up to ten minutes. Nobody answering means the call is refused, so a session left
+              alone stops rather than carrying on.
             </li>
             {/*
               Stated about the *terminal*, not about a control - and that phrasing is the fix for a real

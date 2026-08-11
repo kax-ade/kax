@@ -109,23 +109,33 @@ describe("SpawnModeChoice", () => {
   /**
    * The accuracy guard, and the reason it asserts wording.
    *
-   * `permission_request` is emitted by exactly two adapters (`claude/adapter.ts`,
-   * `codex-app-server/adapter.ts`), both structured-API ones. A PTY session's structure channel is the
-   * transcript tail, which produces none - so `PermissionPrompt` never renders and `manager.ts` never
-   * reaches `trackPendingRequest` or `scheduleEscalation`. Multi-viewer routing and async escalation
-   * are **inert**. "Attribution is lost" would understate that, and a remote colleague watching Chat is
-   * the person who pays for the understatement, so the stronger claim is pinned here.
+   * **This test was pinned to the opposite claim, and the inversion is the record of why.** It used
+   * to require the copy to say "No Allow / Deny prompt appears in CADRE … never routed or escalated
+   * to other people", because that was true: `permission_request` came from exactly two
+   * structured-API adapters, a PTY session's structure channel is the transcript tail, and
+   * `manager.ts` reached neither `trackPendingRequest` nor `scheduleEscalation`. Multi-viewer
+   * routing and async escalation were **inert**, and understating that would have been paid for by a
+   * remote colleague watching Chat.
+   *
+   * Remote approvals (a `PreToolUse` hook on the same `tool_use_id`) made that copy false, so the
+   * guard now points the other way: the old sentences must be *gone*, and the cost that replaced
+   * them — the gate refusing a call nobody answers — must be stated, because it is the one a user
+   * cannot discover afterwards. An agent stopped on an unanswered approval looks exactly like an
+   * agent that has hung, which is the same failure mode the old wording existed to prevent.
    */
-  it("states the approval cost fully: no prompt for anyone, and no routing or escalation", async () => {
+  it("states the approval cost that is true now: a gated call, refused if nobody answers", async () => {
     const user = userEvent.setup();
     render(<Harness vendors={["claude"]} />);
     await user.click(radio("Terminal + chat"));
 
-    expect(costs()).toMatch(/No Allow \/ Deny prompt appears in CADRE/i);
-    expect(costs()).toMatch(/watching only Chat sees it stop with nothing to act on/i);
-    expect(costs()).toMatch(/never routed or escalated to other people/i);
-    // Attribution, still true and still stated - but no longer the whole of it.
-    expect(costs()).toMatch(/somebody typed rather than who approved/i);
+    // The claims that are no longer true must not survive as copy.
+    expect(costs()).not.toMatch(/No Allow \/ Deny prompt appears in CADRE/i);
+    expect(costs()).not.toMatch(/never routed or escalated/i);
+    // What is true: which calls wait, that a person here answers them, and what silence costs.
+    expect(costs()).toMatch(/wait for an Allow \/ Deny here/i);
+    expect(costs()).toMatch(/write, run commands or reach the network/i);
+    expect(costs()).toMatch(/refused/i);
+    expect(costs()).toMatch(/left alone stops rather than carrying on/i);
     /*
       §3.2's lag, pinned from both sides because the wording was wrong in both directions in turn.
 
@@ -170,8 +180,13 @@ describe("SpawnModeChoice", () => {
     ]) {
       expect(costs(), `the copy claims approval is impossible, which is false: ${String(wrong)}`).not.toMatch(wrong);
     }
-    // ...and it says how you actually do it.
-    expect(costs()).toMatch(/typing in the Terminal view/i);
+    /*
+      ...and it says how you actually do it. This assertion used to read `/typing in the Terminal
+      view/`, which was the honest answer while the TUI owned the prompt. It is now "here", in CADRE,
+      through the same Allow / Deny bar an `sdk` session uses — so the pin moved with the fact rather
+      than being dropped, which is what keeps the guard meaningful.
+    */
+    expect(costs()).toMatch(/Allow \/ Deny here/i);
   });
 
   it("disables terminal for a vendor that has none, and says why rather than hiding it", () => {
