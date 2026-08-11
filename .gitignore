@@ -23,6 +23,11 @@ dist-engine/
 
 # Claude local overrides
 .claude/settings.local.json
+# Git worktrees created by Claude Code live here. They are checkouts of this
+# repository, so `git add -A` from the root would otherwise stage a copy of the
+# tree inside itself. `.claude/settings.json` stays tracked - it ships the
+# plugin config the README's first-time setup depends on.
+.claude/worktrees/
 
 # Superpowers brainstorm mockups
 .superpowers/
