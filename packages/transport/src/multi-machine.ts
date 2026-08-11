@@ -257,6 +257,22 @@ export class MultiMachineTransport implements SessionTransport {
         // Same rule as `sendBinary`, read from the same place — see {@link binaryTarget}.
         this.binaryTarget(command.header)?.send(command);
         return;
+      case "shell.open":
+      case "shell.list":
+      case "shell.attach":
+      case "shell.detach":
+      case "shell.input":
+      case "shell.resize":
+      case "shell.snapshot":
+      case "shell.claim":
+      case "shell.close":
+        // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
+        // shell command sent over it would be refused at the far end anyway — the daemon requires a
+        // server-verified local transport — so forwarding it would spend a round trip to be told no,
+        // and broadcasting one would ask every machine in the pool. Dropped here for the same reason
+        // `daemon.info` is: the app sends these over its direct transport, which is the only one
+        // that can carry them.
+        return;
       case "daemon.info":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for

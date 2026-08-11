@@ -67,7 +67,7 @@ export class TransportServer {
     return new Promise((resolve, reject) => {
       const wss = new WebSocketServer({ host: "127.0.0.1", port: this.options.port ?? 0 });
       this.wss = wss;
-      wss.on("connection", (socket) => this.onConnection(socket));
+      wss.on("connection", (socket, request) => this.onConnection(socket, request));
       wss.on("error", (err) => this.options.onError?.(err));
       wss.once("error", reject);
       wss.once("listening", () => {
@@ -78,7 +78,7 @@ export class TransportServer {
     });
   }
 
-  private onConnection(socket: WebSocket): void {
+  private onConnection(socket: WebSocket, request?: { socket?: { remoteAddress?: string } }): void {
     const connectionId = randomUUID();
     const daemonVersion = this.options.protocolVersion ?? PROTOCOL_VERSION;
     const sendToSocket = (event: DaemonEventMsg) => {
@@ -98,6 +98,12 @@ export class TransportServer {
     const unsubscribe = this.host.onEvent(sendToSocket);
     const ctx: ReplyContext = {
       connectionId,
+      // From the accepted socket, once, before any frame is read — so it describes the connection
+      // rather than anything the peer went on to claim. The server binds loopback today, which makes
+      // this true of every connection it accepts; it is measured rather than assumed because that
+      // bind address is one option away from changing, and a capability gated on locality must not
+      // quietly become ungated when it does.
+      local: isLoopbackAddress(request?.socket?.remoteAddress),
       reply: sendToSocket,
       replyBinary: sendBinaryToSocket,
       // This is the one path where a binary frame is genuinely bytes on the wire — the relay's
@@ -222,6 +228,28 @@ export class TransportServer {
       wss.close(() => resolve());
     });
   }
+}
+
+/**
+ * Is this peer address on this machine?
+ *
+ * IPv4 loopback is the whole `127.0.0.0/8` block, not just `127.0.0.1` — `127.0.0.2` is equally
+ * local and a check for the one literal would misreport it. IPv6 loopback is `::1`, which Node also
+ * reports v4-mapped as `::ffff:127.0.0.1` when a v6 socket accepts a v4 connection.
+ *
+ * An **absent** address is not local. `ws` leaves `remoteAddress` undefined for a socket that has
+ * already been destroyed, and for an injected/fake request in a test; answering "local" to "I do not
+ * know" would make the unknown case the permissive one, which is the wrong direction for a check
+ * whose only job is to withhold a capability.
+ */
+export function isLoopbackAddress(address: string | undefined): boolean {
+  if (address === undefined || address === "") return false;
+  if (address === "::1") return true;
+  const v4 = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+  const octets = v4.split(".");
+  if (octets.length !== 4) return false;
+  if (octets[0] !== "127") return false;
+  return octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
 }
 
 const utf8 = new TextEncoder();

@@ -14,7 +14,7 @@ import { MachineId, RequestId, SessionId } from "./primitives.js";
  * exactly as an unrecognised text frame is. See the compatibility policy
  * (`docs/superpowers/specs/2026-08-08-runtime-transport-distribution-decisions.md` §8).
  */
-export const BinaryFrameHeader = z.object({
+const BinaryFrameHeaderShape = z.object({
   /** Namespaced operation, e.g. `"fs.readFile.chunk"`. */
   type: z.string().min(1),
   /** Correlates with the text command that requested this payload. */
@@ -33,6 +33,28 @@ export const BinaryFrameHeader = z.object({
    * follow — this is where P2's errno -> FileSystemProviderError mapping travels (§3).
    */
   error: z.string().min(1).optional(),
+});
+
+/**
+ * A shell terminal's bytes may **never** carry a session id.
+ *
+ * `sessionId` is documented above as the relay's routing scope, and a plain shell terminal has no
+ * session — so a frame that names both a shell operation and a session is asking to be routed by
+ * somebody else's session membership. The daemon never builds one (`PtyBridge` omits the field for a
+ * shell target), and this is what makes that a property of the *protocol* rather than of one
+ * emitter: an inbound frame claiming the combination is refused at the boundary, before any handler
+ * reads either field.
+ *
+ * Keyed on the `shell.` prefix rather than one literal, so a later shell operation inherits the rule
+ * instead of having to remember it.
+ */
+export const BinaryFrameHeader = BinaryFrameHeaderShape.superRefine((header, ctx) => {
+  if (!header.type.startsWith("shell.") || header.sessionId === undefined) return;
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    path: ["sessionId"],
+    message: "a shell frame has no session: sessionId is the relay's routing scope and must be absent",
+  });
 });
 export type BinaryFrameHeaderMsg = z.infer<typeof BinaryFrameHeader>;
 

@@ -18,6 +18,21 @@ export interface ReplyContext {
   connectionId: string;
   /** Identity asserted via client.hello, if the connection has sent one. */
   identity?: CallerIdentity;
+  /**
+   * True when **this server** verified the peer is on this machine — not when the caller said so.
+   *
+   * Locality and role are independent facts and neither implies the other. A relay principal can
+   * authenticate as the owner of a machine, so "owns the machine" is not an answer to "is this
+   * connection on the machine"; and a loopback socket says nothing about who is behind it. A
+   * capability that needs both (a plain shell terminal) has to consult both, which it can only do if
+   * they are carried separately.
+   *
+   * Set from the accepted socket's own peer address, which is the OS's answer rather than the
+   * client's — nothing a caller sends can change it. **Absent means not local**: every relay and
+   * WebRTC reply channel leaves it undefined, and so does every in-process default context, so a
+   * transport added later is refused by omission rather than admitted by it.
+   */
+  local?: boolean;
   reply(event: DaemonEventMsg): void;
   /**
    * Send a bulk payload back to this caller. Optional: a transport with no binary path leaves it

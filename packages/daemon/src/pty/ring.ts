@@ -32,6 +32,22 @@
 
 /** 256 KiB: deep enough for a full TUI redraw plus scrollback, small enough to hold per session. */
 export const DEFAULT_PTY_RING_BYTES = 256 * 1024;
+
+/**
+ * How long a chunk may be retained, when the caller asks for an age bound as well as a byte one.
+ *
+ * **"No transcript" was misleading** (spec §7). There is no *conversation* transcript, but this ring
+ * is retained output, and shell output routinely contains secrets: a printed token, a `git remote`
+ * with credentials in the URL, an `env` dump. A byte bound alone retains those for as long as the
+ * terminal stays quiet — which for a shell is most of the time, since nothing redraws it while
+ * nobody is typing. So a shell's ring is bounded by bytes *and* age, and 5 minutes is the window in
+ * which a snapshot is still describing the screen somebody is looking at rather than something they
+ * ran before lunch.
+ *
+ * Off by default (`Infinity`), because an agent binding's ring is a *screen* whose bytes are the
+ * only description of it: evicting them by age would blank a TUI that has simply not redrawn.
+ */
+export const DEFAULT_SHELL_RING_AGE_MS = 5 * 60_000;
 /**
  * Chunk-count ceiling, independent of the byte cap.
  *
@@ -79,8 +95,17 @@ interface Boundary {
   modes: [number, boolean][];
 }
 
+export interface PtyRingOptions {
+  /** Retained bytes. Default {@link DEFAULT_PTY_RING_BYTES}. */
+  limitBytes?: number;
+  /** Retained age. Default `Infinity` — see {@link DEFAULT_SHELL_RING_AGE_MS} for who wants one. */
+  maxAgeMs?: number;
+  /** Clock, in epoch ms. Injected so the age bound is testable without waiting for it. */
+  now?: () => number;
+}
+
 export class PtyRing {
-  private readonly chunks: { seq: number; bytes: Uint8Array }[] = [];
+  private readonly chunks: { seq: number; bytes: Uint8Array; at: number }[] = [];
   private retained = 0;
   private nextSeq = 0;
   /** Absolute offset (in bytes ever appended) of the first byte still retained. */
@@ -105,7 +130,38 @@ export class PtyRing {
   private pendingLength = 0;
   private readonly modes = new Map<number, boolean>();
 
-  constructor(private readonly limitBytes: number = DEFAULT_PTY_RING_BYTES) {}
+  private readonly limitBytes: number;
+  private readonly maxAgeMs: number;
+  private readonly now: () => number;
+
+  /**
+   * Accepts a byte cap directly, for the many call sites that only ever wanted one, or an options
+   * object for a caller that also needs the age bound.
+   */
+  constructor(options: number | PtyRingOptions = {}) {
+    const opts = typeof options === "number" ? { limitBytes: options } : options;
+    this.limitBytes = opts.limitBytes ?? DEFAULT_PTY_RING_BYTES;
+    this.maxAgeMs = opts.maxAgeMs ?? Infinity;
+    this.now = opts.now ?? (() => Date.now());
+  }
+
+  /**
+   * Forget everything retained, keeping the sequence numbering.
+   *
+   * Called on close and on revocation (spec §7). Keeping `nextSeq` is what makes it safe: a
+   * subscriber that is still attached sees the numbering continue rather than restart, so a
+   * post-clear frame cannot be mistaken for one it already rendered.
+   */
+  clear(): void {
+    this.firstAbs += this.retained;
+    this.retained = 0;
+    this.chunks.length = 0;
+    // The boundary is now behind everything retained, which is exactly the `truncated` case: there
+    // is nothing left to replay from it.
+    this.boundary = { at: this.firstAbs, modes: [] };
+    this.candidate = undefined;
+    this.beforeAlt = undefined;
+  }
 
   /** Sequence number of the newest chunk, or -1 before anything has been appended. */
   get seq(): number {
@@ -145,7 +201,7 @@ export class PtyRing {
   append(chunk: Uint8Array): number {
     const seq = this.nextSeq++;
     this.scan(chunk);
-    this.chunks.push({ seq, bytes: chunk });
+    this.chunks.push({ seq, bytes: chunk, at: this.now() });
     this.retained += chunk.byteLength;
     this.totalAbs += chunk.byteLength;
     this.evict();
@@ -153,6 +209,10 @@ export class PtyRing {
   }
 
   snapshot(): PtySnapshotBytes {
+    // Age is evicted here as well as on append, because a terminal that stopped producing output is
+    // exactly the case the age bound exists for: nothing would call `append` again to expire the
+    // token somebody printed an hour ago, and `snapshot` is the only path that would hand it out.
+    this.evictAged();
     const truncated = this.boundary.at < this.firstAbs;
     const from = Math.max(this.boundary.at, this.firstAbs);
     const parts: Uint8Array[] = [];
@@ -174,11 +234,34 @@ export class PtyRing {
 
   private evict(): void {
     while ((this.retained > this.limitBytes || this.chunks.length > MAX_CHUNKS) && this.chunks.length > 1) {
-      const dropped = this.chunks.shift();
-      if (dropped === undefined) return;
-      this.retained -= dropped.bytes.byteLength;
-      this.firstAbs += dropped.bytes.byteLength;
+      if (!this.dropOldest()) return;
     }
+    this.evictAged();
+  }
+
+  /**
+   * Drop everything older than the age bound — **including the newest chunk**, unlike the byte cap.
+   *
+   * The byte cap keeps one chunk because a ring emptied by size still describes a screen, and a
+   * snapshot of nothing is worse than a snapshot of the last write. Age is the opposite argument: the
+   * bound exists so that retained output stops being retained, and a "keep at least one" exception
+   * would keep the last line of an `env` dump indefinitely, which is the one line most likely to be
+   * the secret.
+   */
+  private evictAged(): void {
+    if (!Number.isFinite(this.maxAgeMs)) return;
+    const cutoff = this.now() - this.maxAgeMs;
+    while (this.chunks.length > 0 && (this.chunks[0] as { at: number }).at <= cutoff) {
+      if (!this.dropOldest()) return;
+    }
+  }
+
+  private dropOldest(): boolean {
+    const dropped = this.chunks.shift();
+    if (dropped === undefined) return false;
+    this.retained -= dropped.bytes.byteLength;
+    this.firstAbs += dropped.bytes.byteLength;
+    return true;
   }
 
   /**

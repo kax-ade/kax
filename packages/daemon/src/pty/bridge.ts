@@ -1,7 +1,13 @@
 import type { PtyChannel } from "@cadre/adapter";
-import type { BinaryFrameHeaderMsg, DaemonEventMsg, PtyActivityMsg, PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
-import { PTY_OUTPUT_BINARY_TYPE, ptyStreamRequestId } from "@cadre/protocol";
-import { PtyRing } from "./ring.js";
+import type {
+  BinaryFrameHeaderMsg, DaemonEventMsg, PtyActivityMsg, PtyOutputMsg, PtySnapshotMsg, PtyTargetMsg,
+  ShellActivityMsg, ShellOutputMsg, ShellSnapshotMsg,
+} from "@cadre/protocol";
+import {
+  PTY_OUTPUT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE, agentTarget, ptyStreamRequestId,
+  shellStreamRequestId,
+} from "@cadre/protocol";
+import { PtyRing, type PtyRingOptions } from "./ring.js";
 
 /**
  * One PTY binding's terminal channel, as the daemon exposes it (design §7.2, §7.4).
@@ -133,6 +139,15 @@ export interface PtySubscriber {
 export interface PtyBridgeOptions {
   /** Retained bytes for late-joiner snapshots. Default {@link DEFAULT_PTY_RING_BYTES}. */
   ringBytes?: number;
+  /**
+   * Retained *age*, for a target whose ring holds secrets rather than a screen.
+   *
+   * See {@link DEFAULT_SHELL_RING_AGE_MS}. Absent means no age bound, which is what an agent binding
+   * wants: its ring is the only description of a TUI that may not redraw for minutes.
+   */
+  ringMaxAgeMs?: number;
+  /** Clock for the ring's age bound, in epoch ms. */
+  ringNow?: () => number;
   /** Trailing coalescing window. Default {@link DEFAULT_PTY_COALESCE_MS}. 0 disables batching. */
   coalesceMs?: number;
   /** Quiet time before `idle: true`. Default {@link DEFAULT_PTY_IDLE_DEBOUNCE_MS}. */
@@ -148,11 +163,21 @@ export interface PtyBridgeOptions {
   /** Clock for the one event this bridge stamps itself — see {@link PtyBridge.cutLoose}. */
   now?: () => string;
   /**
-   * Where {@link PtyActivityMsg} goes. Broadcast by the daemon, *not* fanned out to subscribers:
-   * the whole point of the signal is to serve a view that never subscribed.
+   * Where the activity edge goes. Broadcast by the daemon, *not* fanned out to subscribers: the
+   * whole point of the signal is to serve a view that never subscribed.
+   *
+   * A shell's edge arrives here as a `shell.activity`, never a `pty.activity` with an absent session
+   * id — spec §6 requires that a shell's activity cannot enter session bookkeeping, and the way to
+   * make that structural rather than remembered is for the message not to be the shape a session
+   * consumer accepts.
    */
-  onActivity?: (activity: PtyActivityMsg) => void;
+  onActivity?: (activity: PtyActivityMsg | ShellActivityMsg) => void;
 }
+
+/** The two message shapes a bridge emits, depending on what it is a terminal *of*. */
+export type BridgeSnapshotMsg = PtySnapshotMsg | ShellSnapshotMsg;
+export type BridgeOutputMsg = PtyOutputMsg | ShellOutputMsg;
+export type BridgeActivityMsg = PtyActivityMsg | ShellActivityMsg;
 
 export class PtyBridge {
   private readonly ring: PtyRing;
@@ -167,7 +192,15 @@ export class PtyBridge {
   private readonly maxPauseMs: number;
   private readonly scheduleTimeout: (cb: () => void, ms: number) => () => void;
   private readonly now: () => string;
-  private readonly onActivity?: (activity: PtyActivityMsg) => void;
+  private readonly onActivity?: (activity: BridgeActivityMsg) => void;
+  /**
+   * What this bridge is a terminal *of*, kinded.
+   *
+   * Not a bare id, and that is spec §3: every internal key gains the kind, not merely the stamped
+   * message. A shell reaching a session-keyed map as `undefined` collides two namespaces, and the
+   * observable failure is one terminal's output being written into another terminal's screen.
+   */
+  private readonly target: PtyTargetMsg;
 
   /** Chunks received since the last flush. Never in the ring — see the class comment. */
   private pending: Uint8Array[] = [];
@@ -182,12 +215,22 @@ export class PtyBridge {
   private pausedForMs = 0;
   private cancelPressurePoll: (() => void) | undefined;
 
+  /**
+   * `target` accepts a bare session id as well as a kinded target, because every existing caller
+   * names an agent binding and rewriting them all would be churn that hides the one thing that
+   * matters here — that a *shell* must arrive kinded and can never be spelled as a bare id.
+   */
   constructor(
-    private readonly sessionId: string,
+    target: string | PtyTargetMsg,
     private readonly channel: PtyChannel,
     options: PtyBridgeOptions = {},
   ) {
-    this.ring = new PtyRing(options.ringBytes);
+    this.target = typeof target === "string" ? agentTarget(target) : target;
+    const ringOptions: PtyRingOptions = {};
+    if (options.ringBytes !== undefined) ringOptions.limitBytes = options.ringBytes;
+    if (options.ringMaxAgeMs !== undefined) ringOptions.maxAgeMs = options.ringMaxAgeMs;
+    if (options.ringNow !== undefined) ringOptions.now = options.ringNow;
+    this.ring = new PtyRing(ringOptions);
     this.coalesceMs = options.coalesceMs ?? DEFAULT_PTY_COALESCE_MS;
     this.idleDebounceMs = options.idleDebounceMs ?? DEFAULT_PTY_IDLE_DEBOUNCE_MS;
     this.highWaterBytes = options.highWaterBytes ?? DEFAULT_PTY_HIGH_WATER_BYTES;
@@ -225,6 +268,18 @@ export class PtyBridge {
   }
 
   /**
+   * Bytes the ring is still holding.
+   *
+   * Exposed because "the ring was cleared" is otherwise a statement about this process's heap that
+   * nothing above can check — and for a shell that statement is a requirement (spec §7), not an
+   * implementation detail. A number a caller can assert on is the difference between a rule that is
+   * enforced and one that is merely written down.
+   */
+  get retainedBytes(): number {
+    return this.ring.bytesRetained;
+  }
+
+  /**
    * Subscribe a connection and hand it the snapshot.
    *
    * **The flush is load-bearing, and its position is the whole invariant.** A pending batch is not in
@@ -256,28 +311,47 @@ export class PtyBridge {
     if (this.paused) this.applyPressure();
   }
 
-  snapshot(): PtySnapshotMsg {
+  snapshot(): BridgeSnapshotMsg {
     const { bytes, seq, truncated } = this.ring.snapshot();
-    return {
-      type: "pty.snapshot",
-      sessionId: this.sessionId,
-      cols: this.cols,
-      rows: this.rows,
-      seq,
-      dataB64: encode(bytes),
-      truncated,
-    };
+    const common = { cols: this.cols, rows: this.rows, seq, dataB64: encode(bytes), truncated };
+    return this.target.kind === "agent"
+      ? { type: "pty.snapshot", sessionId: this.target.sessionId, ...common }
+      : { type: "shell.snapshot", terminalId: this.target.terminalId, ...common };
   }
 
   /** The current edge state, for replay to a connection that just attached. */
-  activity(): PtyActivityMsg {
-    return { type: "pty.activity", sessionId: this.sessionId, idle: this.idle };
+  activity(): BridgeActivityMsg {
+    return this.target.kind === "agent"
+      ? { type: "pty.activity", sessionId: this.target.sessionId, idle: this.idle }
+      : { type: "shell.activity", terminalId: this.target.terminalId, idle: this.idle };
   }
 
   /** Write keystrokes to the PTY master. The caller has already decided this writer may. */
   write(data: Uint8Array): void {
     if (this.disposed) return;
     this.channel.write(data);
+  }
+
+  /**
+   * Change the terminal's size, if this one has a size to change.
+   *
+   * Answers whether it did: an agent binding's channel offers no `resize` (§7.3 makes size a
+   * property of the binding), so a caller asking is told no rather than believing a resize happened.
+   */
+  resize(cols: number, rows: number): boolean {
+    if (this.disposed || this.channel.resize === undefined) return false;
+    this.channel.resize(cols, rows);
+    return true;
+  }
+
+  /**
+   * Forget the retained bytes, keeping the subscribers and the sequence numbering.
+   *
+   * Spec §7: the ring is cleared on close and on revocation, because what it holds is not a
+   * transcript but it is *output*, and shell output routinely contains a token somebody printed.
+   */
+  clearRing(): void {
+    this.ring.clear();
   }
 
   dispose(): void {
@@ -359,7 +433,7 @@ export class PtyBridge {
     const seq = this.ring.append(bytes);
     // Both built lazily: a fan-out that is all-binary must not pay for base64, which is the entire
     // point of the byte path, and one that is all-text must not build a frame nobody reads.
-    let text: PtyOutputMsg | undefined;
+    let text: BridgeOutputMsg | undefined;
     let header: BinaryFrameHeaderMsg | undefined;
     // Snapshot the list: a send that throws (a socket closing mid-write) must not stop the others,
     // and a subscriber removed during the loop must not skip its neighbour.
@@ -371,15 +445,26 @@ export class PtyBridge {
       }
       try {
         if (subscriber.sendBinary) {
-          header ??= {
-            type: PTY_OUTPUT_BINARY_TYPE,
-            requestId: ptyStreamRequestId(this.sessionId),
-            sessionId: this.sessionId,
-            seq,
-          };
+          // **Bound to the target it was negotiated for** (spec §3). A shell frame carries no
+          // `sessionId` at all: that field is the relay's routing scope, so a shell borrowing one
+          // would be a sessionless stream routed by somebody else's session membership.
+          header ??= this.target.kind === "agent"
+            ? {
+              type: PTY_OUTPUT_BINARY_TYPE,
+              requestId: ptyStreamRequestId(this.target.sessionId),
+              sessionId: this.target.sessionId,
+              seq,
+            }
+            : {
+              type: SHELL_OUTPUT_BINARY_TYPE,
+              requestId: shellStreamRequestId(this.target.terminalId),
+              seq,
+            };
           subscriber.sendBinary(header, bytes);
         } else {
-          text ??= { type: "pty.output", sessionId: this.sessionId, seq, dataB64: encode(bytes) };
+          text ??= this.target.kind === "agent"
+            ? { type: "pty.output", sessionId: this.target.sessionId, seq, dataB64: encode(bytes) }
+            : { type: "shell.output", terminalId: this.target.terminalId, seq, dataB64: encode(bytes) };
           subscriber.send(text);
         }
       } catch {
@@ -494,20 +579,21 @@ export class PtyBridge {
    */
   private cutLoose(connectionId: string, subscriber: PtySubscriber, buffered: number): void {
     this.subscribers.delete(connectionId);
+    const message = `terminal subscription dropped: this connection is ${buffered} bytes behind. `
+      + "Re-attach to resync from a fresh snapshot.";
     try {
-      subscriber.send({
-        type: "session.event",
-        sessionId: this.sessionId,
-        seq: 0,
-        ts: this.now(),
-        event: {
-          kind: "error",
-          data: {
-            message: `terminal subscription dropped: this connection is ${buffered} bytes behind. `
-              + "Re-attach to resync from a fresh snapshot.",
-          },
-        },
-      });
+      // A shell says so on its own channel. Routing it through `session.event` would mean inventing
+      // a session id for a terminal that has none, and every consumer of that stream would then have
+      // to know that some of its session ids are not sessions.
+      subscriber.send(this.target.kind === "shell"
+        ? { type: "shell.error", terminalId: this.target.terminalId, message }
+        : {
+          type: "session.event",
+          sessionId: this.target.sessionId,
+          seq: 0,
+          ts: this.now(),
+          event: { kind: "error", data: { message } },
+        });
     } catch {
       // The socket is already gone, which is the same outcome by a shorter route.
     }

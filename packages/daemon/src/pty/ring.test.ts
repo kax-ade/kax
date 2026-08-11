@@ -347,3 +347,83 @@ describe("a late joiner renders the same screen (§7.4, §9)", () => {
     expect(fromStart.render().split("\n").filter((line) => line.length > 0)).toHaveLength(1);
   });
 });
+
+/**
+ * The two bounds a **shell** ring needs and an agent binding's does not.
+ *
+ * §7 of the shell design: "no transcript" was misleading. There is no *conversation* transcript, but
+ * this ring is retained output, and shell output routinely contains secrets - a printed token, a
+ * `git remote` with credentials, an `env` dump. So a shell's ring is bounded by bytes **and** age,
+ * and cleared on close and on revocation.
+ */
+describe("bounded by age as well as bytes", () => {
+  it("evicts everything older than the bound, even when the terminal has gone quiet", () => {
+    let now = 1_000;
+    const ring = new PtyRing({ maxAgeMs: 5_000, now: () => now });
+    ring.append(bytes("export TOKEN=sk-secret"));
+    expect(text(ring.snapshot().bytes)).toContain("sk-secret");
+    // Quiet, and nothing appends again - which is exactly the case a byte cap cannot reach, because
+    // eviction there only ever happens on the *next* write.
+    now += 5_001;
+    expect(text(ring.snapshot().bytes)).toBe("");
+    expect(ring.bytesRetained).toBe(0);
+  });
+
+  it("keeps what is still inside the window", () => {
+    let now = 1_000;
+    const ring = new PtyRing({ maxAgeMs: 5_000, now: () => now });
+    ring.append(bytes("old"));
+    now += 4_000;
+    ring.append(bytes("new"));
+    now += 1_500; // "old" is 5.5s, "new" is 1.5s
+    expect(text(ring.snapshot().bytes)).toBe("new");
+  });
+
+  it("drops even the newest chunk, unlike the byte cap", () => {
+    // The byte cap keeps one chunk because a ring emptied by size still describes a screen. Age is
+    // the opposite argument: a "keep at least one" exception would retain the last line of an `env`
+    // dump indefinitely, which is the line most likely to be the secret.
+    let now = 1_000;
+    const ring = new PtyRing({ limitBytes: 4, maxAgeMs: 1_000, now: () => now });
+    ring.append(bytes("a much longer chunk than the byte cap"));
+    expect(ring.chunkCount).toBe(1);
+    now += 1_001;
+    ring.snapshot();
+    expect(ring.chunkCount).toBe(0);
+  });
+
+  it("has no age bound unless one is asked for", () => {
+    // An agent binding's ring is a *screen* whose bytes are its only description; evicting them by
+    // age would blank a TUI that has simply not redrawn.
+    let now = 1_000;
+    const ring = new PtyRing({ now: () => now });
+    ring.append(bytes("still on screen"));
+    now += 60 * 60_000;
+    expect(text(ring.snapshot().bytes)).toBe("still on screen");
+  });
+});
+
+describe("clear", () => {
+  it("forgets the retained bytes while keeping the numbering", () => {
+    const ring = new PtyRing();
+    ring.append(bytes("export TOKEN=sk-secret"));
+    ring.clear();
+    expect(text(ring.snapshot().bytes)).toBe("");
+    expect(ring.bytesRetained).toBe(0);
+    // The numbering continues, so a subscriber that is still attached cannot mistake a post-clear
+    // frame for one it has already rendered.
+    expect(ring.append(bytes("after"))).toBe(1);
+    expect(text(ring.snapshot().bytes)).toBe("after");
+  });
+
+  it("is idempotent, and says the snapshot is truncated rather than complete", () => {
+    const ring = new PtyRing();
+    ring.append(bytes(`${ESC}[2J${ESC}[H`));
+    ring.append(bytes("secret"));
+    ring.clear();
+    ring.clear();
+    expect(ring.snapshot().truncated).toBe(false);
+    ring.append(bytes("x"));
+    expect(text(ring.snapshot().bytes)).toBe("x");
+  });
+});

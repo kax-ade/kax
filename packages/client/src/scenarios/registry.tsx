@@ -36,6 +36,7 @@ import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SpawnFlow } from "../components/SpawnFlow.js";
 import { SessionSidebar } from "../components/SessionSidebar.js";
+import { ShellPanelStrip } from "../components/shell/ShellPanelStrip.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
 import { WorkspaceRail } from "../components/WorkspaceRail.js";
@@ -629,6 +630,121 @@ const TERMINAL_SCREEN: string[] = [
 
 /** The line that only exists once the deltas have been written, not just the snapshot. */
 const TERMINAL_SETTLE = "42 passed";
+
+/**
+ * A **plain shell** terminal panel, with real bytes coming down the real channel.
+ *
+ * Deliberately not a variant of {@link ScenarioTerminal}: nothing here seeds a session, a binding or
+ * a transcript, because a shell has none of them. What it seeds is a terminal in the store and the
+ * `shell.snapshot` / `shell.output` frames the daemon would have sent, which is the whole of what a
+ * panel needs to exist.
+ */
+function ScenarioShell({
+  mock,
+  store,
+  terminals,
+  settleOn,
+}: {
+  mock: MockSessionTransport;
+  store: StoreApi<SessionState>;
+  terminals: { terminalId: string; cwd: string; chunks: string[]; controlling?: boolean }[];
+  settleOn: string;
+}) {
+  const [painted, setPainted] = useState(false);
+
+  useEffect(() => {
+    store.getState().setShells(terminals.map((terminal) => ({
+      terminalId: terminal.terminalId,
+      cwd: terminal.cwd,
+      cols: 80,
+      rows: 18,
+      shell: "cmd.exe",
+      createdAt: "2026-08-12T09:00:00.000Z",
+      controlling: terminal.controlling ?? true,
+    })));
+    // One frame per macrotask, so the panel's own attach effect has run before the bytes arrive -
+    // exactly the ordering a socket produces.
+    const timer = setTimeout(() => {
+      for (const terminal of terminals) {
+        const [screen, ...rest] = terminal.chunks;
+        mock.emit({
+          type: "shell.snapshot",
+          terminalId: terminal.terminalId,
+          cols: 80,
+          rows: 18,
+          seq: -1,
+          dataB64: b64(new TextEncoder().encode(screen ?? "")),
+          truncated: false,
+        });
+        rest.forEach((chunk, index) => {
+          mock.emit({
+            type: "shell.output",
+            terminalId: terminal.terminalId,
+            seq: index,
+            dataB64: b64(new TextEncoder().encode(chunk)),
+          });
+        });
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [mock, store, terminals]);
+
+  useEffect(() => {
+    if (painted) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      if (document.querySelector(".xterm-rows")?.textContent?.includes(settleOn)) {
+        setPainted(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [painted, settleOn]);
+
+  return (
+    <>
+      {painted ? null : <span data-scenario-loading hidden />}
+      <ShellPanelOpen />
+    </>
+  );
+}
+
+/** The strip, already expanded: a screenshot of a collapsed panel shows one button. */
+function ShellPanelOpen() {
+  useEffect(() => {
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="terminals"]');
+    if (button?.getAttribute("aria-expanded") === "false") button.click();
+  }, []);
+  return (
+    <div className="flex h-full flex-col justify-end">
+      <ShellPanelStrip />
+    </div>
+  );
+}
+
+/** A shell screen, as the bytes a real `cmd.exe` under a PTY emits. */
+const SHELL_SCREEN: string[] = [
+  "Microsoft Windows [Version 10.0.26200.1234]\r\n(c) Microsoft Corporation. All rights reserved.\r\n\r\n"
+  + "C:\\work\\cadre>",
+  "git status --short\r\n",
+  " M packages/protocol/src/shell.ts\r\n M packages/daemon/src/shell/manager.ts\r\n?? packages/client/src/components/shell/\r\n\r\n",
+  "C:\\work\\cadre>pnpm --filter @cadre/protocol test\r\n",
+  "\u001b[32m \u2713\u001b[0m src/shell.test.ts \u001b[2m(15)\u001b[0m\r\n",
+  "\r\n \u001b[1m\u001b[32mTests  235 passed\u001b[0m \u001b[2m(235)\u001b[0m\r\n\r\n",
+  "C:\\work\\cadre>\u001b[7m \u001b[0m",
+];
+
+/** The line that only exists once the deltas have been written, not just the snapshot. */
+const SHELL_SETTLE = "235 passed";
+
+const SHELL_SECOND_SCREEN: string[] = [
+  "C:\\work\\relay>",
+  "node -e \"console.log(process.version)\"\r\n",
+  "v26.2.0\r\n\r\nC:\\work\\relay>\u001b[7m \u001b[0m",
+];
 
 /** A session whose live binding is a PTY, which is what gates the terminal view. */
 function seedPtySession(store: StoreApi<SessionState>, sessionId = "session-pty"): string {
@@ -2373,6 +2489,73 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <ScenarioTerminal mock={mock} sessionId={sessionId} chunks={TERMINAL_SCREEN} settleOn={TERMINAL_SETTLE} />,
+      );
+    },
+  },
+  {
+    id: "shell-terminal",
+    title: "Terminal - a plain shell",
+    description:
+      "The second terminal feature, and the answer to “where is the terminal?”. This runs a shell, "
+      + "not the agent: it has its own cwd, it resizes with the panel, opening it costs nothing, and it "
+      + "is bound to no conversation. Local-only in this release - the daemon requires an owner-role "
+      + "principal and a server-verified local transport, and refuses everything else.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioShell
+          mock={mock}
+          store={store}
+          settleOn={SHELL_SETTLE}
+          terminals={[{ terminalId: "t-cadre", cwd: "C:/work/cadre", chunks: SHELL_SCREEN }]}
+        />,
+      );
+    },
+  },
+  {
+    id: "shell-terminal-many",
+    title: "Terminal - several at once",
+    description:
+      "One per project, or several per project: a shell is a panel, so the count is a limit rather "
+      + "than a rule. Each tab is its own terminal with its own cwd and its own screen - selecting "
+      + "one remounts the view, because a terminal's screen and sequence cursor mean nothing for a "
+      + "different terminal. The second tab's keyboard is held by another view (§6), so opening it "
+      + "renders read-only with an explicit offer to take it.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      return renderComponent(
+        store,
+        controller,
+        <ScenarioShell
+          mock={mock}
+          store={store}
+          settleOn={SHELL_SETTLE}
+          terminals={[
+            { terminalId: "t-cadre", cwd: "C:/work/cadre", chunks: SHELL_SCREEN },
+            { terminalId: "t-relay", cwd: "C:/work/relay", chunks: SHELL_SECOND_SCREEN, controlling: false },
+          ]}
+        />,
+      );
+    },
+  },
+  {
+    id: "shell-terminal-refused",
+    title: "Terminal - refused",
+    description:
+      "Every terminal operation is authorized daemon-side and refused by name - a remote connection, "
+      + "a role that is not owner, an elevated daemon, a cap. A terminal renders no transcript for "
+      + "that refusal to land in, so it is said here or nowhere.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.getState().setShellError(
+        "terminals are local-only in this release: this connection did not come from this machine",
+      );
+      return renderComponent(
+        store,
+        controller,
+        <div className="flex h-full flex-col justify-end"><ShellPanelStrip /></div>,
       );
     },
   },
