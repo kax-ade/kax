@@ -136,6 +136,33 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(message)).toEqual({ type: DATA_PART.status, data: { phase: "init", detail: { model: "x" } } });
   });
 
+  /**
+   * Defect #93. A `pty` binding with no transcript to tail says so on the wire -
+   * `status { phase: "running", structured: false, reason: … }` - and this converter kept `phase`,
+   * dropped the rest, and left the client rendering `[status] running` over a chat view that would
+   * stay empty for the life of the session. The reason *is* the message.
+   */
+  it("keeps the reason a session has no structured events, which is the whole point of saying it", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" },
+    });
+  });
+
+  it("keeps the recovery too, so a stale warning is not the last word", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "status", { phase: "running", structured: true, reason: "transcript is being read after all" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toMatchObject({
+      data: { structured: true, reason: "transcript is being read after all" },
+    });
+  });
+
   it("names the destination when a rebind restarts the agent, and keeps what it lost", () => {
     const [message] = eventsToMessages(
       [

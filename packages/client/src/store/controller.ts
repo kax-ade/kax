@@ -256,6 +256,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const pendingResume = new Set<string>();
 
+  /**
+   * Messages typed here that the daemon has not answered for yet, by their `clientMsgId`.
+   *
+   * The half of "you did that and nothing happened" that had no mechanism. `send()` below covers a
+   * command that never *left* - a dead transport - and hands the draft back. A command that left and
+   * was **refused** (§7.2 R3: somebody else holds the turn, an owner made you an observer) arrives as
+   * an ordinary `error` session event, and nothing tied it to a particular message: the user was
+   * told "Alice holds the turn" while their own words were already gone, because assistant-ui clears
+   * its composer on submit and this is the only surviving copy.
+   *
+   * `cadred` now echoes the refused command's `clientMsgId` as `SessionEvent.requestId`, which is
+   * what makes this a correlation rather than a guess - an unrelated error on the same session (a
+   * refused rebind, a failed approval) carries no id and hands nothing back.
+   *
+   * Bounded, and cleared on a reconnect with everything else: an entry whose answer never comes
+   * (a daemon too old to echo the id, a connection that dropped mid-command) would otherwise be
+   * retained for the life of the app.
+   */
+  const sentText = new Map<string, { sessionId: string; text: string }>();
+  const MAX_REMEMBERED_SENDS = 64;
+
+  function rememberSentText(sessionId: string, clientMsgId: string, text: string): void {
+    sentText.set(clientMsgId, { sessionId, text });
+    while (sentText.size > MAX_REMEMBERED_SENDS) {
+      const oldest = sentText.keys().next();
+      if (oldest.done === true) break;
+      sentText.delete(oldest.value);
+    }
+  }
+
   /** Hand a command to the engine, and remember when it did not go. */
   function send(command: ClientCommandMsg, report?: { sessionId: string; failure: () => SendFailure }): boolean {
     const delivered = engine.send(command);
@@ -560,11 +590,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       requestWorktrees(event.project);
     }
     /**
-     * A refusal from the terminal channel, surfaced where a dismissable notice can render it.
+     * A refusal, surfaced where a dismissable notice can render it - by two routes, in this order.
      *
-     * §7.2 R3 enforces every PTY write in `cadred`, and it refuses **by name** - "Alice holds the
-     * turn", "observer role is read-only". Those arrive as ordinary `session.event` errors, which is
-     * fine for a chat view (the transcript renders them) and useless for a terminal, which shows no
+     * §7.2 R3 enforces every write in `cadred`, and it refuses **by name** - "Alice holds the turn",
+     * "observer role is read-only". Those arrive as ordinary `session.event` errors, which is fine
+     * for a chat view (the transcript renders them) and useless for a terminal, which shows no
      * transcript at all. So a keystroke that reached nothing would be perfectly silent.
      *
      * Read here rather than out of the store, because the store cannot keep them: `replyError` stamps
@@ -572,19 +602,50 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * somebody types into a session they do not hold, the transcript already holds a seq-0 error and
      * drops the new one. Only the wire sees each refusal.
      *
-     * Gated on `ptyAttachCounts`: this client has a terminal open on that session, so the notice has
-     * somewhere to render. A session with no terminal here keeps today's behaviour exactly - the error
-     * goes to the transcript and nowhere else.
+     * **Correlated first, and that is the precise route.** A refusal carrying the `requestId` the
+     * daemon echoed off a `session.input` this controller sent names the message it refused, so the
+     * text goes back with the notice.
      *
-     * The wording is deliberately about **the daemon**, not about a keystroke. The gate proves a
-     * terminal is open, not that a `pty.input` caused this: a refused `session.rebind`, a refused
-     * takeover and a refused approval all reach the same connection, and calling one of those "the
-     * terminal refused that" would be a confident mis-attribution. The daemon's own message says which
-     * it was, and it is written to be read.
+     * **The terminal gate second**, unchanged: this client has a terminal open on that session, so
+     * the notice has somewhere to render, and its wording is deliberately about **the daemon** rather
+     * than about a keystroke. The gate proves a terminal is open, not that a `pty.input` caused this
+     * - a refused `session.rebind`, a refused takeover and a refused approval all reach the same
+     * connection, and calling one of those "the terminal refused that" would be a confident
+     * mis-attribution. A session with no terminal here and no correlation keeps today's behaviour
+     * exactly: the error goes to the transcript and nowhere else.
      */
-    if (event.type === "session.event" && event.event.kind === "error" && ptyAttachCounts.has(event.sessionId)) {
+    if (event.type === "session.event" && event.event.kind === "error") {
       const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
-      if (message !== "") {
+      /**
+       * **A refused message, handed back.**
+       *
+       * When the refusal names a send this controller is still waiting on, the reader gets their own
+       * words with it. That is the difference between a notice they can act on and one that tells
+       * them to retype from memory: the composer was cleared on submit, so at this instant the draft
+       * exists nowhere else in the app.
+       *
+       * Attributed by `requestId`, never by proximity in time - an id the daemon echoed off the very
+       * command it refused cannot be confused with an error that merely arrived nearby.
+       */
+      const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
+      // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
+      // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
+      // can put its own `clientMsgId` on this connection's wire - and if the two ever minted the same
+      // id, an error about *their* session would hand back *this* session's delivered message. The
+      // id carries a per-controller token to make that collision vanishingly unlikely; this makes it
+      // harmless when it happens anyway.
+      const refused = correlated?.sessionId === event.sessionId ? correlated : undefined;
+      if (refused !== undefined) {
+        sentText.delete(event.requestId as string);
+        if (message !== "") {
+          store.getState().setSendFailure(refused.sessionId, {
+            sessionId: refused.sessionId,
+            what: "Your message was not sent",
+            reason: message,
+            draft: refused.text,
+          });
+        }
+      } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {
           sessionId: event.sessionId,
           what: "The daemon refused that",
@@ -930,6 +991,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // was sent it, so carrying one across a reconnect - or across a switch to another relay context
     // - would let a stranger's echo of a colliding id land as this controller's answer.
     pendingSpawnRequests.clear();
+    // And the messages waiting to hear whether they were refused, for exactly the same reason: the
+    // answer is never coming from this connection, and a `clientMsgId` that collides after a
+    // reconnect would hand back a draft belonging to a command nobody refused.
+    sentText.clear();
     selectOnNextCreate = false;
     store.getState().clearSendFailures();
     store.getState().clearPtyState();
@@ -1010,8 +1075,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     sendInput(sessionId, text) {
       const { userId } = store.getState();
+      /**
+       * `${userId}-${counter}` alone is not unique across two tabs signed in as the same user, and
+       * this id is now a *correlation key*: the daemon echoes it on a refusal, and two clients that
+       * minted the same one would read each other's answers. The draw is the same trick
+       * `nextSpawnRequestId` uses and for the same reason - honest clients never confused for each
+       * other - rather than a security boundary.
+       */
+      const clientMsgId = `${userId}-${Math.random().toString(36).slice(2, 8)}-${++msgCounter}`;
+      // Remembered *before* the send, because a refusal can arrive inside it: `handle` is
+      // synchronous on a direct daemon connection, so the error event can be dispatched before
+      // `engine.send` has returned.
+      rememberSentText(sessionId, clientMsgId, text);
       send(
-        { type: "session.input", sessionId, userId, text, clientMsgId: `${userId}-${++msgCounter}` },
+        { type: "session.input", sessionId, userId, text, clientMsgId },
         { sessionId, failure: () => ({ sessionId, what: "Your message was not sent", draft: text }) },
       );
     },

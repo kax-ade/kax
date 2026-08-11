@@ -93,6 +93,28 @@ describe("transcript rendering", () => {
     expect(screen.getByText("[status] session started")).toBeDefined();
   });
 
+  /**
+   * Defect #93: a chat view that will never receive anything explains itself here, where the
+   * conversation would have been. The daemon has always said why (`structured: false` plus a
+   * reason); until now nothing rendered it, so the user got `[status] running` and an empty pane
+   * beside a perfectly healthy terminal.
+   */
+  it("says why a session's chat has nothing in it, instead of printing the phase", () => {
+    mount([evt(0, "status", { phase: "running", structured: false, reason: "no transcript path; terminal bytes only" })]);
+    expect(screen.getByText(/no transcript to show/)).toBeDefined();
+    expect(screen.getByText(/terminal bytes only/)).toBeDefined();
+    // ...and points at the view that does work.
+    expect(screen.getByText(/terminal view still shows/i)).toBeDefined();
+  });
+
+  it("says when the transcript starts arriving after all, so the warning is not the last word", () => {
+    mount([
+      evt(0, "status", { phase: "running", structured: false, reason: "nothing written 10s after a message" }),
+      evt(1, "status", { phase: "running", structured: true, reason: "transcript is being read after all" }),
+    ]);
+    expect(screen.getByText(/receiving this session's transcript again/)).toBeDefined();
+  });
+
   it("renders the raw line for transcript_line fallback events", () => {
     mount([evt(0, "transcript_line", { raw: "some raw line" })]);
     expect(screen.getByText("some raw line")).toBeDefined();
