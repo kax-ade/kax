@@ -244,7 +244,7 @@ test.describe("whether the terminal is working right now", () => {
     // The third state, and a requirement rather than a fallback: a daemon that does not send the signal
     // must not leave every terminal looking busy for as long as the window is open.
     await gotoScenario(page, "session-views-terminal");
-    await expect(page.getByLabel("turn granularity")).toContainText("a whole turn at a time");
+    await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
     await expect(page.getByLabel("terminal activity")).toHaveCount(0);
   });
 
@@ -279,8 +279,8 @@ test.describe("the chat | terminal | diff switch", () => {
     const views = page.getByRole("group", { name: "session views" });
     await expect(views.getByRole("button")).toHaveText(["Chat", "Terminal", "Diff"]);
     await expect(views.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-    // §7.2 R1: PTY events are turn-granular, so this view lags the terminal and has to say so.
-    await expect(page.getByLabel("turn granularity")).toContainText("a whole turn at a time");
+    // §7.2 R1: this view trails the terminal by a block boundary plus the tail poll, and has to say so.
+    await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
   });
 
   test("marks the diff when that is the tab you are on", async ({ page }) => {

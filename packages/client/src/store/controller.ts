@@ -36,7 +36,12 @@ export interface Controller {
   disconnect(): Promise<void>;
   switchContext(scope: ActiveScope): Promise<void>;
   disconnectContext(contextId: string): Promise<void>;
-  spawn(machineId: string, vendor: Vendor, cwd: string): void;
+  /**
+   * Spawn by `cwd`, with `args` the caller's own - `SpawnArgs` fields such as `mode` and `cols`/`rows`,
+   * which decide whether the session is born with a terminal (§7.1). Defaults to `{}`, which is what
+   * this method always sent and what leaves the daemon on its by-vendor adapter resolution.
+   */
+  spawn(machineId: string, vendor: Vendor, cwd: string, args?: Record<string, unknown>): void;
   spawnTo(target: SpawnTargetMsg, vendor: Vendor, args: Record<string, unknown>, machineId?: string): void;
   openSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
@@ -959,13 +964,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
       store.getState().removeContext(contextId);
     },
-    spawn(machineId, vendor, cwd) {
+    spawn(machineId, vendor, cwd, args = {}) {
       selectOnNextCreate = true;
       spawnsAwaitingAnswer += 1;
       // The previous failure is this request's answer being superseded: leaving it up would let a
       // stale banner sit over a spawn that is now in flight.
       store.getState().setSpawnFailure(undefined);
-      engine.send({ type: "session.spawn", machineId, vendor, cwd, args: {}, requestId: nextSpawnRequestId() });
+      engine.send({ type: "session.spawn", machineId, vendor, cwd, args, requestId: nextSpawnRequestId() });
     },
     spawnTo(target, vendor, args, machineId) {
       selectOnNextCreate = true;

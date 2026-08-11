@@ -7,6 +7,14 @@ import { Button } from "./ui/button.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import { PathPicker } from "./PathPicker.js";
+import {
+  SpawnModeChoice,
+  effectiveSpawnInterface,
+  effectiveSpawnInterfaceFor,
+  spawnModeArgs,
+  type SpawnInterface,
+} from "./SpawnModeChoice.js";
+import { DEFAULT_TERMINAL_SIZE, sizeLabel, type TerminalSize } from "./terminalSize.js";
 
 type PermissionMode = "prompt" | "allow";
 
@@ -26,6 +34,13 @@ export function SpawnFlow({
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
   const [vendor, setVendor] = useState<Vendor>("claude");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("prompt");
+  /**
+   * Whether this session is born with a terminal (§7.1) - the choice `SpawnArgs.mode` accepted all
+   * along and that no spawn surface offered, so every session was born `sdk` and reaching a terminal
+   * cost a T1 restart. `chat` by default; `SpawnModeChoice` holds the reason.
+   */
+  const [spawnInterface, setSpawnInterface] = useState<SpawnInterface>("chat");
+  const [terminalSize, setTerminalSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   const [runIn, setRunIn] = useState("worktree.new");
   const [browseOpen, setBrowseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,18 +62,30 @@ export function SpawnFlow({
     return { kind: "worktree.existing", worktreeId };
   }
 
+  /**
+   * The mode half of `args`, spread into every branch below.
+   *
+   * `{}` for a chat session, so the two spawns that sent no mode before this control existed send
+   * none now either - the default path is byte-identical. Derived at call time rather than held in
+   * state: the vendor and the interface are two independent selects, and `spawnModeArgs` is what
+   * reconciles a `terminal` choice with a vendor that has no PTY adapter.
+   */
+  function modeArgs(): Record<string, unknown> {
+    return spawnModeArgs(vendor, spawnInterface, terminalSize);
+  }
+
   function spawnCurrent() {
     if (checkout) {
       controller.spawnTo(
         buildTarget(),
         vendor,
-        { permissionMode, checkoutId: checkout.checkoutId, orgProjectId: checkout.projectId },
+        { permissionMode, checkoutId: checkout.checkoutId, orgProjectId: checkout.projectId, ...modeArgs() },
         checkout.machineId,
       );
     } else {
       // Attribute the session to the project's machine so it groups under the right machine
       // instead of falling into MachineOverview's "Unknown machine" bucket (§4.2.3).
-      controller.spawnTo(buildTarget(), vendor, {}, project.machineId);
+      controller.spawnTo(buildTarget(), vendor, { ...modeArgs() }, project.machineId);
     }
     onClose();
   }
@@ -78,7 +105,7 @@ export function SpawnFlow({
       controller.spawnTo(
         { kind: "project", projectId: daemonProject.projectId },
         vendor,
-        { permissionMode, checkoutId: nextCheckout.checkoutId, orgProjectId: orgProject.projectId },
+        { permissionMode, checkoutId: nextCheckout.checkoutId, orgProjectId: orgProject.projectId, ...modeArgs() },
         machineId,
       );
       onClose();
@@ -112,6 +139,21 @@ export function SpawnFlow({
                 <SelectItem value="allow">allow</SelectItem>
               </SelectContent>
             </Select>
+            {/*
+              Directly under Vendor and Permissions because it qualifies both: the choice is only
+              offered for a vendor that has a PTY adapter, and choosing a terminal makes the
+              Permissions select above **inert** - `PtyArgs` never reads `permissionMode` and it maps to
+              no CLI flag, so the TUI runs on the CLI's own settings. `SpawnModeChoice` says that where
+              the choice is made, which is the only place a reader would look.
+            */}
+            <Label className="text-xs">Interface</Label>
+            <SpawnModeChoice
+              vendors={[vendor]}
+              value={effectiveSpawnInterfaceFor([vendor], spawnInterface)}
+              size={terminalSize}
+              onChange={setSpawnInterface}
+              onSize={setTerminalSize}
+            />
             {hasIsolation ? (
               <>
                 <Label className="text-xs">Run in</Label>
@@ -134,7 +176,16 @@ export function SpawnFlow({
               </Button>
             ) : null}
             {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
-            <Button disabled={busy} onClick={spawnCurrent}>Spawn</Button>
+            {/*
+              The button names the size when a terminal was asked for, the way the rebind dialog's does.
+              A single "Spawn" would be the last chance to notice that the pane about to open is a
+              120x36 terminal fixed for the session's life, and would be silent about it.
+            */}
+            <Button disabled={busy} onClick={spawnCurrent}>
+              {effectiveSpawnInterface(vendor, spawnInterface) === "terminal"
+                ? `Spawn in a terminal at ${sizeLabel(terminalSize)}`
+                : "Spawn"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

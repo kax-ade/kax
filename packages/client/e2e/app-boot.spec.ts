@@ -350,7 +350,7 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
    * did not survive the wire.
    */
   await expect(page.getByRole("button", { name: "Size: 80 × 24…" })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByLabel("turn granularity")).toContainText("a whole turn at a time");
+  await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
   await expect(page.getByLabel("terminal activity")).toHaveAttribute("data-pty-activity", "busy");
 
   await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();

@@ -1,0 +1,418 @@
+/**
+ * Can a user **create a session that is already switchable** - and does the daemon really give one back?
+ *
+ * ## The bug this spec exists for
+ *
+ * A `pty` session already satisfies "switch between terminal and chat with one agent running":
+ * `SessionPanel` builds `viewKinds = ["chat"]` and pushes `"terminal"` when `mode === "pty"`, so both
+ * views exist and moving between them is free. `SpawnArgs.mode` and `cols`/`rows` have been in the
+ * protocol the whole time and `SessionManager.spawn` resolves the adapter by mode. **No spawn UI ever
+ * set it**, so every session in the app was born `sdk`, where no terminal exists, and the only route to
+ * one was a T1 rebind that restarts the agent.
+ *
+ * ## Why it is asserted here and not in a component test
+ *
+ * Because that is exactly how the *previous* increment of this feature reached a user completely
+ * unreachable. Every terminal gate but this file and `terminal-entry.spec.ts` boots
+ * `scenarios/main.tsx` over a **seeded** store - they write `mode: "pty"` into the store by hand and
+ * then check that a terminal appears, which cannot fail when the daemon is never asked. And the surface
+ * under test here is the one a user actually reaches: `ProjectSwitcher` -> `SpawnButton` -> `SpawnFlow`.
+ * (`SessionSpawnControls` is the other spawn entry point in the codebase and is **not mounted** in the
+ * shipping app at all - only in scenarios and unit tests - so a choice offered only there would have
+ * repeated the original defect exactly.)
+ *
+ * So this drives the **shipping entry** (`src/main.tsx`, from the built bundle) against a **real
+ * `SessionManager`**: the daemon's own `session.spawn`, `reservedCliFlag`, `resolveForMode`,
+ * `startManaged` and `applyBinding` all run, and the assertion is on the summary the daemon *broadcast*
+ * rather than on anything this client decided. Only two things are faked, and neither is under test:
+ * the agent process (a queue that stays open instead of a real `claude` under a real PTY) and the
+ * project lookup (`resolveTarget`, one line, so no git repo has to exist on disk).
+ */
+import { test, expect, type Page } from "@playwright/test";
+import { AdapterRegistry, SessionManager } from "cadred";
+import { AsyncEventQueue } from "@cadre/adapter";
+import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel } from "@cadre/adapter";
+import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
+import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import { startDistServer, type DistServer } from "./_dist-server.js";
+
+let dist: DistServer;
+
+test.beforeAll(async () => {
+  dist = await startDistServer();
+});
+
+test.afterAll(async () => {
+  await dist.close();
+});
+
+const CWD = "C:/work/cadre";
+
+/**
+ * A project with **no isolation**, so `SpawnFlow` offers no "Run in" level and `buildTarget()` returns
+ * `{ kind: "project" }`. The interface choice is what is under test; a worktree step in front of it
+ * would only add a way for the test to fail for an unrelated reason.
+ */
+const PROJECT: ProjectInfo = {
+  projectId: "project-spawn-mode",
+  machineId: "local",
+  name: "cadre",
+  path: CWD,
+  vcs: {
+    kind: "none",
+    refKind: "none",
+    capabilities: {
+      isolation: "none",
+      branches: false,
+      aheadBehind: false,
+      merge: false,
+      fileStatus: false,
+      stage: false,
+      needsConnection: false,
+    },
+  },
+  health: "ok",
+};
+
+const SDK_LINE = "Started in chat mode.";
+const PTY_LINE = "Started under a terminal.";
+const CODEX_LINE = "Started as codex in chat mode.";
+/** Bytes only a rendered snapshot can put on screen, so "the terminal view opened" is provable. */
+const TERMINAL_BYTES = "claude> ready";
+
+const queues: AsyncEventQueue<NormalizedEvent>[] = [];
+
+function openAgent(line: string, pty?: PtyChannel): AgentSession {
+  const queue = new AsyncEventQueue<NormalizedEvent>();
+  queues.push(queue);
+  queue.push({ kind: "assistant_text", data: { text: line } });
+  return {
+    events: queue,
+    async send() {},
+    async respondPermission() {},
+    async stop() {
+      queue.close();
+    },
+    ...(pty ? { pty } : {}),
+  };
+}
+
+/**
+ * A PTY channel that reports the size it was started at and emits one line.
+ *
+ * The size is the point of half this test: §7.3 makes it a property of the binding, so `cols`/`rows`
+ * chosen in the dialog have to survive the wire, the daemon and the adapter's `start` options - and the
+ * only way to read them back in the UI is the `pty.snapshot` this channel's dimensions produce.
+ */
+function fakePtyChannel(cols: number, rows: number): PtyChannel {
+  const listeners = new Set<(chunk: Uint8Array) => void>();
+  setTimeout(() => {
+    for (const l of listeners) l(new TextEncoder().encode(`${TERMINAL_BYTES}\r\n`));
+  }, 50);
+  return {
+    cols,
+    rows,
+    pid: 4242,
+    onData(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    write() {},
+  };
+}
+
+/** The `sdk` adapter: no `mode` in its capabilities, which is what makes it the `sdk` one. */
+function sdkAdapter(): AgentAdapter {
+  return {
+    id: "claude",
+    vendor: "claude",
+    capabilities: { interactiveApprovals: true },
+    async start() {
+      return openAgent(SDK_LINE);
+    },
+  };
+}
+
+/**
+ * A `codex` adapter, and `sdk`-only on purpose - §5.3 closes PTY mode for Codex with measured evidence
+ * (its interactive TUI cannot be pinned to a session id before its first byte), so there is no codex PTY
+ * adapter anywhere in the codebase. Registered here so the codex test can prove the *fallback* works
+ * rather than only that a refusal happens.
+ */
+function codexAdapter(): AgentAdapter {
+  return {
+    // `codex-app-server`, not `codex`: `AdapterRegistry.resolve` falls back to
+    // `DEFAULT_ADAPTER_BY_VENDOR`, which names that id for this vendor. Registered under any other id
+    // the daemon refuses the spawn outright - which is how this test first failed, and a useful reminder
+    // that the by-vendor default is a real part of the path a chat spawn takes.
+    id: "codex-app-server",
+    vendor: "codex",
+    capabilities: { interactiveApprovals: true },
+    async start() {
+      return openAgent(CODEX_LINE);
+    },
+  };
+}
+
+/**
+ * The `pty` adapter, faked at exactly the seam `ClaudePtyAdapter` occupies.
+ *
+ * `mode: "pty"` in `capabilities` is the whole registration - it is what `registry.resolveForMode`
+ * matches on, and therefore what a spawn carrying `mode: "pty"` has to find. `interactiveApprovals:
+ * false` is the honest declaration the real one makes for the reason §8.1 gives: the TUI owns its own
+ * prompt, and no `permission_request` is ever produced in this mode.
+ *
+ * Faked rather than real because `node-pty` and a real `claude` binary are not what this spec is about,
+ * and both are covered where they belong. What is real here is everything between the click and the
+ * broadcast summary.
+ */
+function ptyAdapter(started: { cols?: number; rows?: number }): AgentAdapter {
+  return {
+    id: "claude-pty",
+    vendor: "claude",
+    capabilities: { interactiveApprovals: false, mode: "pty" as const },
+    async start(opts) {
+      // Recorded so the test can prove the size reached the *adapter*, not merely the wire.
+      started.cols = opts.cols;
+      started.rows = opts.rows;
+      return openAgent(PTY_LINE, fakePtyChannel(opts.cols ?? 80, opts.rows ?? 24));
+    },
+  };
+}
+
+let manager: SessionManager | undefined;
+let daemon: TransportServer | undefined;
+let started: { cols?: number; rows?: number } = {};
+/**
+ * Every command the daemon received, so the **request** can be asserted and not just its effect.
+ *
+ * Added after a review pointed out that `expect(started.cols).toBeUndefined()` proved nothing about a chat
+ * spawn: `started` is written only by `ptyAdapter.start`, and a chat spawn never reaches that adapter - so
+ * a request wrongly carrying `cols`/`rows` would have left it undefined and passed. The wire args are the
+ * only place that claim is observable.
+ */
+let seen: ClientCommandMsg[] = [];
+
+/** The `args` of the one `session.spawn` this page sent. */
+function spawnArgs(): Record<string, unknown> {
+  const spawns = seen.filter((command) => command.type === "session.spawn");
+  expect(spawns, "exactly one spawn should have been sent").toHaveLength(1);
+  return (spawns[0] as Extract<ClientCommandMsg, { type: "session.spawn" }>).args as Record<string, unknown>;
+}
+
+/**
+ * The real manager for everything about sessions, and a literal answer for `project.list`.
+ *
+ * Standing up a real `ProjectManager` would need a `VcsRegistry`, a store and a git repo on disk, none
+ * of which touches `mode`. `resolveTarget` is a documented injection point on `SessionManager` for
+ * exactly this, so the project lookup is the one line that is stubbed and the spawn path is untouched.
+ */
+function compositeHost(manager: SessionManager, seen: ClientCommandMsg[]): SessionHost {
+  return {
+    handle(command: ClientCommandMsg, ctx: ReplyContext) {
+      seen.push(command);
+      if (command.type === "project.list") {
+        ctx.reply({ type: "project.list.result", projects: [PROJECT] });
+        return;
+      }
+      if (command.type === "worktree.list") {
+        ctx.reply({ type: "worktree.list.result", projectId: PROJECT.projectId, worktrees: [] });
+        return;
+      }
+      manager.handle(command, ctx);
+    },
+    onEvent(handler) {
+      return manager.onEvent(handler);
+    },
+  };
+}
+
+async function bootAgainstRealDaemon(page: Page): Promise<void> {
+  started = {};
+  seen = [];
+  const registry = new AdapterRegistry();
+  registry.register(sdkAdapter());
+  registry.register(codexAdapter());
+  registry.register(ptyAdapter(started));
+  manager = new SessionManager({
+    registry,
+    resolveTarget: async () => ({ cwd: CWD, projectId: PROJECT.projectId }),
+  });
+
+  daemon = new TransportServer(compositeHost(manager, seen), { port: 0 });
+  await daemon.start();
+
+  const settings = {
+    daemonUrl: `ws://127.0.0.1:${daemon.port}`,
+    userId: "boot-user",
+    name: "Boot User",
+    themeId: "quiet-editorial",
+    themeMode: "dark",
+    relayAccounts: [],
+    pinnedWorkspaces: [],
+  };
+  await page.addInitScript(
+    ([key, value]) => window.localStorage.setItem(key as string, value as string),
+    ["cadre.settings", JSON.stringify(settings)] as const,
+  );
+  await page.goto(`${dist.origin}/index.html`);
+  // The workbench has to be up before the spawn button can be clicked.
+  await expect(page.getByRole("region", { name: "chats" }), "the CHATS view never rendered").toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+test.afterEach(async () => {
+  await daemon?.stop();
+  daemon = undefined;
+  await manager?.stopAll();
+  manager = undefined;
+  for (const queue of queues.splice(0)) queue.close();
+});
+
+/** Open the spawn dialog the way a user does: the `+` beside the project switcher. */
+async function openSpawnDialog(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "new session in cadre" }).click();
+  await expect(page.getByText(/Spawn in cadre/)).toBeVisible({ timeout: 15_000 });
+}
+
+/** The summary the *daemon* broadcast for the one app-managed session, once it exists. */
+async function spawnedSummary(): Promise<SessionSummary> {
+  await expect
+    .poll(() => manager!.listSessionSummaries().filter((s) => s.class === "app-managed").length, { timeout: 20_000 })
+    .toBe(1);
+  return manager!.listSessionSummaries().find((s) => s.class === "app-managed")!;
+}
+
+test("the default spawn is still a chat session, and the daemon says so", async ({ page }) => {
+  await bootAgainstRealDaemon(page);
+  await openSpawnDialog(page);
+
+  // The choice is present and defaults to Chat - the deliberate default (§3), not an accident.
+  await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: /^Spawn$/ }).click();
+
+  const summary = await spawnedSummary();
+  expect(summary.mode, "the default spawn must stay sdk").toBe("sdk");
+  /**
+   * And the request carried **no mode and no size** - asserted on the wire args, which is the only place
+   * this is observable. Not `mode: "sdk"` either: omitting the key keeps the daemon on its by-vendor
+   * `registry.resolve` branch, byte-identical to every spawn sent before this control existed.
+   */
+  expect(spawnArgs()).toEqual({});
+});
+
+/**
+ * The whole point: spawn with the new option and confirm the session comes back `mode: "pty"` and its
+ * pane offers **both** views.
+ */
+test("spawning with Terminal + chat produces a pty session whose pane offers both views", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+  await bootAgainstRealDaemon(page);
+  await openSpawnDialog(page);
+
+  // Choose the terminal, and a size that is *not* the default - so a hard-coded 80x24 anywhere in the
+  // path would fail this rather than pass it by coincidence.
+  await page.getByRole("radio", { name: "Terminal + chat" }).click();
+  await page.getByRole("radio", { name: /120 × 36/ }).click();
+
+  // The costs are on screen at the moment of the decision, including the one nobody can discover later.
+  const costs = page.getByRole("list", { name: "terminal mode costs" });
+  await expect(costs).toContainText("No Allow / Deny prompt appears in CADRE");
+  await expect(costs).toContainText("never routed or escalated to other people");
+
+  await page.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }).click();
+
+  /**
+   * 1. The **daemon** made it a PTY binding. `mode` on the summary is written by `applyBinding` and by
+   *    nothing else, and `resolveForMode` is what had to find the pty adapter - so this failing means
+   *    the client's `mode` never reached the wire, which is the original bug precisely.
+   */
+  const summary = await spawnedSummary();
+  expect(summary.mode, "the spawn did not produce a pty binding").toBe("pty");
+
+  // 2. ...at the size that was chosen - on the wire, and again in the adapter's own `start` options, so
+  //    the two halves of the journey are distinguishable if one of them breaks (§7.3).
+  expect(spawnArgs()).toEqual({ mode: "pty", cols: 120, rows: 36 });
+  expect(started).toEqual({ cols: 120, rows: 36 });
+
+  // 3. The session opens, and its transcript has the agent's line in it - the structure channel works.
+  await page
+    .getByRole("region", { name: "chats" })
+    .getByRole("button", { name: new RegExp(`^open session `), exact: false })
+    .first()
+    .click();
+  await expect(page.getByText(PTY_LINE)).toBeVisible({ timeout: 20_000 });
+
+  /**
+   * 4. **Both views are reachable, with no rebind.** This is the user's actual request: one agent, two
+   *    views, switching free. The switch is only rendered with more than one kind in it, so its holding
+   *    both entries *is* the assertion - and neither of them cost a restart, because the binding was
+   *    born this way.
+   */
+  const views = page.getByRole("group", { name: "session views" });
+  await expect(views.getByRole("button", { name: "Chat" })).toBeVisible();
+  await expect(views.getByRole("button", { name: "Terminal" })).toBeVisible();
+  // No "Run in a terminal…" button: there is nothing to enter, which is the whole gain.
+  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toHaveCount(0);
+  // And the standing note is the corrected, measured one - block-granular, not "a whole turn".
+  await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
+
+  // 5. Switching really opens the terminal, and the daemon's bytes render in it.
+  await views.getByRole("button", { name: "Terminal" }).click();
+  await expect(
+    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${summary.sessionId}']`),
+  ).toHaveCount(1, { timeout: 20_000 });
+  await expect(page.locator(".xterm-rows")).toContainText(TERMINAL_BYTES, { timeout: 20_000 });
+
+  // 6. ...and the size the binding reports back is the one that was picked, read off a real snapshot.
+  await expect(page.getByRole("button", { name: "Size: 120 × 36…" })).toBeVisible();
+
+  expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
+});
+
+/**
+ * The vendor that has no PTY adapter, checked against the daemon rather than against the client's
+ * belief about it.
+ *
+ * `vendorSupportsTerminal` is a client-side constant (nothing on the wire advertises which *modes* a
+ * machine can execute - `MachineInfo.capabilities` is a `Vendor[]`), so it is exactly the kind of claim
+ * that can quietly stop matching the daemon. Here the registry really has no `codex` pty adapter, so if
+ * the client ever sent `mode: "pty"` for codex the daemon would refuse the spawn and no session would
+ * appear at all - which this test would catch as a missing summary.
+ */
+test("codex is offered no terminal, and still spawns as a chat session", async ({ page }) => {
+  await bootAgainstRealDaemon(page);
+  await openSpawnDialog(page);
+
+  await page.getByRole("radio", { name: "Terminal + chat" }).click();
+  await page.getByRole("combobox", { name: "vendor" }).click();
+  await page.getByRole("option", { name: "codex" }).click();
+
+  // Visible, disabled, and explained - not silently missing.
+  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
+  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" }))
+    .toContainText("Only Claude can run in a terminal");
+  // The selection **follows** rather than being ignored at send time, so the control and the outgoing
+  // args cannot disagree in the render the user clicks Spawn in.
+  await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
+
+  /**
+   * And it really spawns - the fallback is a working chat session, not a refusal.
+   *
+   * This is the assertion that keeps `vendorSupportsTerminal` honest. It is a client-side constant,
+   * because nothing on the wire advertises which *modes* a machine can execute
+   * (`MachineInfo.capabilities` is a `Vendor[]`), so if the client ever sent `mode: "pty"` for codex the
+   * daemon's `resolveForMode("codex", "pty")` would find nothing and answer with an error instead of a
+   * session - and no summary would appear here at all.
+   */
+  await page.getByRole("button", { name: /^Spawn$/ }).click();
+  const summary = await spawnedSummary();
+  expect(summary.vendor).toBe("codex");
+  expect(summary.mode, "codex must fall back to a chat session, not be refused").toBe("sdk");
+  // The terminal choice was dropped before it reached the wire, rather than sent and refused.
+  expect(spawnArgs()).toEqual({});
+  await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
+});

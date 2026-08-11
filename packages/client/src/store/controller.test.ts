@@ -185,6 +185,28 @@ describe("controller", () => {
     });
   });
 
+  /**
+   * The caller's `args` reach the wire - the half `SessionSpawnControls`'s own test cannot cover.
+   *
+   * That test asserts against a **mocked** controller, so it proves the component builds the right args
+   * and says nothing about whether `spawn` forwards them. This was found by mutation: replacing `args`
+   * with `{}` in `controller.spawn` left every other test green, which is exactly the shape of the
+   * original defect - a `mode` the UI computes and nothing carries.
+   */
+  it("spawn forwards the caller's args, which is how mode and size reach the daemon", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawn("m-9", "claude", "/work", { mode: "pty", cols: 120, rows: 36 });
+    expect(engine.sent[0]).toMatchObject({
+      type: "session.spawn",
+      machineId: "m-9",
+      vendor: "claude",
+      cwd: "/work",
+      args: { mode: "pty", cols: 120, rows: 36 },
+    });
+  });
+
   it("openSession sets active and sends session.attach from 0", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
