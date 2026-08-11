@@ -2304,7 +2304,11 @@ export class SessionManager {
     this.pendingRequests.get(p.sessionId)?.delete(p.requestId);
     // Fire-and-forget, but not unobserved: the audit entry above and the event below both claim the
     // decision reached the agent. If it did not, that claim has to be retracted, not left standing.
-    void session.respondPermission(p.requestId, p.decision, p.scope)
+    // `p.by` goes to the agent, not only into the audit event: in `pty` mode the decision reaches the
+    // vendor as a `permissionDecisionReason` the TUI prints and the model reads, so a denial that
+    // carried no identity would be the §8.1 attribution gap surviving in the one place a human and a
+    // model both look. Adapters that have nowhere to put it ignore it.
+    void session.respondPermission(p.requestId, p.decision, p.scope, { userId: p.by.userId, name: p.by.name })
       .catch((err) => this.unrecordDecision(p.sessionId, p.requestId, err));
     session.emitApprovalResolved({ requestId: p.requestId, userId: p.by.userId, name: p.by.name, decision: p.decision, scope: p.scope });
     this.cancelEscalation(p.sessionId, p.requestId);

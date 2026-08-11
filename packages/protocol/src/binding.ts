@@ -108,6 +108,33 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  *   --from-pr 999999` ignored the pinned id and opened the interactive **Resume session** picker. It
  *   is the same capability as `--resume` under a name the CLI-side list did not know about, which is
  *   exactly the hole a client-side allowlist leaves.
+ * - `--settings` / `--setting-sources` — the *approval gate*, not the conversation's identity, and
+ *   the first entry here that guards a security control rather than a lie about which conversation
+ *   is running. A `pty` binding installs its `PreToolUse` hook through `--settings`
+ *   (`pty/approval-hook.ts`); a caller-supplied one arriving in `cliArgs` would be a second
+ *   `--settings` on the same command line, and whichever the CLI honours, the answer must not be
+ *   "the caller's". `claudePtyArgv` also appends CADRE's copy *after* `cliArgs` so the ordering
+ *   cannot be lost — two locks, because this one lives in a different package from the adapter and
+ *   a caller reaching the adapter directly passes only through that one.
+ *   `--setting-sources` is reserved on an **unmeasured** risk rather than a measured one: it selects
+ *   which setting *sources* load (`user,project,local`), and whether narrowing it also drops an
+ *   explicit `--settings` was not tested. Reserving costs a caller a flag with a modelled
+ *   alternative; not reserving costs a silently ungated session if the guess is wrong, so the
+ *   uncertainty is resolved in the fail-closed direction.
+ * - `--` — the end-of-options marker, and the reason "append CADRE's `--settings` last" is not on
+ *   its own a defence. **Measured** against 2.1.218: `claude -- --version` printed no version and
+ *   started a session instead, so everything after `--` is a positional prompt. A caller passing
+ *   `cliArgs: ["--"]` would therefore turn CADRE's trailing `--settings <json>` into prompt text —
+ *   the CLI starts happily, the approval hook is never installed, and under `bypassPermissions`
+ *   every tool call runs ungated. Nothing about that failure is visible: the session looks normal
+ *   and the gate is simply not there. Found by review, then measured before it was believed.
+ *
+ * **What this table does not defend against, stated so nobody mistakes its scope**: the caller who
+ * spawns the session. `SpawnArgs.env` reaches the child process, and a caller who can set
+ * `ANTHROPIC_BASE_URL` has already pointed the agent at a model of their choosing — a strictly
+ * larger capability than disabling an approval hook. The gate exists against the *agent* (a model
+ * that decides to run something) and against other local processes, not against the human who
+ * started the session and who is, by construction, its owner.
  *
  * Deliberately **not** reserved, having been examined:
  *
@@ -126,7 +153,10 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  * prompt (`codex "resume the build"`) to guard a path that does not exist yet.
  */
 export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
-  claude: ["--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr"],
+  claude: [
+    "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr",
+    "--settings", "--setting-sources", "--",
+  ],
   codex: [],
 };
 
@@ -160,7 +190,14 @@ const VALUE_ATTACHING_SHORTS: Record<Vendor, string> = { claude: "dnrw", codex: 
  * - `-abc` — a **cluster** of short flags, scanned left to right and stopped at the first one that
  *   attaches its value (see {@link VALUE_ATTACHING_SHORTS}), because everything after that is the
  *   value and not a flag.
- * - anything else (a bare value, a positional, `--`) — not a flag, and skipped.
+ * - anything else (a bare value, a positional) — not a flag, and skipped.
+ *
+ * `--` is matched by the `--flag` branch (it starts with `--`, and splitting on `=` leaves it
+ * unchanged), which is what lets it be *reserved* rather than skipped. It is not a flag the vendor
+ * acts on — it is the marker that stops the vendor acting on any flag after it, which for `claude`
+ * is measured: `claude -- --version` starts a session instead of printing a version. The comment
+ * here used to list `--` among the tokens this function ignores; it never did ignore it, and now
+ * that must not change.
  *
  * Deliberately over-eager in two places, both costing a caller an argument they can rephrase rather
  * than costing a conversation: a reserved spelling sitting in another flag's *value position*

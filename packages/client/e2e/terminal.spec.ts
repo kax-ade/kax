@@ -296,7 +296,14 @@ test.describe("the chat | terminal | diff switch", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("Run this agent in a terminal?");
     await expect(dialog).toContainText("The agent process restarts");
-    await expect(dialog).toContainText("Approvals move into the terminal");
+    /*
+      Pinned to "Approvals move into the terminal" until a `PreToolUse` hook brought the prompt back
+      into CADRE (`adapter/src/pty/approval-hook.ts`). The dialog exists to name what a user cannot
+      discover after consenting, so the assertion moved to the cost that replaced it: the gate
+      refuses a call nobody answers, which stops an unattended session where it used to continue.
+    */
+    await expect(dialog).toContainText("wait for an Allow / Deny in CADRE");
+    await expect(dialog).toContainText("refused if nobody answers");
     // Nothing sent yet: the rebind waits on the confirmation, which is what §7.1 requires.
     expect((await sent(page)).map((command) => command.type)).not.toContain("session.rebind");
 

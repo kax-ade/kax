@@ -181,9 +181,37 @@ describe("reservedCliFlag", () => {
     // Every entry checked against `claude --help` (2.1.218) rather than remembered. `--from-pr` is
     // the one the CLI-side list never had, and a PTY probe showed why it matters: with a pinned
     // `--session-id` also on the command line it ignored the pin and opened the Resume picker.
+    //
+    // `--settings` / `--setting-sources` are the two that are *not* about identity: a `pty` binding
+    // installs its `PreToolUse` approval hook through `--settings`, so a caller-supplied one would
+    // be a second `--settings` competing with the gate. Neither has a short form in 2.1.218
+    // (checked: `claude --help` lists `--settings <file-or-json>` and
+    // `--setting-sources <sources>` only), which is why nothing is added to VALUE_ATTACHING_SHORTS.
     expect([...RESERVED_CLI_FLAGS.claude].sort()).toEqual(
-      ["--continue", "--fork-session", "--from-pr", "--resume", "--session-id", "-c", "-r"],
+      [
+        "--", "--continue", "--fork-session", "--from-pr", "--resume", "--session-id",
+        "--setting-sources", "--settings", "-c", "-r",
+      ],
     );
+  });
+
+  /** The approval hook cannot be replaced through the raw argv escape hatch. */
+  it("refuses a caller-supplied --settings, which would displace the approval hook", () => {
+    expect(reservedCliFlag("claude", { cliArgs: ["--settings", "/tmp/mine.json"] })).toBe("--settings");
+    expect(reservedCliFlag("claude", { cliArgs: ["--settings={}"] })).toBe("--settings");
+    expect(reservedCliFlag("claude", { cliArgs: ["--setting-sources", "user"] })).toBe("--setting-sources");
+    /*
+      `--` is the one that makes "append CADRE's --settings last" insufficient on its own, and it was
+      measured before it was believed: `claude -- --version` printed no version and started a
+      session, so everything after `--` is prompt text. `cliArgs: ["--"]` would therefore feed
+      CADRE's own `--settings <json>` to the model as words and leave the session ungated, looking
+      entirely normal while it did so.
+    */
+    expect(reservedCliFlag("claude", { cliArgs: ["--"] })).toBe("--");
+    expect(reservedCliFlag("claude", { cliArgs: ["--verbose", "--", "hello"] })).toBe("--");
+    // Codex has no hook mechanism and no adapter feeding it `cliArgs`, so nothing is reserved there.
+    expect(reservedCliFlag("codex", { cliArgs: ["--settings", "x"] })).toBeUndefined();
+    expect(reservedCliFlag("codex", { cliArgs: ["--"] })).toBeUndefined();
   });
 
   it("finds a reserved flag wherever it sits, and treats `--flag=value` as the flag", () => {

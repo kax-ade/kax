@@ -334,9 +334,13 @@ describe("entering PTY mode", () => {
 
     expect(controller.enterPtyMode).not.toHaveBeenCalled();
     expect(screen.getByText("Run this agent in a terminal?")).toBeDefined();
-    // The three consequences a user cannot discover afterwards.
+    // The three consequences a user cannot discover afterwards. The approval one was
+    // `/Approvals move into the terminal/` until a `PreToolUse` hook brought the prompt back into
+    // CADRE; what a user still cannot discover is that an unanswered call is *refused*, so that is
+    // what the pin moved to rather than being deleted.
     expect(screen.getByText(/The agent process restarts/)).toBeDefined();
-    expect(screen.getByText(/Approvals move into the terminal/)).toBeDefined();
+    expect(screen.getByText(/wait for an Allow \/ Deny in\s+CADRE/)).toBeDefined();
+    expect(screen.getByText(/refused if nobody answers/)).toBeDefined();
     expect(screen.getByText(/only when a whole block finishes/)).toBeDefined();
   });
 

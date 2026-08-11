@@ -4,6 +4,7 @@ export type {
   SpawnOptions,
   AgentSession,
   AgentAdapter,
+  ApprovalDecider,
   PtyChannel,
 } from "./types.js";
 
@@ -29,6 +30,18 @@ export type { MirrorLocation } from "./claude-tail/locate.js";
 
 export { ClaudePtyAdapter, STRIPPED_CHILD_ENV, claudePtyArgv, ptyChildEnv } from "./pty/adapter.js";
 export type { ClaudePtyDeps } from "./pty/adapter.js";
+export {
+  APPROVAL_PATH, APPROVAL_TOKEN_HEADER, MAX_APPROVAL_BODY_BYTES, MAX_INFLIGHT_PER_SESSION,
+  PtyApprovalGate, hookOutput, readHookPayload,
+} from "./pty/approval-gate.js";
+export type { ApprovalTarget, HookDecision, HookRequest } from "./pty/approval-gate.js";
+export {
+  APPROVAL_HOOK_PROGRAM, APPROVAL_TIMEOUT_ENV, APPROVAL_TOKEN_ENV, APPROVAL_URL_ENV,
+  DEFAULT_APPROVAL_DEADLINE_MS, DEFAULT_APPROVAL_MATCHER, DEFAULT_HOOK_TIMEOUT_S,
+  DEFAULT_SHIM_DEADLINE_MS, approvalHookCommand, approvalHookSettings,
+} from "./pty/approval-hook.js";
+export type { ApprovalHookSettings } from "./pty/approval-hook.js";
+export { MAX_DECIDER_CHARS, SessionApprovals, describeDecider } from "./pty/session-approvals.js";
 export { PtyUnavailableError, loadNodePty, setNodePtyForTest, spawnPty } from "./pty/node-pty.js";
 export type { PtyHandle, SpawnPtyOptions } from "./pty/node-pty.js";
 

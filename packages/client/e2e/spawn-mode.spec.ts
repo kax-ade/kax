@@ -318,10 +318,17 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   await page.getByRole("radio", { name: "Terminal + chat" }).click();
   await page.getByRole("radio", { name: /120 × 36/ }).click();
 
-  // The costs are on screen at the moment of the decision, including the one nobody can discover later.
+  /*
+    The costs are on screen at the moment of the decision, including the one nobody can discover
+    later. This used to assert "No Allow / Deny prompt appears in CADRE" and "never routed or
+    escalated to other people", both true while `pty` mode produced no `permission_request` at all.
+    Remote approvals made them false, so the pin moved to the cost that replaced them rather than
+    being dropped — an agent stopped on an unanswered approval looks exactly like a hung one, which
+    is the same class of surprise the old wording existed to prevent.
+  */
   const costs = page.getByRole("list", { name: "terminal mode costs" });
-  await expect(costs).toContainText("No Allow / Deny prompt appears in CADRE");
-  await expect(costs).toContainText("never routed or escalated to other people");
+  await expect(costs).toContainText("wait for an Allow / Deny here");
+  await expect(costs).toContainText("left alone stops rather than carrying on");
 
   await page.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }).click();
 

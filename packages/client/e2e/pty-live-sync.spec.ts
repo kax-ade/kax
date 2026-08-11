@@ -701,26 +701,44 @@ test("a pty binding with no transcript explains itself, in the chat view that ha
 });
 
 /**
- * A real tool call, run by the agent in the terminal, arriving in chat as a *record* and never as a
- * decision - the approvals half of §8.1, shown rather than argued.
+ * **A real tool call, in a terminal session, answered from chat.**
  *
- * The producers of `permission_request` are `adapter/src/claude/adapter.ts:74` and
- * `codex-app-server/adapter.ts:51`, both structured-API adapters. `normalizeClaudeTranscriptLine`
- * has no branch that emits one, because a vendor transcript records the *decision's outcome*, not
- * the question. `daemon/src/manager.ts:1060` arms `trackPendingRequest` and `scheduleEscalation`
- * only on that event, so in `pty` mode the GUI prompt, the pending-request ledger and the Phase
- * 3c/3e escalation path are all unreachable - the tool runs, and the only place anyone could have
- * been asked is inside the TUI.
+ * This test was pinned to the opposite claim and its note said to invert it rather than delete it.
+ * The old version asserted that `permission_request` was *never emitted*, and it was right: the
+ * event came only from `adapter/src/claude/adapter.ts:74` and `codex-app-server/adapter.ts:51`,
+ * `normalizeClaudeTranscriptLine` has no branch that produces one (a vendor transcript records the
+ * decision's *outcome*, not the question), and `daemon/src/manager.ts` arms both
+ * `trackPendingRequest` and `scheduleEscalation` on that event alone. So in `pty` mode the GUI
+ * prompt, the pending-request ledger and Phase 3c/3e were unreachable — the tool ran, and the only
+ * place anyone could have been asked was inside the TUI.
  *
- * **The limit of what this proves, stated because a review asked for it.** `~/.claude/settings.json`
- * on this machine sets `defaultMode: bypassPermissions`, so the TUI does not prompt for this tool
- * either - the split-screen "a prompt in the terminal, nothing in CADRE" cannot be photographed
- * without editing the user's settings. What *is* established: a real tool ran, chat rendered it from
- * the tail, and over the whole life of the session the daemon emitted no `permission_request` at all -
- * which is the event every approval surface is armed by, so its absence is not a snapshot that a
- * transient prompt could have slipped past.
+ * A `PreToolUse` hook (`adapter/src/pty/approval-hook.ts`) restores the event on the CLI's own
+ * `tool_use_id`, so this is the inversion: the prompt arrives in chat, a click answers it, and the
+ * tool then runs.
+ *
+ * **What makes this the strong form of the claim**: `~/.claude/settings.json` on this machine sets
+ * `defaultMode: bypassPermissions`, so the CLI would otherwise run this tool without asking anyone.
+ * A prompt appearing at all is therefore CADRE's gate overriding the CLI's own mode, which is the
+ * property the spike measured and this test exercises end to end through the shipping app.
  */
-test("a tool call reaches chat as a record, and no permission_request is ever emitted", async ({ page }) => {
+const TOOL_MARKER = "cadre-e2e-marker-4417";
+const TOOL_PROMPT = `Run this exact command with the Bash tool: echo ${TOOL_MARKER}`;
+
+/** The request id of the pending approval the daemon raised, once it has. */
+function pendingRequestId(): string | undefined {
+  const raised = daemonEvents.find((e) => e.kind === "permission_request");
+  return raised === undefined ? undefined : String(raised.data.requestId ?? "");
+}
+
+/** The tool result the CLI wrote for that id — the text the model itself reads back. */
+function toolResultFor(requestId: string): { output: string; isError: boolean } | undefined {
+  const result = daemonEvents.find((e) => e.kind === "tool_result" && e.data.toolCallId === requestId);
+  return result === undefined
+    ? undefined
+    : { output: String(result.data.output ?? ""), isError: result.data.isError === true };
+}
+
+test("a tool call in a terminal session raises a prompt in chat, and Allow runs it", async ({ page }) => {
   test.setTimeout(600_000);
 
   await bootAgainstRealDaemon(page);
@@ -729,22 +747,86 @@ test("a tool call reaches chat as a record, and no permission_request is ever em
   await show(page, "Terminal", summary.sessionId);
   await waitForTui(page);
 
-  // Short enough to clear the CLI's paste threshold (see the defect above), and read-only.
-  await typeInTerminal(page, "Run: node -e 1+1");
-  // The *named* tool, not merely "some tool call": a poll on the count alone would have been
-  // satisfied by any tool the agent chose, including one this prompt did not ask for.
+  // Driven from the TUI by keystroke, so nothing about this turn came through CADRE's own send path
+  // — the gate has to work for a turn the agent's own operator typed at the terminal.
+  await typeInTerminal(page, TOOL_PROMPT);
+
+  // 1. The event that used to be impossible, carrying the CLI's own `tool_use_id`.
   await expect
-    .poll(() => daemonEvents.filter((e) => e.kind === "tool_call").map((e) => e.data.name), { timeout: 240_000 })
-    .toContain("Bash");
+    .poll(() => pendingRequestId(), { timeout: 240_000, message: "no permission_request reached the daemon" })
+    .toMatch(/^toolu_/);
+  const requestId = pendingRequestId()!;
+  expect(daemonEvents.find((e) => e.kind === "permission_request")?.data.tool).toBe("Bash");
+
+  // 2. The terminal is holding with **no prompt of its own**, so a local human cannot race the
+  //    remote decision. (`PermissionRequest` renders its prompt concurrently; `PreToolUse` does not,
+  //    which is one of the four measured reasons it is the gate.)
+  await expect(screen(page)).toContainText("Waiting…", { timeout: 60_000 });
+  await expect(screen(page)).not.toContainText("Do you want to");
+  await shot(page, "pty-live-11-terminal-waits-with-no-prompt-of-its-own");
+
+  // 3. ...and the question is in chat, where a remote colleague can answer it.
+  await show(page, "Chat", summary.sessionId);
+  const prompt = page.getByRole("alertdialog", { name: "Permission request" });
+  await expect(prompt, "the approval prompt never rendered in chat").toBeVisible({ timeout: 60_000 });
+  await expect(prompt).toContainText("Permission requested: Bash");
+  await shot(page, "pty-live-12-chat-approval-prompt-for-a-terminal-session");
+
+  await page.getByRole("button", { name: "Allow" }).click();
+
+  // 4. Recorded as an act, attributed — which is the half §8.1 said `pty` mode could not have.
+  await expect
+    .poll(() => daemonEvents.filter((e) => e.kind === "approval_resolved").map((e) => e.data), { timeout: 30_000 })
+    .toContainEqual(expect.objectContaining({ requestId, decision: "allow", userId: "live-user" }));
+  // Not `prompt` any more: `PermissionPrompt` drops `role="alertdialog"` for `role="status"` once a
+  // decision lands, which is right (it has stopped demanding an answer) and is why the resolved
+  // state is located by its text.
+  await expect(page.getByText("Approved by Live User")).toBeVisible({ timeout: 30_000 });
+
+  // 5. And the tool actually ran: the marker is in the CLI's own tool result.
+  await expect
+    .poll(() => toolResultFor(requestId), { timeout: 240_000, message: "the allowed tool never produced a result" })
+    .toMatchObject({ isError: false });
+  expect(toolResultFor(requestId)!.output).toContain(TOOL_MARKER);
+  await shot(page, "pty-live-13-chat-approved-and-the-tool-ran");
+});
+
+/**
+ * Deny, and the denier's name in the model's own context.
+ *
+ * The reason string is composed by CADRE (`describeDecider`), never supplied by the client:
+ * `permission.decision` carries no free-text field, and this text is handed to the model verbatim,
+ * so a client-supplied reason would be an untrusted string on a path into the model's context. What
+ * this test pins is that CADRE's version of it — including *who* — is what the CLI wrote into the
+ * tool result.
+ */
+test("Deny refuses the tool call, and the model is told who refused it", async ({ page }) => {
+  test.setTimeout(600_000);
+
+  await bootAgainstRealDaemon(page);
+  const summary = await spawnTerminalSession(page);
+  await openTheSession(page);
+  await show(page, "Terminal", summary.sessionId);
+  await waitForTui(page);
+  await typeInTerminal(page, TOOL_PROMPT);
+
+  await expect.poll(() => pendingRequestId(), { timeout: 240_000 }).toMatch(/^toolu_/);
+  const requestId = pendingRequestId()!;
 
   await show(page, "Chat", summary.sessionId);
-  // The record: the tail's `tool_call` is rendered, so chat is not blind to what the agent did.
-  await expect(page.getByText(/\[tool\] Bash/).first()).toBeVisible({ timeout: 60_000 });
-  await shot(page, "pty-live-10-chat-tool-call-no-approval");
+  const prompt = page.getByRole("alertdialog", { name: "Permission request" });
+  await expect(prompt).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Deny" }).click();
+  await expect(page.getByText("Denied by Live User")).toBeVisible({ timeout: 30_000 });
+  await shot(page, "pty-live-14-chat-denied-by-a-named-reviewer");
 
-  // The decision: never asked for, over the whole session, by the only event that could ask.
-  expect(daemonEvents.filter((e) => e.kind === "permission_request")).toEqual([]);
-  await expect(page.getByRole("button", { name: "Allow" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Deny" })).toHaveCount(0);
-  await expect(page.getByText(/\[permission\]/)).toHaveCount(0);
+  // The tool did not run, and the reason names the person — in the text the model reads back.
+  await expect
+    .poll(() => toolResultFor(requestId), { timeout: 240_000, message: "the denied tool never produced a result" })
+    .toMatchObject({ isError: true });
+  const result = toolResultFor(requestId)!;
+  expect(result.output).toContain("Live User (live-user) denied this tool call in CADRE");
+  expect(result.output, "the command ran despite the denial").not.toContain(`${TOOL_MARKER}\n`);
+  await show(page, "Terminal", summary.sessionId);
+  await shot(page, "pty-live-15-terminal-shows-the-denial");
 });
