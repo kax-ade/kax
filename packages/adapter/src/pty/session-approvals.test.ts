@@ -73,13 +73,77 @@ describe("SessionApprovals", () => {
         data: {
           message:
             "Bash was refused: nobody approved toolu_01 within 600s, so the CLI has already been "
-            + "told no. Any Allow / Deny still on screen for it will be rejected. Attach to this "
-            + "session (or configure an escalation contact) to answer tool calls it makes.",
+            + "told no. Attach to this session (or configure an escalation contact) to answer tool "
+            + "calls it makes.",
         },
       });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  /**
+   * **The defect a deadline used to leave behind.**
+   *
+   * Denying the CLI is only half of expiry. Until this event existed, "the tool call has already
+   * been refused" was known nowhere but inside this object: `cadred` kept the id in its pending
+   * ledger, an escalation could still be on its way to somebody's phone, and every attached client
+   * kept rendering an actionable Allow / Deny for a decision that could no longer land.
+   */
+  it("withdraws an expired request, so nothing downstream keeps offering to answer it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { approvals, events } = armed(600_000);
+      const pending = approvals.decide(REQUEST);
+      await Promise.resolve();
+      vi.advanceTimersByTime(600_001);
+      await pending;
+      expect(events).toContainEqual({
+        kind: "permission_withdrawn",
+        data: {
+          requestId: "toolu_01",
+          cause: "expired",
+          reason: "nobody answered within 600s, so Bash was refused",
+        },
+      });
+      // ...and it names no one. The whole reason this is not an `approval_resolved` is that the
+      // audit trail must stay unable to claim a person decided this.
+      const withdrawn = events.find((e) => e.kind === "permission_withdrawn")!.data as Record<string, unknown>;
+      expect(Object.keys(withdrawn).sort()).toEqual(["cause", "reason", "requestId"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A decision **is** an answer, so it must not also look like a request nobody answered. */
+  it("does not withdraw a request a human decided", async () => {
+    const { approvals, events } = armed();
+    const pending = approvals.decide(REQUEST);
+    await Promise.resolve();
+    approvals.respond("toolu_01", "allow", { userId: "u-1", name: "Alice" });
+    await pending;
+    expect(events.filter((e) => e.kind === "permission_withdrawn")).toEqual([]);
+  });
+
+  it("withdraws every open request when the session ends", async () => {
+    const { approvals, events } = armed();
+    const first = approvals.decide(REQUEST);
+    const second = approvals.decide({ ...REQUEST, requestId: "toolu_02", tool: "Write" });
+    await Promise.resolve();
+    approvals.close("the terminal session ended before anyone could answer");
+    await Promise.all([first, second]);
+    expect(events.filter((e) => e.kind === "permission_withdrawn").map((e) => e.data)).toEqual([
+      {
+        requestId: "toolu_01",
+        cause: "session_ended",
+        reason: "the terminal session ended before anyone could answer",
+      },
+      {
+        requestId: "toolu_02",
+        cause: "session_ended",
+        reason: "the terminal session ended before anyone could answer",
+      },
+    ]);
   });
 
   /**

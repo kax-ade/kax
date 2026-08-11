@@ -282,6 +282,27 @@ describe("eventsToMessages - event kinds", () => {
     expect(serialized).not.toContain('"interrupt"');
   });
 
+  /**
+   * A withdrawal is a line in the scrollback, not merely the disappearance of a button.
+   *
+   * The prompt going away says nothing at all to somebody reading back; "nobody answered, so it was
+   * refused" is the fact they would otherwise have to guess at. It carries **no identity**, which is
+   * the whole reason this is not an `approval_resolved`.
+   */
+  it("maps permission_withdrawn to an inert part that names no decider", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "permission_withdrawn", { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s" })],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.permissionWithdrawn,
+      data: { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s" },
+    });
+    const serialized = JSON.stringify(message);
+    expect(serialized).not.toContain('"userId"');
+    expect(serialized).not.toContain('"decision"');
+  });
+
   it("degrades an unknown event kind to an inert part instead of dropping it", () => {
     // A kind this build of `@cadre/protocol` does not know - a newer daemon on the other end.
     const rogue = {

@@ -273,6 +273,47 @@ describe("T1 rebind — native resume", () => {
     await h.mgr.stopAll();
   });
 
+  /**
+   * **A rebind kills the process holding every open question, and no client could tell.**
+   *
+   * A `tool_use_id` belongs to the CLI invocation that minted it, so the replacement process has
+   * never heard of one — a decision made after the restart can reach nothing at all. Before this,
+   * `pendingRequests` kept the id, so the click was accepted, an attributed `approval_resolved` was
+   * written, and the retraction arrived only once the new agent rejected it.
+   */
+  it("withdraws every open permission request when the conversation is rebound", async () => {
+    const { adapter, starts } = recordingAdapter();
+    const h = await spawn(adapter);
+    // The agent asks, and nobody has answered when the rebind arrives.
+    starts[0]!.session.queue.push({ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } });
+    await flush();
+
+    h.mgr.handle(toProxy, h.ctx);
+    await flush();
+
+    const withdrawn = h.sessionEvents().filter((e) => e.event.kind === "permission_withdrawn");
+    expect(withdrawn.map((e) => e.event.data)).toEqual([{
+      requestId: "r-1",
+      cause: "rebound",
+      reason: "the conversation was rebound, so the process holding this call was replaced",
+    }]);
+    // On the outgoing session's stream, before the announcement of the binding that replaced it —
+    // a withdrawal stamped after `binding_changed` would read as the *new* binding's business.
+    const changed = h.sessionEvents().find((e) => e.event.kind === "binding_changed")!;
+    expect(withdrawn[0]!.seq).toBeLessThan(changed.seq);
+
+    // ...and the ledger went with it: a click that arrives now is refused rather than recorded.
+    const replies: DaemonEventMsg[] = [];
+    h.mgr.handle(
+      { type: "permission.decision", sessionId: "s-1", requestId: "r-1", userId: "u", decision: "allow", scope: "once" },
+      { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: (e) => replies.push(e) },
+    );
+    await flush();
+    expect(JSON.stringify(replies)).toContain("no permission request r-1 is awaiting a decision");
+    expect(h.sessionEvents().filter((e) => e.event.kind === "approval_resolved")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
   it("carries the replay buffer across the restart, announcement included", async () => {
     // §4.2 requires a rebind to survive replay-on-attach, not merely reach whoever was watching.
     const { adapter } = recordingAdapter();

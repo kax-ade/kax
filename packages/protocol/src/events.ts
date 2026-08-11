@@ -20,6 +20,16 @@ export const EventKind = z.enum([
   "user_message",
   "approval_resolved",
   /**
+   * A `permission_request` that can no longer be answered — see {@link PermissionWithdrawnData}.
+   *
+   * Its own kind rather than an `approval_resolved` with a synthetic approver, and that is the whole
+   * design decision. `approval_resolved` carries a `userId` and a `name`, and every row of it is
+   * read — by a second viewer, by the audit trail, by the archive, forever — as *a person decided
+   * this*. Manufacturing one for a request nobody answered would write a decision nobody made into
+   * the permanent record, which is a strictly worse defect than the stale prompt it would clear.
+   */
+  "permission_withdrawn",
+  /**
    * The conversation's binding changed (§4.2). In the *normalized log* rather than only on the
    * wire, so a rebind survives archival and replay-on-attach: a T1 restart must be visible to
    * someone reading the conversation later, not just to whoever had a view open at the time.
@@ -206,6 +216,60 @@ export const ApprovalResolvedData = z.object({
   scope: z.enum(["once", "session"]),
 });
 export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
+
+/**
+ * Why a request can no longer be answered.
+ *
+ * Three values because three things retire a request without anyone deciding it, and a reader has
+ * to be able to tell them apart: an unanswered question that was *refused* is not the same event as
+ * one whose agent went away mid-question.
+ *
+ * - `expired` — a deadline answered for everyone. In `pty` mode the gate has already told the CLI
+ *   **no** (`SessionApprovals`), so the tool call is refused, not merely forgotten.
+ * - `session_ended` — the agent is gone: the CLI exited, or the session was stopped. Whatever the
+ *   tool call was going to do, nothing is waiting on the answer any more.
+ * - `rebound` — the conversation was rebound (§4.1 T1), so the process holding the question was
+ *   replaced. The conversation continues; this particular question does not.
+ *
+ * **`cause` is the withdrawer's honest account, not a classification of the daemon's intent, and the
+ * difference shows up on exactly one path.** When a `pty` binding is rebound, its own gate withdraws
+ * first — on its way down, before the daemon's rebind sweep runs — and all it knows is that its
+ * terminal session ended, so those withdrawals arrive as `session_ended` rather than `rebound`. That
+ * is true (the process really did end) rather than a mislabelling, and it is preferred to the
+ * alternatives: making the daemon sweep first would emit two withdrawals for one request, and
+ * having the adapter guess at the daemon's reason would have it assert something it cannot know.
+ * `rebound` is therefore reliable as *"a rebind caused this"* but not exhaustive of rebinds — a
+ * client that renders a per-cause message must not treat the absence of `rebound` as proof that no
+ * rebind happened. `reason` is what to show a human; `cause` is for coarse branching.
+ */
+export const PermissionWithdrawalCause = z.enum(["expired", "session_ended", "rebound"]);
+export type PermissionWithdrawalCause = z.infer<typeof PermissionWithdrawalCause>;
+
+/**
+ * A `permission_request` that is no longer answerable, so a client can stop offering to answer it.
+ *
+ * **The defect this closes.** Nothing used to retire a request except a decision. When a gate's
+ * deadline denied a call, when a CLI died with a question open, or when a rebind replaced the
+ * process holding one, `cadred` kept the id in its pending ledger, an escalation could still be in
+ * flight, and every attached client kept rendering an *actionable* Allow / Deny for a decision that
+ * could no longer land. Clicking it was caught rather than believed — the adapter threw, the audit
+ * entry was retracted — so nothing false survived; what a user got was a button that answered a
+ * question already answered, and the explanation afterwards instead of before.
+ *
+ * **Deliberately carries no identity.** There is no `userId`, no `name` and no `decision`, and there
+ * never may be: this event exists precisely because the alternative — an `approval_resolved` naming
+ * a synthetic approver — would put a decision nobody made into the audit trail and the archive. A
+ * withdrawal must stay distinguishable from a human decision for as long as the record exists.
+ *
+ * `reason` is display text composed by whoever withdrew it (the adapter's gate, or the daemon), so a
+ * reader is told *why* rather than only *that*. `cause` is what a client should branch on.
+ */
+export const PermissionWithdrawnData = z.object({
+  requestId: RequestId,
+  cause: PermissionWithdrawalCause,
+  reason: z.string(),
+});
+export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
 
 export const Presence = z.object({
   type: z.literal("presence"),

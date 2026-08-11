@@ -45,6 +45,10 @@ describe("multi-viewer approval end-to-end", () => {
     // Scripted adapter emits one permission_request when the session starts.
     const fake = new FakeAdapter({
       scripted: [{ kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } }],
+      // Kept alive across the approval round-trip: a stream that closes in the same tick as the
+      // request is a CLI that exited holding it, and the daemon withdraws a departed agent's
+      // questions rather than letting a decision be recorded against nothing.
+      keepOpen: true,
     });
     const asClaude: AgentAdapter = {
       id: "claude",

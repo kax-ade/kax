@@ -173,6 +173,48 @@ describe("runSession", () => {
     await done;
   });
 
+  /**
+   * **A withdrawn request must take the y/N back, or the next thing typed answers a dead prompt.**
+   *
+   * `--permissions prompt` parks the *next input line* as the answer. When the gate's deadline
+   * refuses the call, that parked handler is still armed: the user's next message - a message, most
+   * likely, since they have given up waiting - would be eaten as a decision, sent as a
+   * `permission.decision`, and refused by the daemon for an id that is no longer pending. The
+   * message is gone and nothing explains where it went.
+   */
+  it("takes the y/N prompt back when the request is withdrawn, and says so", async () => {
+    const { client, sent, emit } = fakeClient();
+    const input = new AsyncEventQueue<string>();
+    const errs: string[] = [];
+    const done = runSession({
+      client, start: { mode: "spawn", vendor: "claude", cwd: "." }, permissions: "prompt", userId: "u", name: "cli", lock: false,
+      stdout: () => {}, stderr: (l) => errs.push(l), input,
+    });
+    await flush();
+    emit(spawned("s-1"));
+    emit(perm("s-1", "r-1"));
+    await flush();
+    expect(errs.some((l) => l.includes("approve?"))).toBe(true);
+
+    emit({
+      type: "session.event", sessionId: "s-1", seq: 3, ts: "T",
+      event: {
+        kind: "permission_withdrawn",
+        data: { requestId: "r-1", cause: "expired", reason: "nobody answered within 600s, so Bash was refused" },
+      },
+    });
+    await flush();
+    expect(errs.some((l) => l.includes("withdrawn") && l.includes("nobody answered within 600s"))).toBe(true);
+
+    // The next line is the user's message again, not an answer to a question that no longer exists.
+    input.push("y");
+    await flush();
+    expect(sent.find((c) => c.type === "permission.decision")).toBeUndefined();
+    expect(sent.find((c) => c.type === "session.input")).toMatchObject({ text: "y" });
+    input.close();
+    await done;
+  });
+
   it("prompt policy sends deny when the answer is 'n'", async () => {
     const { client, sent, emit } = fakeClient();
     const input = new AsyncEventQueue<string>();

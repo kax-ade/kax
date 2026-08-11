@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import { Check, X } from "lucide-react";
+import { Ban, Check, X } from "lucide-react";
 
 /**
  * The element a prompt may take focus *within*.
@@ -34,17 +34,29 @@ export function PermissionPrompt({
   tool,
   onDecide,
   resolution,
+  withdrawal,
 }: {
   requestId: string;
   tool: string;
   onDecide: (requestId: string, decision: "allow" | "deny") => void;
   resolution?: { name: string; decision: "allow" | "deny" };
+  /**
+   * The request can no longer be answered, and why (`permission_withdrawn`).
+   *
+   * Rendered here rather than by removing the bar, and the difference is the whole point of the
+   * event. A prompt that simply vanished would leave a reader wondering whether they missed a
+   * decision, or whether the app dropped one; a prompt that stays and says *why* it stopped being a
+   * question tells them the tool call was refused on a deadline (or that the agent went away) and
+   * that nobody decided it. **Never phrased as a decision**, because it is not one — there is no
+   * name to put on it, and inventing one is exactly what the separate event kind exists to avoid.
+   */
+  withdrawal?: { reason: string };
 }) {
   const container = useRef<HTMLDivElement>(null);
   const denyButton = useRef<HTMLButtonElement>(null);
   /** Where focus was when this became actionable, so a decision hands it straight back. */
   const cameFrom = useRef<HTMLElement | null>(null);
-  const pending = resolution === undefined;
+  const pending = resolution === undefined && withdrawal === undefined;
   /**
    * Ids rather than a bare `aria-label`: the name and the description are the text already on screen,
    * and duplicating them into an attribute is how the two drift apart.
@@ -108,6 +120,12 @@ export function PermissionPrompt({
         {resolution ? (
           <span className="text-muted-foreground">
             {resolution.decision === "allow" ? <><Check className="inline h-3 w-3" aria-hidden /> Approved</> : <><X className="inline h-3 w-3" aria-hidden /> Denied</>} by {resolution.name}
+          </span>
+        ) : withdrawal ? (
+          // "Withdrawn", never "Denied by …": the reason travels verbatim from whoever withdrew it,
+          // and no name goes on a line nobody signed.
+          <span className="text-muted-foreground">
+            <Ban className="inline h-3 w-3" aria-hidden /> Withdrawn - {withdrawal.reason}
           </span>
         ) : (
           <>

@@ -51,6 +51,7 @@ export const DATA_PART = {
   error: "data-cadre-error",
   permissionRequest: "data-cadre-permission-request",
   approvalResolved: "data-cadre-approval-resolved",
+  permissionWithdrawn: "data-cadre-permission-withdrawn",
   unknown: "data-cadre-unknown",
 } as const;
 
@@ -75,6 +76,11 @@ export type CadreApprovalResolvedData = {
   decision: string;
   scope?: string;
 };
+/**
+ * A request nobody decided, and why. Never `userId` or `name`: this event exists because the record
+ * has to stay able to say "nobody decided this", and the moment it carries an identity it cannot.
+ */
+export type CadrePermissionWithdrawnData = { requestId: string; cause: string; reason: string };
 export type CadreUnknownData = { kind: string; data: unknown };
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
@@ -407,6 +413,20 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         };
         if (d.scope !== undefined) data.scope = str(d.scope);
         out.push(dataMessage(id(), DATA_PART.approvalResolved, data));
+        break;
+      }
+
+      case "permission_withdrawn": {
+        // A line in the scrollback as well as the disappearance of the buttons. Somebody reading
+        // back has to be able to see that the question was retired and on what grounds - the
+        // absence of a prompt says nothing at all, and "nobody answered, so it was refused" is
+        // exactly the thing a reader would otherwise have to guess at.
+        const data: CadrePermissionWithdrawnData = {
+          requestId: str(d.requestId),
+          cause: str(d.cause, "withdrawn"),
+          reason: str(d.reason, "it can no longer be answered"),
+        };
+        out.push(dataMessage(id(), DATA_PART.permissionWithdrawn, data));
         break;
       }
 

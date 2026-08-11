@@ -98,6 +98,14 @@ class CodexAppServerSession implements AgentSession {
     });
   }
 
+  /**
+   * The one adapter that can. `acceptForSession` below is the vendor's own persistent allow, so
+   * "don't ask again for this session" is a promise this session actually keeps — see
+   * {@link AgentSession.sessionScopedApprovals} for why every other adapter declines the scope
+   * rather than quietly treating it as a one-shot.
+   */
+  readonly sessionScopedApprovals = true;
+
   async respondPermission(requestId: string, decision: "allow" | "deny", scope: "once" | "session"): Promise<void> {
     const req = this.approvals.get(requestId);
     if (!req) return;

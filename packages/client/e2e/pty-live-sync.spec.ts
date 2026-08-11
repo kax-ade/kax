@@ -100,8 +100,8 @@ let daemon: TransportServer | undefined;
  * `ptyChildEnv`, `spawnPty`, `FileTailer`, `normalizeClaudeTranscriptLine`). The pid it records is
  * what makes "one process, two views" provable rather than plausible.
  */
-function spyPtyAdapter(): AgentAdapter {
-  const real = new ClaudePtyAdapter();
+function spyPtyAdapter(deps: ConstructorParameters<typeof ClaudePtyAdapter>[0] = {}): AgentAdapter {
+  const real = new ClaudePtyAdapter(deps);
   return {
     id: real.id,
     vendor: real.vendor,
@@ -151,6 +151,14 @@ interface BootOptions {
    * bytes and no structure channel.
    */
   withTranscript?: boolean;
+  /**
+   * Compress the gate's deadline, for the one test that is *about* a request expiring.
+   *
+   * Production is 600 s and a test may not wait for it. The three deadlines keep their required
+   * ordering and margins (`MIN_DEADLINE_MARGIN_MS`) — the adapter refuses to start otherwise, which
+   * is itself the fence against getting this wrong.
+   */
+  approvalDeadlineMs?: number;
 }
 
 async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Promise<void> {
@@ -158,7 +166,15 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   seen = [];
   daemonEvents = [];
   const registry = new AdapterRegistry();
-  registry.register(spyPtyAdapter());
+  registry.register(spyPtyAdapter(
+    options.approvalDeadlineMs === undefined
+      ? {}
+      : {
+        approvalDeadlineMs: options.approvalDeadlineMs,
+        shimDeadlineMs: options.approvalDeadlineMs + 10_000,
+        hookTimeoutSeconds: Math.ceil((options.approvalDeadlineMs + 20_000) / 1000) + 1,
+      },
+  ));
   manager = new SessionManager({
     registry,
     resolveTarget: async () => ({ cwd: CWD, projectId: PROJECT.projectId }),
@@ -829,4 +845,66 @@ test("Deny refuses the tool call, and the model is told who refused it", async (
   expect(result.output, "the command ran despite the denial").not.toContain(`${TOOL_MARKER}\n`);
   await show(page, "Terminal", summary.sessionId);
   await shot(page, "pty-live-15-terminal-shows-the-denial");
+});
+
+/**
+ * **The prompt goes away on its own, in the shipping app, with nobody clicking anything.**
+ *
+ * The defect this closes was not that the tool ran — it was refused correctly all along — but that
+ * *nothing downstream was told*. `cadred` kept the id in its pending ledger, an escalation could
+ * still be in flight, and this bar kept its Allow and Deny buttons live for a decision that could no
+ * longer land. A user could sit down at a session, click Allow on a plausible-looking request, and
+ * only then be told the call had been refused ten minutes earlier.
+ *
+ * Everything here is real: a real `claude` under a real PTY makes a real `Bash` call, the gate's
+ * deadline (compressed) refuses it, and the only thing this test does between the prompt appearing
+ * and the prompt standing down is *wait*.
+ */
+test("an expired approval withdraws itself from chat, with nobody clicking", async ({ page }) => {
+  test.setTimeout(600_000);
+
+  await bootAgainstRealDaemon(page, { approvalDeadlineMs: 20_000 });
+  const summary = await spawnTerminalSession(page);
+  await openTheSession(page);
+  await show(page, "Terminal", summary.sessionId);
+  await waitForTui(page);
+  await typeInTerminal(page, TOOL_PROMPT);
+
+  await expect.poll(() => pendingRequestId(), { timeout: 240_000 }).toMatch(/^toolu_/);
+  const requestId = pendingRequestId()!;
+
+  // 1. The question is in chat, actionable, exactly as it should be while it is still a question.
+  await show(page, "Chat", summary.sessionId);
+  const prompt = page.getByRole("alertdialog", { name: "Permission request" });
+  await expect(prompt).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
+  await shot(page, "pty-live-16-chat-approval-prompt-before-it-expires");
+
+  // 2. Nobody answers. The gate refuses the call and says so on the wire — an event of its own,
+  //    carrying no identity, because nobody decided anything.
+  await expect
+    .poll(() => daemonEvents.filter((e) => e.kind === "permission_withdrawn").map((e) => e.data), { timeout: 120_000 })
+    .toContainEqual(expect.objectContaining({ requestId, cause: "expired" }));
+  expect(
+    JSON.stringify(daemonEvents.filter((e) => e.kind === "permission_withdrawn")),
+    "a withdrawal must never be able to name a decider",
+  ).not.toContain("userId");
+  // ...and no `approval_resolved` was manufactured for it. This is the whole reason the withdrawal
+  // is its own event kind: the audit trail has to stay able to say nobody decided.
+  expect(daemonEvents.filter((e) => e.kind === "approval_resolved")).toEqual([]);
+
+  // 3. The buttons are gone from the shipping app, without a click, and the bar says why.
+  await expect(page.getByRole("button", { name: "Allow" })).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Deny" })).toHaveCount(0);
+  await expect(page.getByRole("alertdialog", { name: "Permission request" })).toHaveCount(0);
+  await expect(page.getByText(/nobody answered within 20s/).first()).toBeVisible();
+  // Never phrased as somebody's decision.
+  await expect(page.getByText(/Approved by|Denied by/)).toHaveCount(0);
+  await shot(page, "pty-live-17-chat-approval-prompt-withdrew-itself");
+
+  // 4. And the CLI really refused the call, under `bypassPermissions`.
+  await expect
+    .poll(() => toolResultFor(requestId), { timeout: 240_000, message: "the expired tool never produced a result" })
+    .toMatchObject({ isError: true });
+  expect(toolResultFor(requestId)!.output).not.toContain(`${TOOL_MARKER}\n`);
 });

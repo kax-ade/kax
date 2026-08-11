@@ -85,10 +85,24 @@ interface Harness {
 async function spawnPtySession(opts: {
   channel?: InMemoryContactChannel;
   scheduleTimeout?: (cb: () => void, ms: number) => () => void;
+  /** The gate's own deadline. Kept at production values unless a test is about expiry. */
+  approvalDeadlineMs?: number;
 } = {}): Promise<Harness> {
   const pty = fakePty();
   const registry = new AdapterRegistry();
-  registry.register(new ClaudePtyAdapter({ spawnPty: pty.spawnPty, resolveExecutable: () => "/bin/claude" }));
+  registry.register(new ClaudePtyAdapter({
+    spawnPty: pty.spawnPty,
+    resolveExecutable: () => "/bin/claude",
+    // The three deadlines keep their required ordering and margins (`MIN_DEADLINE_MARGIN_MS`), just
+    // compressed: a test about expiry must not wait ten minutes for it.
+    ...(opts.approvalDeadlineMs === undefined
+      ? {}
+      : {
+        approvalDeadlineMs: opts.approvalDeadlineMs,
+        shimDeadlineMs: opts.approvalDeadlineMs + 10_000,
+        hookTimeoutSeconds: Math.ceil((opts.approvalDeadlineMs + 20_000) / 1000) + 1,
+      }),
+  }));
   const out: DaemonEventMsg[] = [];
   const mgr = new SessionManager({
     registry,
@@ -276,5 +290,131 @@ describe("SessionManager with a gated pty session", () => {
     await harness.stop();
     const body = await (await pending).json() as { hookSpecificOutput: { permissionDecision: string } };
     expect(body.hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
+/**
+ * **Withdrawal: the request stops being a question, everywhere at once.**
+ *
+ * Denying the CLI on a deadline was only ever half the job. The other half is that everything CADRE
+ * built on top of `permission_request` — the pending-request ledger that decides whether a decision
+ * is auditable, the escalation on its way to somebody's phone, the Allow / Deny a client is
+ * rendering — had no way to learn the question had been retired. So a user could click Allow on a
+ * tool call that was refused ten minutes earlier, and only find out afterwards.
+ */
+describe("SessionManager withdrawing a request nobody answered", () => {
+  it("emits permission_withdrawn when the gate's deadline refuses the call", async () => {
+    const harness = await spawnPtySession({ approvalDeadlineMs: 100 });
+    try {
+      const pending = harness.hook();
+      await waitFor(() => eventsOfKind(harness.out, "permission_request").length === 1, "the permission_request");
+      // Nobody answers. The gate denies the CLI...
+      const body = await (await pending).json() as { hookSpecificOutput: { permissionDecision: string } };
+      expect(body.hookSpecificOutput.permissionDecision).toBe("deny");
+      // ...and says so on the wire, so a client can stop offering to answer it.
+      await waitFor(() => eventsOfKind(harness.out, "permission_withdrawn").length === 1, "the withdrawal");
+      expect(eventsOfKind(harness.out, "permission_withdrawn")[0]!.event.data).toEqual({
+        requestId: "toolu_01",
+        cause: "expired",
+        reason: "nobody answered within 0s, so Bash was refused",
+      });
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  /**
+   * The ledger half, and the reason this is not cosmetic. `isPending` is the daemon's whole
+   * authority for "this is a real, open question" — the check that stops an audit entry being
+   * written for an id nobody raised. A withdrawn request that stayed in it would let a click land an
+   * attributed `approval_resolved` for a decision that reached no CLI at all.
+   */
+  it("drops the withdrawn id from the pending ledger, so a late click is refused with a reason", async () => {
+    const harness = await spawnPtySession({ approvalDeadlineMs: 100 });
+    try {
+      await harness.hook();
+      await waitFor(() => eventsOfKind(harness.out, "permission_withdrawn").length === 1, "the withdrawal");
+      const replies: DaemonEventMsg[] = [];
+      harness.mgr.handle(
+        {
+          type: "permission.decision", sessionId: "s-1", requestId: "toolu_01",
+          userId: "u-1", decision: "allow", scope: "once",
+        },
+        { connectionId: "c-1", identity: { userId: "u-1", name: "Alice" }, reply: (e) => replies.push(e) },
+      );
+      await flush();
+      expect(JSON.stringify(replies)).toContain("no permission request toolu_01 is awaiting a decision");
+      // And nothing was recorded: an `approval_resolved` here would be an audit entry for a decision
+      // that never reached the agent.
+      expect(eventsOfKind(harness.out, "approval_resolved")).toEqual([]);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  /**
+   * The escalation half. Without this, a withdrawn request still buzzes somebody's phone — and their
+   * answer is then rejected, because the id it names is no longer pending. The person is asked a
+   * question that has already been answered, by a timer, in the other direction.
+   */
+  it("cancels an escalation for a withdrawn request", async () => {
+    const channel = new InMemoryContactChannel();
+    const { scheduleTimeout, fire } = timerHarness();
+    // Long enough that the escalation really does go out *before* the deadline retires the request:
+    // the point of this test is a prompt already in somebody's hands being recalled, not one the
+    // gate refused before it could be sent.
+    const harness = await spawnPtySession({ channel, scheduleTimeout, approvalDeadlineMs: 1_500 });
+    try {
+      // Not awaited: the hook stays blocked until the deadline answers it, and the escalation has to
+      // go out while it is still open.
+      const pending = harness.hook();
+      await waitFor(() => eventsOfKind(harness.out, "permission_request").length === 1, "the permission_request");
+      fire();
+      await waitFor(() => channel.requests.length === 1, "the escalation");
+      expect(channel.canceled).toEqual([]);
+      await waitFor(() => eventsOfKind(harness.out, "permission_withdrawn").length === 1, "the withdrawal");
+      await pending;
+      await flush();
+      expect(channel.canceled).toEqual(["toolu_01"]);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  /** A decision is an answer. It must not also produce the event that means "nobody answered". */
+  it("does not withdraw a request a human decided", async () => {
+    const harness = await spawnPtySession();
+    try {
+      const pending = harness.hook();
+      await waitFor(() => eventsOfKind(harness.out, "permission_request").length === 1, "the permission_request");
+      harness.mgr.handle(
+        {
+          type: "permission.decision", sessionId: "s-1", requestId: "toolu_01",
+          userId: "u-1", decision: "allow", scope: "once",
+        },
+        ctxFor("c-1", { userId: "u-1", name: "Alice" }),
+      );
+      await pending;
+      await flush();
+      expect(eventsOfKind(harness.out, "permission_withdrawn")).toEqual([]);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it("withdraws an open request when the session is stopped", async () => {
+    const harness = await spawnPtySession();
+    const pending = harness.hook();
+    await waitFor(() => eventsOfKind(harness.out, "permission_request").length === 1, "the permission_request");
+    await harness.stop();
+    await pending;
+    await flush();
+    expect(eventsOfKind(harness.out, "permission_withdrawn").map((e) => e.event.data)).toEqual([
+      {
+        requestId: "toolu_01",
+        cause: "session_ended",
+        reason: "the terminal session ended before anyone could answer",
+      },
+    ]);
   });
 });

@@ -12,6 +12,8 @@ export function formatEvent(event: SessionEventMsg): string {
       return `✓ ${String(d.toolCallId ?? "")}`;
     case "permission_request":
       return `? ${String(d.tool ?? "permission")}`;
+    case "permission_withdrawn":
+      return `↩ ${String(d.requestId ?? "")} withdrawn: ${String(d.reason ?? "it can no longer be answered")}`;
     case "status":
       return `· ${String(d.phase ?? "status")}`;
     case "error":

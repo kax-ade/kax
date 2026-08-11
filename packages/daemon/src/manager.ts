@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
@@ -1044,6 +1044,10 @@ export class SessionManager {
   ): void {
     this.summaries.set(sessionId, summary);
     if (bindingId) this.sessionBindings.set(sessionId, bindingId);
+    // Assigned immediately below, and read only from `onClose`, which cannot run before `begin()` at
+    // the end of this method. Held as a binding rather than looked up in `this.sessions` because the
+    // teardown paths remove it from that map before the agent has finished closing.
+    let created: Session | undefined;
     const session = new Session(
       sessionId,
       agentSession,
@@ -1068,6 +1072,16 @@ export class SessionManager {
               }
             }
           }
+          // The other end of the same ledger. An agent that withdraws a question — its gate's
+          // deadline refused the call, the CLI it belonged to is gone — has to be able to *retire*
+          // the id, or the two halves disagree: `pendingRequests` would keep accepting a decision
+          // for a request nothing can answer, and an escalation would still go out to a human's
+          // phone for it. The event is already in the stream (the adapter emitted it and `Session`
+          // stamped it), so nothing is re-emitted here; this only drains what it names.
+          if (e.event.kind === "permission_withdrawn") {
+            const data = (e.event.data ?? {}) as { requestId?: string };
+            if (data.requestId) this.retirePendingRequest(sessionId, data.requestId);
+          }
         }
         this.emit(e);
       },
@@ -1079,7 +1093,17 @@ export class SessionManager {
           // An evicted mirror is being re-deferred, not ended: no lifecycle change.
           if (this.evicting.has(id)) return;
           // Nor is a rebound conversation ending — the process is being replaced under it (§4.1 T1).
+          // Its open questions are withdrawn by `rebindT1`, which can say `rebound` rather than the
+          // `session_ended` this branch would.
           if (this.rebinding.has(id)) return;
+          // Every question this agent was still holding. The CLI died mid-prompt, or somebody
+          // stopped the session; either way nothing can answer them now, and a client left showing
+          // an actionable Allow / Deny would be offering a decision that cannot land.
+          //
+          // The `Session` is passed rather than looked up: `stop()` removes it from `this.sessions`
+          // *before* awaiting the agent, and `stopAll()` clears the whole map first, so a lookup
+          // here finds nothing on exactly the two paths that need this most.
+          this.withdrawPending(id, created, "session_ended", "the session ended before anyone answered");
           // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else will retire
           // its terminal: `stop()` is what disposes bridges and clears `live_session`, and a client
           // that never calls it would leave a dead pid recorded as live and a bridge holding
@@ -1096,6 +1120,7 @@ export class SessionManager {
         },
       },
     );
+    created = session;
     this.sessions.set(sessionId, session);
     // The terminal channel, if this agent has one. Replaced rather than added to on a rebind: the
     // previous binding's PTY is gone, and its retained bytes describe a screen that no longer exists.
@@ -2085,6 +2110,17 @@ export class SessionManager {
     await this.stopCapture(sessionId);
     try {
       await session.stop();
+      // The process that was holding these questions no longer exists, and the one replacing it has
+      // never heard of them: a `tool_use_id` belongs to the CLI invocation that minted it, so no
+      // decision made after this point can reach anything. Emitted on the **outgoing** session,
+      // before its seq stream is handed on, so the withdrawal lands where the request did.
+      //
+      // A `pty` binding's own gate has usually withdrawn these already, on its way down and with a
+      // reason only it can give; `withdrawPending` then finds nothing and adds nothing. What is left
+      // for this call is every adapter that has no gate — an `sdk` binding's `canUseTool` promise
+      // vanishes with its query and says nothing at all.
+      this.withdrawPending(sessionId, session, "rebound",
+        "the conversation was rebound, so the process holding this call was replaced");
       this.sessions.delete(sessionId);
       // Durability layer 3 (§2.2): if the vendor swept the transcript, put it back before asking the
       // vendor to resume from it. Native resume is then invoked unchanged.
@@ -2258,6 +2294,40 @@ export class SessionManager {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
+    /*
+      "Don't ask again for this session", from an agent that will ask again.
+
+      `scope` reaches the adapter and only `codex-app-server` does anything with it
+      (`acceptForSession`); the Claude SDK's `canUseTool` and the `pty` adapter's `PreToolUse` hook
+      have nowhere to put it, so the decision behaved as a one-shot — and `approval_resolved`
+      recorded `scope: "session"` anyway, leaving the audit trail asserting a standing rule that was
+      never applied.
+
+      **Refused, not downgraded.** Silently recording `once` would answer the tool call while
+      discarding half of what the caller asked for, and the caller would find out by being asked
+      again; refusing costs them one resend and tells them exactly why. Nothing in this repo sends
+      `session` today — the desktop client and `cadre run` both send `once` — so this is a fence
+      around a protocol value, not a feature being taken away. The alternative, a daemon-side memo,
+      is argued down in `AgentSession.sessionScopedApprovals`: the vendor's rule is a tool *plus a
+      pattern*, and a memo keyed on the tool name alone would turn one approved `Bash` into a
+      standing allow for every `Bash` after it.
+
+      **Only for a request that is actually open**, and that condition is not a detail. Told to
+      resend, a caller whose `requestId` was withdrawn, expired or already decided would resend and
+      be refused again for the real reason — so this message would have sent them somewhere that does
+      not exist. Skipping the check hands those ids to the path below, whose whole job is telling
+      those three cases apart. `isPending` only reads; nothing is consumed here. Found by review.
+    */
+    if (command.scope === "session" && this.isPending(command.sessionId, command.requestId) && !session.canScopeApprovals()) {
+      this.replyError(
+        ctx,
+        command.sessionId,
+        `this session's agent cannot persist an approval rule, so scope "session" would be recorded `
+        + `as a standing decision it will not honour — it would ask again on the next tool call. `
+        + `Resend with scope "once".`,
+      );
+      return;
+    }
     const resolved = this.resolveDecision({
       sessionId: command.sessionId,
       requestId: command.requestId,
@@ -2309,7 +2379,10 @@ export class SessionManager {
     // carried no identity would be the §8.1 attribution gap surviving in the one place a human and a
     // model both look. Adapters that have nowhere to put it ignore it.
     void session.respondPermission(p.requestId, p.decision, p.scope, { userId: p.by.userId, name: p.by.name })
-      .catch((err) => this.unrecordDecision(p.sessionId, p.requestId, err));
+      // The agent is passed along, not looked up again on failure: by the time a rejection lands, a
+      // rebind may have registered a *different* agent under this session id, and re-opening the
+      // request against a process that never heard of it is not a rollback.
+      .catch((err) => this.unrecordDecision(p.sessionId, p.requestId, err, session));
     session.emitApprovalResolved({ requestId: p.requestId, userId: p.by.userId, name: p.by.name, decision: p.decision, scope: p.scope });
     this.cancelEscalation(p.sessionId, p.requestId);
     return true;
@@ -2322,14 +2395,51 @@ export class SessionManager {
    * will not touch a request that is not outstanding, so a rollback that forgot this would leave the
    * prompt permanently undecidable — a worse failure than the stale audit record it set out to fix.
    */
-  private unrecordDecision(sessionId: string, requestId: string, err: unknown): void {
+  private unrecordDecision(sessionId: string, requestId: string, err: unknown, agent?: Session): void {
     this.resolved.get(sessionId)?.delete(requestId);
     const session = this.sessions.get(sessionId);
     // The session is already gone: `stop()` cleared the audit map and nobody is listening, so there
     // is no standing claim left to retract.
     if (session === undefined) return;
-    this.trackPendingRequest(sessionId, requestId);
     const message = err instanceof Error ? err.message : String(err);
+    /*
+      **"Still pending" is only true while there is something left to answer it.**
+
+      A decision leaves the pending ledger *before* the agent has confirmed it, so a rejection that
+      arrives after the agent is gone lands in a gap the lifecycle sweep has already passed: the id
+      was not in `pendingRequests` when the session closed, so nothing withdrew it — and re-opening
+      it here would put a permanently unanswerable id back into the ledger, on a session with no
+      process behind it. A later click would then be *accepted*, recorded, routed to nothing, and
+      rejected again. Found by review, in exactly that shape.
+
+      Two ways the agent can be gone, and they are told apart by identity rather than by state,
+      because a rebind leaves a perfectly healthy `running` summary over a different process:
+
+      - a **different** `Session` is registered under this id — the conversation was rebound, so the
+        process that would have received this decision has been replaced;
+      - the same one, no longer running — the CLI exited.
+
+      Either way the honest statement is a withdrawal, not a re-open. It goes on whichever session
+      owns the stream now, because that is where the `approval_resolved` being retracted was written.
+    */
+    const replaced = agent !== undefined && session !== agent;
+    const ended = this.summaries.get(sessionId)?.status !== "running";
+    if (replaced || ended) {
+      this.retirePendingRequest(sessionId, requestId);
+      session.emitStreamError(
+        `permission ${requestId} was not applied (${message}); the agent it was meant for is gone, `
+        + "so it cannot be answered",
+      );
+      session.emitPermissionWithdrawn({
+        requestId,
+        cause: replaced ? "rebound" : "session_ended",
+        reason: replaced
+          ? "the conversation was rebound before this decision reached the agent"
+          : "the session ended before this decision reached the agent",
+      });
+      return;
+    }
+    this.trackPendingRequest(sessionId, requestId);
     // Into the stream, not out of band. The `approval_resolved` this retracts is in the replay ring
     // and in the archive; a correction that was not would leave every later reader — a reconnect, a
     // replay, the archive — still being told the permission was applied.
@@ -2340,6 +2450,55 @@ export class SessionManager {
     const open = this.pendingRequests.get(sessionId) ?? new Set<string>();
     open.add(requestId);
     this.pendingRequests.set(sessionId, open);
+  }
+
+  /**
+   * Withdraw every question this session is still holding, and say so in its own stream.
+   *
+   * The general form of a defect first found in one place: a `pty` gate's deadline denied a tool
+   * call and told nobody, leaving `pendingRequests` populated, an escalation possibly in flight, and
+   * every attached client rendering an **actionable** Allow / Deny for a decision that could no
+   * longer land. Expiry is only the first of four ways that happens — a CLI can die mid-prompt, a
+   * session can be stopped, a conversation can be rebound — and all four end the same way, so all
+   * four end here.
+   *
+   * **Idempotent against the adapter, on purpose.** A `pty` session's own gate withdraws its
+   * requests individually as it refuses them, with a reason only it knows
+   * (`SessionApprovals.close`), and the tap in {@link register} has already drained those ids by the
+   * time this runs. So this emits only for what is *still* outstanding: the precise account wins
+   * where there is one, and this is the floor for every adapter that has none — which is all of them
+   * except the `pty` gate, including the SDK path whose `canUseTool` promise simply evaporates when
+   * its query is torn down.
+   *
+   * Nothing is emitted for a session with nothing pending, so the ordinary end of an ordinary
+   * session adds no event.
+   */
+  private withdrawPending(
+    sessionId: string,
+    session: Session | undefined,
+    cause: PermissionWithdrawalCause,
+    reason: string,
+  ): void {
+    const open = this.pendingRequests.get(sessionId);
+    if (open === undefined || open.size === 0) return;
+    for (const requestId of [...open]) {
+      this.retirePendingRequest(sessionId, requestId);
+      session?.emitPermissionWithdrawn({ requestId, cause, reason });
+    }
+  }
+
+  /**
+   * Drop one request from the ledger and stop chasing a human for it.
+   *
+   * Not merely the inverse of {@link trackPendingRequest}: cancelling the escalation is the half
+   * that matters outside this process. Without it a withdrawn request still reaches a `ContactChannel`
+   * — somebody's phone buzzes asking them to approve a tool call that was refused ten minutes ago,
+   * and their answer would then be rejected by {@link resolveDecision} for an id that is no longer
+   * pending.
+   */
+  private retirePendingRequest(sessionId: string, requestId: string): void {
+    this.pendingRequests.get(sessionId)?.delete(requestId);
+    this.cancelEscalation(sessionId, requestId);
   }
 
   /** True while the agent has an unanswered question under this id. */

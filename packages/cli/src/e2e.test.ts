@@ -23,6 +23,10 @@ describe("cadre end-to-end", () => {
         { kind: "assistant_text", data: { text: "pong" } },
         { kind: "permission_request", data: { requestId: "r-1", tool: "Bash", input: {} } },
       ],
+      // The agent stays up while the approval round-trips. Without it the fake's stream closes in
+      // the same tick it asks, which the daemon reads as "the CLI exited holding a question" and
+      // withdraws — correctly, and fatally for a test whose point is the answer getting through.
+      keepOpen: true,
     });
     const registry = new AdapterRegistry();
     registry.register(fake);

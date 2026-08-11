@@ -18,12 +18,43 @@ import { APPROVAL_TIMEOUT_ENV, APPROVAL_TOKEN_ENV, APPROVAL_URL_ENV } from "./ap
  * That is the property that makes the remaining exposure tolerable, because the exposure is real:
  *
  * - **A same-user process can read the token.** It lives in the CLI child's environment
- *   ({@link APPROVAL_TOKEN_ENV}), so the agent's own `Bash` tool can print it. What that buys an
- *   attacker is the ability to *raise a spurious prompt* — a phantom `tool_use_id` that a human may
- *   answer and that gates nothing — and to consume the per-session in-flight budget. It does not
- *   let them answer a real one. A same-user attacker had a strictly better route anyway: the
- *   daemon's own loopback capability token is in `daemon.lock`, readable by the same user, and it
- *   drives the whole protocol (`transport/src/server.ts` documents the same limit).
+ *   ({@link APPROVAL_TOKEN_ENV}), so the agent's own `Bash` tool can print it — into a transcript
+ *   that is then archived and shared. What that buys an attacker is the ability to *raise a
+ *   spurious prompt* — a phantom `tool_use_id` that a human may answer and that gates nothing — and
+ *   to consume the per-session in-flight budget. It does not let them answer a real one.
+ *
+ *   **This was weighed and accepted, rather than left unexamined; the reasoning is the mitigation.**
+ *   The threat is *social*, not technical: an agent that has been prompt-injected could raise
+ *   plausible-looking approval requests to train a human into clicking Allow, and to learn that
+ *   somebody is there and says yes. Nothing runs when they do — a phantom id gates no tool call, so
+ *   the `allow` is returned to the attacker's own HTTP client and stops there — and the flood case
+ *   is fail-closed in the useful direction: past {@link MAX_INFLIGHT_PER_SESSION} the *real* calls
+ *   are refused (429 → the shim exits 2 → blocked), so spending the budget is a self-denial, not an
+ *   escape. Three things decided it:
+ *
+ *   1. **The two proposed fixes do not work here.** *Binding the token to an id the daemon has
+ *      independently seen* has nothing to bind against: in `pty` mode the hook is the **only**
+ *      channel that carries a `tool_use_id`, and it carries it *before* the tool runs. The
+ *      transcript tail learns the id only afterwards, so there is no earlier independent witness —
+ *      and a check that cannot be made must not become a refusal, because refusing every
+ *      unvalidatable id blocks every real call. *Rotating per call* has no delivery channel: the
+ *      shim reads {@link APPROVAL_TOKEN_ENV} from an environment block fixed when the CLI was
+ *      spawned, so a one-shot token would simply fail the second real tool call. Either would be
+ *      machinery that looks like a control and closes nothing.
+ *   2. **The principal in question already has strictly more.** The reader of this environment is
+ *      the agent, running as this user. By default the daemon's loopback socket requires **no**
+ *      token at all (`requireToken` is opt-in, behind `CADRE_REQUIRE_TOKEN=1` — `cli.ts`), so that
+ *      principal can already drive the entire protocol; and with the flag on, the capability token
+ *      is in `daemon.lock`, readable by the same user, and drives it too — including *answering*
+ *      approvals and spawning sessions. Hardening a strictly weaker path while the stronger one is
+ *      open is theatre.
+ *   3. **What the token does buy is not this.** See below: it keeps out everything that is not this
+ *      user, and that part is real and unaffected.
+ *
+ *   The honest residual, stated so it is not rediscovered as a surprise: *an agent can make a
+ *   prompt appear that no tool call is behind.* If that ever needs closing, the place to close it is
+ *   the boundary above — a gate that only accepts ids the vendor's own process is known to have
+ *   minted — and that needs a channel `PreToolUse` does not currently give anyone.
  * - **What the token *does* stop** is everything that is not this user: another account on a shared
  *   machine, and a web page. A browser cannot set `x-cadre-approval-token` on a cross-origin request
  *   without a preflight this server answers with 405, and a request that arrives with an `Origin`

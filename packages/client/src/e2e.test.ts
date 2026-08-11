@@ -30,6 +30,10 @@ describe("GUI end-to-end through a real daemon", () => {
         { kind: "assistant_text", data: { text: "pong" } },
         { kind: "permission_request", data: { requestId: "r-1", tool: "Bash", input: {} } },
       ],
+      // Kept alive across the approval round-trip: a stream that closes in the same tick as the
+      // request is a CLI that exited holding it, and the daemon withdraws a departed agent's
+      // questions rather than letting a decision be recorded against nothing.
+      keepOpen: true,
     });
     // FakeAdapter has id "fake"; wrap it so the registry resolves it via the
     // default "claude" vendor id used by controller.spawn("gui", "claude", ...).
