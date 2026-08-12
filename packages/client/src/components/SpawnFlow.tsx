@@ -73,6 +73,16 @@ export function SpawnFlow({
   const controller = useController();
   const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project.projectId) ?? []));
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
+  /**
+   * The machine this spawn is aimed at, and what it says it can execute.
+   *
+   * The same id every branch below sends the spawn to, so the control cannot offer a mode the target
+   * has not advertised. `undefined` when that machine is not in the roster or advertised nothing -
+   * which `SpawnModeChoice` reads as "not advertised" and answers from its constant, never as "runs
+   * nothing".
+   */
+  const targetMachineId = checkout?.machineId ?? project.machineId;
+  const adapters = useSessionState(useShallow((s) => s.machines.get(targetMachineId)?.adapters));
   const [vendor, setVendor] = useState<Vendor>("claude");
   /**
    * Whether this session is born with a terminal (§7.1) - the choice `SpawnArgs.mode` accepted all
@@ -111,7 +121,7 @@ export function SpawnFlow({
    * reconciles a `terminal` choice with a vendor that has no PTY adapter.
    */
   function modeArgs(): Record<string, unknown> {
-    return spawnModeArgs(vendor, spawnInterface, terminalSize);
+    return spawnModeArgs(vendor, spawnInterface, terminalSize, adapters);
   }
 
   function spawnCurrent() {
@@ -132,7 +142,7 @@ export function SpawnFlow({
 
   async function addCheckoutAndSpawn(path: string) {
     if (!orgProject) return;
-    const machineId = checkout?.machineId ?? project.machineId;
+    const machineId = targetMachineId;
     setBusy(true);
     setError(undefined);
     try {
@@ -180,7 +190,8 @@ export function SpawnFlow({
             <Label className="text-xs">Interface</Label>
             <SpawnModeChoice
               vendor={vendor}
-              value={effectiveSpawnInterface(vendor, spawnInterface)}
+              adapters={adapters}
+              value={effectiveSpawnInterface(vendor, spawnInterface, adapters)}
               size={terminalSize}
               onChange={setSpawnInterface}
               onSize={setTerminalSize}
@@ -213,7 +224,7 @@ export function SpawnFlow({
               120x36 terminal fixed for the session's life, and would be silent about it.
             */}
             <Button disabled={busy} onClick={spawnCurrent}>
-              {effectiveSpawnInterface(vendor, spawnInterface) === "terminal"
+              {effectiveSpawnInterface(vendor, spawnInterface, adapters) === "terminal"
                 ? `Spawn in a terminal at ${sizeLabel(terminalSize)}`
                 : "Spawn"}
             </Button>
@@ -222,7 +233,7 @@ export function SpawnFlow({
       </Dialog>
       {browseOpen ? (
         <PathPicker
-          machineId={checkout?.machineId ?? project.machineId}
+          machineId={targetMachineId}
           select="directory"
           initialPath={checkout?.path ?? project.path}
           onSelect={(path) => void addCheckoutAndSpawn(path)}

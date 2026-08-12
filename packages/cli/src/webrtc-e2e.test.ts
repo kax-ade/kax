@@ -12,6 +12,7 @@ import { createNodePeer } from "@cadre/transport/webrtc-node";
 import nodeDataChannel from "node-datachannel";
 import { RelayForwarder, SessionKeyStore } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import type { MachineAdvertisements } from "cadre-relay";
 import { runEnrollMachine } from "./pair.js";
 import { mintMachineAuthKey } from "./e2e-helpers.js";
 
@@ -84,12 +85,12 @@ describe("webrtc e2e (4b full path)", () => {
     const store = new InMemoryRelayStore();
     const auth = new RelayAuth(SECRET);
     online = new Set();
-    const capabilities = new Map<string, import("@cadre/protocol").Vendor[]>();
+    const advertisements: MachineAdvertisements = new Map();
     app = await buildApp({
       store,
       auth,
       online,
-      capabilities,
+      advertisements,
       presence: new InMemoryPresenceTracker(),
       bootstrapAdminPublicKey: adminKp.publicKey,
       inviteTtlMs: 900_000,
@@ -104,7 +105,7 @@ describe("webrtc e2e (4b full path)", () => {
       });
       next();
     });
-    attachLive(io, { store, auth, online, capabilities, presence: new InMemoryPresenceTracker() });
+    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
 
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;

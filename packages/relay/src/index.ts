@@ -1,3 +1,4 @@
+export { toMachineInfo, type MachineAdvertisement, type MachineAdvertisements } from "./advertisements.js";
 export { buildApp, type AppDeps } from "./app.js";
 export { RelayAuth, type Principal } from "./auth.js";
 export { attachLive, type LiveDeps } from "./live.js";

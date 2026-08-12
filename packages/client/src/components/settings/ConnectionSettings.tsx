@@ -1,10 +1,9 @@
 import { Dot } from "lucide-react";
 import { useSessionState } from "../../react/context.js";
-import { selectActiveRelayAccount } from "../../store/context.js";
 import { LocalDaemonSettings } from "../DaemonControls.js";
+import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
-import { Switch } from "../ui/switch.js";
 
 const TRANSPORT_LABEL: Record<string, string> = { p2p: "P2P", relay: "Relay", direct: "Direct" };
 
@@ -15,13 +14,6 @@ export function ConnectionSettings() {
   const setName = useSessionState((s) => s.setName);
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
-  const account = useSessionState(selectActiveRelayAccount);
-  // §4.3: the toggle mutates one specific account, so it is hidden whenever no account exists
-  // and while a local context is active. The daemon URL, display name and status line above are
-  // local mode's own settings and stay unconditional.
-  const hasRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
-  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
-  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
   const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "-";
 
   return (
@@ -42,21 +34,14 @@ export function ConnectionSettings() {
           to manage (the web build, and any caller that did not mount `LocalDaemonProvider`). */}
       <LocalDaemonSettings />
 
-      {hasRelayAccount && account ? (
-        <div className="flex items-center gap-2">
-          <Switch
-            id="settings-relay-only"
-            checked={account.relayOnly ?? false}
-            onCheckedChange={(checked) => {
-              const next = { ...account, relayOnly: checked };
-              addRelayAccount(next);
-              ensureContextForAccount(next);
-            }}
-            aria-label="relay-only (hide IP from peers)"
-          />
-          <Label htmlFor="settings-relay-only" className="text-xs text-muted-foreground">Relay-only (hide IP from peers)</Label>
-        </div>
-      ) : null}
+      {/*
+        §4.3: the switch mutates one specific relay account, so it renders nothing when there is none
+        and nothing while a local context is active. That gate lives inside `RelayOnlySwitch` (it
+        returns null without an active relay account) rather than being restated here, so the two
+        surfaces that mount it cannot come to disagree about when it applies. The daemon URL, display
+        name and status line are local mode's own settings and stay unconditional.
+      */}
+      <RelayOnlySwitch id="settings-relay-only" />
 
       <div className="text-xs text-muted-foreground">
         Status: <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> Transport: <span className="text-foreground">{transportLabel}</span>

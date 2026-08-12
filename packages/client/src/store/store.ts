@@ -278,6 +278,22 @@ export interface SessionState {
   setName(name: string): void;
   addRelayAccount(account: PersistedRelayAccount): void;
   removeRelayAccount(relayUrl: string): void;
+  /**
+   * Record the relay-only (hide-my-IP) preference for one account.
+   *
+   * Its own action rather than `addRelayAccount({ ...account, relayOnly })` at each call site, because
+   * the preference lives in **two** places and both have to move together: the persisted account,
+   * which is what the next connection reads (`requireActiveRelayAccount` -> the transport's
+   * `relayOnly` option -> `iceTransportPolicy: "relay"`), and the context identity, which
+   * `ensureContextForAccount` copies it into once and then never revisits - that function returns
+   * early for a context that already exists, so a toggle used to leave the identity holding the value
+   * the account had at sign-in. Two writers of one fact is how they disagreed.
+   *
+   * **It does not touch a live connection.** The policy is fixed when a peer connection is built, so
+   * changing it is a reconnect, and a reconnect is the caller's to ask for and the user's to consent
+   * to. See `RelayOnlySwitch`.
+   */
+  setRelayOnly(relayUrl: string, relayOnly: boolean): void;
   ensureContextForAccount(account: PersistedRelayAccount): void;
   pinWorkspace(pin: PinnedWorkspace): void;
   unpinWorkspace(pin: PinnedWorkspace): void;
@@ -656,6 +672,19 @@ export function createSessionStore(): StoreApi<SessionState> {
     addRelayAccount: (account) => {
       set((s) => ({ relayAccounts: [...s.relayAccounts.filter((existing) => existing.relayUrl !== account.relayUrl), account] }));
       saveSettings(currentSettings(get));
+    },
+    setRelayOnly: (relayUrl, relayOnly) => {
+      const current = get();
+      if (!current.relayAccounts.some((account) => account.relayUrl === relayUrl)) return;
+      set({
+        relayAccounts: current.relayAccounts.map((account) => (
+          account.relayUrl === relayUrl ? { ...account, relayOnly } : account
+        )),
+      });
+      saveSettings(currentSettings(get));
+      get().patchContext(relayUrl, (ctx) => {
+        if (ctx.identity) ctx.identity = { ...ctx.identity, relayOnly };
+      });
     },
     removeRelayAccount: (relayUrl) => {
       set((s) => ({

@@ -6,6 +6,7 @@ import { Server } from "socket.io";
 import { io as ioc } from "socket.io-client";
 import nacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MachineAdvertisements } from "./advertisements.js";
 import { buildApp } from "./app.js";
 import { InMemoryPresenceTracker } from "./presence.js";
 import { RelayAuth } from "./auth.js";
@@ -30,15 +31,15 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
     const store = new PrismaRelayStore(prisma);
     const auth = new RelayAuth(SECRET);
     const online = new Set<string>();
-    const capabilities = new Map<string, import("@cadre/protocol").Vendor[]>();
+    const advertisements: MachineAdvertisements = new Map();
   app = await buildApp({
     presence: new InMemoryPresenceTracker(),
-      store, auth, online, capabilities,
+      store, auth, online, advertisements,
       bootstrapAdminPublicKey: b64(adminKp.publicKey), inviteTtlMs: 900_000,
     });
     await app.ready();
     const io = new Server(app.server);
-    attachLive(io, { store, auth, online, capabilities, presence: new InMemoryPresenceTracker() });
+    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = app.server.address();
     if (address === null || typeof address === "string") throw new Error("no port");

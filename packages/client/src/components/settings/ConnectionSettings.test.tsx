@@ -27,13 +27,15 @@ describe("ConnectionSettings", () => {
     expect(store.getState().name).toBe("Ada");
   });
 
+  // The switch itself is `RelayOnlySwitch`, which owns the reconnect-on-enable rule and is tested
+  // there. What this surface owns is whether it renders at all, and that it is wired to the store.
   it("shows relay-only switch only when enrolled and writes through the store", () => {
     const store = createSessionStore();
     const { rerender } = render(<AppProvider value={{ store, controller: noop() }}><ConnectionSettings /></AppProvider>);
     expect(screen.queryByLabelText(/relay-only/i)).toBeNull();
     activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u", publicKey: "p", secretKey: "s", displayName: "U" });
     rerender(<AppProvider value={{ store, controller: noop() }}><ConnectionSettings /></AppProvider>);
-    fireEvent.click(screen.getByLabelText(/relay-only/i));
+    fireEvent.click(screen.getByLabelText("relay-only (hide IP from peers)"));
     expect(selectActiveRelayAccount(store.getState())?.relayOnly).toBe(true);
   });
 

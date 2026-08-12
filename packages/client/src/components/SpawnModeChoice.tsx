@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import { advertisesMode, type MachineCapability, type Vendor } from "@cadre/protocol";
 import { RadioRow } from "./RadioRow.js";
 import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
 
@@ -63,7 +63,8 @@ import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
 export type SpawnInterface = "chat" | "terminal";
 
 /**
- * The vendors that have a `pty` adapter, and why this is a constant rather than a query.
+ * The vendors that have a `pty` adapter - **the fallback for a machine that has not said**, and no
+ * longer the answer.
  *
  * **Claude only, and that is a design decision rather than a gap** (§5.3, measured against
  * `codex-cli 0.147.0`): a wrapper needs the native session id *before* the first byte, `claude` hands
@@ -71,31 +72,84 @@ export type SpawnInterface = "chat" | "terminal";
  * looks like one is closed with evidence in that section. `packages/adapter/src/pty/adapter.ts`
  * declares `vendor = "claude"` and there is no second PTY adapter, so this list is the whole of it.
  *
- * It is a client-side constant because **nothing on the wire says which modes a machine can execute**:
- * `MachineInfo.capabilities` is a `Vendor[]`, not a `(vendor, mode)` set. So the *per-machine* half of
- * this question - a daemon whose `node-pty` failed to load registers no PTY adapter at all
- * (`cli/src/host.ts`) - is genuinely unknowable here, and is left to the daemon's own refusal
- * ("no adapter for vendor claude in mode pty (this daemon has: sdk)"), which `SpawnFailureNotice`
- * shows verbatim. Delete this list the day a `codex` PTY adapter lands, or the day the protocol
- * advertises modes.
+ * It used to be the *only* source, because nothing on the wire said which modes a machine could
+ * execute. The protocol now advertises them - `daemon.info.result`, `uplink.hello` and `MachineInfo`
+ * all carry `adapters`, a set of `(vendor, mode)` pairs - so the *per-machine* half this constant
+ * could never answer is answerable: a daemon whose `node-pty` failed to load registers no PTY adapter
+ * (`cli/src/host.ts` probes and warns) and now says so, instead of refusing after the user has
+ * already chosen the mode.
+ *
+ * **Use it only when `adapters` is absent**, which is a statement about the daemon and not about the
+ * machine: an older daemon sends `capabilities` and no `adapters` at all, and reading that silence as
+ * "runs nothing" would take the terminal away from every install that predates the field. Absent means
+ * "not advertised" - fall back to what this client assumed before. Present-and-empty is the opposite
+ * and is honoured literally: a daemon that advertises adapters and lists none has none.
  */
 const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] = ["claude"];
 
-export function vendorSupportsTerminal(vendor: Vendor): boolean {
-  return TERMINAL_CAPABLE_VENDORS.includes(vendor);
+/**
+ * Why the Terminal option is not on offer - because the two reasons are not interchangeable and the
+ * user can act on one of them.
+ *
+ * - `vendor` - no PTY adapter exists for this vendor anywhere, by design. Choosing another machine
+ *   changes nothing.
+ * - `machine` - the vendor *has* a PTY adapter, and this machine's daemon did not advertise it. That
+ *   is a property of that install (`node-pty` failed to load there), so another machine may well
+ *   offer it. Only reachable once a daemon advertises modes; before that this case was invisible
+ *   until the daemon refused the spawn.
+ */
+export type TerminalUnavailableReason = "vendor" | "machine";
+
+export interface TerminalAvailability {
+  supported: boolean;
+  /** Set only when `supported` is false. */
+  reason?: TerminalUnavailableReason;
 }
 
 /**
- * What the spawn will actually ask for, given what the user picked and which vendor they picked it
- * for.
+ * Can this machine run this vendor in a terminal?
+ *
+ * `adapters` is what the machine advertised - `daemon.info.result.adapters` for a local daemon,
+ * `MachineInfo.adapters` for one reached over a relay - and `undefined` when it advertised nothing.
+ */
+export function terminalAvailability(
+  adapters: MachineCapability[] | undefined,
+  vendor: Vendor,
+): TerminalAvailability {
+  const vendorCould = TERMINAL_CAPABLE_VENDORS.includes(vendor);
+  if (adapters === undefined) {
+    // Not advertised: fall back to the constant, and attribute a refusal to the vendor - which is the
+    // only thing that is knowable here, and exactly what this surface said before the field existed.
+    return vendorCould ? { supported: true } : { supported: false, reason: "vendor" };
+  }
+  if (advertisesMode(adapters, vendor, "pty")) return { supported: true };
+  return { supported: false, reason: vendorCould ? "machine" : "vendor" };
+}
+
+export function machineSupportsTerminal(adapters: MachineCapability[] | undefined, vendor: Vendor): boolean {
+  return terminalAvailability(adapters, vendor).supported;
+}
+
+/**
+ * What the spawn will actually ask for, given what the user picked, which vendor they picked it for,
+ * and what the target machine says it can run.
  *
  * A single derivation shared by the control and the caller, deliberately: the vendor can change after
  * the interface was chosen (both spawn surfaces let you pick `claude`, then `terminal`, then `codex`),
  * and correcting that in an effect would leave one render in which the radio and the outgoing `args`
  * disagree - which is the render the user clicks Spawn in.
+ *
+ * `adapters` is a **required** parameter rather than an optional one even though `undefined` is a
+ * legitimate value: every caller has to decide which machine it is asking about, and a defaulted
+ * parameter would let a new call site silently fall back to the constant for a machine that had
+ * already answered.
  */
-export function effectiveSpawnInterface(vendor: Vendor, chosen: SpawnInterface): SpawnInterface {
-  return chosen === "terminal" && vendorSupportsTerminal(vendor) ? "terminal" : "chat";
+export function effectiveSpawnInterface(
+  vendor: Vendor,
+  chosen: SpawnInterface,
+  adapters: MachineCapability[] | undefined,
+): SpawnInterface {
+  return chosen === "terminal" && machineSupportsTerminal(adapters, vendor) ? "terminal" : "chat";
 }
 
 /**
@@ -113,8 +167,9 @@ export function spawnModeArgs(
   vendor: Vendor,
   chosen: SpawnInterface,
   size: TerminalSize,
+  adapters: MachineCapability[] | undefined,
 ): Record<string, unknown> {
-  if (effectiveSpawnInterface(vendor, chosen) !== "terminal") return {};
+  if (effectiveSpawnInterface(vendor, chosen, adapters) !== "terminal") return {};
   return { mode: "pty", cols: size.cols, rows: size.rows };
 }
 
@@ -147,6 +202,7 @@ const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
  */
 export function SpawnModeChoice({
   vendor,
+  adapters,
   value,
   size,
   onChange,
@@ -154,12 +210,19 @@ export function SpawnModeChoice({
 }: {
   /** The vendor the surface has already narrowed to - the select above this control. */
   vendor: Vendor;
+  /**
+   * What the **target machine** advertised it can execute, or `undefined` when it advertised nothing.
+   * Required rather than optional: the surface above knows which machine it is spawning on, and a
+   * defaulted prop would let it forget to say.
+   */
+  adapters: MachineCapability[] | undefined;
   value: SpawnInterface;
   size: TerminalSize;
   onChange: (next: SpawnInterface) => void;
   onSize: (next: TerminalSize) => void;
 }) {
-  const supported = vendorSupportsTerminal(vendor);
+  const availability = terminalAvailability(adapters, vendor);
+  const supported = availability.supported;
   const selected = value === "terminal" && supported;
   const vendorName = VENDOR_LABELS[vendor] ?? vendor;
   return (
@@ -190,14 +253,37 @@ export function SpawnModeChoice({
         ]}
       />
       {!supported ? (
+        /*
+          Two different sentences, because there are two different reasons and only one of them is
+          about the vendor. Saying "Only Claude can run in a terminal" over a *Claude* spawn - which
+          is what a single sentence would do on a machine whose `node-pty` failed to load - would be
+          plainly false to the one reader who most needs the truth. `aria-label` follows the reason
+          for the same purpose.
+        */
         <p
           id={UNSUPPORTED_NOTE_ID}
           role="note"
-          aria-label="terminal unavailable for vendor"
+          aria-label={availability.reason === "machine" ? "terminal unavailable on machine" : "terminal unavailable for vendor"}
           className="text-[11px] text-muted-foreground"
         >
-          Only Claude can run in a terminal. {vendorName} gives CADRE no way to tie
-          its CLI to a known conversation, so CADRE cannot own its terminal.
+          {availability.reason === "machine" ? (
+            /*
+              Named by vendor, not by machine. `terminalAvailability` only established that *this
+              vendor* has no advertised PTY adapter here - "this machine cannot run a terminal" is
+              the same claim only for as long as `claude` is the sole terminal-capable vendor, and
+              would become false the day a second one lands. The claim is written to match the check.
+            */
+            <>
+              This machine cannot run {vendorName} in a terminal. Its daemon advertises no{" "}
+              {vendorName} terminal adapter - usually because <code>node-pty</code> failed to load
+              there. Another machine may still offer one.
+            </>
+          ) : (
+            <>
+              Only Claude can run in a terminal. {vendorName} gives CADRE no way to tie
+              its CLI to a known conversation, so CADRE cannot own its terminal.
+            </>
+          )}
         </p>
       ) : selected ? (
         <div className="flex flex-col gap-1">

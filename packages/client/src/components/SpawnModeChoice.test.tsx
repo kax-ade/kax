@@ -16,12 +16,13 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Vendor } from "@cadre/protocol";
+import type { MachineCapability, Vendor } from "@cadre/protocol";
 import {
   SpawnModeChoice,
   effectiveSpawnInterface,
+  machineSupportsTerminal,
   spawnModeArgs,
-  vendorSupportsTerminal,
+  terminalAvailability,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
 import { DEFAULT_TERMINAL_SIZE, type TerminalSize } from "./terminalSize.js";
@@ -42,11 +43,11 @@ describe("spawnModeArgs", () => {
   it("sends no mode at all for a chat session", () => {
     // Not `{ mode: "sdk" }`: an empty object is what every spawn sent before this control existed, and
     // it is the branch the daemon resolves by vendor rather than through `resolveForMode`.
-    expect(spawnModeArgs("claude", "chat", DEFAULT_TERMINAL_SIZE)).toEqual({});
+    expect(spawnModeArgs("claude", "chat", DEFAULT_TERMINAL_SIZE, undefined)).toEqual({});
   });
 
   it("sends mode and the chosen size for a terminal session", () => {
-    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 })).toEqual({
+    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, undefined)).toEqual({
       mode: "pty",
       cols: 120,
       rows: 36,
@@ -56,11 +57,45 @@ describe("spawnModeArgs", () => {
   it("falls back to chat for a vendor with no pty adapter, so the daemon is never asked to refuse", () => {
     // §5.3: `codex` cannot be pinned to a session id before its first byte, so there is no codex PTY
     // adapter. Sending `mode: "pty"` anyway would earn an error banner instead of a session.
-    expect(spawnModeArgs("codex", "terminal", { cols: 120, rows: 36 })).toEqual({});
-    expect(effectiveSpawnInterface("codex", "terminal")).toBe("chat");
-    expect(effectiveSpawnInterface("claude", "terminal")).toBe("terminal");
-    expect(vendorSupportsTerminal("codex")).toBe(false);
-    expect(vendorSupportsTerminal("claude")).toBe(true);
+    expect(spawnModeArgs("codex", "terminal", { cols: 120, rows: 36 }, undefined)).toEqual({});
+    expect(effectiveSpawnInterface("codex", "terminal", undefined)).toBe("chat");
+    expect(effectiveSpawnInterface("claude", "terminal", undefined)).toBe("terminal");
+    expect(machineSupportsTerminal(undefined, "codex")).toBe(false);
+    expect(machineSupportsTerminal(undefined, "claude")).toBe(true);
+  });
+
+  /**
+   * The machine now answers, and the three states of that answer are not two.
+   *
+   * `adapters` is optional on the wire in all three messages that carry it, and the distinction
+   * between "said nothing" and "said none" is the whole compatibility contract (protocol's
+   * `MachineCapability`). Collapsing them - reading absent as an empty list - would take the terminal
+   * away from every daemon that predates the field, which is the regression this pins.
+   */
+  it("prefers what the machine advertised, and treats absent as unknown rather than as none", () => {
+    const withPty: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }];
+    const sdkOnly: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }];
+
+    // Advertised and present: offered.
+    expect(machineSupportsTerminal(withPty, "claude")).toBe(true);
+    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, withPty)).toEqual({ mode: "pty", cols: 120, rows: 36 });
+
+    // Advertised and absent from the list: refused, and blamed on the machine rather than the vendor -
+    // `claude` does have a PTY adapter, this install did not register one.
+    expect(machineSupportsTerminal(sdkOnly, "claude")).toBe(false);
+    expect(terminalAvailability(sdkOnly, "claude")).toEqual({ supported: false, reason: "machine" });
+    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, sdkOnly)).toEqual({});
+
+    // Advertised as empty is a statement, not a silence: nothing is offered.
+    expect(machineSupportsTerminal([], "claude")).toBe(false);
+
+    // Not advertised at all: fall back to the vendor constant, exactly as before the field existed.
+    expect(machineSupportsTerminal(undefined, "claude")).toBe(true);
+    expect(terminalAvailability(undefined, "claude")).toEqual({ supported: true });
+
+    // A vendor with no PTY adapter anywhere is the vendor's fault however the machine answers.
+    expect(terminalAvailability(sdkOnly, "codex")).toEqual({ supported: false, reason: "vendor" });
+    expect(terminalAvailability(undefined, "codex")).toEqual({ supported: false, reason: "vendor" });
   });
 });
 
@@ -69,13 +104,18 @@ describe("spawnModeArgs", () => {
  * so the args are computed from the same state the control renders from. The callers hold this state
  * themselves rather than letting the control own it, because the vendor can change under it.
  */
-function Harness({ vendor, onArgs }: { vendor: Vendor; onArgs?: (a: unknown) => void }) {
+function Harness({ vendor, adapters, onArgs }: {
+  vendor: Vendor;
+  /** What the target machine advertised; `undefined` (the default) is "it did not say". */
+  adapters?: MachineCapability[];
+  onArgs?: (a: unknown) => void;
+}) {
   const [value, setValue] = useState<SpawnInterface>("chat");
   const [size, setSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   return (
     <>
-      <SpawnModeChoice vendor={vendor} value={value} size={size} onChange={setValue} onSize={setSize} />
-      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, size))}>go</button>
+      <SpawnModeChoice vendor={vendor} adapters={adapters} value={value} size={size} onChange={setValue} onSize={setSize} />
+      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, size, adapters))}>go</button>
     </>
   );
 }
@@ -208,6 +248,34 @@ describe("SpawnModeChoice", () => {
     The prop and the bullet went with it rather than being left as a branch only this test could
     reach.
   */
+  /**
+   * The failure the constant could never describe: a healthy vendor on a machine that cannot run it.
+   *
+   * Before `adapters`, a daemon whose `node-pty` failed to load was indistinguishable from a working
+   * one, so this surface offered Terminal and the user learned otherwise from a refusal *after*
+   * committing. The option is now disabled up front - and the sentence has to name the machine, not
+   * the vendor, because "Only Claude can run in a terminal" over a Claude spawn is simply false.
+   */
+  it("disables terminal on a machine that advertises no pty adapter, and blames the machine", () => {
+    render(<Harness vendor="claude" adapters={[{ vendor: "claude", mode: "sdk" }]} />);
+    expect(radio("Terminal + chat").disabled).toBe(true);
+    const note = screen.getByRole("note", { name: "terminal unavailable on machine" });
+    expect(note.textContent).toMatch(/This machine cannot run Claude in a terminal/i);
+    expect(note.textContent).toMatch(/node-pty/);
+    // The vendor sentence would be a lie here, and this is the one place a reader can find out why.
+    expect(note.textContent).not.toMatch(/Only Claude can run in a terminal/i);
+  });
+
+  it("keeps offering terminal to a machine that advertises the pty adapter", async () => {
+    const user = userEvent.setup();
+    const onArgs = vi.fn();
+    render(<Harness vendor="claude" adapters={[{ vendor: "claude", mode: "pty" }]} onArgs={onArgs} />);
+    expect(radio("Terminal + chat").disabled).toBe(false);
+    await user.click(radio("Terminal + chat"));
+    await user.click(screen.getByText("go"));
+    expect(onArgs).toHaveBeenCalledWith({ mode: "pty", cols: 80, rows: 24 });
+  });
+
   /**
    * `role="radio"` promises a composite widget, and a row of plain buttons does not deliver one.
    *

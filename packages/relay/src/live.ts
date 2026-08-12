@@ -1,6 +1,7 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent, type Vendor } from "@cadre/protocol";
+import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent } from "@cadre/protocol";
 import { type Server } from "socket.io";
+import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
 import type { PresenceTracker } from "./presence.js";
@@ -10,7 +11,8 @@ export type LiveDeps = {
   store: RelayStore;
   auth: RelayAuth;
   online: Set<string>;
-  capabilities: Map<string, Vendor[]>;
+  /** machineId -> what its uplink advertised: vendors, and the `(vendor, mode)` pairs when it says. */
+  advertisements: MachineAdvertisements;
   presence: PresenceTracker;
   /** 3R/T5: REST share creations and session.fork requests arrive here; forwarded to the target machine's uplink room. */
   shareEvents?: EventEmitter;
@@ -20,16 +22,6 @@ export type LiveDeps = {
   /** F1: operator-visible warning sink for fenced uplinks. */
   log?: (line: string) => void;
 };
-
-type MachineRow = Awaited<ReturnType<RelayStore["listMachines"]>>[number];
-
-const toMachineInfo = (machine: MachineRow, capabilities: Map<string, Vendor[]>) => ({
-  machineId: machine.id,
-  name: machine.name,
-  online: true,
-  lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
-  capabilities: capabilities.get(machine.id) ?? [],
-});
 
 const sessionBelongsToMachine = (session: RegistrySession, machineId: string): boolean =>
   session.machineId === machineId;
@@ -275,7 +267,7 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         .then((machines) => {
           const machine = machines.find((candidate) => candidate.id === machineId);
           if (!machine) return;
-          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.capabilities) });
+          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.advertisements, true) });
         })
         .catch(() => undefined);
     } else {
@@ -357,13 +349,21 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
                 }
               }
             }
-            deps.capabilities.set(machineId, parsed.data.capabilities);
+            // Both halves of the advertisement, and `adapters` only when the hello carried it.
+            // `UplinkHello.capabilities` defaults to `[]` on parse, so a silent daemon lists no
+            // vendors; `adapters` has no default on purpose, and writing `[]` in its place here would
+            // turn "this daemon predates mode advertisement" into "this daemon can run nothing" for
+            // every client on the far side of the relay.
+            deps.advertisements.set(machineId, {
+              capabilities: parsed.data.capabilities,
+              ...(parsed.data.adapters === undefined ? {} : { adapters: parsed.data.adapters }),
+            });
             for (const session of parsed.data.sessions) {
               await upsertSession(machineId, session);
             }
             {
               const machine = await deps.store.findMachine(machineId);
-              if (machine) broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.capabilities) });
+              if (machine) broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.advertisements, true) });
             }
             break;
           }

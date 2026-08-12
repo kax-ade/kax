@@ -47,7 +47,7 @@ describe("relay signaling (4a)", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence: new InMemoryPresenceTracker(), shareEvents });
+    attachLive(io, { store, auth, online: new Set(), advertisements: new Map(), presence: new InMemoryPresenceTracker(), shareEvents });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
