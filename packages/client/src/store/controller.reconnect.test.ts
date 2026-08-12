@@ -137,12 +137,17 @@ const FAST = { baseMs: 1, maxMs: 2 };
 function setup(reconnect: { baseMs?: number; maxMs?: number; enabled?: boolean } = FAST) {
   const store = createSessionStore();
   const engine = testEngine();
-  const controller = createController(store, engine, { reconnect });
+  /** What `main.tsx` hands to `WorkbenchProblems`: the failures that have no session to render on. */
+  const problems: { what: string; detail: string }[] = [];
+  const controller = createController(store, engine, {
+    reconnect,
+    onProblem: (what, detail) => problems.push({ what, detail }),
+  });
   const states: ConnectionState[] = [];
   store.subscribe((s: SessionState) => {
     if (states.at(-1) !== s.connection) states.push(s.connection);
   });
-  return { store, engine, controller, states };
+  return { store, engine, controller, states, problems };
 }
 
 function seedTranscript(store: ReturnType<typeof createSessionStore>, sessionId: string, seqs: number[]) {
@@ -442,6 +447,295 @@ describe("controller send delivery", () => {
       sessionId: "s-1",
       what: "Your keystrokes were not sent",
     });
+  });
+});
+
+/**
+ * The buttons, which had the mechanism and did not use it.
+ *
+ * `send()` exists precisely to report a command that never left, and nine callers passed the command
+ * to `engine.send` and discarded the boolean it answers with. Measured on a dead connection: renaming
+ * a session and pressing Enter sent **nothing**, the row snapped back to the old name, the typed text
+ * was gone and no message said so; clicking "Terminal" sent nothing and still opened the tab, which
+ * then sat on "Waiting for the terminal..." for a rebind that never happened.
+ *
+ * Each of these asserts both halves - that nothing was sent, and that the user is told - because
+ * either one alone is satisfied by the defect.
+ */
+describe("controller command delivery", () => {
+  /** Nothing may reach the wire; every one of these is checked against a dead transport. */
+  async function dead() {
+    const harness = setup({ enabled: false });
+    await harness.controller.connect();
+    harness.engine.die();
+    harness.engine.sent.length = 0;
+    return harness;
+  }
+
+  it("hands back the name a rename could not carry", async () => {
+    const { store, engine, controller } = await dead();
+
+    controller.renameSession("s-1", "the deploy conversation");
+
+    expect(engine.sent).toEqual([]);
+    expect(store.getState().sendFailures.get("s-1")).toEqual({
+      sessionId: "s-1",
+      what: "Your rename was not sent",
+      draft: "the deploy conversation",
+    });
+  });
+
+  it("reports a switch to the terminal that never left", async () => {
+    const { store, engine, controller } = await dead();
+
+    controller.enterPtyMode("s-1");
+
+    expect(engine.sent).toEqual([]);
+    expect(store.getState().sendFailures.get("s-1")?.what).toBe("Your switch to the terminal was not sent");
+  });
+
+  it("reports a take-over, a role change and both turn commands", async () => {
+    const { store, engine, controller } = await dead();
+
+    controller.takeover("s-1");
+    controller.grantRole("s-2", "u-9", "observer");
+    controller.acquireTurn("s-3");
+    controller.releaseTurn("s-4");
+
+    expect(engine.sent).toEqual([]);
+    expect(store.getState().sendFailures.get("s-1")?.what).toBe("Your take-over was not sent");
+    expect(store.getState().sendFailures.get("s-2")?.what).toContain("u-9");
+    expect(store.getState().sendFailures.get("s-3")?.what).toBe("Your request for the keyboard was not sent");
+    expect(store.getState().sendFailures.get("s-4")?.what).toBe("Your release of the keyboard was not sent");
+  });
+
+  /**
+   * A take-over asks to be followed into the session it creates. A take-over that never left asked
+   * for nothing, and leaving that request armed hands the window to the next session *anyone*
+   * creates - a mirror found on disk, a colleague's spawn arriving over the relay.
+   */
+  it("does not leave a failed take-over's focus request armed", async () => {
+    const { store, engine, controller } = await dead();
+    controller.takeover("s-1");
+
+    await controller.connect();
+    engine.fire({
+      type: "session.lifecycle",
+      sessionId: "someone-elses-session",
+      change: "created",
+      summary: summary("someone-elses-session"),
+    });
+
+    expect(store.getState().activeSessionId).toBeUndefined();
+  });
+
+  /**
+   * The three that have no session, and therefore no `SendFailureNotice` - they are addressed to a
+   * project. Without the problem surface they were the most silent of the nine: the Explorer's
+   * context menu dispatches "Discard worktree" and the tree simply does not change.
+   */
+  it("reports the project and worktree commands that have no session to render on", async () => {
+    const { store, engine, controller, problems } = await dead();
+
+    controller.addProject("m-1", "/work/cadre");
+    controller.removeWorktree("wt-1");
+    controller.mergeWorktree("wt-1");
+
+    expect(engine.sent).toEqual([]);
+    expect(problems.map((problem) => problem.what)).toEqual([
+      "The project was not added",
+      "The worktree was not discarded",
+      "The worktree was not merged",
+    ]);
+    for (const problem of problems) expect(problem.detail).toContain("no connection to the daemon");
+    // They belong to no conversation, so nothing may be filed against one.
+    expect(store.getState().sendFailures.size).toBe(0);
+  });
+
+  it("says nothing about any of them while the connection is up", async () => {
+    const { store, controller, problems } = setup({ enabled: false });
+    await controller.connect();
+
+    controller.renameSession("s-1", "fine");
+    controller.enterPtyMode("s-1");
+    controller.takeover("s-1");
+    controller.grantRole("s-1", "u-9", "owner");
+    controller.acquireTurn("s-1");
+    controller.releaseTurn("s-1");
+    controller.addProject("m-1", "/work/cadre");
+    controller.removeWorktree("wt-1");
+    controller.mergeWorktree("wt-1");
+
+    expect(store.getState().sendFailures.size).toBe(0);
+    expect(problems).toEqual([]);
+  });
+
+  /** A later success clears the notice, the same way `sendInput`'s does. */
+  it("clears a session's notice once the same command goes through", async () => {
+    const { store, engine, controller } = await dead();
+    controller.renameSession("s-1", "first try");
+    expect(store.getState().sendFailures.get("s-1")).toBeDefined();
+
+    await controller.connect();
+    controller.renameSession("s-1", "second try");
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+});
+
+/**
+ * The recovery the notice recommends, which used to destroy the thing it was recovering.
+ *
+ * `SendFailureNotice` holds the only surviving copy of a failed send - assistant-ui clears its
+ * composer on submit - and says "Reconnect and send it again". `teardownConnection` called
+ * `clearSendFailures()`, and it runs on `disconnect()`, `reconnect()` **and** `switchContext()`, so
+ * three of the four ways back destroyed the draft. Measured: disconnected, type, Enter, switch
+ * context, and the text exists nowhere in the app.
+ */
+describe("an undelivered draft across a reconnect", () => {
+  async function withDraft() {
+    const harness = setup({ enabled: false });
+    await harness.controller.connect();
+    harness.engine.die();
+    harness.controller.sendInput("s-1", "deploy the thing");
+    expect(harness.store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+    return harness;
+  }
+
+  it("survives a context switch", async () => {
+    const { store, controller } = await withDraft();
+
+    await controller.switchContext({ contextId: "local" });
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+  });
+
+  it("survives a deliberate disconnect", async () => {
+    const { store, controller } = await withDraft();
+
+    await controller.disconnect();
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+  });
+
+  it("survives the Reconnect button, which is what the notice tells them to press", async () => {
+    const { store, controller } = await withDraft();
+
+    await controller.reconnect();
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+  });
+
+  /**
+   * The other way the buttons could have eaten it, found in review.
+   *
+   * There is one notice per session, so once the buttons started reporting, a failed "Take the
+   * keyboard" on a session whose draft was sitting in that slot *replaced* the draft with a notice
+   * about the keyboard - and a **successful** one cleared the slot outright, as though the message
+   * had gone. Either way a command with no text of its own destroys the only copy of the text that
+   * has one.
+   */
+  it("is not displaced by a textless command that fails", async () => {
+    const { store, controller } = await withDraft();
+
+    controller.acquireTurn("s-1");
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+  });
+
+  it("is not cleared by a textless command that succeeds", async () => {
+    const { store, controller } = await withDraft();
+    await controller.connect();
+
+    controller.acquireTurn("s-1");
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("deploy the thing");
+  });
+
+  /** ...but sending the message again does clear it: that is the recovery the notice asks for. */
+  it("is cleared by the send it was recording", async () => {
+    const { store, controller } = await withDraft();
+    await controller.connect();
+
+    controller.sendInput("s-1", "deploy the thing");
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  /**
+   * A failure with no text is still dropped. There is nothing of the user's in a refused keystroke or
+   * a refused decision to hand back, and its explanation belongs to a connection that has gone.
+   */
+  it("drops the failures that carry nothing of the user's", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.die();
+    controller.sendPtyInput("s-2", "aGk=");
+    controller.sendInput("s-1", "keep this");
+
+    await controller.disconnect();
+
+    expect(store.getState().sendFailures.get("s-2")).toBeUndefined();
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("keep this");
+  });
+});
+
+/**
+ * What the panel may keep asserting once the connection is gone.
+ *
+ * `presence` is a roster of other connections *currently attached*, maintained by a broadcast per
+ * join and leave - every one of which is addressed to a connection that no longer exists. Held across
+ * a drop it names colleagues who may have closed the session hours ago, and nothing on screen says
+ * the list stopped moving. It is replayed on attach (`Manager.attach` calls `emitPresence`), so the
+ * gap is exactly the gap in the connection.
+ */
+describe("presence across a drop", () => {
+  const viewers = (sessionId: string): DaemonEventMsg => ({
+    type: "presence",
+    sessionId,
+    viewers: [{ userId: "u-alice", name: "Alice" }],
+  });
+
+  it("stops listing viewers whose comings and goings can no longer be heard", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.fire(viewers("s-1"));
+    expect(store.getState().presence.get("s-1")).toHaveLength(1);
+
+    engine.die();
+
+    expect(store.getState().presence.get("s-1") ?? []).toEqual([]);
+  });
+
+  it("drops them on a deliberate disconnect too", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.fire(viewers("s-1"));
+
+    await controller.disconnect();
+
+    expect(store.getState().presence.get("s-1") ?? []).toEqual([]);
+  });
+
+  /**
+   * The turn lease deliberately stays: it is what the panel draws "Alice holds the keyboard" from, and
+   * clearing it renders "Keyboard free", which is a *different* claim about a live fact rather than an
+   * absence. What must not happen is the client computing new assertions from the frozen value - see
+   * `LeaseCountdown`, which stops counting while the connection is down.
+   */
+  it("keeps the last known turn holder", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    engine.fire({
+      type: "turn",
+      sessionId: "s-1",
+      holder: { userId: "u-alice", name: "Alice" },
+      expiresAt: "2026-08-10T10:05:00Z",
+    });
+
+    engine.die();
+
+    expect(store.getState().turns.get("s-1")?.holder?.name).toBe("Alice");
   });
 });
 

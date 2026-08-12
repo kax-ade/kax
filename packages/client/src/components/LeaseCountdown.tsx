@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatLeaseRemaining } from "./turn.js";
+import { useSessionState } from "../react/context.js";
 
 /**
  * How often the countdown re-reads the clock.
@@ -21,9 +22,39 @@ const TICK_MS = 1_000;
  * Renders nothing at all when there is no parseable deadline - which is both a daemon too old to send
  * one and the placeholder several tests inject. A lease indicator that says nothing is correct there;
  * one that says "NaNm left" is not.
+ *
+ * ## And nothing while the connection is down
+ *
+ * This is the one thing in the panel that **manufactures a new claim** out of data that has stopped
+ * arriving: the holder's name is what the daemon last said, but the remaining time is computed here,
+ * once a second, from a deadline that can no longer be renewed. A lease is extended by the daemon
+ * while its holder works, and those renewals are exactly what a dead socket does not carry - so the
+ * countdown ran a live lease down to "expired" and then kept saying so, which is not a stale fact but
+ * an invented one.
+ *
+ * The honest answer while disconnected is silence, which is also the state a daemon too old to send
+ * `expiresAt` already produces - so the line degrades to "Alice holds the keyboard" rather than to
+ * something new the reader has to learn. `SessionPanel` re-renders when the turn is replayed on
+ * re-attach (`Manager.attach`), and the countdown comes back with it.
  */
 export function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
+  const live = useSessionState((s) => s.connection === "connected");
   const [now, setNow] = useState(() => Date.now());
+  /**
+   * Re-read the clock **during the render** the connection comes back in, not in the effect after it.
+   *
+   * `useEffect` runs after paint, so without this the first frame of a reconnect is drawn from the
+   * `now` frozen when the socket died - and after a long outage that is exactly the stale countdown
+   * this component stopped rendering in order to avoid. React re-renders immediately when a component
+   * sets state during its own render, before anything is committed, which is what makes this a
+   * correction rather than a flash. (The standard "adjust state when a prop changes" pattern; the
+   * effect below still owns the ticking.)
+   */
+  const [wasLive, setWasLive] = useState(live);
+  if (wasLive !== live) {
+    setWasLive(live);
+    if (live) setNow(Date.now());
+  }
   const deadline = Date.parse(expiresAt);
   /**
    * Whether there is anything left to count.
@@ -34,12 +65,14 @@ export function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
    * renders `null`), pointless in the expired one, and `SessionPanel` mounts it for any truthy
    * `expiresAt` so a daemon sending a placeholder was enough to arm it.
    */
-  const counting = !Number.isNaN(deadline) && deadline > now;
+  const counting = live && !Number.isNaN(deadline) && deadline > now;
   /**
    * Keyed on `expiresAt` **and** `counting`, both load bearing.
    *
-   * - `counting` going false tears the interval down at the moment the lease runs out; going true
-   *   arms it again when a renewed lease arrives.
+   * - `counting` going false tears the interval down at the moment the lease runs out - or at the
+   *   moment the connection does, which is the same argument: a clock nobody can see is a re-render
+   *   per second for the life of the window. Going true arms it again when a renewed lease arrives,
+   *   or when the connection comes back.
    * - `expiresAt` re-reads the clock the instant the deadline changes. That is not belt-and-braces:
    *   `now` is up to one tick stale, and `Math.ceil` turns a sub-second error into a whole *minute*
    *   at the boundary - a lease renewed to exactly 60 s away renders "2m left" off a `now` that is
@@ -56,6 +89,7 @@ export function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
     return () => clearInterval(timer);
   }, [expiresAt, counting]);
 
+  if (!live) return null;
   const text = formatLeaseRemaining(expiresAt, now);
   if (text === undefined) return null;
   return <span aria-label="turn lease"> - {text}</span>;
