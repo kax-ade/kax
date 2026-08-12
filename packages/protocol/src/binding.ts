@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ConversationId, Vendor } from "./primitives.js";
 
+
 /**
  * How a conversation is being executed (design §3).
  *
@@ -12,6 +13,55 @@ import { ConversationId, Vendor } from "./primitives.js";
  */
 export const SessionMode = z.enum(["sdk", "pty", "mirror", "acp"]);
 export type SessionMode = z.infer<typeof SessionMode>;
+
+/**
+ * One `(vendor, mode)` pair a machine can actually execute — what an adapter *is*, on the wire.
+ *
+ * **Why this exists beside `capabilities: Vendor[]` rather than replacing it.** A vendor list answers
+ * "can this machine run claude?" and nothing else, and the question a spawn surface has to answer is
+ * "can this machine run claude *in a terminal*?". Those are different on two axes and both are real:
+ *
+ * - by design — `pty` exists for `claude` only (§5.3: a wrapper needs the native session id before
+ *   the first byte, and Codex has no equivalent for an interactive TUI), so a client could in
+ *   principle hard-code it;
+ * - **per machine** — a daemon whose `node-pty` failed to load registers no PTY adapter at all
+ *   (`cli/src/host.ts` probes and warns), and that daemon is indistinguishable from a healthy one in
+ *   a `Vendor[]`. No constant can cover it, so before this field the answer arrived as a daemon
+ *   refusal *after* the user had already chosen the mode.
+ *
+ * **Additive on purpose, in both directions.** It is a second, optional field rather than a widening
+ * of `capabilities`, because both ends of the wire move independently:
+ *
+ * - an older daemon sends `capabilities` and no `adapters`, so **absent means "not advertised",
+ *   never "none"** — a client must fall back to whatever it assumed before, not conclude the machine
+ *   can execute nothing;
+ * - an older client parses the richer message with `capabilities` unchanged and drops the field it
+ *   does not know (zod strips unknown keys), so nothing it renders changes.
+ *
+ * Present-and-empty is a real statement, and distinct from absent: a daemon that advertises adapters
+ * and lists none has no adapters.
+ */
+export const MachineCapability = z.object({
+  vendor: Vendor,
+  mode: SessionMode,
+});
+export type MachineCapability = z.infer<typeof MachineCapability>;
+
+/**
+ * The `(vendor, mode)` advertisement field, spelled once and shared by the three messages that carry
+ * it: `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
+ * Optional in all three for the compatibility reason above.
+ */
+export const MachineCapabilitiesField = z.array(MachineCapability).optional();
+
+/** Does this advertisement say the machine can run `vendor` in `mode`? Absent = unknown, so `false`. */
+export function advertisesMode(
+  adapters: MachineCapability[] | undefined,
+  vendor: Vendor,
+  mode: SessionMode,
+): boolean {
+  return adapters?.some((entry) => entry.vendor === vendor && entry.mode === mode) ?? false;
+}
 
 /**
  * One MCP server, per conversation.
@@ -148,6 +198,9 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  *   only structured channel (invariant I4). The same PTY probe answered it: the CLI exits with
  *   *"--no-session-persistence can only be used with --print mode."* — a loud failure at launch, not
  *   a session that runs with a silently empty event stream, so there is nothing here to hide.
+ *   **That reasoning holds for this table and does not generalise**: the SDK reaches the same
+ *   capability through an option key rather than a flag, where it is silent instead of loud, and
+ *   `cliArgs` is not the escape hatch it arrives through — see {@link RESERVED_ARG_KEYS}.
  * - The structured `continue` / `forkSession` / `sessionId` **args keys**. The `pty` adapter ignores
  *   every key it has not modelled, and the SDK adapter's own option intake rejects `sessionId`
  *   together with `continue` or `resume`. `resume` and `resumeThreadId` stay caller-supplied on
@@ -253,6 +306,92 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
     + `tracking, past the guard that refuses two CLIs on one transcript. Resume through `
     + `args.${vendor === "claude" ? "resume" : "resumeThreadId"}, continue a durable conversation `
     + `with session.spawn's conversationId, or fork it.`;
+}
+
+/**
+ * Spawn `args` **keys** — not CLI flags — whose value would switch off a guarantee the daemon makes
+ * about the session, per vendor.
+ *
+ * `SpawnArgs` is `.passthrough()` and every adapter spreads what it does not model straight into the
+ * vendor's own option intake (`claude/adapter.ts`: `...(opts.args ?? {})`), so the structured record is
+ * a second escape hatch beside `cliArgs` — and {@link reservedCliFlag} cannot see into it. It scans an
+ * array of argv tokens; an SDK option key is not a token and never will be. So this is a sibling
+ * check rather than another row in {@link RESERVED_CLI_FLAGS}, enforced at the same two surfaces
+ * (`session.spawn`, and a T1 rebind that relaunches stored args), because it is the same rule about
+ * *launching* applied to the other door.
+ *
+ * **The value matters, not the key.** `persistSession: true` is the SDK's own default and must stay
+ * legal; only `false` is refused. A key-only table would refuse callers who are asking for exactly
+ * what they would get anyway.
+ *
+ * The one claude entry, and why it is not the `--no-session-persistence` case already examined above:
+ *
+ * - `persistSession: false` (`@anthropic-ai/claude-agent-sdk`, "disables session persistence to disk.
+ *   Sessions will not be saved to ~/.claude/projects/ and cannot be resumed later") defeats
+ *   **durability layers 2 and 3** (§2.2). Layer 2 mirrors the vendor's own transcript into
+ *   `~/.cadre/transcripts` — `SessionManager.captureTranscript` locates the vendor file and copies it,
+ *   so with nothing written there is nothing to mirror. Layer 3 restores that copy before a T1 rebind
+ *   asks the vendor to resume from it (`restoreTranscript`, then `resume: nativeId`), so a
+ *   conversation spawned this way cannot be rebound either. Both fail as *absence*: the session runs,
+ *   the chat renders, and the loss is discovered later by somebody trying to resume a conversation
+ *   that no longer exists anywhere.
+ *
+ *   The `pty` spelling of the same capability is a **loud** failure — the CLI refuses to start with
+ *   `--no-session-persistence` outside `--print` mode — which is why the flag is deliberately absent
+ *   from {@link RESERVED_CLI_FLAGS}. Under the SDK there is no such refusal. Reserved for every
+ *   vendor mode rather than only `sdk`, for the same reason the flag table is: a binding's mode is
+ *   changeable by rebind, so a rule keyed on the mode a session happens to start in is a rule that
+ *   stops holding the moment somebody switches.
+ *
+ * Codex is empty, and again as a finding rather than an omission: `codex-sdk`'s option intake has no
+ * persistence toggle, and its rollout file is written unconditionally.
+ */
+const RESERVED_ARG_VALUES: Record<Vendor, Readonly<Record<string, (value: unknown) => boolean>>> = {
+  claude: { persistSession: (value) => value === false },
+  codex: {},
+};
+
+/** The reserved key names, for tests and for anything that wants to state the namespace. */
+export const RESERVED_ARG_KEYS: Record<Vendor, readonly string[]> = {
+  claude: Object.keys(RESERVED_ARG_VALUES.claude),
+  codex: Object.keys(RESERVED_ARG_VALUES.codex),
+};
+
+/**
+ * The first reserved `args` key whose value is refused, or undefined when there is none.
+ *
+ * Own-property lookup on a plain record: `args` arrives from the wire, so a key inherited from
+ * `Object.prototype` is not a value the caller set and must not be judged as one.
+ */
+export function reservedSpawnArg(
+  vendor: Vendor,
+  args: Record<string, unknown> | undefined,
+): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  const reserved = RESERVED_ARG_VALUES[vendor];
+  for (const key of Object.keys(reserved)) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
+    if (reserved[key]?.(args[key]) === true) return key;
+  }
+  return undefined;
+}
+
+/**
+ * Why the key was refused — a **refusal**, not a silent override, for the mirror image of the reason
+ * {@link reservedCliFlagRefusal} does not strip.
+ *
+ * Forcing `persistSession: true` would be the more convenient answer and it is the wrong one: the
+ * caller asked for a conversation that leaves nothing on disk, and quietly writing their transcript
+ * to `~/.claude/projects` anyway is a privacy decision taken on their behalf without telling them.
+ * Refusing states the incompatibility — CADRE's durability guarantees are built on that file — and
+ * leaves the choice where it belongs.
+ */
+export function reservedSpawnArgRefusal(key: string, vendor: Vendor): string {
+  return `args.${key} is reserved by the daemon and cannot be set to that value: it stops ${vendor} `
+    + `writing the transcript CADRE's durability layers are built on — the local transcript vault has `
+    + `nothing to mirror, and a rebind cannot resume a conversation the vendor never persisted. `
+    + `Spawn without it, or accept that this conversation has no durable history and say so `
+    + `explicitly by not asking CADRE to manage it.`;
 }
 
 /**

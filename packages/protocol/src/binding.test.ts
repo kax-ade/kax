@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  BindingChangedData, McpServerConfig, RESERVED_CLI_FLAGS, SpawnArgs, endpointEnv, maxTier, mcpNames,
-  rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds, type BindingSpec,
+  BindingChangedData, MachineCapability, McpServerConfig, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
+  SpawnArgs, advertisesMode, endpointEnv, maxTier, mcpNames, rebindTier, redactEndpoint,
+  reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds,
+  type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
 import { EventKind, SessionSummary } from "./events.js";
@@ -267,6 +269,64 @@ describe("reservedCliFlag", () => {
     expect(claude).toContain("args.resume");
     expect(claude).toContain("conversationId");
     expect(reservedCliFlagRefusal("--resume", "codex")).toContain("args.resumeThreadId");
+  });
+});
+
+describe("reservedSpawnArg", () => {
+  it("refuses persistSession: false, the escape hatch reservedCliFlag structurally cannot see", () => {
+    // `cliArgs` is an argv array; this is a structured SDK option key that `claude/adapter.ts`
+    // spreads straight into the SDK's own intake. The flag scanner looks at the wrong field by
+    // construction, which is why this is a sibling check and not another RESERVED_CLI_FLAGS row.
+    expect(reservedCliFlag("claude", { persistSession: false })).toBeUndefined();
+    expect(reservedSpawnArg("claude", { persistSession: false })).toBe("persistSession");
+    expect(RESERVED_ARG_KEYS.claude).toEqual(["persistSession"]);
+  });
+
+  it("judges the value, not the key: the SDK's own default stays legal", () => {
+    // Refusing the key outright would refuse callers asking for exactly what they would get anyway.
+    expect(reservedSpawnArg("claude", { persistSession: true })).toBeUndefined();
+    expect(reservedSpawnArg("claude", {})).toBeUndefined();
+    expect(reservedSpawnArg("claude", undefined)).toBeUndefined();
+    // Only `false` — a truthy-but-odd value is not the documented off switch and is left to the SDK.
+    expect(reservedSpawnArg("claude", { persistSession: 0 })).toBeUndefined();
+    expect(reservedSpawnArg("claude", { persistSession: "false" })).toBeUndefined();
+  });
+
+  it("reads own properties only, so a prototype key is not treated as something the caller set", () => {
+    const inherited = Object.create({ persistSession: false }) as Record<string, unknown>;
+    expect(reservedSpawnArg("claude", inherited)).toBeUndefined();
+  });
+
+  it("is per vendor: codex has no persistence toggle to reserve", () => {
+    expect(RESERVED_ARG_KEYS.codex).toEqual([]);
+    expect(reservedSpawnArg("codex", { persistSession: false })).toBeUndefined();
+  });
+
+  it("explains that the refusal is about durability, not about the flag being unknown", () => {
+    const message = reservedSpawnArgRefusal("persistSession", "claude");
+    expect(message).toContain("args.persistSession is reserved by the daemon");
+    // Both layers named, because the loss is invisible at spawn and only shows up much later.
+    expect(message).toContain("vault");
+    expect(message).toContain("rebind");
+  });
+});
+
+describe("MachineCapability", () => {
+  it("carries the mode a Vendor[] cannot express", () => {
+    expect(MachineCapability.parse({ vendor: "claude", mode: "pty" })).toEqual({ vendor: "claude", mode: "pty" });
+    expect(MachineCapability.safeParse({ vendor: "claude" }).success).toBe(false);
+    expect(MachineCapability.safeParse({ vendor: "claude", mode: "tui" }).success).toBe(false);
+  });
+
+  it("distinguishes 'not advertised' from 'none', which is the whole compatibility contract", () => {
+    // An older daemon sends nothing, and a client must not read that as "this machine can run
+    // nothing" — it has to fall back to whatever it assumed before the field existed.
+    expect(advertisesMode(undefined, "claude", "pty")).toBe(false);
+    expect(advertisesMode([], "claude", "pty")).toBe(false);
+    expect(advertisesMode([{ vendor: "claude", mode: "sdk" }], "claude", "pty")).toBe(false);
+    expect(advertisesMode([{ vendor: "claude", mode: "pty" }], "claude", "pty")).toBe(true);
+    // Vendor and mode both have to match: a codex sdk adapter says nothing about a claude terminal.
+    expect(advertisesMode([{ vendor: "codex", mode: "pty" }], "claude", "pty")).toBe(false);
   });
 });
 

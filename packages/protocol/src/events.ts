@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { SessionMode } from "./binding.js";
+import { MachineCapabilitiesField, SessionMode } from "./binding.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import {
   ShellActivity, ShellClosed, ShellError, ShellListResult, ShellOpened, ShellOutput, ShellSnapshot,
@@ -345,6 +345,13 @@ export const DaemonInfoResult = z.object({
   startedBy: z.enum(["app", "cli", "foreground", "login"]),
   startedAt: Timestamp,
   capabilities: z.array(Vendor),
+  /**
+   * The `(vendor, mode)` refinement of `capabilities` — which modes this daemon can actually execute.
+   *
+   * Optional so a client built against an older daemon still parses; absent means "not advertised",
+   * not "none". See {@link MachineCapability}.
+   */
+  adapters: MachineCapabilitiesField,
   bindings: z.array(DaemonBindingInfo),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;

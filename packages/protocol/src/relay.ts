@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { MachineCapabilitiesField } from "./binding.js";
 import { PresenceViewer } from "./events.js";
 import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
 
@@ -57,6 +58,8 @@ export const MachineInfo = z.object({
   online: z.boolean(),
   lastSeenAt: Timestamp,
   capabilities: z.array(Vendor).default([]),
+  /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
+  adapters: MachineCapabilitiesField,
 });
 export type MachineInfo = z.infer<typeof MachineInfo>;
 
@@ -167,6 +170,8 @@ export const UplinkHello = z.object({
   type: z.literal("uplink.hello"),
   sessions: z.array(RegistrySession),
   capabilities: z.array(Vendor).default([]),
+  /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
+  adapters: MachineCapabilitiesField,
 }).merge(WriterLeaseFields);
 export type UplinkHello = z.infer<typeof UplinkHello>;
 

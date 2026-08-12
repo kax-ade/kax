@@ -98,6 +98,16 @@ export function ptyTargetKey(target: PtyTargetMsg): string {
 export const SHELL_OUTPUT_BINARY_TYPE = "shell.output";
 
 /**
+ * `BinaryFrameHeader.type` for a terminal's **snapshot**, the shell half of
+ * {@link PTY_SNAPSHOT_BINARY_TYPE}.
+ *
+ * Keeps the `shell.` prefix, which is load-bearing rather than cosmetic: `BinaryFrameHeader` refuses
+ * a `sessionId` on any frame whose type starts with it, so a shell snapshot inherits that refusal
+ * instead of having to remember it.
+ */
+export const SHELL_SNAPSHOT_BINARY_TYPE = "shell.snapshot";
+
+/**
  * The `requestId` a shell's byte stream travels under.
  *
  * The `shell:` prefix cannot collide with {@link ptyStreamRequestId}'s `pty:` however a session or a

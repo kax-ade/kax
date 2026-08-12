@@ -3,7 +3,7 @@ import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
-import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, tierExceeds } from "@cadre/protocol";
+import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
@@ -612,6 +612,16 @@ export class SessionManager {
     const reserved = reservedCliFlag(command.vendor, command.args);
     if (reserved !== undefined) {
       this.emitError(sessionId, reservedCliFlagRefusal(reserved, command.vendor));
+      return;
+    }
+    // The other escape hatch, checked in the same breath and for the same reason. `cliArgs` is raw
+    // argv; `args` itself is a passthrough record that every adapter spreads into the vendor's own
+    // option intake, so a key there reaches the vendor just as directly. `persistSession: false` is
+    // the one that matters today: it switches off the transcript durability layers 2 and 3 are built
+    // on, and unlike the PTY spelling of the same capability it fails as silence.
+    const reservedArg = reservedSpawnArg(command.vendor, command.args);
+    if (reservedArg !== undefined) {
+      this.emitError(sessionId, reservedSpawnArgRefusal(reservedArg, command.vendor));
       return;
     }
     // Resolved by mode when the caller named one. P1 read `mode` straight into the recorded binding
@@ -2000,6 +2010,17 @@ export class SessionManager {
       const reserved = reservedCliFlag(vendor, live.args);
       if (reserved !== undefined) {
         this.replyError(ctx, sessionId, reservedCliFlagRefusal(reserved, vendor));
+        return;
+      }
+      // And the args-key half, re-checked here for the reason the flag half is: a T1 relaunches the
+      // conversation's *stored* args, which may predate this reservation or have reached
+      // `conversationOf` through a path other than `spawn`. A rebind is also the operation that most
+      // needs the transcript to exist — `restoreTranscript` puts the vault's copy back and the vendor
+      // is then asked to resume from it — so relaunching with persistence off would restart the agent
+      // into a conversation it cannot resume next time.
+      const reservedArg = reservedSpawnArg(vendor, live.args);
+      if (reservedArg !== undefined) {
+        this.replyError(ctx, sessionId, reservedSpawnArgRefusal(reservedArg, vendor));
         return;
       }
     }

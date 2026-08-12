@@ -82,15 +82,23 @@ function ptyAdapter(options: { id?: string; pid?: number } = {}): {
 }
 
 /** An `sdk`-mode adapter, for the rebind-into-pty path. */
-function sdkAdapter(options: { id?: string } = {}): { adapter: AgentAdapter; sends: string[] } {
+function sdkAdapter(options: { id?: string } = {}): {
+  adapter: AgentAdapter;
+  sends: string[];
+  /** Every `start` this adapter served — how a refusal is told from a session that ran. */
+  starts: SpawnOptions[];
+} {
   const sends: string[] = [];
+  const starts: SpawnOptions[] = [];
   return {
     sends,
+    starts,
     adapter: {
       id: options.id ?? "claude",
       vendor: "claude",
       capabilities: { interactiveApprovals: true },
-      async start() {
+      async start(opts) {
+        starts.push(opts);
         const queue = new AsyncEventQueue<NormalizedEvent>();
         return {
           events: queue,
@@ -555,13 +563,16 @@ describe("the encoding of pty.output is negotiated, never assumed", () => {
     h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
     latest().pty.emit("bytes on the wire");
     await flush();
-    expect(ctx.binary).toHaveLength(1);
-    expect(ctx.binary[0]?.header).toEqual({
+    // Two frames, and the first is the screen: an attach answers with a snapshot before any delta,
+    // and it now rides the same byte path (it is the largest frame in the channel).
+    expect(ctx.binary.map((f) => f.header.type)).toEqual(["pty.snapshot", "pty.output"]);
+    expect(ctx.binary[1]?.header).toEqual({
       type: "pty.output", requestId: "pty:s-1", sessionId: "s-1", seq: 0,
     });
-    expect(Buffer.from(ctx.binary[0]?.payload as Uint8Array).toString("utf8")).toBe("bytes on the wire");
-    // No base64 copy alongside it: paying for both would defeat the point.
+    expect(Buffer.from(ctx.binary[1]?.payload as Uint8Array).toString("utf8")).toBe("bytes on the wire");
+    // No base64 copy alongside either: paying for both would defeat the point.
     expect(ctx.text.filter((e) => e.type === "pty.output")).toEqual([]);
+    expect(ctx.text.filter((e) => e.type === "pty.snapshot")).toEqual([]);
     await h.mgr.stopAll();
   });
 
@@ -593,13 +604,33 @@ describe("the encoding of pty.output is negotiated, never assumed", () => {
     await h.mgr.stopAll();
   });
 
-  it("keeps the snapshot on the text path for a byte-capable client", async () => {
+  it("sends the snapshot as bytes to a byte-capable client, geometry in the header", async () => {
+    // One negotiation covers both: a connection that can receive a `pty.output` frame can receive a
+    // `pty.snapshot` one, and asking twice would let a client subscribe to deltas it cannot anchor.
     const { adapter, latest } = ptyAdapter();
     const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
     latest().pty.emit("a screen");
     await flush();
     const ctx = byteCapableCtx("viewer");
     h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
+    expect(ctx.text.some((e) => e.type === "pty.snapshot")).toBe(false);
+    expect(ctx.binary[0]?.header).toMatchObject({
+      type: "pty.snapshot", requestId: "pty:s-1", sessionId: "s-1", cols: 80, rows: 24,
+    });
+    expect(Buffer.from(ctx.binary[0]?.payload as Uint8Array).toString("utf8")).toBe("a screen");
+    await h.mgr.stopAll();
+  });
+
+  it("keeps the snapshot on the text path over the relay, where bytes buy nothing", async () => {
+    // The negotiation is unchanged: a relay reply channel re-encodes base64 inside the sealed
+    // envelope, so the snapshot stays exactly where it was for every relay-attached viewer.
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" }, { ptyCoalesceMs: 0 });
+    latest().pty.emit("a screen");
+    await flush();
+    const ctx = byteCapableCtx("relay-viewer", { rawBinary: false });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1", binary: true }, ctx);
+    expect(ctx.binary).toEqual([]);
     const snapshot = ctx.text.find((e): e is PtySnapshotMsg => e.type === "pty.snapshot");
     expect(fromB64(snapshot?.dataB64 ?? "")).toBe("a screen");
     await h.mgr.stopAll();
@@ -1229,14 +1260,73 @@ describe("the daemon owns the identity-flag namespace, not one client (§3.1)", 
     expect(mgr.bindingOf("s-1")?.model).toBe("b");
     await mgr.stopAll();
   });
+
+  /**
+   * The *other* escape hatch. `cliArgs` is raw argv; `args` itself is a passthrough record that the
+   * Claude adapter spreads straight into the SDK's option intake — so `persistSession: false` reaches
+   * the vendor exactly as a flag would, and switches off the file durability layers 2 and 3 are built
+   * on. Unlike the `--no-session-persistence` spelling, which the CLI refuses outright, this one is
+   * silent: the session runs and the loss surfaces only when somebody tries to resume it.
+   */
+  it("refuses args.persistSession: false, which the flag scanner structurally cannot see", async () => {
+    const sdk = sdkAdapter();
+    const { mgr, events } = managerFor([sdk.adapter]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { persistSession: false } },
+      ctx,
+    );
+    await flush();
+    expect(sdk.starts).toHaveLength(0);
+    expect(errorsIn(events)).toMatch(/args\.persistSession is reserved by the daemon/);
+    await mgr.stopAll();
+  });
+
+  it("lets persistSession: true through, because that is the SDK's own default", async () => {
+    const sdk = sdkAdapter();
+    const { mgr, events } = managerFor([sdk.adapter]);
+    mgr.handle(
+      { type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: { persistSession: true } },
+      ctx,
+    );
+    await flush();
+    expect(errorsIn(events)).toBe("");
+    expect(sdk.starts).toHaveLength(1);
+    await mgr.stopAll();
+  });
+
+  it("refuses a T1 rebind whose stored args carry it, before it stops the running agent", async () => {
+    // A rebind is the operation that most needs the transcript to exist: `restoreTranscript` puts the
+    // vault's copy back and the vendor is then asked to resume from it.
+    const sdk = sdkAdapter();
+    const pty = ptyAdapter();
+    const { mgr, events } = managerFor([sdk.adapter, pty.adapter]);
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/work", args: {} }, ctx);
+    await flush();
+    plantArg(mgr, "s-1", "persistSession", false);
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false },
+      { ...ctx, reply: (e: DaemonEventMsg) => { replies.push(e); } },
+    );
+    await flush();
+    expect(errorsIn(replies)).toMatch(/args\.persistSession is reserved by the daemon/);
+    expect(pty.starts).toHaveLength(0);
+    expect(mgr.bindingOf("s-1")?.mode).toBe("sdk");
+    expect(errorsIn(events)).toBe("");
+    await mgr.stopAll();
+  });
 });
 
 /** Reach into a live conversation's stored adapter args, which no command can write any more. */
 function plantCliArgs(mgr: SessionManager, sessionId: string, cliArgs: string[]): void {
+  plantArg(mgr, sessionId, "cliArgs", cliArgs);
+}
+
+function plantArg(mgr: SessionManager, sessionId: string, key: string, value: unknown): void {
   const live = (mgr as unknown as { conversationOf: Map<string, { args: Record<string, unknown> }> })
     .conversationOf.get(sessionId);
   if (live === undefined) throw new Error(`no live conversation for ${sessionId}`);
-  live.args["cliArgs"] = cliArgs;
+  live.args[key] = value;
 }
 
 /**

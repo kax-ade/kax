@@ -83,6 +83,27 @@ describe("relay schemas", () => {
     expect(RegistryEvent.safeParse({ type: "registry.unknown" }).success).toBe(false);
   });
 
+  it("carries (vendor, mode) beside the vendor list, additively in both directions", () => {
+    const base = { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-10T12:00:00.000+00:00" };
+    // A daemon that predates the field says nothing, and `adapters` stays *absent* rather than
+    // defaulting to `[]`: "not advertised" and "can execute nothing" are different statements, and a
+    // default would turn every older machine into one that claims it can run no mode at all.
+    const legacy = { ...base, capabilities: ["claude"] };
+    expect(MachineInfo.parse(legacy)).toEqual(legacy);
+    expect(MachineInfo.parse(legacy).adapters).toBeUndefined();
+    // A daemon that has the field says which modes it can actually execute — the per-machine half no
+    // client-side constant can know (a `node-pty` that failed to load registers no PTY adapter).
+    const modal = {
+      ...base,
+      capabilities: ["claude", "codex"],
+      adapters: [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }, { vendor: "codex", mode: "sdk" }],
+    };
+    expect(MachineInfo.parse(modal)).toEqual(modal);
+    // `capabilities` is untouched by the addition, which is what keeps an older client working.
+    expect(MachineInfo.parse(modal).capabilities).toEqual(["claude", "codex"]);
+    expect(MachineInfo.safeParse({ ...base, capabilities: [], adapters: [{ vendor: "claude" }] }).success).toBe(false);
+  });
+
   it("accepts uplink messages", () => {
     const hello = {
       type: "uplink.hello",
@@ -98,6 +119,10 @@ describe("relay schemas", () => {
     expect(UplinkSessionUpsert.parse(up)).toEqual(up);
     const rm = { type: "uplink.session.removed", sessionId: "s-1" };
     expect(UplinkSessionRemoved.parse(rm)).toEqual(rm);
+    // The relay-facing half of the mode advertisement, optional for the same reason.
+    const modal = { ...hello, capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "pty" }] };
+    expect(UplinkHello.parse(modal)).toEqual(modal);
+    expect(UplinkHello.parse(capableHello).adapters).toBeUndefined();
   });
 
   it("carries an optional writer lease on uplink.hello (F1)", () => {

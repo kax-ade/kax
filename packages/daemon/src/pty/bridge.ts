@@ -4,8 +4,8 @@ import type {
   ShellActivityMsg, ShellOutputMsg, ShellSnapshotMsg,
 } from "@cadre/protocol";
 import {
-  PTY_OUTPUT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE, agentTarget, ptyStreamRequestId,
-  shellStreamRequestId,
+  PTY_OUTPUT_BINARY_TYPE, PTY_SNAPSHOT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE,
+  SHELL_SNAPSHOT_BINARY_TYPE, agentTarget, ptyStreamRequestId, shellStreamRequestId,
 } from "@cadre/protocol";
 import { PtyRing, type PtyRingOptions } from "./ring.js";
 
@@ -296,7 +296,7 @@ export class PtyBridge {
   attach(connectionId: string, subscriber: PtySubscriber): void {
     if (this.disposed) return;
     this.flush();
-    subscriber.send(this.snapshot());
+    this.sendSnapshot(subscriber);
     // The current activity state, immediately and per-connection: the signal is edge-triggered, so a
     // viewer that attached mid-burst would otherwise render "idle" until the burst ended. Not folded
     // into the snapshot — see PtyActivity.
@@ -317,6 +317,62 @@ export class PtyBridge {
     return this.target.kind === "agent"
       ? { type: "pty.snapshot", sessionId: this.target.sessionId, ...common }
       : { type: "shell.snapshot", terminalId: this.target.terminalId, ...common };
+  }
+
+  /**
+   * The snapshot as a binary frame: the screen in the payload, its geometry in the header.
+   *
+   * The **largest single frame in the channel** — a whole ring-load where an output frame is one
+   * redraw — so it is where base64's third costs most. It stayed on the text path only because
+   * `BinaryFrameHeader` had nowhere to put `cols`, `rows` and `truncated`; it now does.
+   *
+   * Rides the *same* `requestId` as the deltas, because it is the head of the same stream: `seq`
+   * continues into the frames that follow, so a receiver gets a screen and then its updates under one
+   * correlation id rather than having to join two.
+   */
+  snapshotFrame(): { header: BinaryFrameHeaderMsg; payload: Uint8Array } {
+    const { bytes, seq, truncated } = this.ring.snapshot();
+    const common = { seq, cols: this.cols, rows: this.rows, ...(truncated ? { truncated } : {}) };
+    // Bound to its target exactly as `emit` binds an output frame: a shell frame carries no
+    // `sessionId`, which `BinaryFrameHeader` enforces on the `shell.` prefix.
+    const header: BinaryFrameHeaderMsg = this.target.kind === "agent"
+      ? {
+        type: PTY_SNAPSHOT_BINARY_TYPE,
+        requestId: ptyStreamRequestId(this.target.sessionId),
+        sessionId: this.target.sessionId,
+        ...common,
+      }
+      : {
+        type: SHELL_SNAPSHOT_BINARY_TYPE,
+        requestId: shellStreamRequestId(this.target.terminalId),
+        ...common,
+      };
+    return { header, payload: bytes };
+  }
+
+  /**
+   * Hand one subscriber the screen, in the encoding it negotiated.
+   *
+   * The negotiation is the one that already exists (`pty.attach { binary }` / `shell.attach
+   * { binary }`, and the daemon agreeing only where the reply channel carries raw bytes — never over
+   * the relay, which re-encodes base64 inside its sealed envelope and would pay for two wrappers).
+   * There is deliberately no second flag: a connection that can receive a `pty.output` frame can
+   * receive a `pty.snapshot` one, and asking twice would let a client end up in a state where it is
+   * subscribed to deltas it cannot anchor.
+   *
+   * Only *this* path moves to bytes. A re-requested `shell.snapshot` and the snapshot re-broadcast
+   * after a resize stay on the text channel: both are answered through a reply/broadcast path that
+   * fans out to authorized viewers rather than to byte subscribers, and both are rare. A client that
+   * negotiated bytes therefore has to accept a snapshot in either encoding — which costs it nothing,
+   * because the text one is the encoding it already handled.
+   */
+  sendSnapshot(subscriber: PtySubscriber): void {
+    if (subscriber.sendBinary === undefined) {
+      subscriber.send(this.snapshot());
+      return;
+    }
+    const { header, payload } = this.snapshotFrame();
+    subscriber.sendBinary(header, payload);
   }
 
   /** The current edge state, for replay to a connection that just attached. */

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DaemonEventMsg, DaemonInfoResultMsg } from "@cadre/protocol";
+import { killProcessTree } from "@cadre/adapter";
 import { TransportClient } from "@cadre/transport";
 import { readLockRecord } from "../src/daemon-control/lock.js";
 import { lockPath, logPath } from "../src/daemon-control/paths.js";
@@ -40,12 +41,44 @@ interface Daemon {
 
 const daemons: Daemon[] = [];
 
-afterEach(() => {
-  for (const daemon of daemons) if (daemon.child.exitCode === null) daemon.child.kill("SIGKILL");
+/**
+ * Reap every engine this file started, **and everything under it**.
+ *
+ * Two changes, and only one of them is the leak that was actually reproducible here — said plainly
+ * rather than left for the next person to re-measure:
+ *
+ * 1. **Registration happens before the readiness wait** (see {@link startEngine}). A record pushed
+ *    only on success meant a start that never announced a port was never reaped at all, and that
+ *    process then outlived the whole vitest run holding a state dir. This is the leak with evidence.
+ * 2. **`killProcessTree` rather than `child.kill` alone.** On POSIX `process.kill(pid)` signals the
+ *    leader and nothing under it, which is the case its own doc-comment in
+ *    `@cadre/adapter/pty/shell.ts` was written for. On **win32 this is defence rather than a
+ *    repair**: measured on Node 26 / Windows 11, terminating a spawned engine already took its
+ *    ordinary child with it (`tasklist` showed both gone), so a non-detached descendant does not in
+ *    fact survive `child.kill` here. What does survive is a **detached** one — which is exactly what
+ *    `startDaemonDetached` creates, and why the detach test below reaps through the same function.
+ *
+ * `killProcessTree` is reused rather than re-derived: it is the same question `ShellHandle.close`
+ * answers (process group on POSIX, `taskkill /T` on Windows), and a second copy in a test harness is
+ * the copy that stops matching the first — the detach test below used to spell both branches inline.
+ *
+ * A named function rather than an inline `afterEach` body so a test can invoke the cleanup and then
+ * assert on its effect, which is the only way "the harness does not leak" becomes a claim with
+ * evidence instead of a comment.
+ */
+function reapDaemons(): void {
+  for (const daemon of daemons) {
+    if (daemon.child.exitCode !== null) continue;
+    const pid = daemon.child.pid;
+    if (pid !== undefined) killProcessTree(pid, "SIGKILL", true);
+    daemon.child.kill("SIGKILL");
+  }
   daemons.length = 0;
-});
+}
 
-async function startEngine(target: string): Promise<Daemon> {
+afterEach(reapDaemons);
+
+async function startEngine(target: string, options: { readyMs?: number } = {}): Promise<Daemon> {
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-smoke-"));
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -58,19 +91,29 @@ async function startEngine(target: string): Promise<Daemon> {
       CADRE_REQUIRE_TOKEN: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
+    // Its own process group, so `killProcessTree`'s `kill(-pid)` names the engine and its children
+    // rather than falling back to the single process. Win32 has no groups in that sense and reaps
+    // via `taskkill /T` instead, so this is a POSIX-only need — but it is set unconditionally
+    // because a platform-conditional spawn option is one where the branch nobody runs is the branch
+    // that rots. `unref` is deliberately *not* called: the harness still waits for `exit`.
+    detached: process.platform !== "win32",
   });
-  child.stdout?.setEncoding("utf8").on("data", (chunk: string) => stdout.push(chunk));
-  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => stderr.push(chunk));
   const exited = new Promise<number | null>((resolveExit) => {
     child.once("exit", (code) => resolveExit(code));
   });
+  const daemon: Daemon = { child, port: 0, stateDir, stdout, stderr, exited };
+  // **Registered before the readiness wait, not after it.** Every failure below throws, and a record
+  // pushed only on success meant the one child most likely to be stuck — the one that never
+  // announced a port — was the one nothing ever killed.
+  daemons.push(daemon);
+  child.stdout?.setEncoding("utf8").on("data", (chunk: string) => stdout.push(chunk));
+  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => stderr.push(chunk));
 
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + (options.readyMs ?? 30_000);
   for (;;) {
     const listening = /cadre daemon listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(stdout.join(""));
     if (listening) {
-      const daemon: Daemon = { child, port: Number(listening[1]), stateDir, stdout, stderr, exited };
-      daemons.push(daemon);
+      daemon.port = Number(listening[1]);
       return daemon;
     }
     if (child.exitCode !== null) {
@@ -240,13 +283,64 @@ describe("a detached daemon (§7.4, D3/D5)", () => {
       await expect(tcpAccepting("127.0.0.1", port, 500)).resolves.toBe(false);
       expect(existsSync(lockPath(stateDir))).toBe(false);
     } finally {
-      if (daemonPid !== undefined && pidAlive(daemonPid)) {
-        if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(daemonPid), "/T", "/F"]);
-        else process.kill(daemonPid, "SIGKILL");
-      }
+      // One implementation of "kill a tree", shared with the daemon's own shell teardown. The two
+      // branches this used to spell inline are exactly what `killProcessTree` is.
+      if (daemonPid !== undefined && pidAlive(daemonPid)) killProcessTree(daemonPid, "SIGKILL", true);
     }
   }, 120_000);
 });
+
+/**
+ * The harness's own contract: **nothing it starts outlives it**, including the children of what it
+ * started (§13.2). Asserted rather than assumed, because the leak this closes is invisible from
+ * inside a passing run — a green suite and a machine accumulating one orphaned daemon per failed
+ * start look identical until a later run collides with one.
+ *
+ * The fake engine stands in for the case that actually leaked: a start that never announces a port.
+ * A real daemon that fails that way is rare and environmental; a script that does it on purpose is
+ * the same shape and takes a second and a half.
+ */
+describe("the harness reaps what it starts", () => {
+  it("kills an engine that never became ready, and its children", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-smoke-stuck-"));
+    const fakeEngine = join(dir, "never-ready.mjs");
+    writeFileSync(
+      fakeEngine,
+      [
+        "import { spawn } from \"node:child_process\";",
+        // A grandchild of the harness: what `child.kill` cannot reach and a tree kill can.
+        "const child = spawn(process.execPath, [\"-e\", \"setInterval(() => {}, 1000)\"], { stdio: \"ignore\" });",
+        "process.stdout.write(`descendant ${child.pid}\\n`);",
+        // Never prints the readiness banner, so `startEngine` gives up on its deadline.
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+    );
+
+    await expect(startEngine(fakeEngine, { readyMs: 1_500 })).rejects.toThrow(/never listened/);
+    // Registered despite the failure. This is the assertion the fix turns green: a record that was
+    // never pushed is a process nothing can reap, whatever the reaper does.
+    const stuck = daemons.at(-1);
+    expect(stuck?.child.pid).toBeGreaterThan(0);
+    const enginePid = stuck?.child.pid as number;
+    const descendantPid = Number(/descendant (\d+)/.exec(stuck?.stdout.join("") ?? "")?.[1]);
+    expect(descendantPid).toBeGreaterThan(0);
+    expect(pidAlive(descendantPid)).toBe(true);
+
+    reapDaemons();
+
+    await waitUntilGone(enginePid);
+    await waitUntilGone(descendantPid);
+  }, 60_000);
+});
+
+/** A terminated process's pid can linger for a moment on win32, so this polls rather than asserts once. */
+async function waitUntilGone(pid: number): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (pidAlive(pid)) {
+    if (Date.now() > deadline) throw new Error(`pid ${pid} was still running 10s after the reap`);
+    await new Promise((tick) => setTimeout(tick, 100));
+  }
+}
 
 function pathToFileUrl(path: string): string {
   return `file:///${path.replace(/\\/g, "/")}`;
