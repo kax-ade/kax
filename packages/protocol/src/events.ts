@@ -234,11 +234,19 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   /**
    * What is executing this conversation now — see {@link SessionState}.
    *
-   * Defaulted to `controlled` rather than to anything writable, because an absent state is an
-   * *unknown* one and unknown must take the cautious branch: a summary that omits it must never be
-   * mistaken for one this daemon can write to.
+   * **Defaults to `dead`, and the previous default of `occupied` is the mistake to avoid repeating.**
+   * That one reasoned "an absent state is unknown, and unknown takes the cautious branch" — the rule
+   * this model was built on and which was then reversed, because being wrong toward `occupied` blocks
+   * a legitimate user with *no recourse*, while being wrong toward `dead` risks a second writer that
+   * divergence detection already watches for.
+   *
+   * Note what an absent `state` actually means here: not "nothing can be seen running it" but "this
+   * peer does not speak the field". Reaching `occupied` for that is worse still — it makes every
+   * session from an older daemon permanently read-only and un-awakenable, which is a protocol
+   * mismatch presented to the user as a running process they must stop. Legacy peers that send
+   * `class` never reach this default at all; {@link withDerivedState} maps them first.
    */
-  state: SessionState.default("occupied"),
+  state: SessionState.default("dead"),
   /** What occupies it, when it is `occupied`. See {@link SessionOccupant}. */
   occupant: SessionOccupant.optional(),
   /**

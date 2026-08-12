@@ -97,15 +97,24 @@ describe("SessionState", () => {
 
 describe("SessionSummary.state", () => {
   /**
-   * The cautious default is the whole reason this field is not `.optional()`. A summary that says
-   * nothing about what is running it must never be mistaken for one this client may write to.
+   * **Defaults to `dead`, reversing the cautious default this test used to assert.**
+   *
+   * The old assertion encoded the original rule — unknown takes the cautious branch — which was
+   * overruled: being wrong toward `occupied` blocks a legitimate user with no recourse, while being
+   * wrong toward `dead` risks a second writer that divergence detection already watches for.
+   *
+   * It is doubly wrong here, because an absent `state` does not mean "nothing can be seen running
+   * it". It means *this peer does not speak the field*. Answering a protocol mismatch with
+   * `occupied` presents it to the user as a running process they must stop, and makes every session
+   * from an older daemon permanently read-only. A peer that sends the legacy `class` never reaches
+   * this default — `withDerivedState` maps it first, and the case below covers that.
    */
-  it("defaults to occupied, not alive, when a peer omits it", () => {
+  it("defaults to dead when a peer omits it, rather than to an unstoppable occupant", () => {
     const parsed = SessionSummary.parse({
       sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
       status: "running", startedAt: "2026-06-08T10:00:00Z", lastSeq: -1,
     });
-    expect(parsed.state).toBe("occupied");
+    expect(parsed.state).toBe("dead");
     // The second axis is *absent*, not defaulted: "did not report" and "reported no" are different
     // statements, and both mean the same to a reader - an absent claim is not a claim. Which is why
     // every consumer tests `tracked === true` and never `!tracked`.
