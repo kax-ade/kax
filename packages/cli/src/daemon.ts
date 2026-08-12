@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { relayAuthenticate, TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
-import { PROTOCOL_VERSION, type DaemonInfoResultMsg, type Vendor } from "@cadre/protocol";
+import { PROTOCOL_VERSION, type DaemonInfoResultMsg, type MachineCapability, type Vendor } from "@cadre/protocol";
 import { createSessionHostHandle, locateTranscriptById } from "./host.js";
 import { acquireDaemonLock, type DaemonLock } from "./daemon-control/lock.js";
 import { logPath } from "./daemon-control/paths.js";
@@ -157,6 +157,12 @@ export async function startDaemon(
   const forwarders: RelayForwarder[] = [];
   let host: SessionHost;
   let availableVendors: () => Vendor[] = () => [];
+  // Empty until a host is built, and **omitted from the advertisement when it is empty** (below).
+  // `adapters` is optional on the wire and absent means "not advertised", which is a different
+  // statement from "this machine can execute nothing" (see `MachineCapability`). An embedder
+  // supplying its own `options.host` has no registry to ask, so it must say nothing rather than
+  // claim it can execute no mode at all.
+  let availableAdapters: () => MachineCapability[] = () => [];
   const configDir = defaultConfigDir();
   const stateDir = options.stateDir ?? configDir;
   // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
@@ -197,6 +203,7 @@ export async function startDaemon(
       manager = handle.manager;
       discovery = handle.discovery;
       availableVendors = handle.availableVendors;
+      availableAdapters = handle.availableAdapters;
       projectManager = handle.projectManager;
       fsManager = handle.fsManager;
       shellManager = handle.shellManager;
@@ -205,28 +212,35 @@ export async function startDaemon(
       ? compositeHost(host, projectManager, fsManager, shellManager)
       : host;
     let boundPort = 0;
-    const info = (): DaemonInfoResultMsg => ({
-      type: "daemon.info.result",
-      pid: process.pid,
-      port: boundPort,
-      url: `ws://127.0.0.1:${boundPort}`,
-      stateDir,
-      logFile: logPath(stateDir),
-      nonce,
-      cadreVersion: CADRE_VERSION,
-      protocolVersion: PROTOCOL_VERSION,
-      nodeVersion: process.version,
-      startedBy,
-      startedAt,
-      capabilities: availableVendors(),
-      // Ids and URLs only — never key material (§7.3).
-      bindings: bindings.map((binding) => ({
-        bindingId: binding.bindingId,
-        relayUrl: binding.relayUrl,
-        machineId: binding.machineId,
-        ...(binding.workspaceId.length > 0 ? { workspaceId: binding.workspaceId } : {}),
-      })),
-    });
+    const info = (): DaemonInfoResultMsg => {
+      const adapters = availableAdapters();
+      return {
+        type: "daemon.info.result",
+        pid: process.pid,
+        port: boundPort,
+        url: `ws://127.0.0.1:${boundPort}`,
+        stateDir,
+        logFile: logPath(stateDir),
+        nonce,
+        cadreVersion: CADRE_VERSION,
+        protocolVersion: PROTOCOL_VERSION,
+        nodeVersion: process.version,
+        startedBy,
+        startedAt,
+        capabilities: availableVendors(),
+        // Same rule as the relay uplink, so a daemon does not describe itself one way locally and
+        // another way remotely: an empty list is the absence of an advertisement, not an advertisement
+        // of absence.
+        ...(adapters.length === 0 ? {} : { adapters }),
+        // Ids and URLs only — never key material (§7.3).
+        bindings: bindings.map((binding) => ({
+          bindingId: binding.bindingId,
+          relayUrl: binding.relayUrl,
+          machineId: binding.machineId,
+          ...(binding.workspaceId.length > 0 ? { workspaceId: binding.workspaceId } : {}),
+        })),
+      };
+    };
     let requestShutdown = (): void => {};
     const shutdownRequested = new Promise<void>((resolve) => {
       requestShutdown = () => {
@@ -283,6 +297,7 @@ export async function startDaemon(
           secretKey: binding.secretKey,
           listSessions: () => relayManager.listSessionSummariesFor(binding.bindingId),
           capabilities: availableVendors,
+          adapters: availableAdapters,
           onEvent: (cb) => composite.onEvent(cb),
           handle: (command, ctx) => composite.handle(command, ctx),
           handleBinary: (frame, ctx) => composite.handleBinary?.(frame, ctx),

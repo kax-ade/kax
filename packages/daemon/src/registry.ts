@@ -1,5 +1,5 @@
 import type { AgentAdapter } from "@cadre/adapter";
-import type { SessionMode, Vendor } from "@cadre/protocol";
+import type { MachineCapability, SessionMode, Vendor } from "@cadre/protocol";
 
 const DEFAULT_ADAPTER_BY_VENDOR: Record<Vendor, string> = {
   claude: "claude",
@@ -25,6 +25,27 @@ export class AdapterRegistry {
   resolve(vendor: Vendor, adapterId?: string): AgentAdapter | undefined {
     const id = adapterId ?? DEFAULT_ADAPTER_BY_VENDOR[vendor];
     return this.byId.get(id);
+  }
+
+  /**
+   * Every `(vendor, mode)` this daemon can actually execute, deduplicated and sorted — what
+   * `daemon.info.result` and `uplink.hello` advertise so a spawn surface stops guessing.
+   *
+   * Derived from the registered adapters rather than from a table, which is the point: a daemon whose
+   * `node-pty` failed to load registers no PTY adapter, and this is then the only signal that says so
+   * *before* the user picks a mode. `capabilities: Vendor[]` cannot express it — the two daemons look
+   * identical there — and no client-side constant can know it.
+   *
+   * Sorted so the advertisement is stable across restarts and registration order: a client diffing
+   * machine records must not see a change because a map iterated differently.
+   */
+  availableAdapters(): MachineCapability[] {
+    const seen = new Map<string, MachineCapability>();
+    for (const adapter of this.byId.values()) {
+      const entry = { vendor: adapter.vendor, mode: modeOf(adapter) };
+      seen.set(`${entry.vendor}:${entry.mode}`, entry);
+    }
+    return [...seen.values()].sort((a, b) => a.vendor.localeCompare(b.vendor) || a.mode.localeCompare(b.mode));
   }
 
   /** The modes this registry can execute for a vendor, sorted. Used to explain a refusal. */

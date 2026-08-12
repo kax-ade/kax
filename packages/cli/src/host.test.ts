@@ -26,6 +26,27 @@ describe("createAdapterRegistry", () => {
       await handle.manager.stopAll();
     }
   });
+
+  it("advertises the (vendor, mode) pairs this build can execute, not just the vendors", () => {
+    // What `capabilities: Vendor[]` cannot say: the real registry registers a `pty` adapter for
+    // claude and none for codex, so a spawn surface can stop guessing which modes are offerable —
+    // and on an install where `node-pty` failed to load, this list is how it finds out.
+    const registry = createAdapterRegistry();
+    expect(registry.availableAdapters()).toEqual([
+      { vendor: "claude", mode: "pty" },
+      { vendor: "claude", mode: "sdk" },
+      { vendor: "codex", mode: "sdk" },
+    ]);
+  });
+
+  it("exposes the same advertisement through the session host handle", async () => {
+    const handle = createSessionHostHandle();
+    try {
+      expect(handle.availableAdapters()).toEqual(createAdapterRegistry().availableAdapters());
+    } finally {
+      await handle.manager.stopAll();
+    }
+  });
 });
 
 describe("readMirrorConfig", () => {

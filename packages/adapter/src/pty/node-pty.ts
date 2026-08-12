@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import type { PtyChannel } from "../types.js";
+import { withoutConptyConsoleNoise } from "./conpty-noise.js";
 
 /**
  * The one native dependency of `pty` mode (design §8.3), behind a loader and a structural type.
@@ -204,16 +205,21 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
     },
     kill() {
       // A dead PTY's `kill` throws on some platforms, and stopping a session that already ended is
-      // the normal path, not a failure. Note for readers of a Windows daemon log: node-pty's own
-      // kill forks `conpty_console_list_agent.js` with inherited stdio, and that helper prints
-      // `Error: AttachConsole failed` when the console has already gone. It is the helper's stderr,
-      // not a CADRE fault, and the PTY is killed either way.
+      // the normal path, not a failure.
+      //
+      // Wrapped because node-pty's win32 kill forks `conpty_console_list_agent.js` with inherited
+      // stdio, and that helper prints `Error: AttachConsole failed` when the console has already
+      // gone — the helper's stderr, not a CADRE fault, and the PTY is killed either way. It polluted
+      // every Windows run; `withoutConptyConsoleNoise` drops that one report and forwards anything
+      // else the helper says.
       if (exited) return;
-      try {
-        child.kill();
-      } catch {
-        // already gone
-      }
+      withoutConptyConsoleNoise(() => {
+        try {
+          child.kill();
+        } catch {
+          // already gone
+        }
+      });
     },
   };
 }

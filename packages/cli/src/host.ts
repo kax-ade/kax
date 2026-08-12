@@ -26,7 +26,7 @@ import {
   type SessionManagerArchiveDeps,
 } from "cadred";
 import { ClaudeAdapter, ClaudePtyAdapter, CodexSdkAdapter, CodexAppServerAdapter, ClaudeTailAdapter, loadNodePty, locateClaude, CodexTailAdapter, locateCodex } from "@cadre/adapter";
-import type { Vendor } from "@cadre/protocol";
+import type { MachineCapability, Vendor } from "@cadre/protocol";
 import { defaultConfigDir } from "./pair.js";
 
 /**
@@ -168,6 +168,8 @@ export interface SessionHostOptions {
 export interface SessionHostHandle {
   manager: SessionManager;
   availableVendors: () => Vendor[];
+  /** The `(vendor, mode)` advertisement (`MachineCapability`), for `daemon.info` and the relay uplink. */
+  availableAdapters: () => MachineCapability[];
   discovery?: MirrorDiscovery;
   projectManager: ProjectManager;
   fsManager: FsManager;
@@ -252,8 +254,9 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
     registry: new ShellProcessRegistry(join(stateDir, "shells.json")),
   });
   const availableVendors = () => registry.availableVendors();
+  const availableAdapters = () => registry.availableAdapters();
   // --no-mirror (options.mirror === false) wins over config.json, which wins over the default on.
-  if (!options.mirror || mirrorConfig.enabled === false) return { manager, availableVendors, projectManager, fsManager, shellManager };
+  if (!options.mirror || mirrorConfig.enabled === false) return { manager, availableVendors, availableAdapters, projectManager, fsManager, shellManager };
   const discoveryOptions: ConstructorParameters<typeof MirrorDiscovery>[0] = {
     manager,
     machineId: options.machineId ?? "local",
@@ -268,7 +271,7 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
   if (mirrorConfig.backfillBytes !== undefined) discoveryOptions.backfillBytes = mirrorConfig.backfillBytes;
   if (mirrorConfig.rescanMs !== undefined) discoveryOptions.rescanMs = mirrorConfig.rescanMs;
   const discovery = new MirrorDiscovery(discoveryOptions);
-  return { manager, availableVendors, discovery, projectManager, fsManager, shellManager };
+  return { manager, availableVendors, availableAdapters, discovery, projectManager, fsManager, shellManager };
 }
 
 async function jsonlFiles(root: string): Promise<string[]> {

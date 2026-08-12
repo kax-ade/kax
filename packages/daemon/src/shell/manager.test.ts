@@ -228,14 +228,17 @@ describe("a shell terminal, end to end through the manager", () => {
     spawned[0]!.state.emit("A");
     spawned[1]!.state.emit("B");
 
-    expect(c.binary.map((f) => [f.header.requestId, Buffer.from(f.payload).toString()])).toEqual([
-      [`shell:${first}`, "A"],
-      [`shell:${second}`, "B"],
+    // Each attach answers with its terminal's snapshot (empty here — nothing had been written yet)
+    // before that terminal's deltas, and both are bound to the same stream id.
+    expect(c.binary.map((f) => [f.header.type, f.header.requestId, Buffer.from(f.payload).toString()])).toEqual([
+      ["shell.snapshot", `shell:${first}`, ""],
+      ["shell.snapshot", `shell:${second}`, ""],
+      ["shell.output", `shell:${first}`, "A"],
+      ["shell.output", `shell:${second}`, "B"],
     ]);
     // `sessionId` is the relay's routing scope. A sessionless stream carrying one would be routed by
     // somebody else's session membership.
     expect(c.binary.every((f) => f.header.sessionId === undefined)).toBe(true);
-    expect(c.binary.every((f) => f.header.type === "shell.output")).toBe(true);
   });
 
   it("reports activity on its own channel, never as a session's", () => {

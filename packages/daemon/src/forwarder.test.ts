@@ -6,7 +6,7 @@ import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, MachineCapability, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { PeerFactory, ReplyContext } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { revokeWriterLease, writerLeaseFor } from "./archive/fence.js";
@@ -88,6 +88,7 @@ function makeHarness(extra: {
   relayOnly?: boolean;
   log?: (line: string) => void;
   capabilities?: () => Vendor[];
+  adapters?: () => MachineCapability[];
   handleSessionFork?: (event: SessionForkEvent) => void;
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
   claimWriterLease?: () => Promise<{ fenceEpoch: number; writerId: string }>;
@@ -135,6 +136,7 @@ function makeHarness(extra: {
     handle: extra.handle ?? ((command, ctx) => handled.push({ command, ctx })),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
     capabilities: extra.capabilities,
+    adapters: extra.adapters,
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
     releaseRelayViewer: extra.releaseRelayViewer ?? ((connectionId, sessionId) => released.push({ connectionId, sessionId })),
@@ -386,6 +388,34 @@ describe("RelayForwarder", () => {
     const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
       .payload as { capabilities: string[] };
     expect(hello.capabilities).toEqual(["claude", "codex"]);
+  });
+
+  it("advertises (vendor, mode) beside the vendor list when it has any", async () => {
+    const h = makeHarness({
+      capabilities: () => ["claude"],
+      adapters: () => [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }],
+    });
+    await h.forwarder.start();
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { capabilities: string[]; adapters?: { vendor: string; mode: string }[] };
+    expect(hello.capabilities).toEqual(["claude"]);
+    expect(hello.adapters).toEqual([{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }]);
+  });
+
+  it("omits adapters entirely when it has none, because [] would claim it can execute nothing", async () => {
+    // The compatibility contract: absent means "does not advertise modes", and a relay or client that
+    // received `[]` would conclude this machine cannot run any mode at all.
+    const h = makeHarness({ capabilities: () => ["claude"], adapters: () => [] });
+    await h.forwarder.start();
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as Record<string, unknown>;
+    expect("adapters" in hello).toBe(false);
+    // ...and an older daemon that supplies no accessor at all behaves the same way.
+    const legacy = makeHarness({ capabilities: () => ["claude"] });
+    await legacy.forwarder.start();
+    const legacyHello = legacy.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as Record<string, unknown>;
+    expect("adapters" in legacyHello).toBe(false);
   });
 
   it("encrypts outbound session events; plaintext never appears in the envelope", async () => {

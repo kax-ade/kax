@@ -117,4 +117,36 @@ describe("resolving by mode (design §4.1 T1)", () => {
     expect(registry.modesFor("claude")).toEqual(["pty", "sdk"]);
     expect(registry.modesFor("codex")).toEqual([]);
   });
+
+  it("advertises every (vendor, mode) it can execute, which a Vendor[] cannot express", () => {
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("claude-pty", "claude", "pty"));
+    registry.register(stubAdapter("claude", "claude"));
+    registry.register(stubAdapter("codex-app-server", "codex"));
+    expect(registry.availableAdapters()).toEqual([
+      { vendor: "claude", mode: "pty" },
+      { vendor: "claude", mode: "sdk" },
+      { vendor: "codex", mode: "sdk" },
+    ]);
+    // The per-machine fact no client-side constant can know: this daemon's node-pty failed to load,
+    // so there is no PTY adapter and `capabilities: ["claude"]` would look identical to the healthy
+    // one above.
+    const degraded = new AdapterRegistry();
+    degraded.register(stubAdapter("claude", "claude"));
+    expect(degraded.availableVendors()).toEqual(registry.availableVendors().filter((v) => v === "claude"));
+    expect(degraded.availableAdapters()).toEqual([{ vendor: "claude", mode: "sdk" }]);
+  });
+
+  it("deduplicates and sorts, so the advertisement does not change with registration order", () => {
+    // A client diffing machine records must not see a change because a map iterated differently.
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("codex-app-server", "codex"));
+    registry.register(stubAdapter("claude-pty-b", "claude", "pty"));
+    registry.register(stubAdapter("claude-pty-a", "claude", "pty"));
+    expect(registry.availableAdapters()).toEqual([
+      { vendor: "claude", mode: "pty" },
+      { vendor: "codex", mode: "sdk" },
+    ]);
+    expect(new AdapterRegistry().availableAdapters()).toEqual([]);
+  });
 });

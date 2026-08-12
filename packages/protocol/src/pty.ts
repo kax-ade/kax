@@ -59,6 +59,20 @@ export type PtyAttachMsg = z.infer<typeof PtyAttach>;
 export const PTY_OUTPUT_BINARY_TYPE = "pty.output";
 
 /**
+ * `BinaryFrameHeader.type` for a session's terminal **snapshot**.
+ *
+ * Same string as the text message, on the same principle as {@link PTY_OUTPUT_BINARY_TYPE}. It rides
+ * the same `requestId` as the output stream ({@link ptyStreamRequestId}) because it is the head of
+ * that stream, not a separate one — `seq` continues into the deltas that follow, and a receiver that
+ * branches on `type` gets a screen and then its updates on one correlation id.
+ *
+ * `cols`, `rows` and `truncated` travel in the header (see `BinaryFrameHeader`); the payload is the
+ * snapshot bytes, which is the whole saving — a snapshot is a ring-load, and base64 costs a third of
+ * it.
+ */
+export const PTY_SNAPSHOT_BINARY_TYPE = "pty.snapshot";
+
+/**
  * The `requestId` a session's terminal stream travels under.
  *
  * `BinaryFrameHeader.requestId` is documented as "correlates with the text command that requested

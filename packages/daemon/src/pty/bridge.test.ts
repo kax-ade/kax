@@ -567,8 +567,9 @@ describe("pty.output rides bytes when the connection negotiated them", () => {
     bridge.attach("v", viewer.subscriber);
     channel.emit("hello terminal");
     expect(viewer.outputs()).toEqual([]);
-    expect(viewer.binary).toHaveLength(1);
-    const { header, payload } = viewer.binary[0] as { header: BinaryFrameHeaderMsg; payload: Uint8Array };
+    // Frame 0 is the attach snapshot, which now rides bytes as well; frame 1 is the delta.
+    expect(viewer.binary.map((f) => f.header.type)).toEqual(["pty.snapshot", "pty.output"]);
+    const { header, payload } = viewer.binary[1] as { header: BinaryFrameHeaderMsg; payload: Uint8Array };
     expect(header).toEqual({ type: "pty.output", requestId: "pty:s-1", sessionId: "s-1", seq: 0 });
     expect(Buffer.from(payload).toString("utf8")).toBe("hello terminal");
     // And it is a frame the existing decoder accepts, not a private shape.
@@ -587,8 +588,9 @@ describe("pty.output rides bytes when the connection negotiated them", () => {
     channel.emit("a");
     advance(DEFAULT_PTY_COALESCE_MS * 2);
     channel.emit("b");
-    expect(viewer.snapshots()[0]?.seq).toBe(0);
-    expect(viewer.binary.map((f) => f.header.seq)).toEqual([1, 2]);
+    // The snapshot is frame 0 of the same stream and the deltas continue its numbering.
+    expect(viewer.binary.map((f) => f.header.type)).toEqual(["pty.snapshot", "pty.output", "pty.output"]);
+    expect(viewer.binary.map((f) => f.header.seq)).toEqual([0, 1, 2]);
     bridge.dispose();
   });
 
@@ -599,22 +601,78 @@ describe("pty.output rides bytes when the connection negotiated them", () => {
     bridge.attach("raw", raw.subscriber);
     bridge.attach("text", text.subscriber);
     channel.emit("shared");
-    expect(Buffer.from(raw.binary[0]?.payload ?? new Uint8Array()).toString("utf8")).toBe("shared");
+    const rawOutput = raw.binary.find((f) => f.header.type === "pty.output");
+    expect(Buffer.from(rawOutput?.payload ?? new Uint8Array()).toString("utf8")).toBe("shared");
     expect(fromB64(text.outputs()[0]?.dataB64 ?? "")).toBe("shared");
-    expect(raw.binary[0]?.header.seq).toBe(text.outputs()[0]?.seq);
+    expect(rawOutput?.header.seq).toBe(text.outputs()[0]?.seq);
     bridge.dispose();
   });
 
-  it("keeps the snapshot on the text path even for a binary subscriber", () => {
-    // `BinaryFrameHeader` is a closed schema with nowhere to put cols/rows/truncated, and a client
-    // that cannot read a binary snapshot cannot render anything at all. Deliberate, not an oversight.
+  it("sends the snapshot as bytes too, with its geometry in the header", () => {
+    // The snapshot is the largest frame in the channel — a whole ring-load — and it stayed on the
+    // base64 path only because `BinaryFrameHeader` had nowhere to put cols/rows/truncated.
     const { bridge, channel } = harness();
     const viewer = sink({ binary: true });
     channel.emit("screen");
     bridge.attach("v", viewer.subscriber);
+    expect(viewer.snapshots()).toEqual([]);
+    const frame = viewer.binary[0] as { header: BinaryFrameHeaderMsg; payload: Uint8Array };
+    expect(frame.header).toEqual({
+      type: "pty.snapshot", requestId: "pty:s-1", sessionId: "s-1", seq: 0, cols: 80, rows: 24,
+    });
+    expect(Buffer.from(frame.payload).toString("utf8")).toBe("screen");
+    // A real frame the existing decoder accepts, geometry and all — not a private shape.
+    const decoded = decodeBinaryFrame(encodeBinaryFrame(frame.header, frame.payload));
+    expect(decoded?.header).toMatchObject({ type: "pty.snapshot", cols: 80, rows: 24 });
+    bridge.dispose();
+  });
+
+  it("keeps the snapshot and its deltas on one requestId and one seq space", () => {
+    // The snapshot is the head of the same stream, not a separate one: a receiver anchors on it and
+    // the frames that follow continue the numbering, so nothing has to join two correlation ids.
+    const { bridge, channel, advance } = harness();
+    const viewer = sink({ binary: true });
+    channel.emit("before");
+    advance(DEFAULT_PTY_COALESCE_MS * 2);
+    bridge.attach("v", viewer.subscriber);
+    channel.emit("after");
+    expect(viewer.binary.map((f) => f.header.type)).toEqual(["pty.snapshot", "pty.output"]);
+    expect(viewer.binary.map((f) => f.header.requestId)).toEqual(["pty:s-1", "pty:s-1"]);
+    expect(viewer.binary.map((f) => f.header.seq)).toEqual([0, 1]);
+    bridge.dispose();
+  });
+
+  it("still hands a text subscriber the base64 snapshot, which is what every shipped client speaks", () => {
+    const { bridge, channel } = harness();
+    const viewer = sink();
+    channel.emit("screen");
+    bridge.attach("v", viewer.subscriber);
+    expect(viewer.binary).toHaveLength(0);
     expect(viewer.snapshots()).toHaveLength(1);
     expect(fromB64(viewer.snapshots()[0]?.dataB64 ?? "")).toBe("screen");
     bridge.dispose();
+  });
+
+  it("carries `truncated` in the header, and omits it when the screen is exact", () => {
+    // A best-effort screen has to say so on the byte path as well, or a client that negotiated bytes
+    // silently loses the one field that tells it the snapshot is incomplete.
+    const exact = harness();
+    exact.channel.emit("short");
+    const clean = sink({ binary: true });
+    exact.bridge.attach("v", clean.subscriber);
+    expect(clean.binary[0]?.header.truncated).toBeUndefined();
+    exact.bridge.dispose();
+
+    // Two writes, because the ring always keeps its newest chunk however small the cap: eviction —
+    // and therefore truncation — needs something older to drop.
+    const tiny = harness({ ringBytes: 8 });
+    tiny.channel.emit("a much longer screen than the ring can hold");
+    tiny.advance(DEFAULT_PTY_COALESCE_MS * 2);
+    tiny.channel.emit("and the newest write on top of it");
+    const lossy = sink({ binary: true });
+    tiny.bridge.attach("v", lossy.subscriber);
+    expect(lossy.binary[0]?.header.truncated).toBe(true);
+    tiny.bridge.dispose();
   });
 });
 
@@ -693,11 +751,29 @@ describe("a shell target", () => {
     const viewer = sink({ binary: true });
     bridge.attach("c-1", viewer.subscriber);
     channel.emit("bytes");
-    expect(viewer.binary).toHaveLength(1);
-    expect(viewer.binary[0]!.header).toMatchObject({ type: "shell.output", requestId: "shell:t-1" });
+    expect(viewer.binary.map((f) => f.header.type)).toEqual(["shell.snapshot", "shell.output"]);
+    expect(viewer.binary[1]!.header).toMatchObject({ type: "shell.output", requestId: "shell:t-1" });
     // The relay routes a binary frame by `sessionId`. A sessionless stream carrying one would be
-    // routed by somebody else's session membership.
-    expect(viewer.binary[0]!.header.sessionId).toBeUndefined();
+    // routed by somebody else's session membership — true of the snapshot as much as the delta.
+    for (const frame of viewer.binary) expect(frame.header.sessionId).toBeUndefined();
+    bridge.dispose();
+  });
+
+  it("sends its snapshot as bytes with no session id, which the protocol enforces", () => {
+    // The invariant the snapshot type inherits rather than re-states: `BinaryFrameHeader` refuses a
+    // `sessionId` on anything prefixed `shell.`, so the frame below could not be built otherwise.
+    const { bridge, channel } = shellBridge();
+    const viewer = sink({ binary: true });
+    channel.emit("shell screen");
+    bridge.attach("c-1", viewer.subscriber);
+    expect(viewer.frames.some((f) => f.type === "shell.snapshot")).toBe(false);
+    const frame = viewer.binary[0] as { header: BinaryFrameHeaderMsg; payload: Uint8Array };
+    expect(frame.header).toEqual({
+      type: "shell.snapshot", requestId: "shell:t-1", seq: 0, cols: 80, rows: 24,
+    });
+    expect(frame.header.sessionId).toBeUndefined();
+    expect(Buffer.from(frame.payload).toString("utf8")).toBe("shell screen");
+    expect(decodeBinaryFrame(encodeBinaryFrame(frame.header, frame.payload))?.header.type).toBe("shell.snapshot");
     bridge.dispose();
   });
 

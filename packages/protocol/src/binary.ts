@@ -33,6 +33,29 @@ const BinaryFrameHeaderShape = z.object({
    * follow — this is where P2's errno -> FileSystemProviderError mapping travels (§3).
    */
   error: z.string().min(1).optional(),
+  /**
+   * Terminal geometry, for the one payload that is a *screen* rather than a stream: a snapshot.
+   *
+   * This header was a closed schema with nowhere to put these, which is the whole reason the
+   * snapshot — the single largest frame in a terminal channel, a whole ring-load where an output
+   * frame is one redraw — stayed on the base64 path while every delta after it moved to bytes.
+   *
+   * **Optional, and meaningless on anything but a snapshot frame.** They are not a general extension
+   * point: `contentType` is where an advisory description of a payload belongs. They are here because
+   * a snapshot's bytes are uninterpretable without the size a viewer letterboxes against, so shipping
+   * them separately would mean a client had to correlate two frames to render one screen.
+   *
+   * Bounded exactly as {@link TerminalAxis} and the shell's `Cols`/`Rows` are, and for the same
+   * reason: a header is parsed before anything has been authorized, and a renderer allocating a grid
+   * from an unbounded number is a caller choosing how much a client allocates.
+   */
+  cols: z.number().int().positive().max(1000).optional(),
+  rows: z.number().int().positive().max(1000).optional(),
+  /**
+   * The ring dropped bytes the snapshot would otherwise have started from, so the screen is a best
+   * effort. Carries `PtySnapshot.truncated` / `ShellSnapshot.truncated` on the byte path.
+   */
+  truncated: z.boolean().optional(),
 });
 
 /**

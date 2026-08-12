@@ -81,6 +81,11 @@ describe("daemon control surface", () => {
       capabilities: [],
       bindings: [],
     });
+    // An injected host has no adapter registry to ask, so the daemon says **nothing** about modes
+    // rather than sending `adapters: []` — which on the wire means "this machine can execute no mode
+    // at all" (see `MachineCapability`). The relay uplink omits it under the same rule, and a daemon
+    // must not describe itself one way locally and another way remotely.
+    expect("adapters" in info).toBe(false);
     expect(record?.port).toBe(handle.port);
     expect(Date.parse(info.startedAt)).not.toBeNaN();
     expect(info.cadreVersion.length).toBeGreaterThan(0);

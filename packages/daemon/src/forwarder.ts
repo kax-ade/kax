@@ -4,7 +4,7 @@ import {
   PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
   type BinaryFrameHeaderMsg,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
-  type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
+  type MachineCapability, type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
 import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
 import type { WriterLease } from "@cadre/protocol";
@@ -36,6 +36,15 @@ export interface RelayForwarderOptions {
   listLocalPresence?: () => PresenceMsg[];
   /** 5a: machine capability advertisement, evaluated on every connect. */
   capabilities?: () => Vendor[];
+  /**
+   * The `(vendor, mode)` refinement of {@link capabilities}, evaluated on the same connect.
+   *
+   * **Omitted from the hello when it would be empty**, and that is the compatibility contract rather
+   * than tidiness: `adapters` is optional on the wire and absent means "this daemon does not
+   * advertise modes", so a daemon with nothing to say must say nothing. Sending `[]` would tell a
+   * relay and every client that the machine can execute no mode at all.
+   */
+  adapters?: () => MachineCapability[];
   /** 0c: inject relay-merged presence into the local broadcast (manager.emitExternalPresence). */
   emitExternalPresence?: (msg: PresenceMsg) => void;
   /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
@@ -198,8 +207,10 @@ export class RelayForwarder {
       const sessions = summaries.map((summary) => this.toRegistrySession(summary));
       // The lease rides hello because this socket authenticated with the machine keypair:
       // it is the only channel on which the relay may raise the fencing high-water mark.
+      const adapters = this.options.adapters?.() ?? [];
       socket.emit("uplink", {
         type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [],
+        ...(adapters.length === 0 ? {} : { adapters }),
         ...(this.lease ?? {}),
       });
       for (const presence of this.options.listLocalPresence?.() ?? []) {
