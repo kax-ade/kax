@@ -19,13 +19,27 @@ import type { StoreApi } from "zustand/vanilla";
  */
 class FakeSink implements TerminalSink {
   readonly writes: string[] = [];
+  readonly resizes: { cols: number; rows: number }[] = [];
   readonly log: string[] = [];
   disposed = false;
   themes = 0;
   focused = 0;
   private handler: ((data: string) => void) | undefined;
 
-  constructor(readonly cols: number, readonly rows: number) {}
+  constructor(public cols: number, public rows: number) {}
+
+  /**
+   * Mutable, because an agent PTY resizes now (`pty.resize`). A sink whose grid was fixed at
+   * construction would make every assertion about a resize pass against a screen that never moved -
+   * and the resizes are recorded, because "was it resized in place or rebuilt" is exactly the
+   * question this file has to answer.
+   */
+  resize(cols: number, rows: number): void {
+    this.cols = cols;
+    this.rows = rows;
+    this.log.push(`resize:${cols}x${rows}`);
+    this.resizes.push({ cols, rows });
+  }
 
   write(bytes: Uint8Array): void {
     const chunk = new TextDecoder().decode(bytes);
@@ -47,8 +61,16 @@ class FakeSink implements TerminalSink {
   applyTheme(): void {
     this.themes += 1;
   }
+  /**
+   * Derived from the grid rather than fixed, so a *bigger* grid really is a bigger picture.
+   *
+   * 10 x 16.67 per cell, which is 800x400 at the 80x24 every test starts from - the number the
+   * letterbox assertions were written against. Fixed, it would make a 480-column screen measure
+   * exactly as wide as an 80-column one, and "this screen does not fit the pane" would be
+   * unreachable.
+   */
   naturalSize(): { width: number; height: number } {
-    return { width: 800, height: 400 };
+    return { width: this.cols * 10, height: (this.rows * 400) / 24 };
   }
   dispose(): void {
     this.disposed = true;
@@ -77,11 +99,40 @@ interface Harness {
   resyncs: number;
   detaches: number;
   keystrokes: string[];
+  /** Every `pty.resize` this view sent - the wire half of "the terminal follows the pane". */
+  resizes: { cols: number; rows: number }[];
   createSink: TerminalSinkFactory;
 }
 
-function harness(summary: Partial<SessionSummary> = {}): Harness {
+/**
+ * Who this client is, so a turn held by `VIEWER_USER_ID` is "mine" and anything else is somebody
+ * else's. The store's default, named rather than repeated as a literal.
+ */
+const VIEWER_USER_ID = "me";
+
+/**
+ * Make every element measure zero, as a hidden pane does.
+ *
+ * The file-level stub reports 1200x800 for everything (see below); this reverses it for one test.
+ * Returns the restore rather than relying on `afterEach`, so a failure cannot leave the rest of the
+ * file measuring nothing.
+ */
+function unlaidOut(): () => void {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 0 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 0 });
+  return () => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  };
+}
+
+function harness(
+  summary: Partial<SessionSummary> = {},
+  turn?: { holder: string },
+  role?: "owner" | "collaborator" | "observer",
+): Harness {
   const store = createSessionStore();
+  store.getState().setUserId(VIEWER_USER_ID);
   store.getState().applyEvent({
     type: "session.lifecycle",
     sessionId: "s-1",
@@ -100,6 +151,23 @@ function harness(summary: Partial<SessionSummary> = {}): Harness {
       ...summary,
     },
   });
+  // This viewer's role, which decides whether they may resize at all.
+  if (role) {
+    store.getState().applyEvent({
+      type: "presence",
+      sessionId: "s-1",
+      viewers: [{ userId: VIEWER_USER_ID, name: "Me", role }],
+    });
+  }
+  // Who holds the keyboard, which is what decides whether this view may resize the terminal.
+  if (turn) {
+    store.getState().applyEvent({
+      type: "turn",
+      sessionId: "s-1",
+      holder: { userId: turn.holder, name: turn.holder },
+      expiresAt: "2126-08-10T10:00:00Z",
+    });
+  }
 
   const listeners = new Set<(frame: PtyFrame) => void>();
   const state = {
@@ -108,6 +176,7 @@ function harness(summary: Partial<SessionSummary> = {}): Harness {
     resyncs: 0,
     detaches: 0,
     keystrokes: [] as string[],
+    resizes: [] as { cols: number; rows: number }[],
   };
 
   const controller = {
@@ -124,6 +193,9 @@ function harness(summary: Partial<SessionSummary> = {}): Harness {
     },
     sendPtyInput(_sessionId: string, dataB64: string) {
       state.keystrokes.push(new TextDecoder().decode(decodeBase64(dataB64)));
+    },
+    resizePty(_sessionId: string, cols: number, rows: number) {
+      state.resizes.push({ cols, rows });
     },
   } as unknown as Controller;
 
@@ -154,6 +226,9 @@ function harness(summary: Partial<SessionSummary> = {}): Harness {
     },
     get keystrokes() {
       return state.keystrokes;
+    },
+    get resizes() {
+      return state.resizes;
     },
   };
 }
@@ -248,15 +323,13 @@ describe("the terminal view", () => {
     expect(screen.getByLabelText("terminal pending").textContent).toMatch(/Waiting for the terminal/);
   });
 
-  it("builds the terminal at the size the snapshot names, and replays it onto a cleared screen", async () => {
+  it("builds the terminal on the first snapshot and replays it onto a cleared screen", async () => {
     const h = harness();
     mount(h);
     await deliver(h, snapshot({ cols: 120, rows: 30 }));
 
     await waitFor(() => expect(h.sinks).toHaveLength(1));
     const sink = h.sinks[0]!;
-    // §7.3: the size is the *binding's*, taken from the snapshot, never from the pane.
-    expect({ cols: sink.cols, rows: sink.rows }).toEqual({ cols: 120, rows: 30 });
     // A snapshot is a screen, not a delta, so it is preceded by a reset.
     expect(sink.log[0]).toBe("reset");
     expect(sink.screen()).toBe("$ ");
@@ -324,50 +397,52 @@ describe("the terminal view", () => {
     expect(h.sinks[0]!.screen()).toBe("whole screen");
   });
 
-  it("rebuilds the terminal when the binding's size changes, and shows the new screen", async () => {
-    // The size belongs to the binding, so a snapshot naming a different one is a different binding -
-    // and an 80-column terminal cannot render a 120-column screen without resizing, which §7.3 forbids.
-    const h = harness();
+  it("resizes in place when the screen changes shape, rather than rebuilding the terminal", async () => {
+    /**
+     * **The behaviour this replaced is the interesting part.** A snapshot at a new size used to mean
+     * a *different binding*, because an agent PTY's size was fixed for its life - so the view
+     * disposed its renderer and built another. The daemon now re-broadcasts a snapshot after every
+     * `pty.resize`, so rebuilding would tear the terminal down on every drag of a splitter: the
+     * screen would flash, and the keyboard focus of whoever was typing would go with it.
+     */
+    const h = harness({}, { holder: "someone-else" });
     mount(h);
     await deliver(h, snapshot({ cols: 80, rows: 24, seq: -1, dataB64: "" }));
     await waitFor(() => expect(h.sinks).toHaveLength(1));
+    const sink = h.sinks[0]!;
 
     await deliver(h, snapshot({ cols: 120, rows: 30, seq: 3, dataB64: encodeBase64(new TextEncoder().encode("wide")) }));
 
-    await waitFor(() => expect(h.sinks).toHaveLength(2));
-    expect(h.sinks[0]!.disposed).toBe(true);
-    expect({ cols: h.sinks[1]!.cols, rows: h.sinks[1]!.rows }).toEqual({ cols: 120, rows: 30 });
-    // The queued snapshot is what the new terminal comes up showing; draining it into the terminal
-    // being disposed would have lost it.
-    expect(h.sinks[1]!.screen()).toBe("wide");
+    expect(h.sinks).toHaveLength(1);
+    expect(sink.disposed).toBe(false);
+    expect({ cols: sink.cols, rows: sink.rows }).toEqual({ cols: 120, rows: 30 });
+    expect(sink.screen()).toBe("wide");
   });
 
   /**
-   * The race between a size change and the output behind it.
+   * A size change and the output behind it, in one macrotask - two socket frames in one tick is the
+   * ordinary case, not a rare one.
    *
-   * A snapshot at a new size rebuilds the terminal, and the rebuild is asynchronous - so a `pty.output`
-   * arriving in the *same* macrotask (two socket frames in one tick is the ordinary case) reaches the
-   * drain while `sinkRef` still points at the terminal being disposed. Drained there, the snapshot is
-   * consumed and the replacement comes up blank. Found by review, not by the first version of the test
-   * above, which delivered no delta during the rebuild.
+   * This used to be a race with a real victim: the rebuild was asynchronous, so the delta reached
+   * the drain while `sinkRef` still pointed at the terminal being disposed, the snapshot was
+   * consumed there, and the replacement came up blank. Resizing in place removes the window
+   * entirely - there is only ever one terminal - so this pins that both frames land in it, in
+   * order, rather than pinning the guard that used to be needed.
    */
-  it("does not feed the terminal being replaced, so the new one comes up with the screen", async () => {
-    const h = harness();
+  it("keeps a delta that arrives in the same turn as a resize, in order", async () => {
+    const h = harness({}, { holder: "someone-else" });
     mount(h);
     await deliver(h, snapshot({ cols: 80, rows: 24, seq: -1, dataB64: "" }));
     await waitFor(() => expect(h.sinks).toHaveLength(1));
 
-    // Both frames in one turn, before React can run the rebuild effect.
     await deliver(
       h,
       snapshot({ cols: 120, rows: 30, seq: 0, dataB64: encodeBase64(new TextEncoder().encode("wide screen")) }),
       output(1, " and more"),
     );
 
-    await waitFor(() => expect(h.sinks).toHaveLength(2));
-    expect(h.sinks[1]!.screen()).toBe("wide screen and more");
-    // Nothing was written into the outgoing terminal after its last legitimate byte.
-    expect(h.sinks[0]!.screen()).toBe("");
+    expect(h.sinks).toHaveLength(1);
+    expect(h.sinks[0]!.screen()).toBe("wide screen and more");
   });
 
   it("sends keystrokes as bytes and never echoes them itself (§7.2 R2)", async () => {
@@ -466,19 +541,131 @@ describe("the terminal view", () => {
     expect(failure.textContent).toContain("no WebGL, no canvas, no luck");
   });
 
-  it("fits the fixed screen to the pane it is in, and never resizes the terminal", async () => {
+  /**
+   * The four tests below are the multi-viewer answer, stated as behaviour: **the turn-lease holder
+   * drives the size and everyone else letterboxes**, which is the same rule that decides who may
+   * type. The daemon enforces it too (`manager.ts`'s `ptyResize`); these pin the client half, which
+   * is what keeps the ordinary case from being a message the daemon throws away.
+   */
+  it("fits the terminal to its pane and tells the daemon, when this viewer may drive it", async () => {
     const h = harness();
     const view = mount(h);
     await deliver(h, snapshot());
     await waitFor(() => expect(h.sinks).toHaveLength(1));
 
+    // The pane is 1200x800 and the fake terminal renders its 80x24 grid at 800x400, so a cell is
+    // 10 x 16.67 and the pane holds 120 x 48 of them.
+    await waitFor(() => expect(h.resizes.at(-1)).toEqual({ cols: 120, rows: 48 }));
+    expect(h.sinks[0]!.resizes.at(-1)).toEqual({ cols: 120, rows: 48 });
     const frame = view.container.querySelector("[data-terminal-scale]");
-    // The binding's size, unchanged: nothing was reflowed to the 1200x800 pane.
+    expect(frame?.getAttribute("data-terminal-cols")).toBe("120");
+    expect(frame?.getAttribute("data-terminal-rows")).toBe("48");
+    // No letterbox: the grid *is* the pane now, so magnifying it would blur every glyph to reclaim
+    // the fraction of a cell that flooring left over.
+    expect(Number(frame?.getAttribute("data-terminal-scale"))).toBe(1);
+  });
+
+  it("does not resize a terminal somebody else is typing in - it letterboxes instead", async () => {
+    // The failure this prevents is not cosmetic: a reflow moves the line the holder is reading and
+    // re-wraps what they have written, from a pane they cannot see.
+    const h = harness({}, { holder: "someone-else" });
+    const view = mount(h);
+    await deliver(h, snapshot());
+    await waitFor(() => expect(h.sinks).toHaveLength(1));
+
+    expect(h.resizes).toEqual([]);
+    expect(h.sinks[0]!.resizes).toEqual([]);
+    const frame = view.container.querySelector("[data-terminal-scale]");
     expect(frame?.getAttribute("data-terminal-cols")).toBe("80");
-    expect(frame?.getAttribute("data-terminal-rows")).toBe("24");
-    // 800x400 of terminal in 1200x800 of pane, height-limited: exactly 1.5. A missing measurement
-    // effect leaves the initial 1 here, which is what makes this assertion able to fail at all.
+    // 800x400 of terminal in 1200x800 of pane, height-limited: exactly 1.5.
     await waitFor(() => expect(Number(frame?.getAttribute("data-terminal-scale"))).toBeCloseTo(1.5, 5));
+  });
+
+  it("drives the size while this viewer holds the keyboard themselves", async () => {
+    const h = harness({}, { holder: VIEWER_USER_ID });
+    mount(h);
+    await deliver(h, snapshot());
+    await waitFor(() => expect(h.sinks).toHaveLength(1));
+    await waitFor(() => expect(h.resizes.at(-1)).toEqual({ cols: 120, rows: 48 }));
+  });
+
+  it("does not resize as an observer, even with the keyboard free", async () => {
+    /**
+     * The role is not only the daemon's business here, and that is the point.
+     * `manager.ts` refuses an observer's resize - reflowing a TUI is writing to it - but this view
+     * reflows its **own** renderer before asking, so a client that only checked the lease would
+     * leave an observer rendering the child's bytes into a grid the child never adopted, for as
+     * long as the session lasted. (The daemon answers a refusal with the current screen, so it
+     * would be repaired; this is what stops it happening.)
+     */
+    const h = harness({}, undefined, "observer");
+    mount(h);
+    await deliver(h, snapshot());
+    await waitFor(() => expect(h.sinks).toHaveLength(1));
+    expect(h.resizes).toEqual([]);
+    expect(h.sinks[0]!.resizes).toEqual([]);
+  });
+
+  it("scales a screen that does not fit, even while it is the one driving", async () => {
+    /**
+     * **The case a flat "the driver never letterboxes" got wrong.** With the lease free every
+     * viewer may drive, so the last resize to reach the daemon wins - and a pane that lost that
+     * race is showing somebody else's larger grid while believing it fitted this box itself. Pinned
+     * to 1 that screen is clipped, and a clipped terminal hides the line the agent is asking its
+     * question on. Above 1 the pin stands, which the test above asserts.
+     */
+    const h = harness();
+    const view = mount(h);
+    await deliver(h, snapshot());
+    await waitFor(() => expect(h.sinks).toHaveLength(1));
+    const frame = view.container.querySelector("[data-terminal-scale]");
+    await waitFor(() => expect(Number(frame?.getAttribute("data-terminal-scale"))).toBe(1));
+
+    // Somebody else's resize, arriving as the snapshot the daemon broadcasts: a grid four times
+    // this pane's width, which the fake renders at four times the pixels.
+    await deliver(h, snapshot({ cols: 480, rows: 192, seq: 4 }));
+
+    await waitFor(() => expect(Number(frame?.getAttribute("data-terminal-scale"))).toBeLessThan(1));
+  });
+
+  it("says nothing about a renderer that has not been laid out either", async () => {
+    // The second route to the same 1x1: a frame *with* area whose terminal has not measured itself
+    // yet. `cellSizeOf` returns zero, `fitToBox` floors it, and guarding only the pane would let
+    // that 1x1 reach the daemon and shrink a screen several people are watching.
+    const h = harness();
+    const unmeasured: TerminalSinkFactory = async (host, options) => {
+      const sink = await h.createSink(host, options);
+      sink.naturalSize = () => ({ width: 0, height: 0 });
+      return sink;
+    };
+    render(
+      <AppProvider value={{ store: h.store, controller: h.controller }}>
+        <TerminalView sessionId="s-1" createSink={unmeasured} />
+      </AppProvider>,
+    );
+    await deliver(h, snapshot());
+    await waitFor(() => expect(h.sinks).toHaveLength(1));
+    expect(h.resizes).toEqual([]);
+  });
+
+  it("says nothing about a pane that has not been laid out, rather than 1x1", async () => {
+    /**
+     * `fitToBox` floors a zero box to 1x1 because `xterm.resize(0, 0)` throws and the protocol
+     * rejects a zero axis - but 1x1 is a *measurement* in the caller, and sending it would shrink a
+     * screen several people are watching to one cell because a tab was hidden. A hidden pane
+     * measures zero (VS Code hides an inactive one with `display: none`), so this is the ordinary
+     * case rather than a corner of it.
+     */
+    const h = harness();
+    const restore = unlaidOut();
+    try {
+      mount(h);
+      await deliver(h, snapshot());
+      await waitFor(() => expect(h.sinks).toHaveLength(1));
+      expect(h.resizes).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 
   it("repaints in the new palette when the theme changes under it", async () => {

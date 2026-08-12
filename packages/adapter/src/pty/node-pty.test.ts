@@ -86,20 +86,31 @@ describe("a real PTY", () => {
     handle.kill();
   }, 40_000);
 
-  it("refuses a resize: the operation §7.3 rejected is not on the surface", async () => {
+  /**
+   * **The inverse of the test that used to be here, against a real PTY.**
+   *
+   * It read "refuses a resize: the operation §7.3 rejected is not on the surface", and asserted that
+   * `channel.resize` was undefined and that no key matching /resize/ existed - because exposing it
+   * "would make one viewer's pane drag reflow every other viewer's screen". node-pty's own `IPty`
+   * could always do it; CADRE chose not to, and charged a T1 restart of the agent for a size change
+   * instead. `pty.resize` reverses the choice and moves the arbitration to `cadred`, where the turn
+   * lease decides who may - so the channel carries the operation and the *daemon* decides who calls
+   * it.
+   */
+  it("resizes a real PTY, and reports the size it moved to", async () => {
     const handle = spawnPty({
       file: process.execPath, args: [childScript()], cwd: process.cwd(), cols: 81, rows: 25,
     });
     try {
-      // node-pty's own IPty *can* resize. Exposing it would make one viewer's pane drag reflow every
-      // other viewer's screen, which is exactly what §7.3 forbids — so the channel does not carry it,
-      // and the size stays what the binding was created with.
-      const surface = handle.channel as unknown as Record<string, unknown>;
-      expect(surface.resize).toBeUndefined();
-      expect(Object.keys(surface).some((key) => /resize/i.test(key))).toBe(false);
-      handle.channel.write(new Uint8Array(Buffer.from("x", "utf8")));
-      await settle(200);
       expect([handle.channel.cols, handle.channel.rows]).toEqual([81, 25]);
+
+      handle.channel.resize?.(133, 41);
+      await settle(200);
+
+      // Read back from the process, which is the assertion that can fail: a channel that captured
+      // its size at spawn still answers 81x25 here, and every viewer would letterbox against a
+      // screen the child no longer has.
+      expect([handle.channel.cols, handle.channel.rows]).toEqual([133, 41]);
     } finally {
       handle.kill();
     }
@@ -195,6 +206,7 @@ describe("a real PTY", () => {
         onExit: () => ({ dispose() {} }),
         write() {},
         kill() {},
+        resize() {},
       }),
     });
     try {
@@ -212,6 +224,76 @@ describe("a real PTY", () => {
     }
   });
 
+  /**
+   * `resize`, and the getters that make it observable.
+   *
+   * **This channel deliberately had no resize.** §7.3 fixed an agent PTY's size when the binding was
+   * created and had every viewer letterbox against it, so a size change was a new binding and the
+   * daemon priced it as a restart of the agent. `pty.resize` retires that, and the half that is easy
+   * to get wrong is not the call - it is `cols`/`rows`: captured at spawn rather than read back, they
+   * would report the geometry the child was born at forever, and every viewer would letterbox
+   * against a screen that had moved.
+   */
+  it("resizes the child, and reports the size it is on rather than the one it was born at", () => {
+    const sizes: { cols: number; rows: number }[] = [];
+    setNodePtyForTest({
+      spawn: () => {
+        const child = {
+          pid: 1,
+          cols: 80,
+          rows: 24,
+          onData: () => ({ dispose() {} }),
+          onExit: () => ({ dispose() {} }),
+          write() {},
+          kill() {},
+          resize(cols: number, rows: number) {
+            sizes.push({ cols, rows });
+            child.cols = cols;
+            child.rows = rows;
+          },
+        };
+        return child;
+      },
+    });
+    try {
+      const handle = spawnPty({ file: "x", args: [], cwd: ".", cols: 80, rows: 24 });
+      expect([handle.channel.cols, handle.channel.rows]).toEqual([80, 24]);
+
+      handle.channel.resize?.(160, 48);
+
+      expect(sizes).toEqual([{ cols: 160, rows: 48 }]);
+      expect([handle.channel.cols, handle.channel.rows]).toEqual([160, 48]);
+    } finally {
+      setNodePtyForTest(undefined);
+    }
+  });
+
+  it("swallows a resize of a PTY whose child has already gone", () => {
+    // A resize of a dead PTY throws on some platforms, and the terminal is ending either way - a
+    // failed `SIGWINCH` is not a reason to take the caller down with it. `shell.ts` says the same.
+    let exit: ((event: { exitCode: number }) => void) | undefined;
+    setNodePtyForTest({
+      spawn: () => ({
+        pid: 1, cols: 80, rows: 24,
+        onData: () => ({ dispose() {} }),
+        onExit: (listener: (event: { exitCode: number }) => void) => { exit = listener; return { dispose() {} }; },
+        write() {},
+        kill() {},
+        resize() { throw new Error("pty is dead"); },
+      }),
+    });
+    try {
+      const handle = spawnPty({ file: "x", args: [], cwd: ".", cols: 80, rows: 24 });
+      // Before the exit is observed: the throw itself must not escape.
+      expect(() => handle.channel.resize?.(100, 30)).not.toThrow();
+      handle.onExit(() => {});
+      exit?.({ exitCode: 0 });
+      expect(() => handle.channel.resize?.(120, 36)).not.toThrow();
+    } finally {
+      setNodePtyForTest(undefined);
+    }
+  });
+
   it("omits pause and resume for a process that has neither, rather than throwing from a pressure check", () => {
     // The daemon calls these from a periodic check while it believes the channel is paused. A channel
     // that advertised a method its process does not have would turn a backpressure decision into an
@@ -223,6 +305,7 @@ describe("a real PTY", () => {
         onExit: () => ({ dispose() {} }),
         write() {},
         kill() {},
+        resize() {},
       }),
     });
     try {

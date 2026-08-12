@@ -14,6 +14,7 @@
  */
 
 import type { PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@cadre/protocol";
 
 /** A frame off the wire: exactly the two message types the terminal channel delivers. */
 export type PtyFrame = PtySnapshotMsg | PtyOutputMsg;
@@ -164,4 +165,55 @@ export function letterboxScale(
   if (natural.width <= 0 || natural.height <= 0) return 1;
   if (container.width <= 0 || container.height <= 0) return 1;
   return Math.min(MAX_LETTERBOX_SCALE, container.width / natural.width, container.height / natural.height);
+}
+
+/**
+ * How many cells fit in a box.
+ *
+ * **Both kinds of terminal need this, which is why it lives here.** It was written for the shell,
+ * where the honest answer has always been to give the program the size of the space it is shown in;
+ * an agent PTY letterboxed instead, because §7.3 made its grid a property of the binding. With
+ * `pty.resize` the two answer the same way — the view that is *driving* the terminal fits it to its
+ * pane, and the views that are not still letterbox a picture of the result
+ * ({@link letterboxScale}).
+ *
+ * Three properties, each of which is a real failure if missing:
+ *
+ * - **At least 1x1.** A pane that has not been laid out measures zero; `xterm.resize(0, 0)` throws,
+ *   and a `shell.resize` or `pty.resize` of 0 is rejected by the protocol's own bounds.
+ * - **Capped** at the protocol's maximum, so a very large window cannot ask the daemon to allocate a
+ *   screen buffer of an arbitrary size.
+ * - **Floored**, never rounded: a rounded-up column is one the renderer draws and the program
+ *   believes it has, half of it outside the box.
+ */
+export function fitToBox(
+  box: { width: number; height: number },
+  cell: { width: number; height: number },
+): { cols: number; rows: number } {
+  if (!(cell.width > 0) || !(cell.height > 0)) return { cols: 1, rows: 1 };
+  return {
+    cols: clamp(Math.floor(box.width / cell.width), MAX_TERMINAL_COLS),
+    rows: clamp(Math.floor(box.height / cell.height), MAX_TERMINAL_ROWS),
+  };
+}
+
+function clamp(value: number, max: number): number {
+  if (!Number.isFinite(value) || value < 1) return 1;
+  return Math.min(value, max);
+}
+
+/**
+ * One cell's size, derived from a rendered grid.
+ *
+ * Read this way rather than from xterm's internals because the internals are private: `naturalSize`
+ * is the terminal's own measured pixel box and the grid it was built at is known, so their ratio is
+ * the cell — using only the public surface, and staying correct if the font or the zoom changes.
+ * Zero when the terminal has not been laid out, which {@link fitToBox} reads as "do not resize".
+ */
+export function cellSizeOf(
+  natural: { width: number; height: number },
+  grid: { cols: number; rows: number },
+): { width: number; height: number } {
+  if (grid.cols < 1 || grid.rows < 1) return { width: 0, height: 0 };
+  return { width: natural.width / grid.cols, height: natural.height / grid.rows };
 }

@@ -4,10 +4,14 @@
  * The bug this spec was written for: a user with the app open asked "where is the terminal / chat
  * switch, I cannot find it". Their daemon's roster held 35 conversations, 34 of them `human-started`
  * mirrors and the one app-managed session `ended`; the single running one was a mirror. The only
- * entry point to PTY mode in the whole client is `EnterTerminalAction` ("Run in a terminal…") in the
- * session view bar, and it renders only when `canEnterPty` holds - app-managed, running, not an
- * observer, binding mode known. So **no session they had could render it**, the view bar collapsed to
- * `null`, and nothing on screen named a terminal or said why there was none.
+ * entry point to PTY mode in the whole client was a "Run in a terminal…" button in the session view
+ * bar, and it rendered only when `canEnterPty` held - app-managed, running, not an observer, binding
+ * mode known. So **no session they had could render it**, the view bar collapsed to `null`, and
+ * nothing on screen named a terminal or said why there was none.
+ *
+ * The entry point is now the `Chat | Terminal` switch itself - asking for the view is the request,
+ * and the rebind rides along - so what this spec looks for is that switch rather than a button. The
+ * refusals it checks are unchanged, because the daemon still enforces every one of them.
  *
  * Every existing gate for the button, the dialog and the switch seeds `mode` straight into the store
  * (`scenarios/registry.tsx`, `SessionPanel.test.tsx`), which is why a roster that never satisfies the
@@ -190,7 +194,7 @@ test("a session the daemon really started offers the way into a terminal", async
 
   await expect(page.getByText(SPAWNED_LINE)).toBeVisible({ timeout: 20_000 });
   // The affordance itself, on a summary whose `mode` came from the daemon's own `applyBinding`.
-  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeVisible();
 });
 
 /**
@@ -205,7 +209,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   await openSession(page, MIRRORED);
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toHaveCount(0);
 
   const note = page.getByRole("note", { name: "terminal unavailable" });
   await expect(note, "an occupied session offers no terminal and says nothing about it").toBeVisible();
@@ -253,26 +257,26 @@ test("an occupied session names the process, and taking it over runs it here in 
   expect(awakened.mode, "an awakened conversation must be rebindable").toBe("sdk");
   rename(awakened.sessionId, TAKEN_OVER);
   await openSession(page, TAKEN_OVER);
-  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeVisible({ timeout: 20_000 });
 });
 
 /**
  * **Dead**: nothing is running the conversation, and that is the state the old model could not
  * represent at all - `human-started` made it read-only forever, so writing to it needed a ritual.
  *
- * There is no take-over to press, because there is nothing to take it from. The pane says what will
- * happen instead, and the composer is live.
+ * There is no take-over to press, because there is nothing to take it from - and there is no
+ * warning either, because there is nothing to warn about. The pane used to say "Nothing is running
+ * this conversation. Opening a terminal resumes it here, in place", which was a promise with no
+ * control behind it: `canEnterPty` required `alive`, so a dead session had no terminal entry at all.
+ * The sentence is gone and the control is there, which is the direction that closes the gap.
  */
-test("a dead session offers no take-over, and says typing will resume it here", async ({ page }) => {
+test("a dead session offers the terminal itself, with nothing to take over and nothing to warn about", async ({ page }) => {
   await bootAgainstRealDaemon(page, null);
   await openSession(page, MIRRORED);
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
-  const note = page.getByRole("note", { name: "terminal unavailable" });
-  await expect(note).toBeVisible();
-  await expect(note).toContainText(/Nothing is running this conversation/i);
-  // No process to stop, so nothing offers to stop one.
-  await expect(note.getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("note", { name: "terminal unavailable" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeVisible();
   // And it is not read-only: the composer takes input, which is what awakens it.
   await expect(page.getByPlaceholder("Type a message...")).toBeVisible();
 });

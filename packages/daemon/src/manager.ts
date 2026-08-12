@@ -495,6 +495,9 @@ export class SessionManager {
       case "pty.input":
         this.ptyInput(command, ctx);
         return;
+      case "pty.resize":
+        this.ptyResize(command, ctx);
+        return;
     }
   }
 
@@ -1480,6 +1483,80 @@ export class SessionManager {
       }
     }
     bridge.write(bytes);
+  }
+
+  /**
+   * Fit the terminal to the pane of whoever is driving it (§7.3, as amended by `pty.resize`).
+   *
+   * **Two gates, and the second one is the whole multi-viewer answer.** An observer is refused for
+   * the reason they are refused a keystroke — reflowing a TUI is writing to it, and a read-only role
+   * that can change what the program draws is not read-only. Beyond that, the resize is applied when
+   * the turn lease is *free* or *this caller's*, which is deliberately the same rule that decides
+   * who may type: a person working in a terminal shapes the screen they are working in, and a viewer
+   * who is only watching must never reflow a TUI under somebody mid-sentence. Since typing claims
+   * the lease, "the person typing" and "the person who may resize" are the same person by
+   * construction, and a session nobody is typing in is shaped by whoever is looking at it.
+   *
+   * **It does not claim the lease**, and that is not an oversight. Claiming on resize would make
+   * *opening a pane* take the keyboard from everyone else — the exact defect
+   * {@link isTerminalReportOnly} exists to prevent one layer up, arriving by another door. Fitting a
+   * terminal is not an act of typing.
+   *
+   * **A refusal raises no error, but it is not silent: the caller is handed the screen as it
+   * actually is.** No notice, because a client only sends this when it believes the rule holds, so a
+   * refusal means it lost a race, and an error per refused resize would put a sentence on the pane
+   * every time a `ResizeObserver` fired during somebody else's turn. See `refuse` below for why
+   * silence alone would not do.
+   */
+  private ptyResize(command: Extract<ClientCommandMsg, { type: "pty.resize" }>, ctx: ReplyContext): void {
+    const bridge = this.ptyBridges.get(command.sessionId);
+    if (bridge === undefined) return;
+    const who = identityOf(ctx);
+    /**
+     * A refusal, answered with the screen as it actually is.
+     *
+     * Not an error - see the header - but not silence either, and this is the correction that
+     * matters: a client resizes its **own** renderer before asking, so a refused resize leaves that
+     * renderer on a grid the child never adopted, and every byte after it is drawn into the wrong
+     * shape until something else re-snapshots. A snapshot is exactly the sentence "the screen did
+     * not move", in the one language this channel already speaks, and it repairs the caller without
+     * telling anybody else anything.
+     */
+    const refuse = (): void => { ctx.reply(bridge.snapshot()); };
+    if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
+      refuse();
+      return;
+    }
+    const turn = this.turns.get(command.sessionId);
+    if (turn !== undefined && turn.holder.userId !== who.userId) {
+      refuse();
+      return;
+    }
+    // `resize` answers whether the channel had a size to change, so a bridge over a channel that
+    // does not resize is told no rather than left believing it happened - and no snapshot is
+    // broadcast claiming a geometry nothing moved to. The caller is corrected all the same, because
+    // it has already resized its own renderer for a change that did not happen.
+    if (!bridge.resize(command.cols, command.rows)) {
+      refuse();
+      return;
+    }
+    /**
+     * Keep the recorded binding describing the process.
+     *
+     * Read back from the bridge rather than echoed from the request, exactly as spawn and rebind do
+     * ("the size the PTY actually allocated, not the one that was asked for"): the channel is the
+     * authority. Left stale, `bindingOf` would report the geometry the process was *born* at, and
+     * `rebindTier` would then charge a T1 restart for a `{ cols }` that names the size the terminal
+     * is already running at - a restart to change nothing.
+     */
+    const binding = this.conversationOf.get(command.sessionId)?.binding;
+    if (binding !== undefined) {
+      binding.cols = bridge.cols;
+      binding.rows = bridge.rows;
+    }
+    // Everyone watching is told, because the screen they are letterboxing against just changed
+    // shape and nothing else on this channel would say so. Same answer `shell.resize` gives.
+    bridge.broadcastSnapshot();
   }
 
   /**

@@ -25,6 +25,7 @@ function noop(): Controller {
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),
+    resizePty: vi.fn(),
     openShell: vi.fn(),
     listShells: vi.fn(),
     shellAttach: vi.fn(() => () => {}),
@@ -344,14 +345,30 @@ describe("the chat | terminal | diff switch", () => {
 
   it("renders no switch at all for a session with only one view", () => {
     // A switch with one entry is noise: it offers no destination and says nothing the tab title does
-    // not. The "Run in a terminal…" action is a different thing and is still offered.
+    // not. An observer is the case that still has one - they may not rebind, so there is no terminal
+    // to go to and the note beside it says why.
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+    });
     panel(store, noop());
     expect(screen.queryByRole("group", { name: "session views" })).toBeNull();
-    expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
   });
 
-  it("offers the terminal only once the binding is a pty", () => {
+  it("offers the terminal as the way *in*, not only once the binding already is one", () => {
+    /**
+     * **The switch is the entry point now.** It used to list `Terminal` only while `mode === "pty"`,
+     * so reaching a terminal went through a separate "Run in a terminal…" button and its
+     * confirmation dialog - two controls for one destination, and the switch beside them implying
+     * the terminal did not exist. Asking for the view is the request; the rebind rides along.
+     */
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
+    panel(store, noop());
+    expect(views()).toEqual(["Chat", "Terminal"]);
+  });
+
+  it("still offers it once the binding is a pty", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop());
     expect(views()).toEqual(["Chat", "Terminal"]);
@@ -383,7 +400,9 @@ describe("the chat | terminal | diff switch", () => {
     expect(views()).toEqual(["Chat", "Terminal"]);
   });
 
-  it("switches the view by opening that session's tab of that kind", () => {
+  it("switches the view of this pane, without opening a second tab", () => {
+    // `onOpenView` is the pane's own setter (`workbench/panes.tsx`), not an `openEditor`. Chat and
+    // terminal are two views of one editor, so switching cannot produce a tab.
     const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const onOpenView = vi.fn();
     panel(store, noop(), { onOpenView });
@@ -392,6 +411,23 @@ describe("the chat | terminal | diff switch", () => {
   });
 });
 
+/**
+ * Entering PTY mode - **as a view switch, with no dialog in front of it**.
+ *
+ * The consent surface that used to live here ("Run this agent in a terminal?", with three
+ * consequences and a size picker) is gone, and the reasoning is worth recording because two of its
+ * three arguments expired rather than being overruled. Approvals no longer move into the TUI - a
+ * `PreToolUse` hook raises the same `permission_request`, so `PermissionPrompt`, 3c routing and 3e
+ * escalation all work in a terminal - and the size is no longer fixed, because `pty.resize` fits the
+ * terminal to the pane. What is left is that the agent process restarts *losslessly* and that the
+ * transcript arrives a block at a time, which is information rather than a decision, and is stated
+ * where the terminal opens.
+ *
+ * **What did not become silent is the one case that stops somebody else's process**, and that
+ * distinction is the whole of this block: `occupied` still shows a take-over control and still warns
+ * about the process it will stop. The daemon-side consent tier is untouched - the client still sends
+ * `acceptTier: "T1"`, and the daemon still computes the real tier and refuses anything above it.
+ */
 describe("entering PTY mode", () => {
   function panel(store: ReturnType<typeof createSessionStore>, controller: Controller, onOpenView = vi.fn()) {
     render(
@@ -402,101 +438,89 @@ describe("entering PTY mode", () => {
     return onOpenView;
   }
 
-  it("does not restart the agent on the first click - it asks", () => {
-    // The whole rule (§7.1): a T1 rebind tears the agent process down, so the click that causes it
-    // must be preceded by the user being told that. This is the test that fails if the button is ever
-    // wired straight to the rebind.
-    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-
-    expect(controller.enterPtyMode).not.toHaveBeenCalled();
-    expect(screen.getByText("Run this agent in a terminal?")).toBeDefined();
-    // The three consequences a user cannot discover afterwards. The approval one was
-    // `/Approvals move into the terminal/` until a `PreToolUse` hook brought the prompt back into
-    // CADRE; what a user still cannot discover is that an unanswered call is *refused*, so that is
-    // what the pin moved to rather than being deleted.
-    expect(screen.getByText(/The agent process restarts/)).toBeDefined();
-    expect(screen.getByText(/wait for an Allow \/ Deny in\s+CADRE/)).toBeDefined();
-    expect(screen.getByText(/refused if nobody answers/)).toBeDefined();
-    expect(screen.getByText(/only when a whole block finishes/)).toBeDefined();
-  });
-
-  it("rebinds and opens the terminal once the restart is accepted", () => {
+  it("rebinds and switches the view on one click, with nothing to confirm", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     const onOpenView = panel(store, controller);
 
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Restart in a terminal at/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
 
-    // Two operations, per §7.1: the rebind and the view switch. The size is part of the rebind (§7.3),
-    // and the default is the protocol's 80x24 rather than nothing.
-    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1", { cols: 80, rows: 24 });
+    // Both halves, in the order §7.1 sets out: the rebind (T1, restarts the process) and the view
+    // switch (free). No size: the terminal fits the pane it opens in.
+    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1");
     expect(onOpenView).toHaveBeenCalledWith("terminal");
   });
 
-  /**
-   * The size, chosen in the dialog that already exists (§7.3).
-   *
-   * It is a property of the binding being created and is fixed for its life, so the only moment it can
-   * be chosen for free is before the binding exists - and a second dialog for one act would be a second
-   * consent surface for the same restart. There is no continuous control anywhere here: a resize handle
-   * would restart the agent per drag frame, which is why viewers letterbox instead.
-   */
-  it("offers the terminal's size in the same dialog, and sends the one chosen", () => {
+  it("asks nothing, and offers no size to choose", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-    const sizes = screen.getByRole("radiogroup", { name: "terminal size" });
-    // The protocol default is the pre-selected one, so a reader who ignores this gets 80x24.
-    expect(screen.getByRole("radio", { name: /80 × 24/ }).getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click([...sizes.querySelectorAll("button")].find((b) => b.textContent?.includes("120"))!);
-    expect(screen.getByRole("radio", { name: /120 × 36/ }).getAttribute("aria-checked")).toBe("true");
-    // The button says what it will do, so the choice is confirmable without re-reading the list.
-    fireEvent.click(screen.getByRole("button", { name: "Restart in a terminal at 120 × 36" }));
-
-    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1", { cols: 120, rows: 36 });
+    panel(store, noop());
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    expect(screen.queryByText("Run this agent in a terminal?")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "terminal size" })).toBeNull();
   });
 
-  it("opens at the default again after a choice was abandoned", () => {
-    // A pane retargets to another session by changing props rather than remounting
-    // (`workbench/panes.tsx`), so a size held across opens is one the reader picked for a *different*
-    // conversation - and there is nothing on the second dialog to reveal that.
-    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-    fireEvent.click(screen.getByRole("radio", { name: /160 × 48/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-    expect(screen.getByRole("radio", { name: /80 × 24/ }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: /160 × 48/ }).getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("changes nothing when the restart is declined", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
+  it("awakens a dead conversation into a terminal, which nothing here used to offer", () => {
+    /**
+     * The gap this closes. `canEnterPty` used to require `alive`, so a conversation nothing was
+     * running offered no way into a terminal at all - while the note beside it read "opening a
+     * terminal resumes it here, in place", promising something no control on the pane could do. The
+     * daemon has always been able to: `doRebind` awakens a `dead` discovered conversation *into the
+     * mode asked for* rather than refusing.
+     */
+    const store = createSessionStore(); seed(store, "dead", { mode: undefined });
     const controller = noop();
     const onOpenView = panel(store, controller);
 
-    fireEvent.click(screen.getByRole("button", { name: /Run in a terminal/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
 
-    expect(controller.enterPtyMode).not.toHaveBeenCalled();
-    expect(onOpenView).not.toHaveBeenCalled();
+    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1");
+    expect(onOpenView).toHaveBeenCalledWith("terminal");
   });
 
-  it("does not offer it for a read-only mirror, whose process is not ours to restart", () => {
-    const store = createSessionStore(); seed(store, "occupied", { mode: undefined });
+  it("does not restart a second time when the switch is clicked again mid-rebind", () => {
+    /**
+     * The window this closes is real and short: the pane switches to the terminal view at once
+     * while the rebind is in flight, so for the second or two the restart takes the summary still
+     * says `sdk` and `canEnterPty` is still true. The current entry stays clickable on purpose - a
+     * disabled control leaves the tab order, and the entry the reader is *on* must stay reachable -
+     * so an impatient second click would have torn the agent down and started it again.
+     */
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
+    const controller = noop();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SessionPanel sessionId="s-1" kind="terminal" onOpenView={vi.fn()} />
+      </AppProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+
+    expect(controller.enterPtyMode).not.toHaveBeenCalled();
+  });
+
+  it("does not rebind a session that is already in a terminal - it just shows it", () => {
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
+    const controller = noop();
+    const onOpenView = panel(store, controller);
+
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+
+    // A rebind here would restart the agent to arrive where it already is.
+    expect(controller.enterPtyMode).not.toHaveBeenCalled();
+    expect(onOpenView).toHaveBeenCalledWith("terminal");
+  });
+
+  it("does not offer it for a session another process is running - that is a take-over", () => {
+    // **The distinction this whole change turns on.** Switching view is silent for a conversation
+    // that is ours or nobody's; stopping somebody else's process is not a view change, so it keeps
+    // a named control and the sentence that says what it will stop.
+    const store = createSessionStore();
+    seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
+    const note = screen.getByLabelText("terminal unavailable");
+    expect(note.textContent).toMatch(/pid 4821/);
+    expect(within(note).getByRole("button", { name: /take over/i })).toBeDefined();
   });
 
   it("does not offer it to an observer, who may not change the binding", () => {
@@ -506,7 +530,7 @@ describe("entering PTY mode", () => {
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
     });
     panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
   });
 
   it("does not offer it on an ended session, which has nothing to restart", () => {
@@ -516,21 +540,16 @@ describe("entering PTY mode", () => {
       summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "sdk" },
     });
     panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
   });
 
   it("does not offer it against a daemon that predates the split", () => {
-    // No `mode` on the summary means the daemon has no binding concept at all, so a rebind would be
-    // refused as an unknown command rather than doing anything.
+    // No `mode` on an `alive` summary means the daemon has no binding concept at all, so a rebind
+    // would be refused as an unknown command rather than doing anything. The mode is read only where
+    // it means something - while the session is alive - and `undefined` there keeps that one meaning.
     const store = createSessionStore(); seed(store, "alive");
     panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
-  });
-
-  it("does not offer it when the session is already in a terminal", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
   });
 });
 
@@ -622,11 +641,21 @@ describe("saying why there is no terminal", () => {
     expect(note()?.textContent).toMatch(/daemon/i);
   });
 
-  it("says nothing when the button is there to be pressed", () => {
+  it("says nothing when the switch is there to be pressed", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
-    expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();
     expect(note()).toBeNull();
+  });
+
+  it("says nothing about a dead conversation, which the switch now simply opens", () => {
+    // This used to read "Nothing is running this conversation. Opening a terminal resumes it here,
+    // in place" - a promise with no control behind it, because the terminal entry was hidden for a
+    // `dead` session. The control exists now, so the sentence is not needed.
+    const store = createSessionStore(); seed(store, "dead", { mode: undefined });
+    panel(store, noop());
+    expect(note()).toBeNull();
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();
   });
 
   it("says nothing when the session is already in a terminal - the switch is the answer", () => {
@@ -647,167 +676,18 @@ describe("saying why there is no terminal", () => {
 });
 
 /**
- * Changing the size of a terminal that is already running (§7.3, §4.1).
+ * **There is no "change the terminal's size" surface any more, and this note is what is left of it.**
  *
- * The same T1 rebind entering PTY mode is - the agent process is torn down and the CLI comes back
- * under a new pseudo-terminal - so it gets its own action and its own consent rather than being a
- * quiet control in the view bar. What it must never be is anything that looks continuous: the size is
- * a property of the binding and every viewer letterboxes against it, so a handle that restarted the
- * agent per drag frame would be worse than no control at all.
+ * A whole describe block lived here: a "Terminal size…" button, a confirmation naming the restart,
+ * a preset list marking the size the binding was on, and a refusal to restart for the size it was
+ * already running at. All of it existed because §7.3 made the size a property of the binding, so
+ * changing it was the same T1 rebind entering PTY mode is - the agent torn down and the CLI brought
+ * back under a new pseudo-terminal. `pty.resize` removes the premise: the terminal follows the pane
+ * of whoever may write to it, arbitrated by the turn lease, and costs a `SIGWINCH`.
+ *
+ * What replaced those tests is not nothing - it is `TerminalView.test.tsx`'s multi-viewer block,
+ * which pins the rule that decides whose pane wins.
  */
-describe("changing a running terminal's size", () => {
-  function panel(store: ReturnType<typeof createSessionStore>, controller: Controller, onOpenView = vi.fn()) {
-    render(
-      <AppProvider value={{ store, controller }}>
-        <SessionPanel sessionId="s-1" onOpenView={onOpenView} />
-      </AppProvider>,
-    );
-    return onOpenView;
-  }
-
-  it("is offered for a session running in a terminal", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    panel(store, noop());
-    expect(screen.getByRole("button", { name: /Terminal size/ })).toBeDefined();
-  });
-
-  it("is not offered for a session that is not in a terminal - there is no size to change", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
-    panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
-    // The other action is: entering PTY mode is where a size is chosen for a session that has none.
-    expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
-  });
-
-  it("names the size the binding is running at, once a snapshot has said so", () => {
-    // `SessionSummary` carries `mode` but not `cols`/`rows`, so a snapshot is the only source - which is
-    // why the label degrades to "Terminal size…" rather than claiming the 80x24 default.
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setPtySize("s-1", { cols: 120, rows: 36 });
-    panel(store, noop());
-    expect(screen.getByRole("button", { name: "Size: 120 × 36…" })).toBeDefined();
-  });
-
-  it("does not restart the agent on the first click - it asks, and says it restarts", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Terminal size/ }));
-
-    expect(controller.enterPtyMode).not.toHaveBeenCalled();
-    expect(screen.getByText("Restart the terminal at a different size?")).toBeDefined();
-    expect(screen.getByText(/restarts the agent process/)).toBeDefined();
-  });
-
-  it("refuses to restart for the size it is already on", () => {
-    // A rebind to the current size is a restart that changes nothing, and the daemon would carry it out.
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setPtySize("s-1", { cols: 100, rows: 30 });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Size: 100/ }));
-
-    const confirm = screen.getByRole("button", { name: "Restart at 100 × 30" });
-    expect(confirm.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(/already running at/)).toBeDefined();
-    fireEvent.click(confirm);
-    expect(controller.enterPtyMode).not.toHaveBeenCalled();
-  });
-
-  it("rebinds at the chosen size, and does not move the reader anywhere", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setPtySize("s-1", { cols: 80, rows: 24 });
-    const controller = noop();
-    const onOpenView = panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Size: 80/ }));
-    fireEvent.click(screen.getByRole("radio", { name: /160 × 48/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Restart at 160 × 48" }));
-
-    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1", { cols: 160, rows: 48 });
-    // Unlike entering PTY mode, there is no view to switch to: the reader is already here.
-    expect(onOpenView).not.toHaveBeenCalled();
-  });
-
-  it("says so when it does not know the size, instead of implying the choice is a change", () => {
-    // Reachable whenever no terminal is open here and no rebind has been seen: a session that was
-    // already in a terminal before this window connected. The picker then cannot mark a current size,
-    // so confirming may restart the agent at the size it is already on - which the reader has to be
-    // told, or it is a silent no-op restart dressed up as a decision.
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: "Terminal size…" }));
-
-    expect(screen.getByText(/has not seen this terminal/)).toBeDefined();
-    expect(screen.queryByText(/\(current\)/)).toBeNull();
-    // Still usable - it is a warning about what is unknown, not a refusal.
-    fireEvent.click(screen.getByRole("button", { name: "Restart at 80 × 24" }));
-    expect(controller.enterPtyMode).toHaveBeenCalledWith("s-1", { cols: 80, rows: 24 });
-  });
-
-  it("says nothing of the kind once the size is known", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setPtySize("s-1", { cols: 100, rows: 30 });
-    panel(store, noop());
-
-    fireEvent.click(screen.getByRole("button", { name: /Size: 100/ }));
-
-    expect(screen.queryByText(/has not seen this terminal/)).toBeNull();
-  });
-
-  it("lists a size the binding is on even when it is not one of the presets", () => {
-    // A binding started elsewhere (the CLI, another client) can be any size the daemon accepted. A
-    // picker that silently omitted it would report a size the session is not running at.
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setPtySize("s-1", { cols: 143, rows: 37 });
-    panel(store, noop());
-
-    fireEvent.click(screen.getByRole("button", { name: /Size: 143 × 37/ }));
-
-    expect(screen.getByRole("radio", { name: /143 × 37/ }).getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("changes nothing when the restart is declined", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    const controller = noop();
-    panel(store, controller);
-
-    fireEvent.click(screen.getByRole("button", { name: /Terminal size/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(controller.enterPtyMode).not.toHaveBeenCalled();
-  });
-
-  it("is not offered to an observer, who may not change the binding", () => {
-    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
-    store.getState().setUserId("u-me");
-    store.getState().applyEvent({
-      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
-    });
-    panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
-  });
-
-  it("is not offered on a session that has ended, which has nothing to restart", () => {
-    const store = createSessionStore();
-    store.getState().applyEvent({
-      type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "pty" },
-    });
-    panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
-  });
-
-  it("is not offered on a read-only mirror, whose process is not ours to restart", () => {
-    const store = createSessionStore(); seed(store, "occupied", { mode: undefined });
-    panel(store, noop());
-    expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
-  });
-});
 
 describe("a transcript of a session running in a terminal", () => {
   it("says the terminal is ahead of it (§7.2 R1)", () => {

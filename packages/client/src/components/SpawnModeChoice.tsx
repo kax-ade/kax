@@ -1,6 +1,5 @@
 import { advertisesMode, type MachineCapability, type Vendor } from "@cadre/protocol";
 import { RadioRow } from "./RadioRow.js";
-import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
 
 /**
  * Which interface a session is **born** with - the choice `SpawnArgs.mode` has always accepted and no
@@ -14,8 +13,8 @@ import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
  * writes. Nothing needed building for that. What was missing was **reachability**: `SpawnArgs.mode`
  * and `cols`/`rows` exist in the protocol and `SessionManager.spawn` resolves the adapter by mode, but
  * every spawn in this client sent `args` without one, so every session was born `sdk` - a mode with no
- * terminal - and the only way to a terminal was `EnterTerminalAction`, a T1 rebind that restarts the
- * agent. This is the same decision, taken at the one moment it costs nothing.
+ * terminal - and the only way to a terminal was a T1 rebind that restarts the agent. This is the same
+ * decision, taken at the one moment it costs nothing.
  *
  * ## Why `chat` is still the default
  *
@@ -160,17 +159,19 @@ export function effectiveSpawnInterface(
  * `resolveForMode`. Sending the mode explicitly would route the default path through code it has never
  * used, to express the same intent.
  *
- * `cols`/`rows` travel with `mode: "pty"` and only there - the daemon ignores them in every other mode
- * (§7.3), and a size on an `sdk` spawn would be a claim about a terminal that does not exist.
+ * **No `cols`/`rows`.** They used to travel with `mode: "pty"` because the size was fixed when the
+ * binding was created and this was the moment to choose it. The terminal fits itself to the pane it
+ * opens in now (`pty.resize`), so a size here would be a guess about a rectangle that does not exist
+ * yet - and the daemon's own default is the one the child is born at for the frame before the first
+ * measurement.
  */
 export function spawnModeArgs(
   vendor: Vendor,
   chosen: SpawnInterface,
-  size: TerminalSize,
   adapters: MachineCapability[] | undefined,
 ): Record<string, unknown> {
   if (effectiveSpawnInterface(vendor, chosen, adapters) !== "terminal") return {};
-  return { mode: "pty", cols: size.cols, rows: size.rows };
+  return { mode: "pty" };
 }
 
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
@@ -182,9 +183,8 @@ const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
  * The two options, and the consequences of each, on the surface where a session is created.
  *
  * A radio group rather than a checkbox or a toggle: these are two ways to run the same conversation,
- * neither of them "on". Unlike `EnterTerminalAction` this needs no confirmation dialog - nothing is
- * running yet, so there is no process to restart and no consent to take. That asymmetry is the entire
- * point of choosing here.
+ * neither of them "on". Nothing is running yet, so there is no process to restart - which is why
+ * this was the one terminal surface that never needed a confirmation, back when the others did.
  *
  * **One vendor, because the one spawn surface in the app names it before this control renders.** This
  * took `vendors: Vendor[]` while `SessionSpawnControls` existed - a second surface whose vendor was
@@ -196,17 +196,15 @@ const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
  * at the moment of the spawn - the vendor select above this control can change after the interface
  * was chosen.
  *
- * `size` is only rendered under `terminal`, and it is the *same* picker the rebind surfaces use
- * (§7.3): one list of presets, because size is a property of the binding either way and a second list
- * would be a second answer to a settled question.
+ * There is no size picker here any more, and no size in {@link spawnModeArgs}: it used to be the
+ * *same* picker the rebind surfaces used, because size was a property of the binding and choosing it
+ * at spawn was the one moment it cost nothing. A terminal that fits its pane leaves nothing to pick.
  */
 export function SpawnModeChoice({
   vendor,
   adapters,
   value,
-  size,
   onChange,
-  onSize,
 }: {
   /** The vendor the surface has already narrowed to - the select above this control. */
   vendor: Vendor;
@@ -217,9 +215,7 @@ export function SpawnModeChoice({
    */
   adapters: MachineCapability[] | undefined;
   value: SpawnInterface;
-  size: TerminalSize;
   onChange: (next: SpawnInterface) => void;
-  onSize: (next: TerminalSize) => void;
 }) {
   const availability = terminalAvailability(adapters, vendor);
   const supported = availability.supported;
@@ -360,15 +356,6 @@ export function SpawnModeChoice({
             */}
             <li>Approval settings come from the CLI&apos;s own configuration, not from CADRE.</li>
           </ul>
-          <div className="flex flex-col gap-1 pt-0.5">
-            <span className="text-[11px] font-medium text-foreground">Terminal size</span>
-            {/*
-              No `current`: nothing is running, so no size is in effect yet. Fixed for the life of the
-              binding once it is (§7.3) - changing it afterwards is the T1 restart
-              `ChangeTerminalSizeAction` takes consent for.
-            */}
-            <TerminalSizeChoice value={size} onChange={onSize} />
-          </div>
         </div>
       ) : (
         <p className="text-[11px] text-muted-foreground">

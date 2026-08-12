@@ -117,6 +117,30 @@ function harness() {
   };
 }
 
+/**
+ * Make every element report a box, which jsdom otherwise measures as zero.
+ *
+ * Scoped to one test and restored, because a global layout stub quietly changes what every other
+ * test in this file measures - and "measures nothing" is itself a case under test below.
+ */
+function laidOut(width: number, height: number): () => void {
+  const w = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  const h = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => height });
+  return () => {
+    // **Deleted, not re-defined, when there was nothing there.** `clientWidth` lives on
+    // `Element.prototype` in jsdom, so `HTMLElement.prototype` has no own descriptor to restore -
+    // and a restore that skipped on `undefined` would leave this stub in place for every test after
+    // it. That is not hypothetical: it is what made the "not laid out" case below measure 1200x800
+    // and fail.
+    if (w) Object.defineProperty(HTMLElement.prototype, "clientWidth", w);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    if (h) Object.defineProperty(HTMLElement.prototype, "clientHeight", h);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+  };
+}
+
 const snapshotFrame = (terminalId: string, over: Partial<{ seq: number; cols: number; rows: number; dataB64: string }> = {}): ShellFrame => ({
   type: "shell.snapshot", terminalId, cols: 80, rows: 24, seq: -1, dataB64: "", truncated: false, ...over,
 });
@@ -207,19 +231,45 @@ describe("the terminal panel — where a user goes to find a terminal", () => {
 
   it("resizes to the pane and tells the daemon — but only from the controlling view", async () => {
     const h = harness();
-    act(() => { h.store.getState().setShells([shell({ controlling: false })]); });
+    const restore = laidOut(1200, 800);
+    try {
+      act(() => { h.store.getState().setShells([shell({ controlling: false })]); });
+      h.view();
+      await userEvent.click(screen.getByLabelText("terminals"));
+      await waitFor(() => expect(h.sinks.length).toBe(1));
+      // A read-only view never measures: two panes of one terminal both resizing it would leave the
+      // shell redrawing at whichever size lost the race last.
+      expect(h.calls.resizes).toEqual([]);
+
+      act(() => { h.store.getState().setShellControlling("t-1", true); });
+      // The fake renders its 80x24 grid at 800x480, so a cell is 10x20 and a 1200x800 pane holds
+      // 120x40 of them.
+      await waitFor(() => expect(h.calls.resizes).toEqual([{ terminalId: "t-1", cols: 120, rows: 40 }]));
+      expect(h.sinks[0]!.log).toContain("resize:120x40");
+    } finally {
+      restore();
+    }
+  });
+
+  /**
+   * **This test replaces one that certified the defect it was written to describe.**
+   *
+   * It used to assert `{ cols: 1, rows: 1 }` reached the daemon, with a comment explaining that
+   * jsdom reports 0x0 for an unlaid-out box and `fitToBox` floors that to 1x1. The flooring is
+   * right where it lives - `xterm.resize(0, 0)` throws and the protocol rejects a zero axis - but
+   * *sending* it is not: a hidden tab measures zero (VS Code hides an inactive pane with
+   * `display: none`), so a shell would be shrunk to one cell by a pane nobody is looking at. The
+   * caller now declines to measure a box with no area, and this pins that.
+   */
+  it("says nothing about a pane that has not been laid out, rather than shrinking the shell to 1x1", async () => {
+    const h = harness();
+    act(() => { h.store.getState().setShells([shell()]); });
     h.view();
     await userEvent.click(screen.getByLabelText("terminals"));
     await waitFor(() => expect(h.sinks.length).toBe(1));
-    // A read-only view never measures: two panes of one terminal both resizing it would leave the
-    // shell redrawing at whichever size lost the race last.
+    // jsdom computes no layout, so every box here measures zero.
     expect(h.calls.resizes).toEqual([]);
-
-    act(() => { h.store.getState().setShellControlling("t-1", true); });
-    // jsdom reports 0x0 for an unlaid-out box, which floors to the 1x1 minimum rather than to a
-    // grid xterm would throw on.
-    await waitFor(() => expect(h.calls.resizes).toEqual([{ terminalId: "t-1", cols: 1, rows: 1 }]));
-    expect(h.sinks[0]!.log).toContain("resize:1x1");
+    expect(h.sinks[0]!.log.some((entry) => entry.startsWith("resize:"))).toBe(false);
   });
 
   it("applies a snapshot at a new size in place rather than rebuilding the terminal", async () => {

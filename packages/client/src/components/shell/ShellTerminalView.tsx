@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useController, useSessionState } from "../../react/context.js";
-import { encodeKeystrokeChunks } from "../terminal/ptyStream.js";
+import { cellSizeOf, encodeKeystrokeChunks, fitToBox } from "../terminal/ptyStream.js";
 import type { TerminalSink, TerminalSinkFactory } from "../terminal/sink.js";
-import { cellSizeOf, fitToBox, shellAction, type ShellFrame } from "./shellStream.js";
+import { shellAction, type ShellFrame } from "./shellStream.js";
 
 /** Same dynamic reach as `TerminalView`'s, and for the same two reasons — see the comment there. */
 const createDefaultSink: TerminalSinkFactory = async (host, options) => {
@@ -13,11 +13,11 @@ const createDefaultSink: TerminalSinkFactory = async (host, options) => {
 /**
  * One plain shell terminal, rendered.
  *
- * Three things are deliberately the opposite of `TerminalView`'s, and each is the feature:
+ * Two things are deliberately the opposite of `TerminalView`'s, and each is the feature. (There
+ * used to be three: "it resizes, unlike an agent PTY whose size is a property of its binding". Both
+ * resize now - `pty.resize` retired §7.3's fixed size - and the arbitration rhymes: this one follows
+ * the view that holds the terminal's keyboard, that one follows the turn-lease holder.)
  *
- * - **It resizes.** A shell has no binding, so the grid is the pane's, and the daemon is told so
- *   the child gets a `SIGWINCH` and redraws at the width it is actually being shown at. `TerminalView`
- *   letterboxes instead because §7.3 makes an agent PTY's size a property of its binding.
  * - **It is not bound to a session.** Nothing here consults `sessions`, `mode` or the turn lease.
  * - **The keyboard is claimed explicitly** (§6). A view that is not controlling renders read-only
  *   and offers to take it, rather than typing into a terminal somebody else is driving.
@@ -158,7 +158,17 @@ export function ShellTerminalView({
     const fit = (): void => {
       const sink = sinkRef.current;
       if (!sink) return;
+      // A pane with no area knows nothing and must not say anything: `fitToBox` floors a zero box
+      // to 1x1 so that `xterm.resize` cannot be handed a zero, but sending that 1x1 on would shrink
+      // a live shell to one cell because a tab was hidden. The observer fires again once it has a
+      // size. Same guard, same reason, as `TerminalView`'s.
+      if (frame.clientWidth <= 0 || frame.clientHeight <= 0) return;
       const cell = cellSizeOf(sink.naturalSize(), gridRef.current);
+      // ...and the same for the renderer, which measures zero until it has been laid out - a freshly
+      // created one has not, on the tick this effect first runs. A zero cell floors to 1x1 exactly
+      // as a zero pane does, so guarding only the pane leaves the same 1x1 reachable by the other
+      // route.
+      if (!(cell.width > 0) || !(cell.height > 0)) return;
       const next = fitToBox({ width: frame.clientWidth, height: frame.clientHeight }, cell);
       if (next.cols === gridRef.current.cols && next.rows === gridRef.current.rows) return;
       gridRef.current = next;

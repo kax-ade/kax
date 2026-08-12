@@ -5,7 +5,7 @@ import {
   FsWriteFileCmd,
 } from "./fs.js";
 import { RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
-import { PtyAttach, PtyDetach, PtyInput } from "./pty.js";
+import { PtyAttach, PtyDetach, PtyInput, PtyResize } from "./pty.js";
 import {
   ShellAttach, ShellClaim, ShellClose, ShellDetach, ShellInput, ShellList, ShellOpen, ShellResize,
   ShellSnapshotCmd,
@@ -284,6 +284,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   PtyAttach,
   PtyDetach,
   PtyInput,
+  PtyResize,
   // A plain shell terminal: its own family, because a shell is not a session and every one of these
   // is authorized independently. Additive — a daemon that predates them drops what it cannot parse,
   // and a client that gets no answer learns shells are unsupported there.

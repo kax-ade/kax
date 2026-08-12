@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SessionId } from "./primitives.js";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "./shell.js";
 
 /**
  * The terminal channel of `pty` mode (design §7.2, §7.3, §7.4).
@@ -127,6 +128,39 @@ export const PtyInput = z.object({
 export type PtyInputMsg = z.infer<typeof PtyInput>;
 
 /**
+ * Fit the binding's terminal to the pane that is driving it.
+ *
+ * **This message is a reversal of §7.3's original answer, and the reversal is the point.** The size
+ * used to be fixed when the binding was created: changing it meant a new binding, which the daemon
+ * prices as a T1 restart, and every viewer letterboxed against whatever the creator picked. Nothing
+ * in the technology required that — `SIGWINCH` exists, and `shell.resize` has always used it — so
+ * what it bought was one settled geometry for several viewers, and what it cost was a restart of the
+ * agent to change a number nobody could predict in advance. A TUI laid out for 80 columns inside a
+ * 200-column pane is the ordinary case, and it was unfixable without killing the process.
+ *
+ * So the size follows the pane, and the arbitration that used to be "there is only one size, chosen
+ * once" becomes the arbitration `shell.resize` already uses: **the writer drives**. Concretely, in
+ * `cadred`, a resize is applied when the caller may write (never an observer) and the turn lease is
+ * either free or theirs. That is deliberately the same rule that decides who may *type*, because
+ * these are the same act: a person working in a terminal shapes the screen they are working in, and
+ * a viewer who is only watching must not reflow a TUI under the person mid-sentence.
+ *
+ * Everybody else still letterboxes — the screen is one screen, and a viewer whose pane is a
+ * different shape scales it. What changed is only who may say what shape it is.
+ *
+ * The daemon re-broadcasts a {@link PtySnapshot} at the new geometry afterwards, which is how the
+ * other viewers learn to letterbox against something else. There is no reply: a resize that was
+ * refused leaves the screen exactly as it was, which is what the caller already sees.
+ */
+export const PtyResize = z.object({
+  type: z.literal("pty.resize"),
+  sessionId: SessionId,
+  cols: z.number().int().min(1).max(MAX_TERMINAL_COLS),
+  rows: z.number().int().min(1).max(MAX_TERMINAL_ROWS),
+});
+export type PtyResizeMsg = z.infer<typeof PtyResize>;
+
+/**
  * One *report* a terminal emulator sends upstream on its own initiative — an answer, not a keystroke.
  *
  * Every alternative below is unreachable from a keyboard, which is the property that makes this
@@ -238,7 +272,14 @@ export function isTerminalReportOnly(bytes: Uint8Array): boolean {
 export const PtySnapshot = z.object({
   type: z.literal("pty.snapshot"),
   sessionId: SessionId,
-  /** The binding's terminal size (§7.3). Fixed for the life of the binding; viewers letterbox. */
+  /**
+   * The terminal's size *now*.
+   *
+   * No longer fixed for the life of the binding — {@link PtyResize} moves it, and the daemon
+   * re-broadcasts this message at the new geometry so every viewer learns the new shape from the
+   * same frame it would learn a fresh screen from. Viewers still letterbox against it; what a
+   * viewer must not do is cache it as a constant of the binding.
+   */
   cols: z.number().int().positive(),
   rows: z.number().int().positive(),
   seq: z.number().int(),
@@ -286,11 +327,13 @@ export const PtyActivity = z.object({
 export type PtyActivityMsg = z.infer<typeof PtyActivity>;
 
 /**
- * The terminal size a `pty` binding is created with, when the caller does not name one.
+ * The terminal size a `pty` binding is **created** with, before any viewer has measured a pane.
  *
- * 80x24 is the DEC VT100 default every terminal emulator still starts from, and §7.3 makes the size
- * a property of the binding rather than of whoever happens to be watching — so a default is a real
- * decision, not a placeholder: it is what every viewer letterboxes against.
+ * 80x24 is the DEC VT100 default every terminal emulator still starts from. It matters less than it
+ * used to: {@link PtyResize} means the first viewer to drive the terminal fits it to their pane
+ * within a frame of opening it, so this is the size the child is *born* at rather than the size it
+ * lives at. It is still a real decision — a TUI lays out on its first draw, and a nonsense initial
+ * geometry would make that first draw wrong.
  */
 export const DEFAULT_PTY_COLS = 80;
 export const DEFAULT_PTY_ROWS = 24;

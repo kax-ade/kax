@@ -99,26 +99,30 @@ function openAgent(line: string, pty?: PtyChannel): AgentSession {
 }
 
 /**
- * A PTY channel that reports the size it was started at and emits one line.
+ * A PTY channel that reports its current size and emits one line.
  *
- * The size is the point of half this test: §7.3 makes it a property of the binding, so `cols`/`rows`
- * chosen in the dialog have to survive the wire, the daemon and the adapter's `start` options - and the
- * only way to read them back in the UI is the `pty.snapshot` this channel's dimensions produce.
+ * `cols`/`rows` are **getters over mutable state**, because the terminal follows the pane now: the
+ * view measures itself, sends `pty.resize`, and the daemon re-broadcasts a snapshot built from these
+ * two fields. A channel that reported the size it was spawned at would make every viewer letterbox
+ * against a geometry the child no longer has - which is exactly the defect the real `node-pty`
+ * channel avoids the same way.
  */
 function fakePtyChannel(cols: number, rows: number): PtyChannel {
   const listeners = new Set<(chunk: Uint8Array) => void>();
+  let size = { cols, rows };
   setTimeout(() => {
     for (const l of listeners) l(new TextEncoder().encode(`${TERMINAL_BYTES}\r\n`));
   }, 50);
   return {
-    cols,
-    rows,
+    get cols() { return size.cols; },
+    get rows() { return size.rows; },
     pid: 4242,
     onData(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     write() {},
+    resize(nextCols, nextRows) { size = { cols: nextCols, rows: nextRows }; },
   };
 }
 
@@ -366,10 +370,9 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   await bootAgainstRealDaemon(page);
   await openSpawnDialog(page);
 
-  // Choose the terminal, and a size that is *not* the default - so a hard-coded 80x24 anywhere in the
-  // path would fail this rather than pass it by coincidence.
+  // Choose the terminal. There is no size to choose any more: the terminal fits the pane it opens
+  // in, so the spawn carries a mode and nothing else.
   await page.getByRole("radio", { name: "Terminal + chat" }).click();
-  await page.getByRole("radio", { name: /120 × 36/ }).click();
 
   /*
     The costs are on screen at the moment of the decision, including the one nobody can discover
@@ -383,7 +386,7 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   await expect(costs).toContainText("wait for an Allow / Deny here");
   await expect(costs).toContainText("left alone stops rather than carrying on");
 
-  await page.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }).click();
+  await page.getByRole("button", { name: /Spawn in a terminal/ }).click();
 
   /**
    * 1. The **daemon** made it a PTY binding. `mode` on the summary is written by `applyBinding` and by
@@ -393,10 +396,11 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   const summary = await spawnedSummary();
   expect(summary.mode, "the spawn did not produce a pty binding").toBe("pty");
 
-  // 2. ...at the size that was chosen - on the wire, and again in the adapter's own `start` options, so
-  //    the two halves of the journey are distinguishable if one of them breaks (§7.3).
-  expect(spawnArgs()).toEqual({ mode: "pty", cols: 120, rows: 36 });
-  expect(started).toEqual({ cols: 120, rows: 36 });
+  // 2. ...and carrying **no size**, on the wire and in the adapter's own `start` options. A size here
+  //    would be a guess about a pane that did not exist when the dialog was open; the terminal fits
+  //    itself once it is on screen (step 6).
+  expect(spawnArgs()).toEqual({ mode: "pty" });
+  expect(started).toEqual({ cols: undefined, rows: undefined });
 
   // 3. The session opens, and its transcript has the agent's line in it - the structure channel works.
   await page
@@ -415,8 +419,8 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   const views = page.getByRole("group", { name: "session views" });
   await expect(views.getByRole("button", { name: "Chat" })).toBeVisible();
   await expect(views.getByRole("button", { name: "Terminal" })).toBeVisible();
-  // No "Run in a terminal…" button: there is nothing to enter, which is the whole gain.
-  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toHaveCount(0);
+  // Neither of them cost a restart, because the binding was born this way - `enterPtyMode` is not
+  // sent when the session is already a PTY.
   // And the standing note is the corrected, measured one - block-granular, not "a whole turn".
   await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
 
@@ -427,8 +431,19 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
   ).toHaveCount(1, { timeout: 20_000 });
   await expect(page.locator(".xterm-rows")).toContainText(TERMINAL_BYTES, { timeout: 20_000 });
 
-  // 6. ...and the size the binding reports back is the one that was picked, read off a real snapshot.
-  await expect(page.getByRole("button", { name: "Size: 120 × 36…" })).toBeVisible();
+  /**
+   * 6. ...and the terminal **fits the pane**, end to end.
+   *
+   * The whole round trip: the view measures its pane, sends `pty.resize`, the daemon resizes the
+   * child and re-broadcasts a snapshot, and the view renders the new grid. A number bigger than the
+   * 80 columns the child was born at is the only thing that can produce this, so it cannot pass by
+   * coincidence - and it is what the size picker used to be for.
+   */
+  const frame = page.locator("[data-terminal-scale]");
+  await expect.poll(
+    async () => Number(await frame.getAttribute("data-terminal-cols")),
+    { timeout: 20_000 },
+  ).toBeGreaterThan(80);
 
   expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
 });
@@ -525,9 +540,9 @@ test("a daemon that advertises the pty adapter still offers Terminal, and it sti
   const terminal = page.getByRole("radio", { name: "Terminal + chat" });
   await expect(terminal).toBeEnabled();
   await terminal.click();
-  await page.getByRole("button", { name: /Spawn in a terminal at 80 × 24/ }).click();
+  await page.getByRole("button", { name: /Spawn in a terminal/ }).click();
 
   const summary = await spawnedSummary();
   expect(summary.mode).toBe("pty");
-  expect(spawnArgs()).toEqual({ mode: "pty", cols: 80, rows: 24 });
+  expect(spawnArgs()).toEqual({ mode: "pty" });
 });

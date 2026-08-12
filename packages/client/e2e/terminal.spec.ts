@@ -36,31 +36,42 @@ test.describe("a session running in a terminal", () => {
     expect(types).toContain("session.attach");
   });
 
-  test("keeps the binding's screen at its own size and fits it into the pane (§7.3)", async ({ page }) => {
+  /**
+   * **This test replaced one that asserted the opposite, and the reversal is the feature.**
+   *
+   * It used to read "keeps the binding's screen at its own size and fits it into the pane (§7.3)":
+   * the grid stayed at the snapshot's 80x24 in a 1280-wide pane, and a CSS transform scaled a
+   * picture of it. That was the design - size was a property of the binding, and changing it cost a
+   * T1 restart of the agent - and in use it meant a TUI laid out for 80 columns sat magnified in
+   * the middle of a wide pane with no cure short of killing the process. `pty.resize` inverts it
+   * for the view that may write: it measures the pane, tells the daemon, and draws at 1:1.
+   */
+  test("fits the terminal to the pane it is in, at 1:1", async ({ page }) => {
     await gotoScenario(page, "session-terminal");
 
     const frame = page.locator("[data-terminal-scale]");
-    // The size came off the snapshot, not off the pane - the pane is 1280 wide.
-    await expect(frame).toHaveAttribute("data-terminal-cols", "80");
-    await expect(frame).toHaveAttribute("data-terminal-rows", "24");
-    // 24 rows is what xterm is actually rendering, and it is the *binding's* 24 rather than however
-    // many would fit: the pane is 800 px tall, which at this cell height is closer to fifty.
-    await expect(page.locator(".xterm-rows > div")).toHaveCount(24);
-    // No row exceeds 80 cells either. (xterm trims trailing blanks, so this is a ceiling, not an
-    // equality - the point is that nothing reflowed to the pane's width.)
-    const longest = await page.locator(".xterm-rows").evaluate((rows) =>
-      Math.max(...[...rows.children].map((row) => row.textContent?.length ?? 0)));
-    expect(longest).toBeLessThanOrEqual(80);
+    // Wider than the 80 columns the snapshot named, because the pane is 1280 px wide. A number
+    // still at 80 means the fit never ran; a number pulled out of the air cannot land here.
+    await expect
+      .poll(async () => Number(await frame.getAttribute("data-terminal-cols")), { timeout: 10_000 })
+      .toBeGreaterThan(80);
+    // xterm really re-gridded, rather than the attribute alone moving.
+    const grid = Number(await frame.getAttribute("data-terminal-rows"));
+    await expect(page.locator(".xterm-rows > div")).toHaveCount(grid);
 
-    // Fitted rather than clipped: the painted screen stays inside the frame it is centred in.
+    // Inside the frame, and not scaled: the grid *is* the pane, so magnifying it would blur every
+    // glyph to reclaim the fraction of a cell that flooring left over.
     const screen = await page.locator(".xterm-screen").boundingBox();
     const outer = await frame.boundingBox();
     expect(screen).not.toBeNull();
     expect(outer).not.toBeNull();
     expect(screen!.width).toBeLessThanOrEqual(outer!.width + 1);
     expect(screen!.height).toBeLessThanOrEqual(outer!.height + 1);
-    // And it really was scaled to use the pane, rather than sitting at 1:1 in a corner.
-    expect(Number(await frame.getAttribute("data-terminal-scale"))).toBeGreaterThan(1);
+    expect(Number(await frame.getAttribute("data-terminal-scale"))).toBe(1);
+
+    // And the daemon was told, which is what makes the child redraw at the width it is shown at.
+    const resizes = (await sent(page)).filter((command) => command.type === "pty.resize");
+    expect(resizes.length).toBeGreaterThan(0);
   });
 
   test("sends what the user types as pty.input, and echoes nothing itself (§7.2 R2)", async ({ page }) => {
@@ -290,137 +301,49 @@ test.describe("the chat | terminal | diff switch", () => {
     await expect(views.getByRole("button", { name: "Chat" })).not.toHaveAttribute("aria-current", "page");
   });
 
-  test("asks before restarting the agent, and names what PTY mode gives up", async ({ page }) => {
-    await gotoScenario(page, "session-enter-terminal");
-
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("Run this agent in a terminal?");
-    await expect(dialog).toContainText("The agent process restarts");
-    /*
-      Pinned to "Approvals move into the terminal" until a `PreToolUse` hook brought the prompt back
-      into CADRE (`adapter/src/pty/approval-hook.ts`). The dialog exists to name what a user cannot
-      discover after consenting, so the assertion moved to the cost that replaced it: the gate
-      refuses a call nobody answers, which stops an unattended session where it used to continue.
-    */
-    await expect(dialog).toContainText("wait for an Allow / Deny in CADRE");
-    await expect(dialog).toContainText("refused if nobody answers");
-    // Nothing sent yet: the rebind waits on the confirmation, which is what §7.1 requires.
-    expect((await sent(page)).map((command) => command.type)).not.toContain("session.rebind");
-
-    await dialog.getByRole("button", { name: "Restart in a terminal" }).click();
-
-    const after = await page.evaluate(
-      () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: { mode?: string } }[],
-    );
-    const rebind = after.find((command) => command.type === "session.rebind");
-    // T1 is the client asserting that it has told the user their agent restarts; more is refused.
-    expect(rebind).toMatchObject({ acceptTier: "T1", to: { mode: "pty" } });
-  });
-
   /**
-   * The size, chosen in the dialog that already asks about the restart (§7.3).
+   * **Entering PTY mode, as a view switch.**
    *
-   * The size is a property of the binding being created and is fixed for its life, so the moment to
-   * choose it is before that binding exists. What must not exist is anything continuous - a handle that
-   * restarted the agent per drag frame - which is why the choice is a short list of named sizes.
+   * The two tests that lived here drove a consent dialog ("Run this agent in a terminal?") and its
+   * size picker. Both are gone: two of the dialog's three stated consequences expired (a
+   * `PreToolUse` hook restores Allow / Deny in CADRE, and `pty.resize` retires the fixed size), and
+   * the third - a lossless restart - is information rather than a decision. What did **not** become
+   * silent is the case that stops somebody else's process; `terminal-entry.spec.ts` drives that
+   * against a real daemon.
+   *
+   * The daemon-side consent tier is untouched, and this is what asserts it: the switch sends
+   * `acceptTier: "T1"`, and the daemon still computes the real tier and refuses anything above it.
    */
-  test("takes the terminal's size in the same dialog, and sends it with the rebind", async ({ page }) => {
-    await gotoScenario(page, "session-enter-terminal");
+  test("switches straight into a terminal, sending the T1 rebind with no dialog", async ({ page }) => {
+    await gotoScenario(page, "session-views-sdk");
 
-    const dialog = page.getByRole("dialog");
-    const sizes = dialog.getByRole("radiogroup", { name: "terminal size" });
-    // The protocol default is pre-selected, so ignoring this choice still yields a valid binding.
-    await expect(sizes.getByRole("radio", { name: /80 × 24/ })).toHaveAttribute("aria-checked", "true");
-    await expect(sizes.getByRole("radio")).toHaveCount(4);
-
-    await sizes.getByRole("radio", { name: /120 × 36/ }).click();
-    await dialog.getByRole("button", { name: "Restart in a terminal at 120 × 36" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
+    // Still no dialog, and no size to pick.
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("radiogroup", { name: "terminal size" })).toHaveCount(0);
 
     const after = await page.evaluate(
       () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
     );
-    expect(after.find((command) => command.type === "session.rebind")).toMatchObject({
-      acceptTier: "T1",
-      to: { mode: "pty", cols: 120, rows: 36 },
-    });
+    const rebind = after.find((command) => command.type === "session.rebind");
+    // T1 is the client asserting the user asked for this; the daemon refuses anything costlier. No
+    // `cols`/`rows`: the terminal fits the pane it opens in.
+    expect(rebind).toMatchObject({ acceptTier: "T1", to: { mode: "pty" } });
+    expect(rebind?.to).not.toHaveProperty("cols");
   });
 });
 
 /**
- * Changing the size of a terminal that is **already running** (§7.3, §4.1).
+ * **There is no "change the terminal's size" surface any more.**
  *
- * Its own action and its own consent, because it is the same T1 rebind: the agent process is torn down
- * and the CLI comes back under a new pseudo-terminal. The current size comes off a `pty.snapshot` - the
- * only frame that carries one - which is why this scenario emits one.
+ * A describe block lived here driving one: a "Size: 100 × 30…" button, a confirmation naming the
+ * restart, four discrete presets with the current one marked and unconfirmable, and a check that
+ * nothing in the dialog could be dragged. All of it followed from §7.3 making the size a property
+ * of the binding, so changing it was the same T1 rebind entering PTY mode is. `pty.resize` removes
+ * the premise, and the thing that check was guarding against - a continuous control that restarts
+ * the agent per drag frame - cannot exist when a resize costs a `SIGWINCH`.
+ *
+ * What replaced it is the fit assertion at the top of this file, plus `TerminalView.test.tsx`'s
+ * multi-viewer block, which pins whose pane wins when several people are watching one screen.
  */
-test.describe("changing a running terminal's size", () => {
-  test("asks before restarting, marks the current size, and refuses to restart at it", async ({ page }) => {
-    await gotoScenario(page, "session-terminal-size");
-
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("Restart the terminal at a different size?");
-    await expect(dialog).toContainText("restarts the agent process");
-    // The size the snapshot reported, marked and not confirmable: a rebind to it restarts for nothing.
-    await expect(dialog.getByRole("radio", { name: /100 × 30/ })).toHaveAttribute("aria-checked", "true");
-    await expect(dialog.getByRole("button", { name: "Restart at 100 × 30" })).toBeDisabled();
-    expect((await sent(page)).map((command) => command.type)).not.toContain("session.rebind");
-
-    await dialog.getByRole("radio", { name: /160 × 48/ }).click();
-    await dialog.getByRole("button", { name: "Restart at 160 × 48" }).click();
-
-    const after = await page.evaluate(
-      () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
-    );
-    expect(after.find((command) => command.type === "session.rebind")).toMatchObject({
-      acceptTier: "T1",
-      to: { mode: "pty", cols: 160, rows: 48 },
-    });
-  });
-
-  test("names the size on the button itself, so it reads as a size and not as a handle", async ({ page }) => {
-    await gotoScenario(page, "session-terminal-size");
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
-    await expect(page.getByRole("button", { name: "Size: 100 × 30…" })).toBeVisible();
-  });
-
-  /**
-   * Nothing continuous, which §7.3 rules out: a control that tracked a drag would restart the agent
-   * per frame.
-   *
-   * Asserted against the shapes a continuous control actually takes - a range input, a
-   * `draggable` element, a resize-cursor handle, anything with `resize` in a class - rather than
-   * against a marker attribute this codebase does not use, which is what an earlier version of this
-   * did and could not have failed. The positive half is the discrete list: exactly four fixed
-   * choices, each a radio.
-   */
-  test("offers discrete sizes and nothing that can be dragged", async ({ page }) => {
-    await gotoScenario(page, "session-terminal-size");
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("radio")).toHaveCount(4);
-
-    const continuous = await page.evaluate(() => {
-      // Scoped to the two surfaces this change owns - the dialog and the view bar it opens from -
-      // because the app at large is full of unrelated controls, and one of them (the composer) is
-      // marked `resize-none`, which a substring match on class names would have flagged as its
-      // opposite. Measured on `cursor` and on the real drag/slider affordances instead.
-      const scopes = [
-        document.querySelector("[role=dialog]"),
-        document.querySelector("[role=group][aria-label='session views']")?.parentElement ?? null,
-      ].filter((node): node is HTMLElement => node !== null);
-      const suspects: string[] = [];
-      for (const scope of scopes) {
-        for (const node of [scope, ...scope.querySelectorAll<HTMLElement>("*")]) {
-          const style = getComputedStyle(node);
-          const dragable = node.getAttribute("draggable") === "true";
-          const slider = node.getAttribute("role") === "slider"
-            || (node instanceof HTMLInputElement && node.type === "range");
-          if (dragable || slider || style.cursor.includes("resize") || style.resize !== "none") {
-            suspects.push(`${node.tagName}.${node.className}`);
-          }
-        }
-      }
-      return suspects;
-    });
-    expect(continuous).toEqual([]);
-  });
-});

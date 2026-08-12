@@ -2,7 +2,7 @@
  * The spawn-time interface choice: `SpawnArgs.mode` reaching the wire, and the costs it commits to.
  *
  * Two things are under test and they are different in kind. The first is arithmetic - which `args` a
- * given (vendor, choice, size) produces - and it is where the actual bug lived: every spawn surface
+ * given (vendor, choice) produces - and it is where the actual bug lived: every spawn surface
  * sent `args` with no `mode`, so every session was born `sdk` with no terminal. The second is the
  * **copy**, asserted deliberately rather than as decoration: §8.1's costs are the ones a user cannot
  * discover afterwards, and the strongest of them (no `permission_request` event exists in `pty` mode,
@@ -25,7 +25,6 @@ import {
   terminalAvailability,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
-import { DEFAULT_TERMINAL_SIZE, type TerminalSize } from "./terminalSize.js";
 
 function radio(name: string): HTMLButtonElement {
   return screen.getByRole("radio", { name }) as HTMLButtonElement;
@@ -43,21 +42,19 @@ describe("spawnModeArgs", () => {
   it("sends no mode at all for a chat session", () => {
     // Not `{ mode: "sdk" }`: an empty object is what every spawn sent before this control existed, and
     // it is the branch the daemon resolves by vendor rather than through `resolveForMode`.
-    expect(spawnModeArgs("claude", "chat", DEFAULT_TERMINAL_SIZE, undefined)).toEqual({});
+    expect(spawnModeArgs("claude", "chat", undefined)).toEqual({});
   });
 
-  it("sends mode and the chosen size for a terminal session", () => {
-    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, undefined)).toEqual({
-      mode: "pty",
-      cols: 120,
-      rows: 36,
-    });
+  it("sends the mode and no size for a terminal session", () => {
+    // No `cols`/`rows`: the terminal fits itself to the pane it opens in, so a size chosen here
+    // would be a guess about a rectangle that does not exist yet.
+    expect(spawnModeArgs("claude", "terminal", undefined)).toEqual({ mode: "pty" });
   });
 
   it("falls back to chat for a vendor with no pty adapter, so the daemon is never asked to refuse", () => {
     // §5.3: `codex` cannot be pinned to a session id before its first byte, so there is no codex PTY
     // adapter. Sending `mode: "pty"` anyway would earn an error banner instead of a session.
-    expect(spawnModeArgs("codex", "terminal", { cols: 120, rows: 36 }, undefined)).toEqual({});
+    expect(spawnModeArgs("codex", "terminal", undefined)).toEqual({});
     expect(effectiveSpawnInterface("codex", "terminal", undefined)).toBe("chat");
     expect(effectiveSpawnInterface("claude", "terminal", undefined)).toBe("terminal");
     expect(machineSupportsTerminal(undefined, "codex")).toBe(false);
@@ -78,13 +75,13 @@ describe("spawnModeArgs", () => {
 
     // Advertised and present: offered.
     expect(machineSupportsTerminal(withPty, "claude")).toBe(true);
-    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, withPty)).toEqual({ mode: "pty", cols: 120, rows: 36 });
+    expect(spawnModeArgs("claude", "terminal", withPty)).toEqual({ mode: "pty" });
 
     // Advertised and absent from the list: refused, and blamed on the machine rather than the vendor -
     // `claude` does have a PTY adapter, this install did not register one.
     expect(machineSupportsTerminal(sdkOnly, "claude")).toBe(false);
     expect(terminalAvailability(sdkOnly, "claude")).toEqual({ supported: false, reason: "machine" });
-    expect(spawnModeArgs("claude", "terminal", { cols: 120, rows: 36 }, sdkOnly)).toEqual({});
+    expect(spawnModeArgs("claude", "terminal", sdkOnly)).toEqual({});
 
     // Advertised as empty is a statement, not a silence: nothing is offered.
     expect(machineSupportsTerminal([], "claude")).toBe(false);
@@ -111,11 +108,10 @@ function Harness({ vendor, adapters, onArgs }: {
   onArgs?: (a: unknown) => void;
 }) {
   const [value, setValue] = useState<SpawnInterface>("chat");
-  const [size, setSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   return (
     <>
-      <SpawnModeChoice vendor={vendor} adapters={adapters} value={value} size={size} onChange={setValue} onSize={setSize} />
-      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, size, adapters))}>go</button>
+      <SpawnModeChoice vendor={vendor} adapters={adapters} value={value} onChange={setValue} />
+      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, adapters))}>go</button>
     </>
   );
 }
@@ -127,23 +123,20 @@ describe("SpawnModeChoice", () => {
     expect(checked("Terminal + chat")).toBe("false");
     // The default's own trade, stated: reaching a terminal later is the T1 restart.
     expect(screen.getByText(/Adding one later restarts the agent/i)).toBeDefined();
-    // No size picker until there is a terminal to size.
-    expect(screen.queryByRole("radiogroup", { name: "terminal size" })).toBeNull();
   });
 
-  it("offers the size picker only under terminal, and reuses the one the rebind surfaces use", async () => {
+  it("offers no size picker at all - the terminal fits the pane it opens in", async () => {
     const user = userEvent.setup();
     const onArgs = vi.fn();
     render(<Harness vendor="claude" onArgs={onArgs} />);
 
     await user.click(radio("Terminal + chat"));
-    expect(screen.getByRole("radiogroup", { name: "terminal size" })).toBeDefined();
-    // The shared preset list (§7.3), not a second one invented for spawn.
-    expect(radio("80 × 24").getAttribute("aria-checked")).toBe("true");
-    await user.click(radio("160 × 48"));
+    // There used to be a second radiogroup here, the same preset list the rebind surfaces used,
+    // because the size was fixed for the life of the binding. `pty.resize` retired all three.
+    expect(screen.queryByRole("radiogroup", { name: "terminal size" })).toBeNull();
 
     await user.click(screen.getByText("go"));
-    expect(onArgs).toHaveBeenCalledWith({ mode: "pty", cols: 160, rows: 48 });
+    expect(onArgs).toHaveBeenCalledWith({ mode: "pty" });
   });
 
   /**
@@ -273,16 +266,16 @@ describe("SpawnModeChoice", () => {
     expect(radio("Terminal + chat").disabled).toBe(false);
     await user.click(radio("Terminal + chat"));
     await user.click(screen.getByText("go"));
-    expect(onArgs).toHaveBeenCalledWith({ mode: "pty", cols: 80, rows: 24 });
+    expect(onArgs).toHaveBeenCalledWith({ mode: "pty" });
   });
 
   /**
    * `role="radio"` promises a composite widget, and a row of plain buttons does not deliver one.
    *
    * Found by review: every option was its own Tab stop and the arrow keys did nothing, so the accessible
-   * semantics described a control that did not exist. {@link RadioRow} now implements the roving tabindex
-   * and arrow handling for this group *and* for the terminal-size presets beside it, because two
-   * radiogroups one Tab apart behaving differently is worse than either behaving badly alone.
+   * semantics described a control that did not exist. {@link RadioRow} implements the roving tabindex
+   * and arrow handling; this is the only radiogroup in the dialog now that the size presets are gone,
+   * but the component is still shared with every other `RadioRow` in the app.
    */
   it("is one tab stop with arrow-key navigation, not a row of buttons", async () => {
     const user = userEvent.setup();
@@ -325,25 +318,4 @@ describe("SpawnModeChoice", () => {
     expect(note?.textContent).toMatch(/Only Claude can run in a terminal/i);
   });
 
-  /**
-   * The size presets are the *other* radiogroup in this dialog, and they share the implementation - so
-   * they are asserted here rather than left to inherit the fix silently.
-   */
-  it("gives the size presets the same keyboard semantics", async () => {
-    const user = userEvent.setup();
-    const onArgs = vi.fn();
-    render(<Harness vendor="claude" onArgs={onArgs} />);
-    await user.click(radio("Terminal + chat"));
-
-    expect(radio("80 × 24").tabIndex).toBe(0);
-    expect(radio("100 × 30").tabIndex).toBe(-1);
-    radio("80 × 24").focus();
-    await user.keyboard("{ArrowRight}");
-    expect(radio("100 × 30").getAttribute("aria-checked")).toBe("true");
-    await user.keyboard("{End}");
-    expect(radio("160 × 48").getAttribute("aria-checked")).toBe("true");
-
-    await user.click(screen.getByText("go"));
-    expect(onArgs).toHaveBeenCalledWith({ mode: "pty", cols: 160, rows: 48 });
-  });
 });

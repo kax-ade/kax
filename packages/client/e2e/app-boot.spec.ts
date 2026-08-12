@@ -311,9 +311,12 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
     page.locator(`[data-cadre-session-pane][data-session-id='${PTY_SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
 
-  // The switch offers the terminal because the *binding* is a PTY, and clicking it opens a second tab
-  // for the same session - which only works because view kind is part of editor identity.
+  // The switch offers the terminal because the *binding* is a PTY, and clicking it changes what this
+  // pane shows - **in the same tab**. It used to open a second tab for the same session, because the
+  // view was part of editor identity; the reader was then left with two tabs called the same thing.
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
   await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
+  await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
   await expect(
     page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
@@ -324,36 +327,35 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
   await expect(rows).toContainText(TERMINAL_LINE);
 
   /**
-   * Activating the tab puts the keyboard *in the terminal*, with nothing focusing it by hand.
+   * Back to the transcript - **by the view switch, since there is only one tab now** - for the one
+   * fact only the shipping entry can prove.
    *
-   * The editor pane focuses one opted-in element (`workbench/panes.tsx`), and until this increment the
-   * only marker it knew was the transcript composer - so a terminal tab would have taken focus on the
-   * container and typed nowhere. Switching away and back is what makes this the pane's `focus()` rather
-   * than the click landing on the textarea.
+   * **The live activity light** (§7.2 R1), from the `pty.activity` this stub replays on attach the
+   * way `cadred` does. This transcript lags the terminal by a block boundary, so the standing note
+   * says that and the light says whether the terminal is working *now*. Every other gate for it uses
+   * the mock transport, which skips `decodeDaemonEvent` - so this is the one that would fail if the
+   * frame did not survive the wire.
+   *
+   * A third assertion lived here and is gone with the surface it named: `Size: 80 × 24…`, the button
+   * that restarted the agent to change the geometry. `SessionSummary` carries no `cols`/`rows`, so
+   * its label was proof that a real `pty.snapshot` had reached the store through the production
+   * transport - a good assertion about a control that should not exist. The bytes on screen above
+   * carry the same proof, through the same frame.
    */
-  await page.locator(".tabs-container .tab", { hasText: PTY_SESSION.name! }).first().click();
-  // The transcript tab really did take the keyboard, so the terminal has genuinely lost it.
-  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Message");
-
-  /**
-   * On the transcript tab, two things only the shipping entry can prove, both of them facts that had to
-   * survive a real socket and protocol's own decoder.
-   *
-   * **The binding's size**: `SessionSummary` carries `mode` but not `cols`/`rows`, so the only way this
-   * button can name 80x24 is that the daemon's `pty.snapshot` reached the store through the production
-   * transport. It is the affordance changing the size lives behind, and it reads as a size, not a handle.
-   *
-   * **The live activity light** (§7.2 R1), from the `pty.activity` this stub replays on attach the way
-   * `cadred` does. Turn-granular events mean this transcript lags the terminal, so the standing note
-   * says that and the light says whether the terminal is working *now*. Every other gate for it uses the
-   * mock transport, which skips `decodeDaemonEvent` - so this is the one that would fail if the frame
-   * did not survive the wire.
-   */
-  await expect(page.getByRole("button", { name: "Size: 80 × 24…" })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Chat" }).click();
   await expect(page.getByLabel("transcript granularity")).toContainText("only when a whole block finishes");
   await expect(page.getByLabel("terminal activity")).toHaveAttribute("data-pty-activity", "busy");
 
-  await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();
+  /**
+   * And back to the terminal, which puts the keyboard *in it* with nothing focusing it by hand.
+   *
+   * The editor pane focuses one opted-in element (`workbench/panes.tsx`), and until PTY mode landed
+   * the only marker it knew was the transcript composer - so a terminal would have taken focus on
+   * the container and typed nowhere. Driven through the tab rather than the switch, because it is
+   * the pane's own `focus()` that is under test and a click on a switch button lands on the button.
+   */
+  await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
+  await page.locator(".tabs-container .tab", { hasText: PTY_SESSION.name! }).first().click();
   await expect
     .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-cadre-terminal")))
     .toBe("");

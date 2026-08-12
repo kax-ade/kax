@@ -54,24 +54,20 @@ import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
-import { reportWorkbenchProblem } from "./problems.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
   deserializeSessionEditor,
-  isSessionViewKind,
   serializeSessionEditor,
-  sessionEditorLabel,
   sessionEditorMatches,
-  type SessionEditorRef,
   type SessionViewKind,
 } from "./sessionEditorInput.js";
 
 /**
  * Stable across releases: it is persisted inside the editor-part layout.
  *
- * One type id for every kind, with the kind carried inside the input. A type id
- * per kind would need its own pane and serializer registration each, for no gain.
+ * One type id for one kind of editor - a session - whichever of its views the
+ * pane happens to be showing.
  */
 export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
 
@@ -92,6 +88,12 @@ export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
  * Kept distinct from `cadre://` (files) on purpose: that scheme *does* have a
  * provider, and a session id colliding with a machine authority would route file
  * reads at a session.
+ *
+ * **It addresses a session, never a view of one.** A resource *is* an editor's
+ * identity to the resolver and to reopen-closed-editor, and a session's three
+ * views are one editor - so putting the view in the URI would re-create, one
+ * layer down, exactly the second tab {@link sessionEditorMatches} exists to
+ * prevent.
  */
 export const SESSION_SCHEME = "cadre-session";
 
@@ -103,8 +105,8 @@ export const SESSION_SCHEME = "cadre-session";
  * therefore claim every resource in the app - including `cadre://` files - and
  * open them as session panes. The `/` in this pattern is what confines it.
  *
- * `**` spans separators, so it keeps matching now that the path carries a view
- * kind as well as a session id (`cadre-session:/chat/s-1`).
+ * `**` spans separators, which the canonical path (`cadre-session:/s-1`) does not
+ * need for an ordinary id but does for one containing a `/`.
  */
 const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
 
@@ -136,7 +138,12 @@ interface Disposable {
 /** What we need of a `SessionEditorInput` without naming its VS Code base class. */
 export interface SessionInputLike extends Disposable {
   readonly sessionId: string;
-  readonly kind: SessionViewKind;
+  /**
+   * The view this tab should come back on. Written by whichever pane last
+   * switched; read when a pane takes the input. Not identity - see
+   * {@link sessionEditorMatches}.
+   */
+  view: SessionViewKind;
   isDirty(): boolean;
   setDirty(dirty: boolean): void;
   refreshLabel(): void;
@@ -144,12 +151,46 @@ export interface SessionInputLike extends Disposable {
 
 interface PaneEntry {
   sessionId: string;
+  /**
+   * The view **this pane** is showing.
+   *
+   * Held per pane rather than on the input so that two groups showing one session
+   * can look at different things - a transcript beside its own terminal is the
+   * side-by-side the old two-tabs design bought with a duplicate tab, and this is
+   * what is left of it once the tab is one. The input keeps the most recent choice
+   * for persistence only.
+   */
   kind: SessionViewKind;
   portal: PortalHandle;
+  /** Show another view of the same session. See {@link showSessionView}. */
+  show(kind: SessionViewKind): void;
 }
 
 /** Live panes, keyed by pane identity (one entry per pane, i.e. per group). */
 const panes = new Map<object, PaneEntry>();
+
+/**
+ * Point every pane showing this session at a view.
+ *
+ * The way an *outside* caller changes the view, now that doing so is not an
+ * `openEditor` any more. Only reached when a caller names a kind explicitly:
+ * opening a session with no kind must leave the view alone, or clicking a
+ * conversation in the chat list would drag a reader out of the terminal they
+ * were working in.
+ *
+ * **Every** pane of that session, not the focused one, and that is a known
+ * coarseness rather than an oversight: a session open in two groups deliberately
+ * showing two different views would have both moved. It is reachable only from a
+ * caller that names a kind, and today no production caller does - `AppShell` and
+ * the chat list both open without one, and the in-pane switch never comes through
+ * here. Narrowing it wants the *target group*, which this module would have to be
+ * handed rather than guess; the day a caller needs it, that is the change.
+ */
+function showSessionView(sessionId: string, kind: SessionViewKind): void {
+  for (const entry of panes.values()) {
+    if (entry.sessionId === sessionId) entry.show(kind);
+  }
+}
 
 /** The open inputs, so labels can be refreshed and tabs found by session. */
 const openInputs = new Set<SessionInputLike>();
@@ -163,26 +204,21 @@ export function refreshSessionLabels(): void {
   for (const input of openInputs) input.refreshLabel();
 }
 
-function body(sessionId: string, kind: SessionViewKind): ReactNode {
-  return (
-    <SessionPanel
-      sessionId={sessionId}
-      kind={kind}
-      // Reported, because the alternative is the shape of this defect: "Open diff" is a button, and
-      // a rejected `openSessionEditor` left it doing nothing and saying nothing.
-      onOpenView={(next) => {
-        void openSessionEditor(sessionId, next).catch((error: unknown) => {
-          reportWorkbenchProblem(`Could not open the ${next} view`, error);
-        });
-      }}
-    />
-  );
+/**
+ * The React subtree for one pane, on one view.
+ *
+ * `onOpenView` **changes this pane** rather than opening an editor, which is the
+ * whole of "chat and terminal share a tab": switching the view is pane state, so
+ * there is no `openEditor` to succeed or fail and no second tab to appear. It used
+ * to call `openSessionEditor(sessionId, next)` and report a rejection, because a
+ * view switch really was an editor open back when the view was part of identity.
+ */
+function body(sessionId: string, kind: SessionViewKind, onOpenView: (next: SessionViewKind) => void): ReactNode {
+  return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} />;
 }
 
 /**
- * `cadre-session:/<kind>/<sessionId>`.
- *
- * Two things are being satisfied at once, and neither is optional.
+ * `cadre-session:/<sessionId>`.
  *
  * The id goes in the **path**, not the authority: `URI.toString()` lower-cases an
  * authority, so a session id with upper-case characters would not survive the
@@ -190,22 +226,15 @@ function body(sessionId: string, kind: SessionViewKind): ReactNode {
  * session that does not exist. A path segment is preserved verbatim (and
  * percent-encoded where it has to be).
  *
- * The **kind** is in the path too, because a session may now be open as several
- * tabs at once and a resource is an editor's identity. One URI for a transcript
- * and its diff would make them the same editor to `matches()`, to the editor
- * resolver and to reopen-closed-editor - so the diff tab could never be opened
- * beside the transcript, and Ctrl+Shift+T would guess which one it was.
- *
- * Kind **first**, which is the non-obvious half. The kind is a closed set of
- * known tokens, so "first segment is the kind, everything after it is the id"
- * parses without ambiguity even for an id containing a `/`; id-first would let
- * such an id swallow the kind segment. Query or fragment would have been the
- * other option and are the worse one: `globMatchesResource` compares
- * `${scheme}:${path}` only, so a kind held outside the path is invisible to the
- * registration that has to route it.
+ * **The view is deliberately absent.** This used to be `/<kind>/<sessionId>`,
+ * because a session was open as several tabs at once and a resource is an
+ * editor's identity - one URI for a transcript and its diff would have made them
+ * the same editor to `matches()`, to the resolver and to reopen-closed-editor.
+ * With the three views collapsed into one tab that is precisely the answer
+ * wanted: one session, one resource, one editor, whatever the pane is showing.
  */
-export function sessionResource(ref: SessionEditorRef): URI {
-  return URI.from({ scheme: SESSION_SCHEME, path: `/${ref.kind}/${ref.sessionId}` });
+export function sessionResource(ref: { sessionId: string }): URI {
+  return URI.from({ scheme: SESSION_SCHEME, path: `/${ref.sessionId}` });
 }
 
 /**
@@ -214,8 +243,8 @@ export function sessionResource(ref: SessionEditorRef): URI {
  * Nothing needed this while no file icon theme was registered: with the theme
  * off, `EditorInput.getIcon()` returning nothing left the tab bare and so did
  * everything else. With Seti on, `getIconClasses` falls back to the *resource* -
- * `cadre-session:/chat/<id>` - and an extensionless path resolves to Seti's
- * `_default` glyph, so every transcript tab would wear a generic text-file icon
+ * `cadre-session:/<id>` - and an extensionless path resolves to Seti's
+ * `_default` glyph, so every session tab would wear a generic text-file icon
  * next to the real one on `sample.ts`. That is worse than no icon: it asserts
  * something false about what the tab holds.
  *
@@ -226,46 +255,50 @@ export function sessionResource(ref: SessionEditorRef): URI {
  * (`.monaco-workbench:not(.file-icons-enabled) .predefined-file-icon::before {
  * content: unset }`), which is the other half of why this belongs with the theme
  * registration rather than before it.
+ *
+ * **One icon, not one per view**, now that a session is one tab. The view is pane
+ * state and a pane is per group, so the same session open in two groups can be on
+ * two different views - an icon that followed the view would have to pick one of
+ * them and would then be wrong in the other tab. The tab says "this is a
+ * conversation"; what you are looking at is said by the switch inside it.
  */
-export function sessionEditorIcon(kind: SessionViewKind): { id: string } {
-  if (kind === "diff") return { id: "diff" };
-  if (kind === "terminal") return { id: "terminal" };
+export function sessionEditorIcon(): { id: string } {
   return { id: "comment-discussion" };
 }
 
 /**
- * The session and kind a `cadre-session:` resource names, or undefined for
- * anything else.
+ * The session a `cadre-session:` resource names, or undefined for anything else.
  *
  * Strict about the *shape*, not just the scheme, and that is the point.
  * `globMatchesResource` matches on `${scheme}:${path}` alone - authority, query
- * and fragment are not part of the comparison - so `cadre-session://host/chat/s-1`
- * and `cadre-session:/chat/s-1?v=2` would both reach this resolver and, on a
- * laxer reading, both alias one tab. Two resources that are not equal must not
- * name one editor: the editor part de-duplicates by input, so aliases produce
- * two tabs for one session. Only the canonical form {@link sessionResource}
+ * and fragment are not part of the comparison - so `cadre-session://host/s-1`
+ * and `cadre-session:/s-1?v=2` would both reach this resolver and, on a laxer
+ * reading, both alias one tab. Only the canonical form {@link sessionResource}
  * emits is accepted; everything else is somebody else's problem, or nobody's.
  *
- * That includes the **pre-kind** form `cadre-session:/<sessionId>`, which an
- * earlier build emitted. Accepting it as a chat tab would reintroduce exactly
- * the aliasing above, and it buys nothing: the URI is derived from the input at
- * construction and never read back from disk. The state that *does* outlive a
- * build is the serializer payload, and that one migrates - see
- * {@link deserializeSessionEditor}.
+ * **The kinded form `/<kind>/<sessionId>` an earlier build emitted is *not*
+ * accepted**, and the reason is that accepting it cannot be done unambiguously.
+ * A session whose id begins `chat/` has the canonical resource
+ * `cadre-session:/chat/s-1`, which is character-for-character the legacy resource
+ * of the session `s-1` - so a parser that honoured both would have to pick, and
+ * whichever it picked would sometimes focus a different conversation than the one
+ * addressed. Nothing is lost by declining: a resource is derived from a live
+ * input and never read back from storage, and the state that *does* outlive a
+ * build is the serializer payload, which migrates
+ * ({@link deserializeSessionEditor}). The most a rejection costs is one
+ * Ctrl+Shift+T for a tab closed by a build that is no longer running.
  */
-export function sessionRefFromResource(resource: URI): SessionEditorRef | undefined {
+export function sessionRefFromResource(resource: URI): { sessionId: string } | undefined {
   if (resource.scheme !== SESSION_SCHEME) return undefined;
   if (resource.authority || resource.query || resource.fragment) return undefined;
   // The leading slash is required, not stripped opportunistically: `URI.parse`
-  // reads `cadre-session:chat/s-1` as an opaque path with no slash, which is a
+  // reads `cadre-session:s-1` as an opaque path with no slash, which is a
   // *different* resource string for the same tab.
   if (!resource.path.startsWith("/")) return undefined;
-  const separator = resource.path.indexOf("/", 1);
-  if (separator < 0) return undefined;
-  const kind = resource.path.slice(1, separator);
-  const sessionId = resource.path.slice(separator + 1);
-  if (!isSessionViewKind(kind) || !sessionId) return undefined;
-  return { sessionId, kind };
+  // Everything after it is the id, separators and all - so a `/` in an id is
+  // carried rather than parsed, which is what makes this exact.
+  const sessionId = resource.path.slice(1);
+  return sessionId ? { sessionId } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,7 +307,7 @@ export function sessionRefFromResource(resource: URI): SessionEditorRef | undefi
 
 interface SessionPaneApi {
   openSession(sessionId: string, kind?: SessionViewKind): Promise<void>;
-  /** Closes every kind of tab for this session. Does not end the session. */
+  /** Closes this session's tab wherever it is open. Does not end the session. */
   closeSession(sessionId: string): Promise<void>;
   /** The session shown by the active editor, if the active editor is a session. */
   activeSessionId(): string | undefined;
@@ -353,24 +386,29 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     ]);
 
     /**
-     * Carries a `sessionId`, a view `kind`, and a `cadre-session:` resource that
-     * is **identity, not storage** (see {@link SESSION_SCHEME}). `matches()` and
-     * `typeId` are what let the editor part de-duplicate tabs and restore them -
-     * without a stable `typeId` the restored tab comes back as an unknown editor.
+     * Carries a `sessionId` and a `cadre-session:` resource that is **identity,
+     * not storage** (see {@link SESSION_SCHEME}). `matches()` and `typeId` are
+     * what let the editor part de-duplicate tabs and restore them - without a
+     * stable `typeId` the restored tab comes back as an unknown editor.
      *
-     * The resource is derived from *both* fields, so it agrees with `matches()`
-     * by construction: two inputs are the same editor exactly when they address
-     * the same resource. Anything less and the input-keyed and resource-keyed
-     * halves of the workbench would disagree about how many tabs exist.
+     * The resource is derived from the session alone, so it agrees with
+     * `matches()` by construction: two inputs are the same editor exactly when
+     * they address the same session. Anything less and the input-keyed and
+     * resource-keyed halves of the workbench would disagree about how many tabs
+     * exist.
+     *
+     * `view` is **not** identity and deliberately not in the resource: it is the
+     * view a restored tab should come back on, written by whichever pane last
+     * switched. See {@link PaneEntry.kind} for why the live answer is the pane's.
      */
     class SessionEditorInput extends SimpleEditorInput implements SessionInputLike {
       static readonly ID = SESSION_EDITOR_TYPE_ID;
 
       constructor(
         readonly sessionId: string,
-        readonly kind: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
+        public view: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
       ) {
-        super(sessionResource({ sessionId, kind }));
+        super(sessionResource({ sessionId }));
         this.closeHandler = {
           // Closing a session tab is not destructive (the agent keeps running),
           // so there is nothing to confirm unless the input was marked dirty.
@@ -387,9 +425,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         return SessionEditorInput.ID;
       }
 
-      /** Suffixed by kind, so two tabs for one session are distinguishable. */
+      /**
+       * The session's name, undecorated.
+       *
+       * It used to be suffixed with the view (`Name (terminal)`), because two
+       * tabs of one session that render identical labels cannot be told apart.
+       * There is only one tab now, so the suffix would decorate a name with
+       * something that is not a property of the tab - and it would change under
+       * the reader every time they switched view.
+       */
       private composeName(): string {
-        return sessionEditorLabel(labelSource(this.sessionId) ?? this.sessionId, this.kind);
+        return labelSource(this.sessionId) ?? this.sessionId;
       }
 
       override getName(): string {
@@ -398,7 +444,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
       /** See {@link sessionEditorIcon}: opts the tab out of the file icon theme. */
       override getIcon() {
-        return sessionEditorIcon(this.kind);
+        return sessionEditorIcon();
       }
 
       /**
@@ -417,10 +463,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         if (other === this) return true;
         return (
           other instanceof SessionEditorInput &&
-          sessionEditorMatches(
-            { sessionId: this.sessionId, kind: this.kind },
-            { sessionId: other.sessionId, kind: other.kind },
-          )
+          sessionEditorMatches({ sessionId: this.sessionId }, { sessionId: other.sessionId })
         );
       }
 
@@ -470,20 +513,52 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         await super.setInput(input, options, context, token);
         const typed = input as SessionEditorInput;
         const sessionId = typed.sessionId;
-        const kind = typed.kind;
+        // The view the tab was left on. Taken from the input rather than kept
+        // across a retarget: a pane retargeted at *another* session must not
+        // inherit this one's view, because "I was looking at a terminal" is a
+        // fact about a conversation and not about a rectangle.
+        const kind = typed.view;
         const host = this.host;
         if (!host) return;
         host.setAttribute("data-session-id", sessionId);
         host.setAttribute("data-session-kind", kind);
+        this.render(sessionId, kind, typed);
+      }
+
+      /**
+       * Show one view of one session, and remember it.
+       *
+       * The single path both `setInput` and the in-pane view switch go through, so
+       * a switch cannot leave `data-session-kind` disagreeing with what is
+       * rendered. `input.view` is written on the way past for persistence only -
+       * the live answer is the pane's, so two groups on one session can differ.
+       */
+      private render(sessionId: string, kind: SessionViewKind, input: SessionEditorInput): void {
+        const host = this.host;
+        if (!host) return;
+        host.setAttribute("data-session-kind", kind);
+        input.view = kind;
+        const onOpenView = (next: SessionViewKind): void => {
+          // Guarded, not because a redundant render is expensive but because it
+          // would remount nothing and re-run every effect in the subtree - and
+          // `TerminalView` re-attaches on remount.
+          if (panes.get(this)?.kind === next) return;
+          this.render(sessionId, next, input);
+        };
+        const show = (next: SessionViewKind): void => {
+          if (panes.get(this)?.kind === next) return;
+          this.render(sessionId, next, input);
+        };
         const entry = panes.get(this);
         if (entry) {
           // Reuse: retarget the existing portal instead of remounting, so the
           // pane cannot keep showing the previous session or the previous kind.
           entry.sessionId = sessionId;
           entry.kind = kind;
-          entry.portal.update(body(sessionId, kind));
+          entry.show = show;
+          entry.portal.update(body(sessionId, kind, onOpenView));
         } else {
-          panes.set(this, { sessionId, kind, portal: addPortal(host, body(sessionId, kind)) });
+          panes.set(this, { sessionId, kind, show, portal: addPortal(host, body(sessionId, kind, onOpenView)) });
         }
       }
 
@@ -599,12 +674,10 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           createEditorInput: ({ resource }: { resource: URI }) => {
             const ref = sessionRefFromResource(resource);
             if (!ref) throw new Error(`not a session resource: ${resource.toString()}`);
-            // Reuse the live input when this tab is already open somewhere: a
-            // second instance would be a second tab for one session *and kind*.
-            // Keyed by both, so reopening a closed diff cannot land on the chat.
-            return {
-              editor: findInput(ref.sessionId, ref.kind) ?? track(new SessionEditorInput(ref.sessionId, ref.kind)),
-            };
+            // Reuse the live input when this session is already open somewhere: a
+            // second instance would be a second tab for one conversation, which
+            // is the whole thing collapsing the views into one tab removes.
+            return { editor: findInput(ref.sessionId) ?? track(new SessionEditorInput(ref.sessionId)) };
           },
         } as unknown as Parameters<typeof registerEditor>[3],
       ),
@@ -619,7 +692,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           }
           serialize(editor: unknown): string | undefined {
             const input = editor as SessionEditorInput;
-            return serializeSessionEditor({ sessionId: input.sessionId, kind: input.kind });
+            return serializeSessionEditor({ sessionId: input.sessionId, kind: input.view });
           }
           /**
            * A session that no longer exists still restores: at restore time the
@@ -687,22 +760,40 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       });
     }
 
-    function findInput(sessionId: string, kind: SessionViewKind): SessionEditorInput | undefined {
+    function findInput(sessionId: string): SessionEditorInput | undefined {
       for (const group of groupsService.groups) {
         for (const editor of group.editors) {
-          if (editor instanceof SessionEditorInput && editor.sessionId === sessionId && editor.kind === kind) {
-            return editor;
-          }
+          if (editor instanceof SessionEditorInput && editor.sessionId === sessionId) return editor;
         }
       }
       return undefined;
     }
 
     return {
-      async openSession(sessionId, kind = DEFAULT_SESSION_VIEW_KIND) {
+      /**
+       * Open this session's tab, or focus it - **and `kind` is honoured either way.**
+       *
+       * The distinction that matters is between naming a view and not naming
+       * one. A caller that names one is asking for it, so a tab already open is
+       * pointed at it rather than merely focused; a caller that names none - the
+       * chat list, `AppShell`'s active-session effect, everything that just wants
+       * the conversation on screen - leaves the view alone, because otherwise
+       * clicking a conversation would drag a reader out of the terminal they were
+       * working in and back to the transcript.
+       *
+       * `kind` still cannot open a second tab: it is not identity.
+       */
+      async openSession(sessionId, kind) {
         await whenEditorPartVisible();
-        const existing = findInput(sessionId, kind);
-        await editorService.openEditor(existing ?? track(new SessionEditorInput(sessionId, kind)), { pinned: true });
+        const existing = findInput(sessionId);
+        if (existing !== undefined && kind !== undefined) {
+          existing.view = kind;
+          showSessionView(sessionId, kind);
+        }
+        await editorService.openEditor(
+          existing ?? track(new SessionEditorInput(sessionId, kind ?? DEFAULT_SESSION_VIEW_KIND)),
+          { pinned: true },
+        );
       },
       async closeSession(sessionId) {
         for (const group of groupsService.groups) {
@@ -722,12 +813,13 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           listener(active instanceof SessionEditorInput ? active.sessionId : undefined);
         });
       },
-      // Dirty state belongs to the transcript tab; a diff tab has nothing to save.
+      // Dirty state belongs to the session's tab, which is now its only one - the
+      // composer draft it stands for lives in the chat view of that same tab.
       setSessionDirty(sessionId, dirty) {
-        findInput(sessionId, DEFAULT_SESSION_VIEW_KIND)?.setDirty(dirty);
+        findInput(sessionId)?.setDirty(dirty);
       },
       isSessionDirty(sessionId) {
-        return findInput(sessionId, DEFAULT_SESSION_VIEW_KIND)?.isDirty() ?? false;
+        return findInput(sessionId)?.isDirty() ?? false;
       },
       dispose() {
         for (const registration of registrations) registration.dispose();
@@ -745,20 +837,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
   return api;
 }
 
-/** Open (or focus) a session tab of the given kind. Resolves once the editor is open. */
-export async function openSessionEditor(
-  sessionId: string,
-  kind: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
-): Promise<void> {
+/**
+ * Open (or focus) this session's tab. Resolves once the editor is open.
+ *
+ * `kind` names a view to show; omitting it leaves whatever view the tab is on
+ * alone. See `openSession`.
+ */
+export async function openSessionEditor(sessionId: string, kind?: SessionViewKind): Promise<void> {
   await (await initSessionPanes()).openSession(sessionId, kind);
 }
 
-/**
- * The session shown by the active editor, whatever kind of tab it is.
- *
- * Used to stop the active-session effect reopening a chat tab when the user has
- * just opened another kind of tab for the same session.
- */
+/** The session shown by the active editor, whichever of its views that tab is on. */
 export async function activeSessionEditorId(): Promise<string | undefined> {
   return (await initSessionPanes()).activeSessionId();
 }

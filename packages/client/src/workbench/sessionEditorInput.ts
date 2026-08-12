@@ -11,9 +11,9 @@
  * The three things one session can be looked at as.
  *
  * `terminal` is the PTY byte stream (design §7.1); it is only *reachable* while the
- * live binding is in `pty` mode, but it is a kind unconditionally - a tab that was
- * open when the binding changed still has to restore and explain itself rather
- * than be dropped.
+ * live binding is in `pty` mode, but it is a kind unconditionally - a pane that was
+ * showing it when the binding changed still has to explain itself rather than
+ * silently become something else.
  */
 export type SessionViewKind = "chat" | "terminal" | "diff";
 
@@ -23,6 +23,11 @@ export const DEFAULT_SESSION_VIEW_KIND: SessionViewKind = "chat";
 
 export interface SessionEditorRef {
   sessionId: string;
+  /**
+   * Which view the tab is showing. **Not part of its identity** - see
+   * {@link sessionEditorMatches}. Carried here because it is what the serializer
+   * persists, so a restored tab comes back on the view it was left on.
+   */
   kind: SessionViewKind;
 }
 
@@ -38,20 +43,30 @@ export function isSessionViewKind(value: unknown): value is SessionViewKind {
 }
 
 /**
- * Editor identity. The editor part de-duplicates tabs with this, so including
- * `kind` is what allows a transcript and a diff of one session to coexist.
+ * Editor identity: **the session, and nothing else.**
+ *
+ * This used to compare `(sessionId, kind)`, which made a transcript and a terminal
+ * of one conversation two editors on purpose. It was defensible in the abstract -
+ * two views, two tabs, side by side - and wrong in use: switching a session to its
+ * terminal opened a *second* tab for a conversation the reader already had open,
+ * and left them with two tabs called the same thing and no way to close the one
+ * they did not ask for. Chat, terminal and diff are three ways of looking at one
+ * conversation, so they are one editor, and the view is chosen inside the pane.
+ *
+ * **This narrows nothing else.** The workbench still holds as many tabs as it ever
+ * did - every file, every other session, every markdown preview keeps its own -
+ * because those are different inputs entirely. What collapsed is the duplicate tab
+ * for *one* session.
+ *
+ * The cost, stated because it is a real capability that went: a transcript and its
+ * diff can no longer sit side by side in two groups showing different views, since
+ * the editor part de-duplicates by this function and the same input in two groups
+ * is the same tab twice. The pane keeps its own view state (`panes.tsx`), so two
+ * groups showing this session *can* differ; what is gone is the ability to reopen
+ * the second one from the switch.
  */
-export function sessionEditorMatches(a: SessionEditorRef, b: SessionEditorRef): boolean {
-  return a.sessionId === b.sessionId && a.kind === b.kind;
-}
-
-/**
- * Tab title. The chat tab is undecorated so the common case reads normally;
- * any other kind is suffixed, because two tabs of one session that render
- * identical labels cannot be told apart.
- */
-export function sessionEditorLabel(base: string, kind: SessionViewKind): string {
-  return kind === DEFAULT_SESSION_VIEW_KIND ? base : `${base} (${kind})`;
+export function sessionEditorMatches(a: { sessionId: string }, b: { sessionId: string }): boolean {
+  return a.sessionId === b.sessionId;
 }
 
 /**
@@ -60,6 +75,10 @@ export function sessionEditorLabel(base: string, kind: SessionViewKind): string 
  * `undefined` for an input with no session - the editor part reads that as "this
  * editor cannot be persisted" and leaves it out, which is the honest answer for
  * a tab that could not be restored into anything.
+ *
+ * `kind` still travels even though it is no longer identity: it is the view the
+ * tab was last showing, and a reader who left a session on its terminal should
+ * find it there.
  */
 export function serializeSessionEditor(ref: SessionEditorRef): string | undefined {
   if (!ref.sessionId) return undefined;
@@ -90,6 +109,13 @@ export function serializeSessionEditor(ref: SessionEditorRef): string | undefine
  * newer build, read after a downgrade). It is declined by `isSessionViewKind` for
  * the same reason an unknown version is - the meaning is unavailable, so one tab
  * is dropped and the rest restore.
+ *
+ * **A layout written when kinds were identity restores as one tab per session, not
+ * as two.** Such a layout can hold both `{ kind: "chat" }` and `{ kind: "terminal" }`
+ * for one session; each still deserializes, and the editor part then de-duplicates
+ * them through {@link sessionEditorMatches}, which no longer tells them apart. The
+ * second one is dropped on restore rather than opened, which is the outcome this
+ * change exists to produce.
  *
  * Every rejection is silent by design. There is no user-actionable difference
  * between "this tab was written by a version I do not know" and "this tab's

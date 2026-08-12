@@ -12,25 +12,39 @@ import type { Engine } from "../engine/engine.js";
 import { createController } from "./controller.js";
 import { createSessionStore } from "./store.js";
 
-type TestEngine = Engine & { sent: ClientCommandMsg[]; fire(event: DaemonEventMsg): void };
+type TestEngine = Engine & {
+  sent: ClientCommandMsg[];
+  fire(event: DaemonEventMsg): void;
+  /** Set false to make `send` report that nothing reached the wire, as a closed socket does. */
+  deliverable: boolean;
+};
 
 function fakeEngine(): TestEngine {
   const handlers = new Set<(event: DaemonEventMsg) => void>();
   const sent: ClientCommandMsg[] = [];
-  return {
+  const engine = {
     sent,
+    deliverable: true,
     async connect() {},
     async connectWith() {},
     async disconnect() {},
-    send: (command) => { sent.push(command); return true; },
+    send: (command: ClientCommandMsg) => {
+      if (!engine.deliverable) return false;
+      sent.push(command);
+      return true;
+    },
     sendBinary: () => false,
     onBinary: () => () => {},
     canReceiveBinary: () => true,
-    onEvent: (handler) => { handlers.add(handler); return () => handlers.delete(handler); },
-    status: () => "connected",
+    onEvent: (handler: (event: DaemonEventMsg) => void) => {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+    status: () => "connected" as const,
     transportInfo: () => undefined,
-    fire: (event) => { for (const handler of [...handlers]) handler(event); },
+    fire: (event: DaemonEventMsg) => { for (const handler of [...handlers]) handler(event); },
   };
+  return engine;
 }
 
 async function connected() {
@@ -184,10 +198,18 @@ describe("controller pty channel", () => {
     expect(engine.sent).toContainEqual({ type: "pty.input", sessionId: "s-1", dataB64: "AQI=" });
   });
 
-  it("asks for pty mode at the tier that admits it restarts the agent", async () => {
-    // `acceptTier` is enforcement, not a label: the daemon computes the real tier and refuses anything
-    // above what the caller consented to. `T0` here would have every request declined, and omitting
-    // the size would leave the binding without one.
+  it("asks for pty mode at the tier that admits it restarts the agent, and names no size", async () => {
+    /**
+     * `acceptTier` is enforcement, not a label: the daemon computes the real tier and refuses
+     * anything above what the caller consented to, so `T0` here would have every request declined.
+     * It is unchanged by the retirement of the confirmation dialog - asking for the terminal view
+     * *is* the request now, but the tier the daemon checks is the same one.
+     *
+     * **The size is deliberately absent.** This used to default to the protocol's 80x24 and send
+     * it, which changed nothing (the daemon applies the same default to the child it starts) and is
+     * now actively wrong: the terminal fits its pane a moment later, so a size on this message
+     * would be a claim about a rectangle the caller has not measured.
+     */
     const { engine, controller } = await connected();
 
     controller.enterPtyMode("s-1");
@@ -195,7 +217,7 @@ describe("controller pty channel", () => {
     expect(engine.sent).toContainEqual({
       type: "session.rebind",
       sessionId: "s-1",
-      to: { mode: "pty", cols: 80, rows: 24 },
+      to: { mode: "pty" },
       acceptTier: "T1",
       interrupt: false,
     });
@@ -213,6 +235,39 @@ describe("controller pty channel", () => {
       acceptTier: "T1",
       interrupt: false,
     });
+  });
+
+  /**
+   * Fitting the terminal to a pane, which is **not** a rebind.
+   *
+   * The distinction is the whole change: this reaches `child.resize` and costs a `SIGWINCH`, where
+   * the same effect used to be `session.rebind { to: { cols, rows } }` at T1 - a restart of the
+   * agent to change a number. A `session.rebind` appearing here would be that restart coming back.
+   */
+  it("fits a terminal with pty.resize, not with a rebind", async () => {
+    const { engine, controller } = await connected();
+
+    controller.resizePty("s-1", 132, 43);
+
+    expect(engine.sent).toContainEqual({ type: "pty.resize", sessionId: "s-1", cols: 132, rows: 43 });
+    expect(engine.sent.filter((command) => command.type === "session.rebind")).toEqual([]);
+  });
+
+  /**
+   * And it raises **no failure notice**, unlike a keystroke.
+   *
+   * `sendPtyInput` wraps its send so that a keystroke which reached nothing is reported - the user
+   * typed it and the only copy is gone. A resize that reached nothing leaves the screen exactly as
+   * it was, which the caller can already see, and a notice per `ResizeObserver` tick during
+   * somebody else's turn would bury the pane in sentences about something nobody did on purpose.
+   */
+  it("says nothing when a resize does not reach the daemon", async () => {
+    const { engine, controller, store } = await connected();
+    engine.deliverable = false;
+
+    controller.resizePty("s-1", 132, 43);
+
+    expect(store.getState().sendFailures.size).toBe(0);
   });
 });
 

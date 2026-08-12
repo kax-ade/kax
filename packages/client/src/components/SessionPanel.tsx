@@ -7,13 +7,20 @@ import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
-import { ChangeTerminalSizeAction, EnterTerminalAction, SessionViewSwitch } from "./SessionViewSwitch.js";
+import { SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { useController, useSessionState } from "../react/context.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
 const NO_EVENTS: SessionEventMsg[] = [];
+
+/**
+ * The vendor as a person would write it. `Vendor` is a wire enum (`claude`, `codex`), and "claude is
+ * running here in a terminal" reads like a typo. Falls back to the raw value so a vendor added later
+ * is named rather than blank.
+ */
+const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
 
 /**
  * Why the composer will not take input, in the order the reasons override each other.
@@ -145,35 +152,45 @@ export function SessionPanel({
    */
   const isPty = session?.mode === "pty";
   /**
-   * Whether *this* reader may rebind this conversation at all - the three facts the daemon enforces
-   * and that both terminal actions share. A mirror's process belongs to whoever started it (take it
-   * over first), an ended session has nothing to restart, and an observer may not change the binding;
-   * hiding the buttons keeps them from being invitations to be refused.
-   */
-  /**
-   * `mode !== undefined` no longer stands in for "this daemon reports how sessions run" on its own:
+   * Whether *this* reader may put this conversation in a terminal, which is the same question as
+   * "does clicking Terminal do something".
+   *
+   * `mode !== undefined` does not stand in for "this daemon reports how sessions run" on its own:
    * with `mirror` gone from `SessionMode`, a conversation nothing of ours executes simply has no
    * mode. So the mode is read **only where it means something** — while the session is `alive` —
    * and `undefined` there keeps its single original meaning, a daemon that predates the split.
+   *
+   * **`dead` is allowed now, and that is the user-visible change.** It used to require `alive`, so a
+   * conversation nothing was running offered no way into a terminal at all — while the note beside
+   * it said "opening a terminal resumes it here, in place", promising something no control on the
+   * pane could do. The daemon has always been able to: `doRebind` awakens a `dead` discovered
+   * conversation *into the mode asked for* rather than refusing. So the client asks.
+   *
+   * `occupied` is the one state that still does not qualify, and it is not an oversight — see
+   * {@link terminalNote}. Stopping somebody else's process is not a view change.
+   *
+   * A summary with no `state` at all is a daemon that predates the split, and qualifies as neither:
+   * an unknown state must not be read as the permissive one.
    */
   const alive = session?.state === "alive";
-  const canRebind = alive && !isObserver && status === "running" && session?.mode !== undefined;
+  const dead = session?.state === "dead";
+  const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   const canEnterPty = canRebind && !isPty;
   /**
    * What to say when a running conversation offers no way into a terminal - and what to do about it.
    *
-   * Every clause of `canRebind` is a real rule the daemon enforces, so none of them is loosened here.
-   * What was missing is that they were enforced **silently**: the view bar renders only when it has
-   * an action to put in it, so a reader looking at a mirror - which is most of a roster, since every
-   * `claude`/`codex` a human starts in a terminal becomes one - saw no switch, no button and no
-   * sentence, and had no way to learn that a terminal exists at all. A control that is absent for a
-   * reason nobody states is indistinguishable from one that is broken, which is exactly how this was
-   * reported.
+   * **The `occupied` arm is the one that matters, and it is the whole distinction this pane draws.**
+   * Switching to the terminal is otherwise silent and automatic: a `dead` conversation is awakened
+   * into one and an `alive` one is rebound into one, both of which are things done to CADRE's own
+   * process or to no process at all. A conversation some *other* `claude`/`codex` is holding is not
+   * like that — taking it over stops that process, which is somebody's work, and no view change may
+   * do that on a click. So that case keeps a named button and the sentence that qualifies it, which
+   * is precisely what the retired "Run this agent in a terminal?" dialog was doing indiscriminately
+   * for all three.
    *
-   * Ordered by which fact the reader must act on first, not by how `canRebind` happens to be
-   * written. An observer is told about their role rather than about takeover, because takeover is
-   * refused for observers too (`manager.ts`: "observer role is read-only") and pointing them at it
-   * would be an invitation to be refused - the thing hiding the buttons was meant to avoid.
+   * Ordered by which fact the reader must act on first. An observer is told about their role rather
+   * than about takeover, because takeover is refused for observers too (`manager.ts`: "observer role
+   * is read-only") and pointing them at it would be an invitation to be refused.
    *
    * Nothing is said about an ended session or one already in a terminal: the first is already
    * explained by the composer, and the second has the switch.
@@ -191,32 +208,9 @@ export function SessionPanel({
               why: `${occupancy.says} ${occupancy.caveat}`,
               takeover: true,
             }
-          : !alive
-            ? {
-                // `dead`: there is nothing to take over and nothing to warn about. Opening the
-                // terminal *is* the awakening, so this says what will happen rather than refusing.
-                why: "Nothing is running this conversation. Opening a terminal resumes it here,"
-                  + " in place - same history, no copy.",
-                takeover: false,
-              }
-            : session?.mode === undefined
-              ? { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false }
-              : undefined;
+          : { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false };
   /** Ties the take-over button to the sentence that qualifies it. Per pane, so two panes never collide. */
   const noteId = `terminal-unavailable-${sessionId}`;
-  /**
-   * Changing the size of a terminal that is already running - the same T1 rebind, on its own action
-   * because §7.3 makes size a property of the binding: it cannot change under a live one.
-   */
-  const canResizePty = canRebind && isPty;
-  /**
-   * What the live binding is running at, when a snapshot has said so (§7.3).
-   *
-   * `undefined` whenever no pane in this client has a terminal attached - `SessionSummary` carries
-   * `mode` but not `cols`/`rows`, so there is no second source. Treated as "not known" rather than as
-   * the 80x24 default, so the picker never marks a size that may not be the one in effect.
-   */
-  const ptySize = useSessionState((s) => s.ptySize.get(sessionId));
   /**
    * Whether the terminal is working **right now** (§7.2 R1) - the live half of the affordance, as
    * against the standing note below that says the transcript lags.
@@ -240,8 +234,35 @@ export function SessionPanel({
     isPty && status === "running" && ptyIdle !== undefined ? (ptyIdle ? "idle" : "busy") : undefined;
   // The current kind is always present - see `SessionViewSwitch`.
   const viewKinds: SessionViewKind[] = ["chat"];
-  if (isPty || kind === "terminal") viewKinds.push("terminal");
+  // `canEnterPty` is in this condition, and it is what turns the switch into the way *in*. The
+  // terminal used to be listed only once the binding already was one, so reaching it went through a
+  // separate "Run in a terminal…" button and its confirmation - two controls for one destination.
+  if (isPty || canEnterPty || kind === "terminal") viewKinds.push("terminal");
   if (canDiff || kind === "diff") viewKinds.push("diff");
+
+  /**
+   * Switching the view, and the one thing that has to happen first.
+   *
+   * Asking for the terminal on a conversation that is not in one **is** the consent: `enterPtyMode`
+   * sends `session.rebind { acceptTier: "T1" }`, and the daemon still computes the real tier and
+   * refuses anything above what was consented to. What changed is where the consent is taken, not
+   * whether it is enforced - nothing here weakens the daemon-side check, and a client that had not
+   * asked for a terminal would still have no business sending T1.
+   *
+   * The rebind and the view switch are independent: the terminal view opens straight away and waits
+   * for its snapshot, and it is the surface that shows the daemon's refusal if the rebind is
+   * declined. A view that waited for the round trip would look frozen for the second or two a
+   * restart takes.
+   */
+  const openView = (next: SessionViewKind): void => {
+    // `kind !== "terminal"` is what stops a second restart. The pane switches to the terminal view
+    // at once while the rebind is still in flight, so for the second or two the restart takes the
+    // summary still says `sdk` and `canEnterPty` is still true - and the current entry stays
+    // clickable on purpose (a disabled control leaves the tab order). Without this, an impatient
+    // second click on `Terminal` would tear the agent down and start it again.
+    if (next === "terminal" && kind !== "terminal" && canEnterPty) controller.enterPtyMode(sessionId);
+    onOpenView?.(next);
+  };
 
   const resolvedIds = new Set(
     events
@@ -339,14 +360,14 @@ export function SessionPanel({
    * changes no view, and a pane that could not switch views would be the last place to drop the one
    * sentence explaining why there is nothing to switch to.
    */
-  const viewBar = (onOpenView && (viewKinds.length > 1 || canEnterPty || canResizePty)) || terminalNote ? (
+  const viewBar = (onOpenView && viewKinds.length > 1) || terminalNote ? (
     <div className="flex items-center gap-2 border-b border-border px-3 py-0.5 text-[10px]">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
         the tab title does not. It appears when there is somewhere to go.
       */}
       {onOpenView && viewKinds.length > 1 ? (
-        <SessionViewSwitch current={kind} kinds={viewKinds} onOpenView={onOpenView} />
+        <SessionViewSwitch current={kind} kinds={viewKinds} onOpenView={openView} />
       ) : null}
       {/*
         Where the "Run in a terminal…" button would be, saying why it is not. The take-over is offered
@@ -394,37 +415,22 @@ export function SessionPanel({
           ) : null}
         </p>
       ) : null}
-      {onOpenView && canEnterPty && session ? (
-        <EnterTerminalAction
-          vendor={session.vendor}
-          onConfirm={(size) => {
-            // Both halves, in the order §7.1 sets out: the rebind (T1, restarts the process) and the
-            // view switch (free). The terminal tab opens straight away and waits for its snapshot -
-            // it is the surface that will show the daemon's refusal if the rebind is declined.
-            controller.enterPtyMode(sessionId, size);
-            onOpenView("terminal");
-          }}
-        />
-      ) : null}
-      {canResizePty && session ? (
-        <ChangeTerminalSizeAction
-          vendor={session.vendor}
-          current={ptySize}
-          onConfirm={(size) => {
-            /**
-             * The same command entering PTY mode sends, and deliberately so: a size change on a live
-             * `pty` binding *is* `session.rebind { to: { mode: "pty", cols, rows } }` at `T1`
-             * (`rebindTier` bumps to T1 on a size change), so a second controller method would be two
-             * names for one wire message. What differs is the consent that precedes it, which is why
-             * that has its own dialog.
-             */
-            controller.enterPtyMode(sessionId, size);
-            // No view switch: the reader is already looking at this session. A terminal tab open on it
-            // recovers because the controller re-attaches on `binding_changed` - the new PTY is a new
-            // bridge with its own sequence space, and nothing in the view would notice on its own.
-          }}
-        />
-      ) : null}
+      {/*
+        **Two controls used to live here and both are gone**, which is worth recording because each
+        was deleted for a different reason.
+
+        `EnterTerminalAction` was a "Run in a terminal…" button plus a confirmation dialog. Its own
+        argument for existing was that a restart has consequences a user cannot discover afterwards,
+        and it listed three: approvals move into the TUI, the transcript lags, and the size is fixed.
+        The first was retired by measurement (a `PreToolUse` hook raises the same
+        `permission_request`, so `PermissionPrompt`, 3c routing and 3e escalation all work in PTY
+        mode) and the third by `pty.resize`. What is left - the process restarts losslessly, and the
+        transcript arrives a block at a time - is information, not a decision, so it is stated where
+        the terminal opens instead of gating the way in.
+
+        `ChangeTerminalSizeAction` restarted the agent to change the geometry. There is nothing left
+        for it to do: the terminal fits itself to the pane.
+      */}
     </div>
   ) : null;
 
@@ -441,7 +447,35 @@ export function SessionPanel({
       <div className="flex h-full min-w-0 flex-col bg-background">
         {session ? <SessionHeader session={session} /> : null}
         {viewBar}
-        <TerminalView key={sessionId} sessionId={sessionId} onOpenChat={() => onOpenView?.("chat")} />
+        {/*
+          **What the retired consent dialog was for, said as information rather than as a gate.**
+
+          The dialog's own doc-comment argued that entering PTY mode "cannot be a silent toggle"
+          because it has three consequences a user cannot discover afterwards. Two of them are no
+          longer true: approvals come back through a `PreToolUse` hook on the same `tool_use_id`, so
+          nothing about Allow / Deny changes here; and the size is no longer fixed, because the
+          terminal fits itself to the pane. The two that remain are these, and neither is a decision
+          the reader has to take before looking - which is why they are a `note` under the switch
+          and not a modal in front of it.
+
+          Rendered only while the binding really is a PTY. During the restart itself `TerminalView`
+          says "Waiting for the terminal…", and stacking a sentence about a restart on top of that
+          would be two explanations of the same second.
+        */}
+        {isPty ? (
+          <p
+            role="note"
+            aria-label="terminal mode"
+            className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          >
+            {VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "The agent"} is running here
+            in a terminal. Switching to it restarted the agent process and resumed this same
+            conversation natively, so nothing said in it was lost - and the transcript updates only
+            when a whole block finishes, a message or a tool call, never part of one, so this screen
+            can be well ahead of it.
+          </p>
+        ) : null}
+        <TerminalView key={sessionId} sessionId={sessionId} onOpenChat={() => openView("chat")} />
       </div>
     );
   }
@@ -562,7 +596,7 @@ export function SessionPanel({
             terminal can be well ahead of it.
           </span>
           {onOpenView ? (
-            <button type="button" className="underline hover:text-foreground" onClick={() => onOpenView("terminal")}>
+            <button type="button" className="underline hover:text-foreground" onClick={() => openView("terminal")}>
               Open the terminal
             </button>
           ) : null}

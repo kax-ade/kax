@@ -824,67 +824,49 @@ test.describe("reopen closed editor", () => {
     await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
     const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
     expect(active?.typeId).toBe("cadre.sessionEditor");
-    // The view kind is part of the resource, so the reopen lands on the tab that
-    // was closed rather than on whichever kind of that session it happens to find.
-    expect(active?.resource).toBe("cadre-session:/chat/session-editor");
+    // The resource names the **session and nothing else**. It used to carry the view kind
+    // (`cadre-session:/chat/session-editor`) because a session was open as several tabs at once and
+    // a resource is an editor's identity; with the views collapsed into one tab, a kind in the URI
+    // would re-create that duplicate one layer down.
+    expect(active?.resource).toBe("cadre-session:/session-editor");
   });
 
   /**
-   * The half that only exists because tabs are keyed by (session, kind).
+   * **Chat, terminal and diff are one tab, and reopening it brings back the session.**
    *
-   * Both tabs share a `typeId` and a session, so a resolver that read the kind
-   * off anything but the resource would reopen the transcript here - a silent
-   * substitution, since the pane looks plausible either way.
+   * Two tests lived here - "a closed diff tab comes back as a diff, not as the transcript" and the
+   * same for a terminal - because tabs were keyed by `(session, kind)` and a resolver that read the
+   * kind off anything but the resource would have reopened the wrong one. That hazard is gone with
+   * the second tab: one session is one editor, the view is pane state, and asking for another view
+   * of a session that is already open focuses the tab it is already in.
    */
-  test("a closed diff tab comes back as a diff, not as the transcript", async ({ page }) => {
+  test("asking for another view of an open session focuses its tab instead of opening a second", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "diff"));
-    await expect(
-      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='diff']"),
-    ).toHaveCount(1);
-    // Two tabs for one session: the transcript AppShell opened, and this diff.
-    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
-
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "diff"));
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
 
+    // Still one tab. Before this change each of those calls added one, and the user was left with
+    // three tabs called the same thing for one conversation.
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
     const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
-    expect(active?.typeId).toBe("cadre.sessionEditor");
-    expect(active?.resource).toBe("cadre-session:/diff/session-editor");
-    await expect(
-      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='diff']"),
-    ).toHaveCount(1);
+    expect(active?.resource).toBe("cadre-session:/session-editor");
   });
 
   /**
-   * The third kind, and the one this whole mechanism was designed forward for:
-   * `SessionViewKind` carried `chat | diff` with a comment saying that adding
-   * `terminal` was the entire cost of introducing PTY mode. This is that claim
-   * being cashed - and it is the same aliasing hazard as the diff, so it gets the
-   * same test rather than being assumed to follow.
+   * ...and **opening anything else still opens its own tab**, which is the half that must not go
+   * with it. Only the duplicate tab for *one* session was collapsed.
    */
-  test("a closed terminal tab comes back as a terminal, not as the transcript", async ({ page }) => {
+  test("a second session, and a file, each still get their own tab", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
-    await expect(
-      page.locator("[data-cadre-session-pane][data-session-id='session-editor'][data-session-kind='terminal']"),
-    ).toHaveCount(1);
-    // Two tabs for one session: the transcript AppShell opened, and this terminal.
-    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
-    // And they are distinguishable, which `getName()` falling back to a raw id makes non-obvious.
-    const labels = await page.locator(".tabs-container .tab").allInnerTexts();
-    expect(labels.some((text) => text.includes("(terminal)")), `no suffixed tab in ${labels}`).toBe(true);
-
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-other"));
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
-    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
-    expect(active?.typeId).toBe("cadre.sessionEditor");
-    expect(active?.resource).toBe("cadre-session:/terminal/session-editor");
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(3);
   });
 
   /**
@@ -961,15 +943,22 @@ test.describe("restart persistence", () => {
   });
 
   /**
-   * A terminal tab across a restart, which is where the serializer's version rule bites.
+   * A tab left **on the terminal view** comes back on it, which is where the serializer's version
+   * rule bites.
    *
-   * The payload gained a `kind` at `v: 2` and the version is deliberately **not** bumped again for
-   * `terminal`: an unknown *kind* at a known version is declined by the same branch an unknown version
-   * is, so a downgrade drops one tab instead of the whole layout. Bumping to `v: 3` would instead have
-   * every existing `v: 2` tab silently deleted on upgrade - a defect this repo has shipped once and
-   * the reason `deserializeSessionEditor` migrates rather than rejects.
+   * The payload gained a `kind` at `v: 2` and the version is deliberately **not** bumped again: an
+   * unknown *kind* at a known version is declined by the same branch an unknown version is, so a
+   * downgrade drops one tab instead of the whole layout. Bumping to `v: 3` would instead have every
+   * existing `v: 2` tab silently deleted on upgrade - a defect this repo has shipped once and the
+   * reason `deserializeSessionEditor` migrates rather than rejects.
+   *
+   * `kind` is no longer identity, but it is still persisted for exactly this: a reader who left a
+   * session showing its terminal should find it showing its terminal. The tab label no longer says
+   * "(terminal)" - there is only one tab per session now, so a suffix would decorate the name with
+   * something that changes under the reader every time they switch view - so the assertion is on
+   * the *pane*, which is where the fact lives.
    */
-  test("a terminal tab restores as a terminal after a reload", async ({ page }) => {
+  test("a tab left on the terminal view restores on the terminal view", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
     await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
     await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
@@ -978,9 +967,6 @@ test.describe("restart persistence", () => {
     // be recreated a moment later and the test would pass either way.
     await reloadWorkbenchForRestore(page);
 
-    const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
-    expect(tabs.some((text) => text.includes("(terminal)")), `no terminal tab in ${tabs}`).toBe(true);
-    await page.locator(".tabs-container .tab", { hasText: "(terminal)" }).click();
     await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
   });
 });

@@ -27,8 +27,11 @@ import { PtyRing, type PtyRingOptions } from "./ring.js";
  *   {@link SessionManager}'s, because §7.2 R3 puts lease enforcement in `cadred` and a component
  *   that both holds the write handle and judges the writer is one refactor away from doing neither.
  *
- * Terminal *size* is fixed here for the life of the binding (§7.3), read from the channel rather
- * than from whatever a viewer asked for. There is no resize path: a size change is a new binding.
+ * Terminal *size* is read from the channel rather than from whatever a viewer asked for, and it
+ * moves: {@link resize} plus {@link broadcastSnapshot} is how a terminal follows the pane driving
+ * it. It used to be fixed for the life of the binding (§7.3), with a size change priced as a new
+ * binding; `pty.resize` retires that, and **who** may move it stays the {@link SessionManager}'s
+ * decision for the same reason writing is.
  *
  * ## The ordering rule that makes coalescing safe
  *
@@ -375,6 +378,34 @@ export class PtyBridge {
     subscriber.sendBinary(header, payload);
   }
 
+  /**
+   * Hand **every** subscriber a fresh screen, in the encoding each of them negotiated.
+   *
+   * Exists for one caller: a resize. The geometry lives in the snapshot and nowhere else on this
+   * channel, so a viewer that is not the one who resized has no way to learn the screen changed
+   * shape — it would go on letterboxing against the old grid and drawing the new bytes into it.
+   *
+   * The flush is the same invariant {@link attach} depends on and for the same reason: a batch
+   * held by the coalescing window is not in the ring, so a snapshot taken with one outstanding
+   * would be stale by exactly those bytes and every subscriber would then receive them again as
+   * the delta that follows. Flushing first delivers them once, as a delta, before the screen that
+   * contains them.
+   *
+   * A send that throws drops that subscriber, exactly as {@link emit} does: a socket that has gone
+   * must not stop the others being told.
+   */
+  broadcastSnapshot(): void {
+    if (this.disposed) return;
+    this.flush();
+    for (const [connectionId, subscriber] of [...this.subscribers]) {
+      try {
+        this.sendSnapshot(subscriber);
+      } catch {
+        this.subscribers.delete(connectionId);
+      }
+    }
+  }
+
   /** The current edge state, for replay to a connection that just attached. */
   activity(): BridgeActivityMsg {
     return this.target.kind === "agent"
@@ -391,8 +422,9 @@ export class PtyBridge {
   /**
    * Change the terminal's size, if this one has a size to change.
    *
-   * Answers whether it did: an agent binding's channel offers no `resize` (§7.3 makes size a
-   * property of the binding), so a caller asking is told no rather than believing a resize happened.
+   * Answers whether it did, rather than assuming: a channel is free not to offer `resize` (a fake, a
+   * replay), and a caller asking is told no rather than believing a resize happened and broadcasting
+   * a geometry nothing moved to.
    */
   resize(cols: number, rows: number): boolean {
     if (this.disposed || this.channel.resize === undefined) return false;
