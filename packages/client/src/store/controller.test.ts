@@ -1493,6 +1493,89 @@ describe("a spawn the daemon refuses before a session exists", () => {
 });
 
 /**
+ * The failures `cadred` reports on the pseudo-session `"vcs"`.
+ *
+ * `ProjectManager.replyError` stamps every project and worktree refusal - a worktree git refused to
+ * remove because the tree is dirty, a merge conflict, a `project.add` on a path that is not a
+ * repository - as a session event on the literal id `"vcs"`, which nothing has ever registered. Two
+ * consequences, and both were measured:
+ *
+ * 1. Nothing renders a `"vcs"` transcript, so the failure was **silent**: the worktree stayed on
+ *    screen and the reader could not tell a refusal from a slow command.
+ * 2. It is an orphan id, so with a spawn in flight the same error was rendered as *that spawn's*
+ *    reason - "No session was started: git worktree remove: fatal: ..." - over a spawn that was still
+ *    running and would probably succeed.
+ */
+describe("a VCS failure the daemon reports on no session at all", () => {
+  const vcsError = (message: string): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId: "vcs",
+    seq: 0,
+    ts: "2026-06-15T09:30:00.000Z",
+    event: { kind: "error", data: { message } },
+  });
+
+  function harness() {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const problems: { what: string; detail: string }[] = [];
+    const controller = createController(store, engine, {
+      onProblem: (what, detail) => problems.push({ what, detail }),
+    });
+    return { store, engine, controller, problems };
+  }
+
+  it("says the daemon's reason out loud", () => {
+    const { engine, problems } = harness();
+
+    engine.fire(vcsError("git worktree remove: fatal: 'cadre-x' contains modified or untracked files"));
+
+    expect(problems).toEqual([{
+      what: "A version-control action failed",
+      detail: "git worktree remove: fatal: 'cadre-x' contains modified or untracked files",
+    }]);
+  });
+
+  it("says so rather than nothing when the daemon gave no message", () => {
+    const { engine, problems } = harness();
+    engine.fire(vcsError("  "));
+    expect(problems[0]?.detail).toBe("the daemon gave no reason");
+  });
+
+  /** The mis-attribution: the spawn is unrelated, still running, and must not be blamed. */
+  it("is never reported as an in-flight spawn's failure", () => {
+    const { store, engine, controller, problems } = harness();
+    controller.spawn("local", "claude", "/work/cadre");
+
+    engine.fire(vcsError("git worktree remove: fatal: 'cadre-x' contains modified or untracked files"));
+
+    expect(store.getState().spawnFailure).toBeUndefined();
+    expect(problems).toHaveLength(1);
+  });
+
+  /**
+   * ...and the spawn's own refusal still lands afterwards. The gate must exclude `"vcs"` without
+   * *consuming* the wait, or a VCS failure would swallow the answer the spawn was owed and put the
+   * original silence back.
+   */
+  it("leaves the spawn still waiting for its own answer", () => {
+    const { store, engine, controller } = harness();
+    controller.spawn("local", "claude", "/work/cadre");
+    engine.fire(vcsError("git worktree remove: fatal: contains modified or untracked files"));
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "app-7",
+      seq: -1,
+      ts: "2026-06-15T09:30:00.000Z",
+      event: { kind: "error", data: { message: "no adapter for vendor codex" } },
+    });
+
+    expect(store.getState().spawnFailure?.reason).toBe("no adapter for vendor codex");
+  });
+});
+
+/**
  * Which spawn a refusal answers — the residual the notice's own comment recorded.
  *
  * The count-based gate knows only that *a* spawn is outstanding, so with two in flight the banner

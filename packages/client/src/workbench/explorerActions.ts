@@ -51,6 +51,14 @@ export interface WorktreeRootEntry {
   uri: string;
   worktreeId: string;
   ref: string;
+  /**
+   * The checkout directory, for a confirmation that has to name what it is about to remove.
+   *
+   * The `ref` alone does not identify it: `main` and `develop` occur in every project, the Explorer
+   * labels roots `project (ref)`, and the whole point of the prompt is that the reader may have
+   * right-clicked one row off. This is also literally the thing a discard deletes.
+   */
+  path: string;
   /** The project's VCS says merging means something here. */
   canMerge: boolean;
   /** Never the primary checkout: discarding the project's own directory is not a worktree action. */
@@ -83,11 +91,118 @@ export function setWorktreeRoots(entries: readonly WorktreeRootEntry[]): void {
   worktreesByUri = new Map(entries.map((entry) => [entry.uri, entry]));
   mergeableKey?.set(entries.filter((entry) => entry.canMerge).map((entry) => entry.uri));
   discardableKey?.set(entries.filter((entry) => entry.canDiscard).map((entry) => entry.uri));
+  /**
+   * An unanswered prompt for a root that is no longer there is withdrawn.
+   *
+   * The prompt holds a `worktreeId`, and that id means something only to the daemon it came from -
+   * so a **context switch** with the dialog open (it is modal to the app, but a keybinding, a
+   * `disconnectContext` or a workspace click that landed first can still move the window) would
+   * otherwise let a confirmation dispatch that id at a different machine's daemon. The same guard
+   * covers the ordinary cases: the project was removed, or somebody else discarded the worktree
+   * while the reader was reading about it.
+   *
+   * Called from here rather than from a store subscription because this **is** the store
+   * subscription's output: `main.tsx` and the scenario page both publish the roots on every update,
+   * so the set the menu can act on and the set a pending prompt is checked against cannot drift.
+   */
+  if (pendingDiscard && !worktreesByUri.has(pendingDiscard.uri)) pendingDiscard.cancel();
 }
 
 /** Test seam: what the commands would resolve right now. */
 export function worktreeRootFor(uri: string): WorktreeRootEntry | undefined {
   return worktreesByUri.get(uri);
+}
+
+/**
+ * ## Discard asks first
+ *
+ * "Discard worktree" is a destructive command dispatched from a context menu with no dialog in front
+ * of it: one mis-aimed right-click plus one click and an agent's branch checkout is gone, with no
+ * confirmation, no undo and - until this change - no report if the command was dropped or refused.
+ * The mitigation worth *saying* rather than relying on is that plain `git worktree remove` refuses a
+ * dirty tree, so uncommitted work survives; what does not survive is the checkout itself and any
+ * branch the discard is asked to take with it.
+ *
+ * Merge deliberately gets no prompt. It is a normal, reversible VCS operation with its own refusal
+ * path (a conflict is reported, not applied), and a confirmation on every action is a confirmation
+ * nobody reads.
+ *
+ * ### Why a module-level request rather than a dialog here
+ *
+ * This module is registered into VS Code's `CommandsRegistry` and is deliberately free of React - it
+ * is imported from `main.tsx` at boot, before anything is rendered. So the command *publishes* the
+ * request and a React surface renders it, exactly the shape `problems.ts` uses for the same reason.
+ */
+export interface PendingWorktreeDiscard {
+  worktreeId: string;
+  /** `cadre://` URI of the root this was raised on. What {@link setWorktreeRoots} re-checks it against. */
+  uri: string;
+  /** The branch or ref the worktree is checked out at - the first thing the prompt names. */
+  ref: string;
+  /** The checkout directory, which is what the discard removes and what identifies it unambiguously. */
+  path: string;
+  /** Dispatch the discard. Idempotent: a second call after either answer does nothing. */
+  confirm(): void;
+  /** Walk away. Idempotent for the same reason. */
+  cancel(): void;
+}
+
+let pendingDiscard: PendingWorktreeDiscard | undefined;
+const discardListeners = new Set<() => void>();
+
+function notifyDiscard(): void {
+  for (const listener of [...discardListeners]) listener();
+}
+
+/** The confirmation waiting to be answered, or nothing. Read by `WorktreeDiscardConfirm`. */
+export function pendingWorktreeDiscard(): PendingWorktreeDiscard | undefined {
+  return pendingDiscard;
+}
+
+export function subscribeToWorktreeDiscard(listener: () => void): () => void {
+  discardListeners.add(listener);
+  return () => discardListeners.delete(listener);
+}
+
+/**
+ * Ask before discarding.
+ *
+ * A second request replaces the first rather than queueing: the prompts are modal and identical in
+ * shape, so two of them stacked would ask about a worktree the reader can no longer see, and the one
+ * they answered would not be the one they were looking at. The superseded request is simply dropped -
+ * never confirmed - because nobody agreed to it.
+ */
+export function requestWorktreeDiscard(entry: WorktreeRootEntry): void {
+  let settled = false;
+  const settle = (): boolean => {
+    // Guards both the double-click and the stale handle a superseded prompt leaves behind.
+    if (settled || pendingDiscard !== request) return false;
+    settled = true;
+    pendingDiscard = undefined;
+    notifyDiscard();
+    return true;
+  };
+  const request: PendingWorktreeDiscard = {
+    worktreeId: entry.worktreeId,
+    uri: entry.uri,
+    ref: entry.ref,
+    path: entry.path,
+    confirm() {
+      if (settle()) host?.discard(entry.worktreeId);
+    },
+    cancel() {
+      settle();
+    },
+  };
+  pendingDiscard = request;
+  notifyDiscard();
+}
+
+/** Test seam: forget an unanswered prompt, as a fresh page would. */
+export function resetWorktreeDiscard(): void {
+  if (!pendingDiscard) return;
+  pendingDiscard = undefined;
+  notifyDiscard();
 }
 
 /**
@@ -122,6 +237,7 @@ export function worktreeRootEntries(input: {
         uri,
         worktreeId: worktree.worktreeId,
         ref: worktree.ref,
+        path,
         canMerge: project.vcs.capabilities.merge,
         canDiscard: !worktree.isPrimary,
       });
@@ -166,7 +282,10 @@ export function registerExplorerActions(): Promise<void> {
     });
     CommandsRegistry.registerCommand(DISCARD_COMMAND, (_accessor: unknown, resource?: unknown) => {
       const entry = resolve(resource);
-      if (entry?.canDiscard) host?.discard(entry.worktreeId);
+      // Never straight to `host.discard` - see `requestWorktreeDiscard`. The command still resolves
+      // the worktree itself and still checks `canDiscard`, so what the prompt names is what a
+      // confirmation would act on.
+      if (entry?.canDiscard) requestWorktreeDiscard(entry);
     });
 
     // Its own group, so the two land together above VS Code's workspace items

@@ -16,6 +16,7 @@ import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js"
 import { reportWorkbenchProblem } from "./workbench/problems.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
+import { WorktreeDiscardConfirm } from "./workbench/WorktreeDiscardConfirm.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
@@ -31,7 +32,17 @@ installGlobalErrorReporting();
 
 const store = createSessionStore();
 const engine = createEngine();
-const controller = createController(store, engine);
+/**
+ * `onProblem` is the surface for the failures that have **no session to render on**: a project or
+ * worktree command that never left, and the daemon's own VCS refusals, which arrive on the
+ * pseudo-session `"vcs"` that no panel, roster row or transcript is watching. `WorkbenchProblems`
+ * already draws a dismissable card over the parts for exactly this shape of failure, and it renders
+ * from module state rather than from the store - so it is reachable from the store layer through a
+ * plain callback and needs no provider.
+ */
+const controller = createController(store, engine, {
+  onProblem: (what, detail) => { reportWorkbenchProblem(what, detail); },
+});
 
 // Built-ins apply immediately; user themes merge in once disk read resolves.
 bootstrapPlatformThemes(store, platform);
@@ -124,6 +135,10 @@ const workbench = import("./workbench/services.js");
  *
  * The workbench module holds no store reference by design, so the two commands
  * are handed the controller rather than importing it.
+ *
+ * `discard` is reached only through the confirmation - `explorerActions.ts`
+ * publishes the request and `WorktreeDiscardConfirm` (mounted below) renders it,
+ * so this host method runs when the user has actually said yes.
  */
 setWorktreeActionHost({
   merge: (worktreeId) => controller.mergeWorktree(worktreeId),
@@ -377,6 +392,13 @@ function renderApp(): void {
             */}
             <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
               <App key={appGeneration} />
+              {/*
+                Outside `App`, and therefore outside the remount `retryWorkbench` performs: the
+                Explorer command that raises this prompt is registered once per page, so a prompt
+                unmounted by a remount would be a discard nobody could answer and nobody could
+                dismiss.
+              */}
+              <WorktreeDiscardConfirm />
             </LocalDaemonProvider>
           </AppProvider>
         </PlatformProvider>

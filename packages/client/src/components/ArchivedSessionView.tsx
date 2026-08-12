@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
 import type { SessionEventMsg } from "@cadre/protocol";
@@ -46,7 +47,21 @@ const FAILURE_TEXT: Record<ArchiveFailure, string> = {
 };
 
 export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
-  const account = useSessionState(selectArchiveAccount);
+  /**
+   * `useShallow`, and it is the difference between reading an archive once and reading it forever.
+   *
+   * `selectArchiveAccount` merges the persisted account with the context identity, so it **builds a
+   * new object on every call** - and zustand publishes a new state object for every write, including
+   * every transcript line of every unrelated session. Without an equality check each of those is a
+   * fresh `account` reference, which invalidates `keyInputs`, which re-runs the load effect, whose
+   * first statement is `setState({ status: "loading" })`: the pane reverted to "Loading archive...",
+   * re-authenticated against the relay, re-fetched `/archives/:id/contents`, re-downloaded every chunk
+   * and decrypted them again. At the ~25 events/second a live session produces, it never finished.
+   *
+   * The values are flat strings, so a shallow comparison is exact: the reference changes only when one
+   * of the keys or the token actually does - which is precisely when the archive must be read again.
+   */
+  const account = useSessionState(useShallow(selectArchiveAccount));
   const [state, setState] = useState<ViewState>({ status: "loading" });
   // Break-glass: an org-recovery archive is only readable with the reconstructed org
   // secret, which no persisted account holds. The ceremony below supplies it.

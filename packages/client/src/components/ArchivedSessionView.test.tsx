@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
@@ -88,6 +88,58 @@ describe("ArchivedSessionView", () => {
       deviceSecretKeyB64: "device-secret",
       fetchImpl: expect.any(Function),
     });
+  });
+
+  /**
+   * The archive is read **once**, however busy the rest of the app is.
+   *
+   * Every store write publishes a new state object, and the account selector merges two sources into
+   * a fresh object per call - so with no equality check every unrelated transcript line invalidated
+   * the load effect: back to "Loading archive...", another relay authentication, another
+   * `GET /archives/:id/contents`, another chunk download, another decrypt. A session doing ~25
+   * events a second kept the pane flickering indefinitely and never rendered a transcript.
+   */
+  it("does not re-download the archive when an unrelated session gets an event", async () => {
+    const account: PersistedRelayAccount = {
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "device-secret",
+      displayName: "User",
+      usk: "USK",
+    };
+    const store = activateRelayAccount(account);
+    vi.mocked(getArchiveContents).mockResolvedValue(contents);
+    vi.mocked(readArchive).mockResolvedValue({
+      rawJsonl: "",
+      bytesRead: 10,
+      events: [{ kind: "assistant_text", data: { text: "archived hello" } }],
+    });
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId="s-1" fetchImpl={vi.fn() as unknown as typeof fetch} />
+      </AppProvider>,
+    );
+    expect(await screen.findByText("archived hello")).toBeDefined();
+    expect(getArchiveContents).toHaveBeenCalledTimes(1);
+
+    // One line of a conversation that has nothing to do with this archive.
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.event",
+        sessionId: "some-other-session",
+        seq: 1,
+        ts: "2026-08-10T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: "elsewhere" } },
+      });
+    });
+
+    // Still the transcript, and no second read of anything.
+    expect(screen.queryByText("Loading archive...")).toBeNull();
+    expect(screen.getByText("archived hello")).toBeDefined();
+    expect(getArchiveContents).toHaveBeenCalledTimes(1);
+    expect(readArchive).toHaveBeenCalledTimes(1);
   });
 
   it("renders archive read errors", async () => {

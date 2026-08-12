@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
-import { setWorktreeRoots, worktreeRootEntries, worktreeRootFor } from "./explorerActions.js";
+import {
+  pendingWorktreeDiscard,
+  requestWorktreeDiscard,
+  resetWorktreeDiscard,
+  setWorktreeActionHost,
+  setWorktreeRoots,
+  subscribeToWorktreeDiscard,
+  worktreeRootEntries,
+  worktreeRootFor,
+} from "./explorerActions.js";
 
 /**
  * What the Explorer's context menu is allowed to offer on a root.
@@ -72,6 +81,125 @@ describe("worktreeRootEntries", () => {
 
   it("has nothing to offer for a project whose worktree list has not arrived", () => {
     expect(worktreeRootEntries({ projects: [project()], worktrees: new Map() })).toEqual([]);
+  });
+});
+
+/**
+ * Discard asks first.
+ *
+ * The command sat on an Explorer context menu and dispatched `worktree.remove` on the click: no
+ * dialog, no undo, and one mis-aimed right-click away from throwing an agent's checkout off disk.
+ * What is testable here is the request the command publishes and who is allowed to answer it; that a
+ * *menu* click raises it at all is gated in `e2e/workbench-feedback.spec.ts`.
+ */
+describe("discarding a worktree", () => {
+  afterEach(() => {
+    resetWorktreeDiscard();
+    setWorktreeActionHost(undefined);
+  });
+
+  const entry = worktreeRootEntries({ projects: [project()], worktrees: new Map([["p-1", [FEATURE]]]) })[0]!;
+
+  it("dispatches nothing until the request is confirmed", () => {
+    const discard = vi.fn();
+    setWorktreeActionHost({ merge: vi.fn(), discard });
+
+    requestWorktreeDiscard(entry);
+
+    expect(discard).not.toHaveBeenCalled();
+    // Named by ref: two worktrees of one project are told apart by nothing else, so the prompt has
+    // to be able to say which one was right-clicked.
+    expect(pendingWorktreeDiscard()).toMatchObject({ worktreeId: "wt-x", ref: "feat/x" });
+  });
+
+  it("dispatches exactly once when it is", () => {
+    const discard = vi.fn();
+    setWorktreeActionHost({ merge: vi.fn(), discard });
+    requestWorktreeDiscard(entry);
+
+    const pending = pendingWorktreeDiscard()!;
+    pending.confirm();
+    // A second click on a button that has already gone: the handle survives in the closure of a
+    // render that has not been thrown away yet.
+    pending.confirm();
+
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledWith("wt-x");
+    expect(pendingWorktreeDiscard()).toBeUndefined();
+  });
+
+  it("dispatches nothing when it is declined", () => {
+    const discard = vi.fn();
+    setWorktreeActionHost({ merge: vi.fn(), discard });
+    requestWorktreeDiscard(entry);
+
+    pendingWorktreeDiscard()!.cancel();
+
+    expect(discard).not.toHaveBeenCalled();
+    expect(pendingWorktreeDiscard()).toBeUndefined();
+  });
+
+  /**
+   * A superseded prompt is one nobody agreed to. Holding a stale handle and pressing its confirm must
+   * not discard the worktree the reader is now being asked about - nor the one they walked away from.
+   */
+  it("never lets a superseded request discard anything", () => {
+    const discard = vi.fn();
+    setWorktreeActionHost({ merge: vi.fn(), discard });
+    requestWorktreeDiscard(entry);
+    const stale = pendingWorktreeDiscard()!;
+
+    requestWorktreeDiscard({ ...entry, worktreeId: "wt-y", ref: "feat/y" });
+    stale.confirm();
+
+    expect(discard).not.toHaveBeenCalled();
+    expect(pendingWorktreeDiscard()?.worktreeId).toBe("wt-y");
+  });
+
+  /**
+   * A prompt whose root has gone is withdrawn rather than left to be answered.
+   *
+   * The request holds a `worktreeId`, and that id means something only to the daemon it came from - so
+   * a context switch with the dialog open would otherwise let a confirmation dispatch it at a
+   * different machine's daemon. The same guard covers the plain cases: the project was removed, or
+   * somebody else discarded the worktree while the reader was reading about it.
+   */
+  it("withdraws a prompt when its root leaves the tree", () => {
+    const discard = vi.fn();
+    setWorktreeActionHost({ merge: vi.fn(), discard });
+    setWorktreeRoots([entry]);
+    requestWorktreeDiscard(entry);
+    const stale = pendingWorktreeDiscard()!;
+
+    setWorktreeRoots([]);
+
+    expect(pendingWorktreeDiscard()).toBeUndefined();
+    stale.confirm();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it("leaves a prompt alone while its root is still there", () => {
+    setWorktreeActionHost({ merge: vi.fn(), discard: vi.fn() });
+    setWorktreeRoots([entry]);
+    requestWorktreeDiscard(entry);
+
+    // The roots are republished on every store update - a transcript line must not dismiss the prompt.
+    setWorktreeRoots([entry]);
+
+    expect(pendingWorktreeDiscard()?.worktreeId).toBe("wt-x");
+  });
+
+  it("tells its subscribers when a request appears and when it is answered", () => {
+    setWorktreeActionHost({ merge: vi.fn(), discard: vi.fn() });
+    const seen: (string | undefined)[] = [];
+    const unsubscribe = subscribeToWorktreeDiscard(() => seen.push(pendingWorktreeDiscard()?.ref));
+
+    requestWorktreeDiscard(entry);
+    pendingWorktreeDiscard()!.cancel();
+    unsubscribe();
+    requestWorktreeDiscard(entry);
+
+    expect(seen).toEqual(["feat/x", undefined]);
   });
 });
 

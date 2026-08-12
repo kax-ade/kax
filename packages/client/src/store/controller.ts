@@ -165,6 +165,25 @@ export interface ControllerOptions {
   fsTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   /**
+   * Where a failure with **no session to render it on** is said out loud.
+   *
+   * `SendFailureNotice` is keyed by session, so it covers everything a conversation can refuse or
+   * fail to carry. Two classes of failure have no session at all and were therefore perfectly
+   * silent:
+   *
+   * - a project or worktree command that never left (`project.add`, `worktree.remove`,
+   *   `worktree.merge` are addressed to a project, not to a conversation), and
+   * - the daemon's own report of a VCS failure, which arrives as a session event on the pseudo-session
+   *   `"vcs"` (`packages/daemon/src/projects/project-manager.ts`) - an id no roster, sidebar row or
+   *   panel has ever had, so `applyEvent` files the message where nothing renders it.
+   *
+   * A seam rather than a direct import of `workbench/problems.ts`: the store layer holds no reference
+   * to a rendering surface anywhere else either, and a controller in a test must be able to observe
+   * these without one. Absent means the old behaviour - the failure is dropped - which is what a
+   * hand-written controller in a test should get.
+   */
+  onProblem?: (what: string, detail: string) => void;
+  /**
    * Redial policy after a connection drops on its own. Test hook; the defaults are
    * {@link RECONNECT_BASE_MS} / {@link RECONNECT_MAX_MS}.
    */
@@ -194,6 +213,22 @@ export const LOCAL_MACHINE: MachineInfo = {
 
 /** The only string `TransportClient.connect()` ever rejects with; carries no diagnostic value. */
 const EMPTY_TRANSPORT_ERROR = "websocket connection error";
+
+/**
+ * The pseudo-session `cadred` reports project and worktree failures on.
+ *
+ * `ProjectManager.replyError` stamps every refusal - a worktree git refused to remove, a merge
+ * conflict, a `project.add` on a path that is not a repository - as a `session.event` on the literal
+ * id `"vcs"` (`packages/daemon/src/projects/project-manager.ts`). Nothing has ever registered a
+ * session by that id, so it is an **orphan** in exactly the sense the spawn gate below tests for -
+ * which is how a refused "Discard worktree" came to be rendered as an unrelated spawn's failure
+ * reason. Named here so both halves (report it; never attribute it to a spawn) read from one
+ * constant.
+ */
+const VCS_SESSION_ID = "vcs";
+
+/** What a command that never reached a transport is explained by. */
+const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing was sent. Reconnect and try again.";
 
 /**
  * Redial backoff after a connection that was **working** goes away.
@@ -353,13 +388,89 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
-  /** Hand a command to the engine, and remember when it did not go. */
+  /**
+   * Hand a command to the engine, and remember when it did not go.
+   *
+   * **A command carrying no text of the user's may not displace one that does**, in either direction,
+   * and that rule became load bearing the moment the buttons started reporting: the slot is one per
+   * session, so a failed "Take the keyboard" on a session whose composer draft is sitting in it
+   * *replaced the draft* with a notice about the keyboard, and a *successful* one cleared it outright -
+   * as though the message had been sent. Both destroy the only surviving copy of what was typed
+   * (assistant-ui clears its composer on submit), which is the thing this whole mechanism exists to
+   * keep.
+   *
+   * So a report whose failure carries no `draft` writes only into a slot that is empty or holds another
+   * textless failure. It is not silence: a session with a draft pending is one the reader is already
+   * looking at a notice on.
+   *
+   * The residual, stated: two *different* pieces of text - a failed message and a failed rename - still
+   * contend for one slot, and the later one wins. One notice per session is the store's shape, and a
+   * queue nobody can tell apart is not obviously better than the newest answer.
+   */
   function send(command: ClientCommandMsg, report?: { sessionId: string; failure: () => SendFailure }): boolean {
     const delivered = engine.send(command);
     if (!report) return delivered;
+    const failure = report.failure();
+    if (failure.draft === undefined && store.getState().sendFailures.get(report.sessionId)?.draft !== undefined) {
+      return delivered;
+    }
     // Scoped to the session that failed, in both directions. A single global slot would let one
     // session's successful send erase another session's only surviving draft.
-    store.getState().setSendFailure(report.sessionId, delivered ? undefined : report.failure());
+    store.getState().setSendFailure(report.sessionId, delivered ? undefined : failure);
+    return delivered;
+  }
+
+  /**
+   * Drop the failures that carry no text, and **keep the ones that do**.
+   *
+   * This used to be `clearSendFailures()`, and the recovery the notice recommends is what made that
+   * wrong: `SendFailureNotice` holds the only surviving copy of a failed send (assistant-ui clears its
+   * composer on submit) and tells the reader to "Reconnect and send it again" - while `teardownConnection`
+   * runs on `disconnect()`, `reconnect()` and `switchContext()`, so following the advice destroyed the
+   * draft. Measured: type into a dead connection, press Enter, click another workspace, and the text is
+   * gone with nothing anywhere that ever held it.
+   *
+   * A failure with no `draft` is dropped as before - a refused keystroke or a refused decision has no
+   * text of the user's in it, and its explanation belongs to a connection that is gone.
+   *
+   * A draft **does** survive a switch to another relay context, where its `sessionId` addresses a
+   * different daemon. That is deliberate: the notice renders on that session's panel and nowhere else,
+   * so the cost of a stale one is a dismissable card on a session the reader has to go and open, and
+   * the cost of the alternative is their words.
+   */
+  function dropDraftlessSendFailures(): void {
+    const held = store.getState().sendFailures;
+    const kept = new Map([...held].filter(([, failure]) => failure.draft !== undefined));
+    if (kept.size === held.size) return; // nothing to drop, so nothing to notify about
+    /**
+     * One write, rather than a `setSendFailure(id)` per entry.
+     *
+     * `store.subscribe` runs synchronously, so N deletions are N notifications - and each one publishes
+     * a half-cleared map that a subscriber could act on, or write back into, while this loop is still
+     * reading the snapshot it decided from. Nothing in this app writes `sendFailures` from a
+     * subscriber today; the point is that this cannot be made wrong by one that starts to. There is no
+     * store action for "keep some", and inventing one would put a rule about drafts in the state
+     * container rather than beside the reasoning for it.
+     */
+    store.setState({ sendFailures: kept });
+  }
+
+  /** Say a failure that belongs to no session out loud. See {@link ControllerOptions.onProblem}. */
+  function reportProblem(what: string, detail: string): void {
+    options.onProblem?.(what, detail);
+  }
+
+  /**
+   * The same contract as {@link send} for a command addressed to a **project**, not a conversation.
+   *
+   * `project.add`, `worktree.remove` and `worktree.merge` have no `sessionId`, so there is no
+   * `SendFailureNotice` to render their non-delivery and they were silent: the Explorer's "Discard
+   * worktree" on a dead connection dropped its command and left the worktree on screen, which is
+   * indistinguishable from a discard that ran and failed - and from one that is still running.
+   */
+  function sendProjectCommand(command: ClientCommandMsg, what: string): boolean {
+    const delivered = engine.send(command);
+    if (!delivered) reportProblem(what, NO_CONNECTION_DETAIL);
     return delivered;
   }
 
@@ -509,6 +620,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * what the terminal is doing; until then the honest answer is "not known".
      */
     store.getState().clearPtyState();
+    forgetPresence();
     // The pool the engine has just let go must stop being fed. `reconcileFanout` is driven by a
     // store subscription, so without this a machine coming online during the backoff would be
     // added to a transport nothing is reading from - a second, invisible fan-out alongside the one
@@ -519,6 +631,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
   });
+
+  /**
+   * Forget who was watching, for the reason {@link SessionState.ptyIdle} is forgotten.
+   *
+   * `presence` is a roster of *other connections currently attached*, and the daemon maintains it by
+   * broadcasting a new list whenever one joins or leaves. Every one of those broadcasts is addressed
+   * to a connection that no longer exists, so a list held across a drop is frozen at the instant the
+   * socket died and will keep naming colleagues who have since closed the session for as long as the
+   * window stays open - a live-looking claim about other people made from data that cannot refresh.
+   *
+   * Safe to drop because the daemon **replays it on attach**: `Manager.attach` calls `emitPresence`
+   * for the attaching connection (`packages/daemon/src/manager.ts`), and `resumeAttachments` re-attaches
+   * every session a panel is still watching. So the gap is exactly the gap in the connection.
+   *
+   * The turn lease deliberately stays. It is replayed on attach too, but `turns` is also what the panel
+   * draws "Alice holds the keyboard" from, and clearing it renders "Keyboard free" - which is a
+   * *different* live claim rather than an absence. What must not survive is the client **computing new
+   * assertions** from the frozen value, which is the countdown; see `LeaseCountdown`.
+   */
+  function forgetPresence(): void {
+    const { active, contexts, patchContext } = store.getState();
+    if ((contexts.get(active.contextId)?.presence.size ?? 0) === 0) return;
+    patchContext(active.contextId, (ctx) => ctx.presence.clear());
+  }
 
   function disposeFanoutReconciler() {
     fanoutUnsubscribe?.();
@@ -733,6 +869,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             draft: refused.text,
           });
         }
+      } else if (event.sessionId === VCS_SESSION_ID) {
+        /**
+         * The daemon's report of a **project or worktree** failure, which had nowhere to go.
+         *
+         * `ProjectManager.replyError` puts a refused discard, a merge conflict and a failed
+         * `project.add` on the pseudo-session {@link VCS_SESSION_ID}; nothing registers a session by
+         * that id, so `applyEvent` files the message under a transcript no panel is watching and the
+         * user sees the action simply not happen. This is the surface for it - and reporting it here
+         * is also what stops it being read as *something else's* failure: see the spawn gate below,
+         * which excludes this id for that reason.
+         */
+        reportProblem(
+          "A version-control action failed",
+          message === "" ? "the daemon gave no reason" : message,
+        );
       } else if (ptyAttachCounts.has(event.sessionId) && message !== "") {
         store.getState().setSendFailure(event.sessionId, {
           sessionId: event.sessionId,
@@ -774,6 +925,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      *   started", which is true of either. A correlated refusal cannot be confused with it: the fork
      *   answers no `session.spawn` and carries no `requestId`.
      *
+     * **{@link VCS_SESSION_ID} is excluded outright**, and it was by far the commoner producer of a
+     * wrong pairing: every project and worktree failure the daemon reports is an orphan error, so a
+     * refused "Discard worktree" arriving while a spawn was in flight was rendered as *that spawn's*
+     * reason - "No session was started: git worktree remove: fatal: ..." - over a spawn that was
+     * still running and would probably succeed. Unlike the fork case this one is not a judgement
+     * call: `"vcs"` is a literal the daemon reserves, so an error on it is never a spawn's answer.
+     *
      * The residual costs a *wrong pairing* of a true message. It invents no failure, and it was
      * silence before.
      */
@@ -792,7 +950,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       event.event.kind === "error" &&
       !notOurs &&
       (answeredRequest !== undefined
-        || (spawnsAwaitingAnswer > 0 && !store.getState().sessions.has(event.sessionId)))
+        || (spawnsAwaitingAnswer > 0
+          && event.sessionId !== VCS_SESSION_ID
+          && !store.getState().sessions.has(event.sessionId)))
     ) {
       if (answeredRequest !== undefined) pendingSpawnRequests.delete(answeredRequest);
       // Floored at zero: a correlated refusal is authoritative on its own, so it must not drive the
@@ -1171,8 +1331,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * reconnect - or after a switch to another relay context entirely - would be reported as that
      * spawn's refusal. The **notice** is deliberately *not* cleared here: it records something that
      * did happen, and a reader should not lose the daemon's explanation because the connection blipped
-     * while they were reading it. `clearSendFailures` above drops its failures for the opposite
-     * reason - those carry a draft to be *retried*, which only means anything on a live connection.
+     * while they were reading it. Send failures follow the same rule now - see
+     * {@link dropDraftlessSendFailures}.
      */
     spawnsAwaitingAnswer = 0;
     // Same reasoning for the correlated half. A `requestId` is only meaningful to the daemon that
@@ -1184,8 +1344,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // reconnect would hand back a draft belonging to a command nobody refused.
     sentText.clear();
     selectOnNextCreate = false;
-    store.getState().clearSendFailures();
+    dropDraftlessSendFailures();
     store.getState().clearPtyState();
+    forgetPresence();
     /**
      * Shell panels go on a **deliberate** disconnect, and stay on an unexpected one.
      *
@@ -1285,7 +1446,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     openSession,
     renameSession(sessionId, name) {
-      engine.send({ type: "session.rename", sessionId, name });
+      send(
+        { type: "session.rename", sessionId, name },
+        // The typed name goes back with the notice. The row reverts to the old name the moment the
+        // rename is submitted - the store only changes when the daemon answers - so on a dead
+        // connection this is the only place the name the user typed still exists.
+        { sessionId, failure: () => ({ sessionId, what: "Your rename was not sent", draft: name }) },
+      );
     },
     attach(sessionId) {
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
@@ -1434,24 +1601,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "pty.resize", sessionId, cols, rows });
     },
     enterPtyMode(sessionId, size) {
-      engine.send({
-        type: "session.rebind",
-        sessionId,
-        to: {
-          mode: "pty",
-          // **Omitted when the caller names none**, rather than defaulted to 80x24 here. The daemon
-          // has the same default and applies it to the child it starts, so sending it changed
-          // nothing - and now that the terminal fits the pane a moment later, a size on this message
-          // is a claim about a rectangle the caller has not measured. The one caller that names a
-          // size is a caller that genuinely knows one.
-          ...(size === undefined ? {} : { cols: size.cols, rows: size.rows }),
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          to: {
+            mode: "pty",
+            // **Omitted when the caller names none**, rather than defaulted to 80x24 here. The daemon
+            // has the same default and applies it to the child it starts, so sending it changed
+            // nothing - and now that the terminal fits the pane a moment later, a size on this message
+            // is a claim about a rectangle the caller has not measured. The one caller that names a
+            // size is a caller that genuinely knows one.
+            ...(size === undefined ? {} : { cols: size.cols, rows: size.rows }),
+          },
+          acceptTier: "T1",
+          // Deliberately not `interrupt`: §4.2 makes a rebind require idle, and interrupting a turn
+          // the agent is in the middle of is a second destructive act that needs its own consent.
+          // The daemon refuses with a reason, which the transcript shows.
+          interrupt: false,
         },
-        acceptTier: "T1",
-        // Deliberately not `interrupt`: §4.2 makes a rebind require idle, and interrupting a turn
-        // the agent is in the middle of is a second destructive act that needs its own consent.
-        // The daemon refuses with a reason, which the transcript shows.
-        interrupt: false,
-      });
+        // The terminal tab opens on the click, not on the answer, so a rebind that never left leaves
+        // a pane sitting on "Waiting for the terminal..." for a session that was never asked to
+        // restart. `TerminalView` renders this notice, which is what turns that wait into a reason.
+        { sessionId, failure: () => ({ sessionId, what: "Your switch to the terminal was not sent" }) },
+      );
     },
     decide(sessionId, requestId, decision) {
       const { userId } = store.getState();
@@ -1468,25 +1641,45 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // `force` travels only from a confirmation the user actually gave. It is what lets the daemon
       // refuse to take an unexpired lease out of somebody's hands on a single click, and passing it
       // unconditionally here would defeat that refusal from the one side that must not.
-      engine.send({ type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` });
+      // A take-over that never left asked for nothing, so its focus request must not outlive it:
+      // left armed, the next session created by *anybody* - a mirror found on disk, a colleague's
+      // spawn over the relay - would take the window this one asked for.
+      if (!send(
+        { type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` },
+        { sessionId, failure: () => ({ sessionId, what: "Your take-over was not sent" }) },
+      )) selectOnNextCreate = false;
     },
     grantRole(sessionId, userId, role) {
-      engine.send({ type: "role.grant", sessionId, userId, role });
+      send(
+        { type: "role.grant", sessionId, userId, role },
+        // Named, because the control snaps back to the role the store still holds: without the name
+        // an owner cannot tell which of several viewers the failed change was for.
+        { sessionId, failure: () => ({ sessionId, what: `Your role change for ${userId} was not sent` }) },
+      );
     },
     acquireTurn(sessionId) {
-      engine.send({ type: "turn.acquire", sessionId });
+      send(
+        { type: "turn.acquire", sessionId },
+        { sessionId, failure: () => ({ sessionId, what: "Your request for the keyboard was not sent" }) },
+      );
     },
     releaseTurn(sessionId) {
-      engine.send({ type: "turn.release", sessionId });
+      send(
+        { type: "turn.release", sessionId },
+        { sessionId, failure: () => ({ sessionId, what: "Your release of the keyboard was not sent" }) },
+      );
     },
     addProject(machineId, path) {
-      engine.send({ type: "project.add", machineId, path });
+      sendProjectCommand({ type: "project.add", machineId, path }, "The project was not added");
     },
     removeProject(projectId) {
-      engine.send({ type: "project.remove", projectId });
+      sendProjectCommand({ type: "project.remove", projectId }, "The project was not removed");
     },
     reconnectProject(projectId) {
-      engine.send({ type: "project.reconnect", projectId });
+      // The one button offered for an unhealthy project. A press of it that reached nothing is the
+      // most misleading silence of the set: the reader concludes the reconnect was attempted and
+      // failed, i.e. that the *project* is beyond help, rather than that their click went nowhere.
+      sendProjectCommand({ type: "project.reconnect", projectId }, "The project was not reconnected");
     },
     listProjects() {
       engine.send({ type: "project.list" });
@@ -1495,16 +1688,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "worktree.list", projectId });
     },
     createWorktree(projectId, ref, base) {
-      engine.send(base ? { type: "worktree.create", projectId, ref, base } : { type: "worktree.create", projectId, ref });
+      sendProjectCommand(
+        base ? { type: "worktree.create", projectId, ref, base } : { type: "worktree.create", projectId, ref },
+        "The worktree was not created",
+      );
     },
     removeWorktree(worktreeId, deleteRef) {
-      engine.send(deleteRef !== undefined ? { type: "worktree.remove", worktreeId, deleteRef } : { type: "worktree.remove", worktreeId });
+      sendProjectCommand(
+        deleteRef !== undefined ? { type: "worktree.remove", worktreeId, deleteRef } : { type: "worktree.remove", worktreeId },
+        "The worktree was not discarded",
+      );
     },
     mergeWorktree(worktreeId, into) {
-      engine.send(into ? { type: "worktree.merge", worktreeId, into } : { type: "worktree.merge", worktreeId });
+      sendProjectCommand(
+        into ? { type: "worktree.merge", worktreeId, into } : { type: "worktree.merge", worktreeId },
+        "The worktree was not merged",
+      );
     },
     openReview(worktreeId) {
-      engine.send({ type: "worktree.openReview", worktreeId });
+      sendProjectCommand({ type: "worktree.openReview", worktreeId }, "The review was not opened");
     },
     browseRoots(machineId, opts = {}) {
       return fsClient.roots(machineId, opts);
