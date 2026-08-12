@@ -16,10 +16,11 @@
  * unreachable. Every terminal gate but this file and `terminal-entry.spec.ts` boots
  * `scenarios/main.tsx` over a **seeded** store - they write `mode: "pty"` into the store by hand and
  * then check that a terminal appears, which cannot fail when the daemon is never asked. And the surface
- * under test here is the one a user actually reaches: `ProjectSwitcher` -> `SpawnButton` -> `SpawnFlow`.
- * (`SessionSpawnControls` is the other spawn entry point in the codebase and is **not mounted** in the
- * shipping app at all - only in scenarios and unit tests - so a choice offered only there would have
- * repeated the original defect exactly.)
+ * under test here is the one a user actually reaches: `ProjectSwitcher` -> `SpawnButton` -> `SpawnFlow`,
+ * which is now the *only* spawn surface in the client. There was a second one, `SessionSpawnControls`,
+ * mounted in scenarios and unit tests and in no shipping surface at all - so it had to be given this
+ * same choice defensively, and a choice offered only there would have repeated the original defect
+ * exactly. It has been deleted rather than left as that trap.
  *
  * So this drives the **shipping entry** (`src/main.tsx`, from the built bundle) against a **real
  * `SessionManager`**: the daemon's own `session.spawn`, `reservedCliFlag`, `resolveForMode`,
@@ -290,6 +291,22 @@ test("the default spawn is still a chat session, and the daemon says so", async 
 
   // The choice is present and defaults to Chat - the deliberate default (§3), not an accident.
   await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
+
+  /**
+   * ...and the dialog offers **no Permissions select**, asserted from the shipping entry because that
+   * is where it was visible.
+   *
+   * It sent `args.permissionMode` as `prompt` / `allow`, which the daemon forwards and the Claude
+   * adapter spreads into the SDK's `query` options - i.e. `--permission-mode prompt` on the CLI,
+   * which the CLI refuses ("Allowed choices are acceptEdits, auto, bypassPermissions, default,
+   * dontAsk, plan") by exiting 1 before a session exists. Only the checkout branches sent it, so an
+   * ordinary local spawn like this one never hit it, which is exactly how a control that could not
+   * work stayed on screen. The vendor select is checked alongside so this cannot pass by finding an
+   * empty dialog.
+   */
+  await expect(page.getByRole("combobox", { name: "vendor" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "permissions" })).toHaveCount(0);
+
   await page.getByRole("button", { name: /^Spawn$/ }).click();
 
   const summary = await spawnedSummary();

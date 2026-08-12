@@ -51,12 +51,6 @@ test("a refused spawn is reported in the shell, under the switcher that raised i
   await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
 });
 
-test("multi-machine roster shows both seeded machines", async ({ page }) => {
-  await gotoScenario(page, "multi-machine-roster");
-  await expect(page.locator("li").filter({ hasText: "Studio Workstation" }).first()).toBeVisible();
-  await expect(page.locator("li").filter({ hasText: "Travel Laptop" }).first()).toBeVisible();
-});
-
 
 test("sidebar chat list groups by host, dates rows and keeps paths off them", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
@@ -209,9 +203,16 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
   await expect(page.getByText("relay-only")).toBeVisible();
 });
 
-test("read-only mirror shows badge and takeover control", async ({ page }) => {
+/**
+ * What a mirror tells its reader, asserted on the surfaces that ship.
+ *
+ * This used to open with `getByLabel(/read-only/i)` - a badge drawn by `SessionSidebar`, which no
+ * shipping surface mounted. The badge is gone with that component and is deliberately not re-homed:
+ * `ChatList`, the list the app really renders, carries "no badge of any kind" by an explicit
+ * decision. So the two facts a reader needs are the two the pane states, and they are both here.
+ */
+test("read-only mirror explains the missing terminal and offers the takeover", async ({ page }) => {
   await gotoScenario(page, "read-only-mirror");
-  await expect(page.getByLabel(/read-only/i)).toBeVisible();
   // Named in full: the view bar now carries a second take-over beside its explanation of why a
   // mirror offers no terminal, so a loose /take over/i matches two controls rather than this one.
   await expect(page.getByRole("button", { name: /take over \(resume/i })).toBeVisible();

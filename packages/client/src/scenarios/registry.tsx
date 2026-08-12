@@ -35,7 +35,6 @@ import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/Re
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SpawnFlow } from "../components/SpawnFlow.js";
-import { SessionSidebar } from "../components/SessionSidebar.js";
 import { ShellPanelStrip } from "../components/shell/ShellPanelStrip.js";
 import { SharePanel } from "../components/SharePanel.js";
 import { SettingsModal } from "../components/SettingsModal.js";
@@ -3082,31 +3081,13 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
-  {
-    id: "multi-machine-roster",
-    title: "Multi-Machine Roster",
-    description: "Sessions spread across online machines with relay spawn controls.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      activateRelayAccount(store);
-      seedMachines(store, MACHINES);
-      seedSession(store, claudeSession("session-studio", "C:/work/cadre", { machineId: "machine-studio", lastSeq: 2 }), {
-        active: true,
-      });
-      seedSession(store, claudeSession("session-laptop", "D:/clients/api", { machineId: "machine-laptop", vendor: "codex" }));
-      seedSession(store, mirrorSession("session-human"));
-      return renderComponent(
-        store,
-        controller,
-        <div className="flex h-full">
-          <SessionSidebar />
-          <div className="min-w-0 flex-1 p-4">
-            <OpenRelayControls />
-          </div>
-        </div>,
-      );
-    },
-  },
+  /*
+    `multi-machine-roster` stood here: a `SessionSidebar` of sessions on two machines beside the open
+    relay picker. It went with `SessionSidebar` itself, which was mounted in no shipping surface, and
+    both of its halves already have a scenario that shows the surface a user actually sees -
+    `sidebar-default` seeds sessions on both machines and groups them under host headings in the real
+    chat list, and `relay-picker` below is the same picker with the same roster.
+  */
   {
     id: "relay-picker",
     title: "Relay Picker",
@@ -3191,24 +3172,22 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "read-only-mirror",
+    /*
+      The roster badge this used to show came from `SessionSidebar`, which no shipping surface
+      mounted - and the shipping chat list carries "no badge of any kind" by an explicit decision
+      (`ChatList`), so there is nothing to re-home it to. What a reader of a mirror actually gets is
+      all in the pane and all still here: the view bar's explanation of why there is no terminal, and
+      the take-over control under the transcript.
+    */
     title: "Read-Only Mirror",
-    description: "Human-started session with read-only roster badge and takeover control.",
+    description: "Human-started session: no terminal, and the take-over that makes it writable.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
       const session = mirrorSession("session-mirror");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, transcriptSample());
-      return renderComponent(
-        store,
-        controller,
-        <div className="flex h-full">
-          <SessionSidebar />
-          <div className="min-w-0 flex-1">
-            <SessionPanel sessionId={session.sessionId} />
-          </div>
-        </div>,
-      );
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
     },
   },
   {

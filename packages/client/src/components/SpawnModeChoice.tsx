@@ -39,8 +39,9 @@ import { TerminalSizeChoice, type TerminalSize } from "./terminalSize.js";
  *
  * - `pty` exists for `claude` only, so it cannot be the default for `codex` and a default that changes
  *   meaning per vendor is not one;
- * - `permissionMode` is not in `PtyArgs` and maps to no CLI flag, so wherever CADRE does send it (the
- *   checkout branch of `SpawnFlow`) it would silently stop being honoured;
+ * - `permissionMode` is not in `PtyArgs` and maps to no CLI flag, so a `pty` default would put every
+ *   session on the CLI's own approval configuration rather than CADRE's. (No caller sends the key any
+ *   more - `SpawnFlow` explains why - but the asymmetry between the modes is unchanged.)
  * - a daemon whose `node-pty` fails to load registers no PTY adapter at all (`cli/src/host.ts` probes
  *   and warns), so a `pty` default would make the *first spawn* fail on installs where it works today.
  *
@@ -98,24 +99,6 @@ export function effectiveSpawnInterface(vendor: Vendor, chosen: SpawnInterface):
 }
 
 /**
- * The same reconciliation for a whole **surface** rather than one vendor - what a control offering
- * several vendors at once has to agree on.
- *
- * `SessionSpawnControls` needs this and a keyed remount is not a substitute, which took a review to
- * see: its `spawnInterface` state lives in the *parent*, so keying the child radio group re-mounted a
- * stateless component and reset nothing. The result was a surface that disagreed with itself - the
- * group rendered `Chat` as checked (its own `supported` check said so) while the vendor buttons were
- * still handed `"terminal"` and disabled themselves over it. Deriving both from this one call is what
- * makes that impossible rather than merely unlikely.
- */
-export function effectiveSpawnInterfaceFor(
-  vendors: readonly Vendor[],
-  chosen: SpawnInterface,
-): SpawnInterface {
-  return chosen === "terminal" && vendors.some(vendorSupportsTerminal) ? "terminal" : "chat";
-}
-
-/**
  * The `session.spawn` `args` this choice contributes - **nothing at all** for `chat`.
  *
  * Not `mode: "sdk"`: omitting the key is what every spawn sent before this control existed, and it is
@@ -148,34 +131,37 @@ const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
  * running yet, so there is no process to restart and no consent to take. That asymmetry is the entire
  * point of choosing here.
  *
- * **`vendors`, plural, because the two spawn surfaces name the vendor at different times.** The dialog
- * has a vendor select above this control, so it passes exactly one; the sidebar's vendor *is* the
- * button you press, so it passes all of them and the choice cannot depend on a vendor that has not
- * been picked yet. Terminal is offered when any of them has a PTY adapter, and the sidebar disables
- * the buttons that do not - {@link effectiveSpawnInterface} is what makes that safe either way, since
- * it reconciles the choice against the vendor at the moment of the spawn rather than here.
+ * **One vendor, because the one spawn surface in the app names it before this control renders.** This
+ * took `vendors: Vendor[]` while `SessionSpawnControls` existed - a second surface whose vendor was
+ * the *button you pressed*, so the choice had to be made before any vendor was picked. That surface
+ * was mounted nowhere and has been deleted, and with a single vendor the plural half was unreachable
+ * by construction: "terminal is offered when *any* vendor supports it" and the "X cannot run in a
+ * terminal" footnote can only differ from the singular answer when the list has two entries in it.
+ * Kept only in {@link effectiveSpawnInterface}, which still reconciles the choice against the vendor
+ * at the moment of the spawn - the vendor select above this control can change after the interface
+ * was chosen.
  *
  * `size` is only rendered under `terminal`, and it is the *same* picker the rebind surfaces use
  * (§7.3): one list of presets, because size is a property of the binding either way and a second list
  * would be a second answer to a settled question.
  */
 export function SpawnModeChoice({
-  vendors,
+  vendor,
   value,
   size,
   onChange,
   onSize,
 }: {
-  /** The vendors this surface can spawn. One when a select has already narrowed it, else all of them. */
-  vendors: readonly Vendor[];
+  /** The vendor the surface has already narrowed to - the select above this control. */
+  vendor: Vendor;
   value: SpawnInterface;
   size: TerminalSize;
   onChange: (next: SpawnInterface) => void;
   onSize: (next: TerminalSize) => void;
 }) {
-  const supported = vendors.some(vendorSupportsTerminal);
+  const supported = vendorSupportsTerminal(vendor);
   const selected = value === "terminal" && supported;
-  const unsupportedNames = vendors.filter((v) => !vendorSupportsTerminal(v)).map((v) => VENDOR_LABELS[v] ?? v);
+  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
   return (
     <div className="flex flex-col gap-1">
       <RadioRow
@@ -210,7 +196,7 @@ export function SpawnModeChoice({
           aria-label="terminal unavailable for vendor"
           className="text-[11px] text-muted-foreground"
         >
-          Only Claude can run in a terminal. {unsupportedNames.join(" and ")} gives CADRE no way to tie
+          Only Claude can run in a terminal. {vendorName} gives CADRE no way to tie
           its CLI to a known conversation, so CADRE cannot own its terminal.
         </p>
       ) : selected ? (
@@ -275,11 +261,10 @@ export function SpawnModeChoice({
               alone stops rather than carrying on.
             </li>
             {/*
-              Stated about the *terminal*, not about a control - and that phrasing is the fix for a real
-              inaccuracy. This bullet used to read "The Permissions setting above no longer applies",
-              which was wrong on both callers: `SessionSpawnControls` has no Permissions control above it
-              at all, and in `SpawnFlow` the non-checkout branch never sent `permissionMode` in the first
-              place, so "no longer" described a change that had not happened.
+              Stated about the *terminal*, not about a control - and that phrasing has survived two
+              rewrites of the surrounding surface. It used to read "The Permissions setting above no
+              longer applies", naming a select that has since been deleted outright (it sent
+              `--permission-mode prompt`, which the CLI refuses; `SpawnFlow` carries the measurement).
 
               The underlying fact is true and surface-independent: `PtyArgs` reads `sessionId`, `resume`,
               `forkSession`, `transcriptPath`, the executable path, `cliArgs` and `rawUnknownLines`.
@@ -288,14 +273,6 @@ export function SpawnModeChoice({
               without asserting anything about a widget that may not be there.
             */}
             <li>Approval settings come from the CLI&apos;s own configuration, not from CADRE.</li>
-            {/*
-              Only when the surface offers a vendor this choice does not apply to - the sidebar, whose
-              vendor is the button you press. Said here rather than only at the button because this is
-              where the choice was made.
-            */}
-            {unsupportedNames.length > 0 ? (
-              <li>{unsupportedNames.join(" and ")} cannot run in a terminal, so this applies to Claude only.</li>
-            ) : null}
           </ul>
           <div className="flex flex-col gap-1 pt-0.5">
             <span className="text-[11px] font-medium text-foreground">Terminal size</span>

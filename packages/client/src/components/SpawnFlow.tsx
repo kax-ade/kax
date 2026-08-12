@@ -10,14 +10,55 @@ import { PathPicker } from "./PathPicker.js";
 import {
   SpawnModeChoice,
   effectiveSpawnInterface,
-  effectiveSpawnInterfaceFor,
   spawnModeArgs,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
 import { DEFAULT_TERMINAL_SIZE, sizeLabel, type TerminalSize } from "./terminalSize.js";
 
-type PermissionMode = "prompt" | "allow";
-
+/**
+ * ## Why there is no Permissions control here
+ *
+ * There was one: a select offering `prompt` / `allow`, sent as `args.permissionMode` on the two
+ * checkout branches below. **Neither value exists.** `permissionMode` is passed through the daemon
+ * untouched (`bindingFrom` keeps every key it does not own in `rest`) and spread into the Claude
+ * SDK's `query` options, which turns it into `--permission-mode <value>` on the CLI's command line -
+ * and that flag takes `default | acceptEdits | bypassPermissions | plan | dontAsk | auto`.
+ *
+ * So this did not silently fail to apply, which is what it looked like. Measured through the SDK the
+ * adapter actually uses:
+ *
+ * ```
+ * Claude Code process exited with code 1. stderr: error: option '--permission-mode <mode>'
+ * argument 'prompt' is invalid. Allowed choices are acceptEdits, auto, bypassPermissions,
+ * default, dontAsk, plan.
+ * ```
+ *
+ * That killed a `claude` chat spawn into a relay checkout at startup - and only into a checkout,
+ * because the local branch never sent the key, which is why nobody noticed. A `codex` spawn was
+ * unharmed for the *other* reason this control was broken: nothing on that path ever reads the key.
+ *
+ * Removed rather than translated, because no honest translation exists across the three paths a
+ * spawn from this dialog can take:
+ *
+ * - `claude` + `sdk`: what a reader means by `prompt` is what already happens, and neither the label
+ *   nor the value was ever load-bearing. `ClaudeSession` sets `permissionMode: "default"` and hands
+ *   the SDK a `canUseTool` callback, which is the Allow / Deny bar CADRE routes, escalates and shows
+ *   to other viewers. Sending nothing leaves exactly that in place.
+ * - `claude` + `pty`: `PtyArgs` reads `sessionId`, `resume`, `forkSession`, `transcriptPath`, the
+ *   executable path, `cliArgs` and `rawUnknownLines`. `permissionMode` is not among them and maps to
+ *   no CLI flag, so any value is dropped and the CLI's own configuration decides.
+ * - `codex`: `CodexAppServerSession.init` sends `approvalPolicy: "on-request"` literally, on both the
+ *   start and the resume path. Nothing a caller sends can move it.
+ *
+ * The one remaining value, `allow`, would have to become `bypassPermissions` - which the SDK
+ * documents as requiring `allowDangerouslySkipPermissions: true` beside it, and which takes CADRE's
+ * approval routing out of a session that other people may be watching. That is a product decision
+ * with a spec (§8) behind it, not a select nobody can see the consequences of.
+ *
+ * None of this says the CLI's real permission modes are unusable - `acceptEdits` and `plan` are
+ * perfectly deliverable. It says these two labels were not among them, and that a control offering
+ * the real ones has to answer for `pty` and `codex` first.
+ */
 export function SpawnFlow({
   project,
   checkout,
@@ -33,7 +74,6 @@ export function SpawnFlow({
   const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project.projectId) ?? []));
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
   const [vendor, setVendor] = useState<Vendor>("claude");
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>("prompt");
   /**
    * Whether this session is born with a terminal (§7.1) - the choice `SpawnArgs.mode` accepted all
    * along and that no spawn surface offered, so every session was born `sdk` and reaching a terminal
@@ -79,7 +119,7 @@ export function SpawnFlow({
       controller.spawnTo(
         buildTarget(),
         vendor,
-        { permissionMode, checkoutId: checkout.checkoutId, orgProjectId: checkout.projectId, ...modeArgs() },
+        { checkoutId: checkout.checkoutId, orgProjectId: checkout.projectId, ...modeArgs() },
         checkout.machineId,
       );
     } else {
@@ -105,7 +145,7 @@ export function SpawnFlow({
       controller.spawnTo(
         { kind: "project", projectId: daemonProject.projectId },
         vendor,
-        { permissionMode, checkoutId: nextCheckout.checkoutId, orgProjectId: orgProject.projectId, ...modeArgs() },
+        { checkoutId: nextCheckout.checkoutId, orgProjectId: orgProject.projectId, ...modeArgs() },
         machineId,
       );
       onClose();
@@ -131,25 +171,16 @@ export function SpawnFlow({
                 <SelectItem value="codex">codex</SelectItem>
               </SelectContent>
             </Select>
-            <Label className="text-xs">Permissions</Label>
-            <Select value={permissionMode} onValueChange={(v) => setPermissionMode(v as PermissionMode)}>
-              <SelectTrigger aria-label="permissions"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="prompt">prompt</SelectItem>
-                <SelectItem value="allow">allow</SelectItem>
-              </SelectContent>
-            </Select>
             {/*
-              Directly under Vendor and Permissions because it qualifies both: the choice is only
-              offered for a vendor that has a PTY adapter, and choosing a terminal makes the
-              Permissions select above **inert** - `PtyArgs` never reads `permissionMode` and it maps to
-              no CLI flag, so the TUI runs on the CLI's own settings. `SpawnModeChoice` says that where
-              the choice is made, which is the only place a reader would look.
+              Directly under Vendor because it qualifies it: the choice is only offered for a vendor
+              that has a PTY adapter. What each interface costs - including that a terminal runs on
+              the CLI's own approval configuration rather than CADRE's - is stated by
+              `SpawnModeChoice`, where the choice is made and the only place a reader would look.
             */}
             <Label className="text-xs">Interface</Label>
             <SpawnModeChoice
-              vendors={[vendor]}
-              value={effectiveSpawnInterfaceFor([vendor], spawnInterface)}
+              vendor={vendor}
+              value={effectiveSpawnInterface(vendor, spawnInterface)}
               size={terminalSize}
               onChange={setSpawnInterface}
               onSize={setTerminalSize}

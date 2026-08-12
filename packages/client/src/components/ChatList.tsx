@@ -104,8 +104,8 @@ export function ChatList({
             <h3 className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
               {/* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role
                   is `generic`, which assistive tech may ignore entirely - and this dot is the only
-                  thing that says whether the machine is reachable. `SessionSidebar` and `VendorIcon`
-                  already do it this way. */}
+                  thing that says whether the machine is reachable. `VendorIcon` already does it this
+                  way. */}
               <span
                 role="img"
                 aria-label={host.online ? "machine online" : "machine offline"}
