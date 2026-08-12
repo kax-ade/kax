@@ -18,7 +18,7 @@ function makeDeps(overrides: Partial<AppDeps> = {}): AppDeps & { store: InMemory
     webBaseUrl: "http://test",
     inviteTtlMs: 60_000,
     online: new Set(),
-    capabilities: new Map(),
+    advertisements: new Map(),
     presence: { listOnline: async () => [] } as any,
     ...overrides,
     store,

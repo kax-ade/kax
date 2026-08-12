@@ -34,7 +34,7 @@ import { AdapterRegistry, SessionManager } from "cadred";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel } from "@cadre/adapter";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
-import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonInfoResultMsg, MachineCapability, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 
 let dist: DistServer;
@@ -183,6 +183,8 @@ function ptyAdapter(started: { cols?: number; rows?: number }): AgentAdapter {
 
 let manager: SessionManager | undefined;
 let daemon: TransportServer | undefined;
+/** What this daemon answers `daemon.info` with, or `undefined` for a daemon that answers nothing. */
+let advertised: DaemonInfoResultMsg | undefined;
 let started: { cols?: number; rows?: number } = {};
 /**
  * Every command the daemon received, so the **request** can be asserted and not just its effect.
@@ -212,6 +214,19 @@ function compositeHost(manager: SessionManager, seen: ClientCommandMsg[]): Sessi
   return {
     handle(command: ClientCommandMsg, ctx: ReplyContext) {
       seen.push(command);
+      /**
+       * The mode advertisement, answered the way the real composition root answers it
+       * (`cli/src/daemon.ts` builds this in `controlHost`, above the session core).
+       *
+       * `advertised` is left `undefined` by default, so every test that does not opt in exercises the
+       * **older-daemon** path: no reply, `adapters` absent, and the client falls back to its vendor
+       * constant exactly as it did before the field existed. `manager.handle` ignores `daemon.info`
+       * outright - its switch has no default - so the silence is real rather than arranged.
+       */
+      if (command.type === "daemon.info") {
+        if (advertised !== undefined) ctx.reply(advertised);
+        return;
+      }
       if (command.type === "project.list") {
         ctx.reply({ type: "project.list.result", projects: [PROJECT] });
         return;
@@ -228,9 +243,30 @@ function compositeHost(manager: SessionManager, seen: ClientCommandMsg[]): Sessi
   };
 }
 
-async function bootAgainstRealDaemon(page: Page): Promise<void> {
+function daemonInfoAdvertising(adapters: MachineCapability[]): DaemonInfoResultMsg {
+  return {
+    type: "daemon.info.result",
+    pid: process.pid,
+    port: 0,
+    url: "ws://127.0.0.1:0",
+    stateDir: "C:/state",
+    logFile: "C:/state/daemon.log",
+    nonce: "e2e-nonce",
+    cadreVersion: "0.0.0",
+    protocolVersion: "1.0.0",
+    nodeVersion: process.version,
+    startedBy: "cli",
+    startedAt: "2026-08-06T00:00:00.000Z",
+    capabilities: ["claude", "codex"],
+    adapters,
+    bindings: [],
+  };
+}
+
+async function bootAgainstRealDaemon(page: Page, info?: DaemonInfoResultMsg): Promise<void> {
   started = {};
   seen = [];
+  advertised = info;
   const registry = new AdapterRegistry();
   registry.register(sdkAdapter());
   registry.register(codexAdapter());
@@ -426,9 +462,9 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
   /**
    * And it really spawns - the fallback is a working chat session, not a refusal.
    *
-   * This is the assertion that keeps `vendorSupportsTerminal` honest. It is a client-side constant,
-   * because nothing on the wire advertises which *modes* a machine can execute
-   * (`MachineInfo.capabilities` is a `Vendor[]`), so if the client ever sent `mode: "pty"` for codex the
+   * This is the assertion that keeps the vendor fallback honest. This daemon answers no `daemon.info`,
+   * so `adapters` never arrives and the client is on its client-side constant - the pre-advertisement
+   * path, still live for every older daemon. If the client ever sent `mode: "pty"` for codex the
    * daemon's `resolveForMode("codex", "pty")` would find nothing and answer with an error instead of a
    * session - and no summary would appear here at all.
    */
@@ -439,4 +475,59 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
   // The terminal choice was dropped before it reached the wire, rather than sent and refused.
   expect(spawnArgs()).toEqual({});
   await expect(page.getByRole("alert", { name: "spawn failed" })).toHaveCount(0);
+});
+
+/**
+ * The per-machine half, which no constant could ever answer.
+ *
+ * `claude` has a PTY adapter *in the codebase*; whether it loaded **on this machine** is a different
+ * question, and before `adapters` the client could not ask it - `node-pty` failing to load left a
+ * daemon that looks identical to a healthy one in a `Vendor[]`, so the dialog offered Terminal and the
+ * user found out from a refusal *after* committing to the choice.
+ *
+ * Here the daemon advertises `claude` in `sdk` only - the shape a `node-pty`-less install really
+ * produces - and the assertion is that the shipping bundle disables the option up front and names the
+ * *machine*, not the vendor. Saying "Only Claude can run in a terminal" over a Claude spawn would be
+ * false, which is why the two sentences are distinct.
+ */
+test("a daemon that advertises no pty adapter disables Terminal, and blames the machine", async ({ page }) => {
+  await bootAgainstRealDaemon(page, daemonInfoAdvertising([
+    { vendor: "claude", mode: "sdk" },
+    { vendor: "codex", mode: "sdk" },
+  ]));
+  await openSpawnDialog(page);
+
+  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
+  const note = page.getByRole("note", { name: "terminal unavailable on machine" });
+  await expect(note).toContainText("This machine cannot run Claude in a terminal");
+  await expect(note).toContainText("node-pty");
+  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
+
+  // ...and the spawn that follows is an ordinary chat session, with no `mode` on the wire at all.
+  await page.getByRole("button", { name: /^Spawn$/ }).click();
+  const summary = await spawnedSummary();
+  expect(summary.mode).toBe("sdk");
+  expect(spawnArgs()).toEqual({});
+});
+
+/**
+ * The same advertisement, the other way: a daemon that *does* declare the pty adapter keeps the option
+ * live and the spawn keeps working, so the gate above cannot pass by disabling Terminal everywhere.
+ */
+test("a daemon that advertises the pty adapter still offers Terminal, and it still spawns one", async ({ page }) => {
+  await bootAgainstRealDaemon(page, daemonInfoAdvertising([
+    { vendor: "claude", mode: "sdk" },
+    { vendor: "claude", mode: "pty" },
+    { vendor: "codex", mode: "sdk" },
+  ]));
+  await openSpawnDialog(page);
+
+  const terminal = page.getByRole("radio", { name: "Terminal + chat" });
+  await expect(terminal).toBeEnabled();
+  await terminal.click();
+  await page.getByRole("button", { name: /Spawn in a terminal at 80 × 24/ }).click();
+
+  const summary = await spawnedSummary();
+  expect(summary.mode).toBe("pty");
+  expect(spawnArgs()).toEqual({ mode: "pty", cols: 80, rows: 24 });
 });

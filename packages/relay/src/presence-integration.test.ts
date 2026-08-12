@@ -45,7 +45,7 @@ describe("relay presence", () => {
     });
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online: new Set(), capabilities: new Map(), presence });
+    attachLive(io, { store, auth, online: new Set(), advertisements: new Map(), presence });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });

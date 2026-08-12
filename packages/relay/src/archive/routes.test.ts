@@ -39,7 +39,7 @@ async function buildTestApp(archive: FakeArchiveStorage | null = new FakeArchive
     shareEvents,
     presence: new InMemoryPresenceTracker(),
     online: new Set(),
-    capabilities: new Map(),
+    advertisements: new Map(),
     inviteTtlMs: 900_000,
   });
   return { app, store, auth, shareEvents };

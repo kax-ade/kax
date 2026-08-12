@@ -41,6 +41,7 @@ import {
 } from "@cadre/protocol";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
+import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
 import { readBearerPrincipal, readUserPrincipal, sendUnauthorized } from "./app-helpers.js";
 import { registerArchiveRoutes } from "./archive/routes.js";
 import type { ArchiveStorage } from "./archive/s3.js";
@@ -69,8 +70,12 @@ export interface AppDeps {
   auth: RelayAuth;
   /** machineIds currently connected via the live layer (Task 5 maintains it). */
   online: Set<string>;
-  /** machineId -> online-advertised agent vendors, maintained by the live layer. */
-  capabilities: Map<string, import("@cadre/protocol").Vendor[]>;
+  /**
+   * machineId -> what its uplink advertised, maintained by the live layer. Carries the
+   * `(vendor, mode)` pairs as well as the vendor list, so `GET /machines` can answer "can that
+   * machine run a terminal?" for a client that is only ever going to see this relay's copy.
+   */
+  advertisements: MachineAdvertisements;
   bootstrapAdminPublicKey?: string;
   inviteTtlMs: number;
   /** 4a: ICE/TURN config for GET /ice-servers. Absent or partial -> STUN-only / empty. */
@@ -1344,13 +1349,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return sendUnauthorized(reply);
     }
 
-    const toInfo = (machine: Awaited<ReturnType<typeof deps.store.listMachines>>[number]) => ({
-      machineId: machine.id,
-      name: machine.name,
-      online: deps.online.has(machine.id),
-      lastSeenAt: new Date(machine.lastSeenAt).toISOString(),
-      capabilities: deps.capabilities.get(machine.id) ?? [],
-    });
+    const toInfo = (machine: Awaited<ReturnType<typeof deps.store.listMachines>>[number]) =>
+      toMachineInfo(machine, deps.advertisements, deps.online.has(machine.id));
 
     const machines = await deps.store.listMachines();
     if (principal.kind === "machine") {

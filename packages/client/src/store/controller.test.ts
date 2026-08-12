@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, ProjectInfo } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import { LOCAL_MACHINE, createController } from "./controller.js";
@@ -551,7 +551,125 @@ describe("controller", () => {
   });
 });
 
+/**
+ * `Controller.reconnect()` - replacing a live connection with a fresh one of the same shape.
+ *
+ * It exists for settings that are read when a transport is **constructed** and never again, of which
+ * `relayOnly` is the one that matters: it becomes `iceTransportPolicy: "relay"` on every peer the
+ * transport builds, so a user who turns on "hide my IP" mid-session is not protected until the
+ * transport is rebuilt. See `RelayOnlySwitch`.
+ */
+describe("controller.reconnect", () => {
+  it("rebuilds the transport, and the new one is built from the current settings", async () => {
+    const store = createSessionStore();
+    const account = activateRelayAccount(store);
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connectRelayFanout();
+    expect(engine.connectWithCalls).toHaveLength(1);
+    expect((engine.connectWithCalls[0] as unknown as { options: { relayOnly?: boolean } }).options.relayOnly)
+      .toBeUndefined();
+
+    store.getState().setRelayOnly(account.relayUrl, true);
+    await controller.reconnect();
+
+    // A second transport, and it read the setting as it stands **now** - the whole point. The first
+    // one cannot be changed, which is why this is a reconnect rather than a mutation.
+    expect(engine.connectWithCalls).toHaveLength(2);
+    expect((engine.connectWithCalls[1] as unknown as { options: { relayOnly?: boolean } }).options.relayOnly)
+      .toBe(true);
+    expect(store.getState().connection).toBe("connected");
+  });
+
+  /**
+   * The teardown is awaited, so the user gets a turn in the middle of it - the consent dialog has
+   * already closed by then. A reconnect that dialled unconditionally afterwards would land *last* and
+   * undo whatever they did, which for a Disconnect means resurrecting the connection they just closed.
+   */
+  it("stands down instead of resurrecting a connection closed while it was tearing down", async () => {
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    let releaseFirstClose: (() => void) | undefined;
+    let closes = 0;
+    const base = fakeEngine();
+    const engine = {
+      ...base,
+      async disconnect() {
+        closes += 1;
+        // Only the reconnect's own teardown stalls; the user's Disconnect must be able to complete
+        // inside that window, which is exactly the race being reproduced.
+        if (closes === 1) await new Promise<void>((resolve) => { releaseFirstClose = resolve; });
+      },
+    };
+    const controller = createController(store, engine);
+
+    await controller.connectRelayFanout();
+    expect(engine.connectWithCalls).toHaveLength(1);
+
+    const reconnecting = controller.reconnect();
+    await vi.waitFor(() => expect(releaseFirstClose).toBeDefined());
+    const closing = controller.disconnect();
+    releaseFirstClose!();
+    await Promise.all([reconnecting, closing]);
+
+    expect(engine.connectWithCalls, "the reconnect dialled over a newer disconnect").toHaveLength(1);
+    expect(store.getState().connection).toBe("disconnected");
+  });
+
+  /**
+   * Its one caller has already written the privacy setting by the time this runs, so a rejection here
+   * is the worst possible failure: the UI would say "hidden" and nothing would have happened, with no
+   * handler anywhere to notice. A transport that throws on close must not produce that.
+   */
+  it("does not reject when the transport throws on close", async () => {
+    const store = createSessionStore();
+    activateRelayAccount(store);
+    const base = fakeEngine();
+    const engine = { ...base, async disconnect() { throw new Error("close failed"); } };
+    const controller = createController(store, engine);
+
+    await controller.connectRelayFanout();
+    await expect(controller.reconnect()).resolves.toBeUndefined();
+    // ...and the teardown still finished writing what it had done, rather than leaving a live-looking
+    // UI over a connection the engine had already detached.
+    expect(engine.connectWithCalls).toHaveLength(2);
+  });
+
+  it("is a no-op when nothing has ever connected, so there is no shape to restore", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.reconnect();
+
+    expect(engine.connectWithCalls).toHaveLength(0);
+    expect(store.getState().connection).toBe("disconnected");
+  });
+});
+
 describe("connectLocal + the synthesized local machine", () => {
+  /** A `daemon.info.result` with only the fields this suite cares about varied. */
+  function daemonInfo(overrides: Partial<DaemonInfoResultMsg>): DaemonInfoResultMsg {
+    return {
+      type: "daemon.info.result",
+      pid: 1234,
+      port: 7878,
+      url: "ws://127.0.0.1:7878",
+      stateDir: "/state",
+      logFile: "/state/daemon.log",
+      nonce: "n-1",
+      cadreVersion: "0.0.0",
+      protocolVersion: "1.0.0",
+      nodeVersion: "v22.0.0",
+      startedBy: "app",
+      startedAt: "2026-08-06T00:00:00Z",
+      capabilities: [],
+      bindings: [],
+      ...overrides,
+    };
+  }
+
   function engineThatFailsToConnect(message: string) {
     const engine = fakeEngine();
     return { ...engine, async connect() { throw new Error(message); } };
@@ -572,6 +690,70 @@ describe("connectLocal + the synthesized local machine", () => {
       lastSeenAt: "",
       capabilities: [],
     });
+  });
+
+  /**
+   * The local half of the mode advertisement.
+   *
+   * {@link LOCAL_MACHINE} is a client-side literal, so it can only claim the id and the name - which
+   * vendors are installed, and which of them have a working PTY adapter, are facts only the daemon
+   * holds. `daemon.info` is how a local client asks for them, and the answer has to land on the roster
+   * row every spawn surface looks the machine up in, or the local case keeps guessing while the relay
+   * case does not.
+   */
+  it("asks the local daemon what it can run, and files the answer on the local machine row", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    expect(engine.sent).toContainEqual({ type: "daemon.info" });
+
+    engine.fire(daemonInfo({
+      capabilities: ["claude", "codex"],
+      adapters: [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }],
+    }));
+
+    const machine = store.getState().machines.get("local")!;
+    expect(machine.capabilities).toEqual(["claude", "codex"]);
+    expect(machine.adapters).toEqual([{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }]);
+    // Still one row, still the same identity - this upgrades the machine, it does not add another.
+    expect([...store.getState().machines.keys()]).toEqual(["local"]);
+    expect(machine.name).toBe(LOCAL_MACHINE.name);
+  });
+
+  /**
+   * A daemon that predates the field says nothing, and "nothing" must not be written down as "none":
+   * `advertisesMode` answers false for an empty list, so an invented `[]` would take the terminal
+   * option away from every install running an older daemon.
+   */
+  it("leaves adapters absent when the daemon does not advertise them", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({ capabilities: ["claude"] }));
+
+    const machine = store.getState().machines.get("local")!;
+    expect(machine.capabilities).toEqual(["claude"]);
+    expect("adapters" in machine).toBe(false);
+  });
+
+  /**
+   * A late answer must not resurrect a roster the disconnect emptied - the local row would then claim
+   * a machine for a connection that no longer exists.
+   */
+  it("ignores a daemon.info.result that arrives after the local context was torn down", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    await controller.disconnect();
+    engine.fire(daemonInfo({ capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "pty" }] }));
+
+    expect([...store.getState().contexts.get("local")!.machines.values()]).toEqual([]);
   });
 
   it("leaves other contexts' machine maps untouched", async () => {

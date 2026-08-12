@@ -2,11 +2,10 @@ import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
+import { RelayOnlySwitch } from "./RelayOnlySwitch.js";
 import { SharePanel } from "./SharePanel.js";
 import { Button } from "./ui/button.js";
-import { Label } from "./ui/label.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
-import { Switch } from "./ui/switch.js";
 
 /** Relay onboarding + machine roster. fetchImpl is a test seam. */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
@@ -52,21 +51,7 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       <PopoverContent align="end" className="w-72">
         {account ? (
           <>
-            <div className="flex items-center gap-2">
-              <Switch
-                id="relay-controls-relay-only"
-                checked={account.relayOnly ?? false}
-                onCheckedChange={(checked) => {
-                  const next = { ...account, relayOnly: checked };
-                  addRelayAccount(next);
-                  ensureContextForAccount(next);
-                }}
-                aria-label="relay-only (hide IP from peers)"
-              />
-              <Label htmlFor="relay-controls-relay-only" className="text-xs text-muted-foreground">
-                relay-only (hide IP from peers)
-              </Label>
-            </div>
+            <RelayOnlySwitch id="relay-controls-relay-only" />
             <Button
               type="button"
               size="sm"

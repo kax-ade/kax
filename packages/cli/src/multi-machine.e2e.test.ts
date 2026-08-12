@@ -9,6 +9,7 @@ import type { DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
 import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import type { MachineAdvertisements } from "cadre-relay";
 import { resolveSessionMachine } from "./fanout.js";
 import { runEnrollMachine } from "./pair.js";
 import { mintMachineAuthKey } from "./e2e-helpers.js";
@@ -92,20 +93,20 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
     store = new InMemoryRelayStore();
     const auth = new RelayAuth(SECRET);
     online = new Set();
-    const capabilities = new Map<string, Vendor[]>();
+    const advertisements: MachineAdvertisements = new Map();
     const presence = new InMemoryPresenceTracker();
     app = await buildApp({
       store,
       auth,
       online,
-      capabilities,
+      advertisements,
       presence,
       bootstrapAdminPublicKey: adminKp.publicKey,
       inviteTtlMs: 900_000,
     });
     await app.ready();
     io = new Server(app.server);
-    attachLive(io, { store, auth, online, capabilities, presence });
+    attachLive(io, { store, auth, online, advertisements, presence });
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
 

@@ -3,6 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
 import { Redis } from "ioredis";
+import { type MachineAdvertisements } from "./advertisements.js";
 import { buildApp } from "./app.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
@@ -57,7 +58,7 @@ const email: EmailTransport = EMAIL_TRANSPORT === "smtp"
   ? new SmtpEmailTransport({ url: process.env.SMTP_URL, from: EMAIL_FROM })
   : new ConsoleEmailTransport();
 const online = new Set<string>();
-const capabilities = new Map<string, import("@cadre/protocol").Vendor[]>();
+const advertisements: MachineAdvertisements = new Map();
 const shareEvents = new EventEmitter();
 const orgEvents = new EventEmitter();
 const redisUrl = process.env.REDIS_URL;
@@ -79,7 +80,7 @@ const app = await buildApp({
   webBaseUrl: WEB_BASE_URL,
   webRoot: WEB_ROOT,
   online,
-  capabilities,
+  advertisements,
   presence,
   shareEvents,
   orgEvents,
@@ -98,7 +99,7 @@ const app = await buildApp({
 await app.ready();
 const io = new Server(app.server, { transports: ["websocket", "polling"] });
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
-attachLive(io, { store, auth, online, capabilities, presence, shareEvents, orgEvents });
+attachLive(io, { store, auth, online, advertisements, presence, shareEvents, orgEvents });
 
 // Archive GC. Neither sweep had a caller, so unconfirmed chunks accumulated forever
 // and archiveRetentionDays was inert however it was configured.

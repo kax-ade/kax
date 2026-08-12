@@ -35,6 +35,19 @@ export interface Controller {
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
   connectRelayFanout(): Promise<void>;
+  /**
+   * Replace the current connection with a fresh one of the **same shape**.
+   *
+   * For settings that are read when a transport is constructed and never again - `relayOnly`, which
+   * becomes `iceTransportPolicy: "relay"` on every peer connection the transport builds. Changing one
+   * of those on a live session does nothing until the transport is rebuilt, so a caller that means
+   * "apply this now" has to say so, out loud, to the user first.
+   *
+   * Redials whatever succeeded last (`connectLocal`, `connectRelay(machineId)` or the fan-out pool)
+   * rather than picking a path, so a client on a single-machine relay connection does not silently
+   * become a fan-out one. A no-op when nothing has ever connected: there is no shape to restore.
+   */
+  reconnect(): Promise<void>;
   disconnect(): Promise<void>;
   switchContext(scope: ActiveScope): Promise<void>;
   disconnectContext(contextId: string): Promise<void>;
@@ -919,6 +932,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * simply slow.
      */
     if (event.type === "shell.error") store.getState().setShellError(event.message);
+    /**
+     * What the local daemon says it can execute, filed on the one machine a local context has.
+     *
+     * `connectLocal` seeds the roster with {@link LOCAL_MACHINE}, a constant that can only claim the
+     * id and the name - a client-side literal cannot know which vendors are installed, still less
+     * which `(vendor, mode)` pairs have a working adapter. `daemon.info.result` is where the daemon
+     * says both, so the row is upgraded in place and every surface that asks the roster about a
+     * machine (`SpawnModeChoice`, the capability chips) gets the same answer for the local daemon it
+     * already gets for a relay-attached one.
+     *
+     * `adapters` is spread rather than assigned: absent on the wire means "this daemon predates mode
+     * advertisement", and writing `[]` for it would tell a spawn surface the machine can run nothing.
+     *
+     * Guarded on the local roster still being populated, so a result that lands after a deliberate
+     * disconnect or a context switch does not resurrect a machine row for a connection that is gone.
+     */
+    if (event.type === "daemon.info.result") {
+      const local = store.getState().contexts.get("local");
+      if (local?.machines.has(LOCAL_MACHINE.machineId)) {
+        store.getState().setMachines([{
+          ...LOCAL_MACHINE,
+          capabilities: event.capabilities,
+          ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
+        }], "local");
+      }
+    }
   });
 
   /**
@@ -968,6 +1007,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "client.hello", userId, name });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
+      /**
+       * Ask the daemon what it can run.
+       *
+       * The one command in this handshake whose answer is about the *machine* rather than about the
+       * conversations on it, and the local counterpart of the `MachineInfo` a relay client is handed
+       * by `GET /machines`. Without it the local roster's single row carries the empty
+       * {@link LOCAL_MACHINE} capabilities forever, and a spawn surface has to guess which modes are
+       * available on the machine it is running on - the guess this field exists to remove.
+       *
+       * Free of preconditions: `daemon.info` is exempt from the loopback token requirement and
+       * answered by the daemon's control host before any session state is touched (§7.3). A daemon
+       * that does not answer simply leaves the row as it was.
+       */
+      engine.send({ type: "daemon.info" });
     } catch (err) {
       if (!isCurrent()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -1050,7 +1103,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function disconnectEngine(): Promise<void> {
-    beginConnectAttempt(); // orphan any attempt still in flight, and stand the redial down
+    await teardownConnection();
+  }
+
+  /**
+   * The teardown, handing back **the generation token it claimed**.
+   *
+   * Split out of {@link disconnectEngine} for {@link reconnectNow}, which has to know whether it is
+   * still the newest operation once the teardown it started has finished awaiting. It cannot claim a
+   * token of its own afterwards - that would be a *fresh* generation and therefore current by
+   * construction, which is no check at all - and it cannot claim one before, because this function
+   * bumps the counter itself. The token this call made is the only one that answers the question.
+   */
+  async function teardownConnection(): Promise<() => boolean> {
+    const isCurrent = beginConnectAttempt(); // orphan any attempt still in flight, and stand the redial down
     // Deliberate: there is nothing to get back to, and a pending redial would undo the disconnect
     // a second later.
     lastConnect = undefined;
@@ -1093,10 +1159,45 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     disposeFanoutReconciler();
     fanoutTransport = undefined;
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
-    await engine.disconnect();
+    /**
+     * A close that throws must not abandon the teardown half-done.
+     *
+     * `engine.disconnect()` does not catch `client.close()`, so a transport that throws on close used
+     * to leave this function rejecting with the store still saying "connected" - a live-looking UI
+     * over a connection whose subscriptions the engine had already detached. Every caller `void`s
+     * this, so the rejection reached nobody except as an unhandled one. The engine has detached
+     * regardless by the time close is attempted, so finishing the state writes is both safe and the
+     * only honest answer.
+     */
+    try {
+      await engine.disconnect();
+    } catch {
+      // Nothing to report: the state below *is* the report, and no caller has ever read a reason.
+    }
     store.getState().setConnection("disconnected");
     store.getState().setTransportMode(undefined);
     if (wasLocal) store.getState().setMachines([], "local");
+    return isCurrent;
+  }
+
+  async function reconnectNow(): Promise<void> {
+    // Captured **before** the disconnect: `disconnectEngine` clears `lastConnect` deliberately (a
+    // deliberate disconnect has nothing to get back to), so reading it afterwards would always be
+    // `undefined` and this would silently leave the app disconnected.
+    const dial = lastConnect;
+    if (!dial) return;
+    const isCurrent = await teardownConnection();
+    /**
+     * Stand down if something newer started while the teardown was awaiting.
+     *
+     * The teardown is awaited, so the gap before the dial is one the user can act in: the consent
+     * dialog closes first, and they can press Disconnect or click another workspace immediately.
+     * Both routes go through `beginConnectAttempt` and bump the counter behind this token; without
+     * the check, this reconnect would land last and resurrect a connection the user had just closed,
+     * or dial the context they had just left.
+     */
+    if (!isCurrent()) return;
+    await dial();
   }
 
   async function switchContext(scope: ActiveScope): Promise<void> {
@@ -1113,6 +1214,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connect: connectLocal,
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
+    reconnect: reconnectNow,
     disconnect: disconnectEngine,
     switchContext,
     async disconnectContext(contextId) {

@@ -3315,6 +3315,66 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
   },
+  /**
+   * The privacy switch **before**: a live P2P connection with relay-only off, so peers can see this
+   * machine's address - and the line under the switch says exactly that rather than leaving the
+   * reader to infer it from a chip in the title bar.
+   */
+  {
+    id: "settings-relay-only-exposed",
+    title: "Settings - Connection (address visible)",
+    description: "Relay-only off on a live P2P connection: the status line states that peers can see the address.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      activateRelayAccount(store, { ...RELAY_USER, relayOnly: false });
+      store.getState().setTransportMode({ mode: "p2p" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+    },
+  },
+  /**
+   * The privacy switch **after** it is flipped on during that same live connection: the consent,
+   * before anything happens. Enabling has to take effect now - the policy is fixed when a peer
+   * connection is built - so this is where the user is told the connection will be replaced and what
+   * that costs, with the open terminal panel counted rather than described in general terms.
+   */
+  {
+    id: "settings-relay-only-reconnect",
+    title: "Settings - Connection (reconnect to hide address)",
+    description: "Turning relay-only on during a live P2P connection asks before replacing it, and says what is lost.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      activateRelayAccount(store, { ...RELAY_USER, relayOnly: false });
+      store.getState().setTransportMode({ mode: "p2p" });
+      store.getState().setShells([
+        { terminalId: "t-1", cwd: "C:/work/cadre", cols: 120, rows: 36, shell: "pwsh", createdAt: "2026-08-06T10:00:00Z", controlling: true },
+      ]);
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="relay-only (hide IP from peers)">
+          <SettingsModal open initialSection="connection" onClose={() => {}} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  /**
+   * The one divergence that leaves the user **less** protected than they asked to be: the setting is
+   * on and the live connection is not honouring it. Reachable when privacy was switched on while a
+   * dial was already in flight (that transport had captured the old policy), or when the reconnect
+   * that should have applied it did not finish. Warn-coloured, and carrying the remedy - a warning
+   * with no action is only a quieter version of the defect this control exists to close.
+   */
+  {
+    id: "settings-relay-only-not-applied",
+    title: "Settings - Connection (privacy not applied)",
+    description: "Relay-only is on but the live transport is P2P: the mismatch is stated in warn, with a reconnect beside it.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      activateRelayAccount(store, { ...RELAY_USER, relayOnly: true });
+      store.getState().setTransportMode({ mode: "p2p" });
+      return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
+    },
+  },
   {
     id: "settings-keybindings",
     title: "Settings - Keybindings",
