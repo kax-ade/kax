@@ -89,8 +89,21 @@ A persisted client preference (`layoutMode: "buddy" | "workbench"`, default `"bu
 store's existing localStorage-backed slice, edited in Settings → Appearance.
 
 Switching mode must not destroy work: on entering buddy the editors are redistributed into the
-two groups; on leaving, groups are left as they are and simply stop being enforced. Neither
-direction closes an editor.
+two groups; on leaving, groups are left as they are and simply stop being enforced.
+
+**Amended during implementation — "neither direction closes an editor" was not compatible with
+I1.** Every session activation opens an editor, so a left group that may never close one
+accumulates session tabs and I1 becomes decorative. The resolution: **surplus *session* editors
+are closed; a file is never closed by the planner.** That is defensible because a session tab is
+a *view* onto a session and not the session — closing it leaves the agent running, the
+conversation in the chat list, and its transcript untouched — whereas closing a file could
+discard something a user typed. This is the one place the two rules could not both hold, and it
+is recorded rather than silently resolved.
+
+A visible consequence, which surprised the implementer and will surprise users: opening a file
+and then switching session closes that file, because it belongs to the outgoing session's list.
+It returns when that session is active again. That is §2.2 working as designed, not a bug — but
+it is the behaviour most likely to be reported as one.
 
 ## 5. Bounds and failure
 

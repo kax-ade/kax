@@ -192,6 +192,38 @@ describe("settings persistence", () => {
     expect(createSessionStore().getState().daemonUrl).toBe("ws://127.0.0.1:7878");
   });
 
+  /**
+   * The layout preference, and the three answers that matter: a fresh install is
+   * buddy (§1), a chosen mode survives a restart, and a value nothing wrote - an
+   * install that predates the setting, or a hand-edited one - is *checked* rather
+   * than trusted, because every reader tests for `"buddy"` and an unknown value
+   * would silently mean "workbench" without ever having been chosen.
+   */
+  it("defaults the layout mode to buddy, persists a choice and rejects a value it does not know", () => {
+    expect(createSessionStore().getState().layoutMode).toBe("buddy");
+
+    createSessionStore().getState().setLayoutMode("workbench");
+    expect(createSessionStore().getState().layoutMode).toBe("workbench");
+
+    localStorage.setItem("cadre.settings", JSON.stringify({ layoutMode: "ide" }));
+    expect(createSessionStore().getState().layoutMode).toBe("buddy");
+  });
+
+  /**
+   * The per-session references are window state, not a preference: reopening them
+   * is a session switch's job, and a list of files written by one machine has no
+   * business waiting in storage for another.
+   */
+  it("keeps buddy references in memory and does not persist them", () => {
+    const store = createSessionStore();
+    store.getState().rememberBuddyReferences("s-1", { resources: ["cadre://m/a.ts"], active: "cadre://m/a.ts" });
+    expect(store.getState().buddyReferences.get("s-1")).toEqual({
+      resources: ["cadre://m/a.ts"],
+      active: "cadre://m/a.ts",
+    });
+    expect(createSessionStore().getState().buddyReferences.size).toBe(0);
+  });
+
   it("does not persist transport mode", () => {
     const store = createSessionStore();
     store.getState().setTransportMode({ mode: "p2p", relayOnly: true });

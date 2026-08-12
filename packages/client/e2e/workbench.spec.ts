@@ -1578,3 +1578,107 @@ test.describe("markdown view modes", () => {
     expect(await image.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
   });
 });
+
+/**
+ * Buddy mode, against the real editor part.
+ *
+ * The rules and the loop have their own unit tests (`src/workbench/buddyLayout.test.ts`),
+ * with a fake workbench that fires an event per mutation. What cannot be faked is
+ * whether the *adapter* addresses VS Code correctly - whether the group it splits is
+ * the one on the left, whether a moved editor lands where the planner meant, whether
+ * the events it listens to are the ones an open actually fires. That is what these
+ * measure, and every one of them settles the arrangement first: enforcement reacts to
+ * an open, so "the file is open" is a turn earlier than "the file is where it belongs".
+ */
+test.describe("buddy mode", () => {
+  test("a file opened while working splits the window, and closing it gives the width back", async ({ page }) => {
+    await gotoScenario(page, "buddy-session-only");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual([
+      { typeIds: ["cadre.sessionEditor"] },
+    ]);
+
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const split = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(split).toHaveLength(2);
+    // Left is the session, alone (I1); everything else is on the right (I2).
+    expect(split[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    expect(split[1]!.typeIds).not.toContain("cadre.sessionEditor");
+    expect(split[1]!.typeIds).toHaveLength(1);
+
+    // The file's tab is activated first: `closeActiveEditor` closes the active
+    // *group's* editor, and after the split that group is the session's - closing
+    // that would be a test of the wrong tab.
+    await page.locator(".tabs-container .tab", { hasText: "sample.ts" }).click();
+    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await expect
+      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["cadre.sessionEditor"] }]);
+  });
+
+  /**
+   * §2.1's correction, driven through the operation a drop performs.
+   *
+   * The second assertion is the one that matters: the correction is itself a move,
+   * and a move fires the events that triggered the correction, so a guard that did
+   * not hold would show up here as a layout that never stops moving. Settling twice
+   * and getting the same answer is what says it stopped.
+   */
+  test("a tab dragged into the session's group is moved back, and stays put", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+
+    await page.evaluate(() => window.__cadreWorkbench!.dragEditor(1, 0, 0));
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const corrected = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(corrected[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    expect(corrected[1]!.typeIds).toHaveLength(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(corrected);
+  });
+
+  /** I1 in the window rather than in the planner: two sessions, one session tab. */
+  test("a second session takes the left group rather than adding a tab to it", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    // The scenario opened two sessions. Exactly one session pane is mounted, and it is
+    // the one the user last activated - which is the half that says I1 kept the *right*
+    // session rather than merely one of them.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.mounted())).toEqual(["session-second"]);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.panes.activeSessionId())).toBe("session-second");
+  });
+
+  /**
+   * The control, and the constraint §1 puts above the feature.
+   *
+   * Same fixture, same two sessions, same file, mode left alone: three tabs in **one**
+   * group, arranged by nobody. Every other assertion in this file is a workbench-mode
+   * assertion too - the scenarios pin the mode - so this is the one that says so out
+   * loud rather than relying on the reader knowing.
+   */
+  test("workbench mode is untouched: two sessions and a file are three tabs in one group", async ({ page }) => {
+    await gotoScenario(page, "workbench-mode-tabs");
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(3);
+    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(layout).toHaveLength(1);
+    expect(layout[0]!.typeIds.filter((id) => id === "cadre.sessionEditor")).toHaveLength(2);
+
+    // And it stays untouched **after** the fixture, which is the half a boot-time
+    // assertion cannot see: an enforcement subscription installed in workbench mode
+    // by mistake would leave these three tabs alone and rearrange the next open. So
+    // another file is opened here, and it must land beside them rather than split.
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), "C:/work/cadre/docs/BUDGETS.md");
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(4);
+    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(after).toHaveLength(1);
+    expect(after[0]!.typeIds).toHaveLength(4);
+  });
+});
