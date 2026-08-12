@@ -48,7 +48,7 @@ describe("relay forwarding", () => {
     strangerId = (await store.createUser("pk-stranger", "Stranger")).id;
     machineId = (await store.createMachine("pk-m", "dev-box", ownerId)).id;
     await store.upsertSession({
-      sessionId: "s-1", machineId, class: "app-managed", status: "running",
+      sessionId: "s-1", machineId, state: "alive" as const, status: "running",
       encryptedMeta: "blob", updatedAt: new Date().toISOString(),
     });
     httpServer = createServer();

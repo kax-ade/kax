@@ -41,7 +41,7 @@ describe("fanout helpers", () => {
       }
       if (String(url).endsWith("/machines/m-on/sessions")) {
         return response(200, [
-          { sessionId: "s-target", machineId: "m-on", class: "app-managed", status: "running", encryptedMeta: "opaque", updatedAt: timestamp },
+          { sessionId: "s-target", machineId: "m-on", state: "alive" as const, status: "running", encryptedMeta: "opaque", updatedAt: timestamp },
         ]);
       }
       return response(200, []);

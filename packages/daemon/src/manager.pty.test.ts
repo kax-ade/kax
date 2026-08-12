@@ -1401,13 +1401,17 @@ describe("a spawn's answer names the spawn it answers", () => {
     );
     await flush();
     expect(events.find((e) => e.type === "session.lifecycle")).toMatchObject({ requestId: "req-A" });
+    // Any later refusal will do; this one asks for a mode no adapter here implements. It used to
+    // ask for `mirror`, which is no longer a mode at all and so is now rejected by the schema
+    // before the daemon can refuse it - and a refusal the daemon never issues cannot test that the
+    // daemon stops attributing refusals to a spawn already answered.
     const replies: DaemonEventMsg[] = [];
     mgr.handle(
-      { type: "session.rebind", sessionId: "s-1", to: { mode: "mirror" }, acceptTier: "T1", interrupt: false },
+      { type: "session.rebind", sessionId: "s-1", to: { mode: "acp" }, acceptTier: "T1", interrupt: false },
       { ...ctx, reply: (e: DaemonEventMsg) => { replies.push(e); } },
     );
     await flush();
-    expect(refusalIn(replies)?.event.data).toMatchObject({ message: expect.stringContaining("mirror") });
+    expect(refusalIn(replies)?.event.data).toMatchObject({ message: expect.stringContaining("acp") });
     expect(refusalIn(replies)?.requestId).toBeUndefined();
     await mgr.stopAll();
   });

@@ -34,7 +34,7 @@ export interface MirrorDiscoveryOptions {
    * first matching source claim a path under the wrong locate/adapter. */
   sources: MirrorSource[];
   machineId: string;
-  /** Binding that owns discovered human-started mirrors. Undefined keeps mirrors local-only. */
+  /** Binding that owns discovered conversations. Undefined keeps them local-only. */
   bindingId?: string;
   /** Only adopt transcripts modified within this window. Default 24h. */
   freshnessMs?: number;
@@ -69,8 +69,9 @@ interface Tracked {
   listed: boolean;
 }
 
-/** Discovers human-started transcripts under each vendor source's roots and
- * registers each into the SessionManager as a read-only mirror. Registration is
+/** Discovers transcripts under each vendor source's roots and registers each into the
+ * SessionManager. Whether one is readable-only is not decided here: it follows from the
+ * session's derived state, which discovery neither knows nor asserts. Registration is
  * summary-only: the tail adapter is handed over as a factory the manager runs on
  * the first session.attach, so a machine with hundreds of fresh transcripts costs
  * a readdir + stat + 64KiB locate() read per candidate and nothing more.
@@ -79,7 +80,7 @@ interface Tracked {
  * See Phase 2 spec section 5 and the mirror-indexing-footprint design. */
 export class MirrorDiscovery {
   private readonly tracked = new Map<string, Tracked>(); // keyed by file path
-  // Paths whose stem is claimed (app-managed or taken-over). Never evicted:
+  // Paths whose stem is claimed (CADRE spawned it, or it was awakened/taken over). Never evicted:
   // a transcript path is stable for a session's lifetime and takeover claims persist.
   private readonly claimedPaths = new Set<string>();
   private readonly freshnessMs: number;
@@ -225,9 +226,15 @@ export class MirrorDiscovery {
     }
     this.interval = setInterval(() => {
       void this.scanOnce();
+      void this.opts.manager.refreshLiveness();
       this.checkIdle();
     }, rescanMs);
     void this.scanOnce(); // initial discovery, non-blocking
+    // **Before the first scan publishes anything.** A probe that has never been read reports no
+    // occupants, and no occupants is `dead` — so without this every conversation discovered in the
+    // first sweep would be published as awakenable while its process is running, which is exactly
+    // the second-writer hazard the model is meant to make visible.
+    void this.opts.manager.refreshLiveness();
   }
 
   async stop(): Promise<void> {
@@ -297,7 +304,6 @@ export class MirrorDiscovery {
           ...(startOffset !== undefined ? { startOffset } : {}),
         },
       }),
-      sessionClass: "human-started",
       resumeId: loc.resumeId,
       bindingId: this.opts.bindingId,
       modifiedAt: new Date(entry.modifiedMs).toISOString(),

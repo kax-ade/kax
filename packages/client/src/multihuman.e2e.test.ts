@@ -36,7 +36,10 @@ function makeClient(url: string, userId: string, name: string): { store: ReturnT
 
 describe("multi-human end-to-end", () => {
   it("two clients see each other's presence (deduped) and attributed messages", async () => {
-    const fake = new FakeAdapter({ scripted: [] });
+    // `keepOpen`: this test sends messages, and a conversation whose agent has exited is `dead` -
+    // writing to a dead one awakens it rather than delivering. Keeping the agent alive is what
+    // makes this a test about multi-human writing rather than about the awaken path.
+    const fake = new FakeAdapter({ scripted: [], keepOpen: true });
     const asClaude: AgentAdapter = {
       id: "claude",
       vendor: fake.vendor,

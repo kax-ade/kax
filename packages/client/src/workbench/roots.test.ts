@@ -204,7 +204,7 @@ describe("explorerScope", () => {
       status: "running",
       startedAt: "2026-06-15T09:00:00.000Z",
       lastSeq: -1,
-      class: "app-managed",
+      state: "alive" as const,
       ...over,
     };
   }

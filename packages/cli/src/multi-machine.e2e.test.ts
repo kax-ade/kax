@@ -61,7 +61,10 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
       secretKey: string;
     };
 
-    const fake = new FakeAdapter({ scripted: [] });
+    // `keepOpen`: these drive real sends. A conversation whose agent has exited is `dead`, and
+    // writing to a dead one awakens it rather than delivering - a different path, tested in the
+    // daemon where it belongs.
+    const fake = new FakeAdapter({ scripted: [], keepOpen: true });
     const registry = new AdapterRegistry();
     registry.register(fake);
     const manager = new SessionManager({ registry });

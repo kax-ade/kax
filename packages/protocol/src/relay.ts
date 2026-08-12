@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { MachineCapabilitiesField } from "./binding.js";
-import { PresenceViewer } from "./events.js";
+import { PresenceViewer, SessionState, stateFromLegacyClass } from "./events.js";
 import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
 
 // ---- auth (REST) ----
@@ -66,14 +66,40 @@ export type MachineInfo = z.infer<typeof MachineInfo>;
 export const RegistrySessionStatus = z.enum(["running", "ended", "error"]);
 export type RegistrySessionStatus = z.infer<typeof RegistrySessionStatus>;
 
-export const RegistrySession = z.object({
-  sessionId: SessionId,
-  machineId: MachineId,
-  class: z.enum(["app-managed", "human-started"]),
-  status: RegistrySessionStatus,
-  encryptedMeta: z.string(), // opaque blob; relay never decrypts
-  updatedAt: Timestamp,
-});
+export const RegistrySession = z.preprocess(
+  // A daemon older than the liveness model reports only `class`; map it rather than dropping the
+  // row. Design §8 — and note the mapping runs on `status`, the only liveness such a daemon sends.
+  (value) => {
+    if (typeof value !== "object" || value === null) return value;
+    const row = value as Record<string, unknown>;
+    if (row.state !== undefined || row.class === undefined) return value;
+    const { class: legacy, ...rest } = row;
+    return {
+      ...rest,
+      state: stateFromLegacyClass(
+        legacy === "human-started" || legacy === "app-managed" ? legacy : undefined,
+        RegistrySessionStatus.safeParse(row.status).data,
+      ),
+    };
+  },
+  z.object({
+    sessionId: SessionId,
+    machineId: MachineId,
+    /**
+     * What executes the session on its own machine (§7): the relay carries the *state*, not the
+     * origin, so a viewer on another machine learns whether it may write without a second hop.
+     *
+     * Defaulted to `occupied`, deliberately: "a machine that does not report one is **not**
+     * assumed alive". The relay stores an opaque blob for everything else about a session, so this
+     * default is the only thing standing between a silent machine and a client that thinks it can
+     * write to it.
+     */
+    state: SessionState.default("occupied"),
+    status: RegistrySessionStatus,
+    encryptedMeta: z.string(), // opaque blob; relay never decrypts
+    updatedAt: Timestamp,
+  }),
+);
 export type RegistrySession = z.infer<typeof RegistrySession>;
 
 export const RegistryMachineOnline = z.object({ type: z.literal("registry.machine.online"), machine: MachineInfo });

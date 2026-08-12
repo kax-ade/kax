@@ -18,6 +18,9 @@ export {
   CaptureLoop, DEFAULT_CLEANUP_PERIOD_DAYS, TranscriptVault, cleanupThreat, readCleanupPeriodDays,
 } from "./conversation/vault.js";
 export type { CaptureResult, CleanupThreat } from "./conversation/vault.js";
+export { ClaudeLiveness, defaultProcessProbe } from "./liveness.js";
+export { CodexLiveness, VendorLiveness } from "./liveness-codex.js";
+export type { ClaudeLivenessOptions, LiveSessionEntry, LivenessProbe, ProcessProbe, RegistrySnapshot } from "./liveness.js";
 export { MirrorDiscovery } from "./mirror-discovery.js";
 export type { MirrorDiscoveryOptions, MirrorSource } from "./mirror-discovery.js";
 export { InMemoryContactChannel } from "./contact-channel.js";

@@ -6,6 +6,7 @@ import type { DaemonEventMsg } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
+import { probeReporting } from "./liveness.testing.js";
 import { codexSource } from "./testing/mirror-sources.js";
 import { waitFor } from "./testing/wait-for.js";
 
@@ -15,7 +16,7 @@ afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive:
 const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
 
 describe("codex human-started mirror e2e", () => {
-  it("discovers, mirrors, replays, and rejects writes for a codex rollout", async () => {
+  it("discovers, tails, replays, and refuses writes while the thread lock is held", async () => {
     const root = await mkdtemp(join(tmpdir(), "cadre-codex-mirror-"));
     dirs.push(root);
     const dateDir = join(root, "2026", "06", "08");
@@ -28,7 +29,10 @@ describe("codex human-started mirror e2e", () => {
     );
 
     const events: DaemonEventMsg[] = [];
-    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+    const mgr = new SessionManager({
+      registry: new AdapterRegistry(), now: () => "T",
+      liveness: probeReporting({ kind: "unnamed", detail: "a codex process holds this conversation's writer lock" }),
+    });
     mgr.onEvent((e) => events.push(e));
     const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 10, sources: [codexSource([root])] });
     await disc.scanOnce();
@@ -39,7 +43,10 @@ describe("codex human-started mirror e2e", () => {
           e.type === "session.lifecycle" && e.change === "created",
       ),
     );
-    expect(created.summary).toMatchObject({ sessionId: ULID, class: "human-started", vendor: "codex", cwd: "/home/me/codex-proj" });
+    expect(created.summary).toMatchObject({ sessionId: ULID, state: "occupied" as const, vendor: "codex", cwd: "/home/me/codex-proj" });
+    // Codex's writer lock names a thread, never a process - so it is `unnamed`, and take-over
+    // refuses to stop it rather than killing a codex picked by vendor name.
+    expect(created.summary.occupant).toMatchObject({ kind: "unnamed" });
 
     // The tailer is deferred until someone looks: discovery emits no session events.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -69,7 +76,9 @@ describe("codex human-started mirror e2e", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
         e.type === "session.event" && e.event.kind === "error",
     );
-    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("read-only") });
+    // Says a process **was found**, not that CADRE is unsure - the difference the `unnamed` /
+    // no-signal split exists to keep.
+    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("writer lock") });
 
     await disc.stop();
   });

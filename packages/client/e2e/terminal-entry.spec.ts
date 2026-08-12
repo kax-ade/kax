@@ -110,10 +110,28 @@ function rename(sessionId: string, name: string): void {
  * The spawn goes through `session.spawn` rather than a hand-built summary, because the field the bug
  * turns on (`mode`) is set by `applyBinding` on that path and by nothing else.
  */
-async function bootAgainstRealDaemon(page: Page): Promise<void> {
+/**
+ * A liveness probe the test controls.
+ *
+ * Occupancy has to be **established**, not assumed: a daemon that can see nothing running a
+ * discovered conversation derives `dead`, which is writable and awakenable. That is the model, so a
+ * test about a *refusal* has to supply the process that causes it.
+ */
+function fixedProbe(occupant: { kind: "process"; pid: number; cwd?: string } | null) {
+  return {
+    occupantOf: () => occupant,
+    refresh: async () => false,
+    stop: async () => null,
+  };
+}
+
+async function bootAgainstRealDaemon(
+  page: Page,
+  occupant: { kind: "process"; pid: number; cwd?: string } | null = null,
+): Promise<void> {
   const registry = new AdapterRegistry();
   registry.register(liveClaudeAdapter());
-  manager = new SessionManager({ registry });
+  manager = new SessionManager({ registry, liveness: fixedProbe(occupant) });
 
   manager.handle({ type: "session.spawn", machineId: "local", vendor: "claude", cwd: CWD, args: {} }, SEED_CTX);
   manager.registerDeferredMirror({
@@ -128,7 +146,7 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
     .poll(() => manager!.listSessionSummaries().length, { timeout: 10_000 })
     .toBe(2);
   rename("mirror-1", MIRRORED);
-  rename(manager.listSessionSummaries().find((s) => s.class === "app-managed")!.sessionId, SPAWNED);
+  rename(manager.listSessionSummaries().find((s) => s.state === "alive")!.sessionId, SPAWNED);
 
   daemon = new TransportServer(manager);
   await daemon.start();
@@ -175,57 +193,86 @@ test("a session the daemon really started offers the way into a terminal", async
   await expect(page.getByRole("button", { name: /Run in a terminal/ })).toBeVisible();
 });
 
-test("a mirror says why it has no terminal, and the take-over it offers produces one", async ({ page }) => {
-  await bootAgainstRealDaemon(page);
+/**
+ * **Occupied**: a process CADRE does not manage is running the conversation.
+ *
+ * There is no terminal here and there cannot be - the process is not CADRE's to rebind - so the
+ * pane says so *where the button would be*, names the process, and offers the take-over that stops
+ * it. Read-only is a consequence of that occupancy, not a category the session was born into.
+ */
+test("an occupied session names the process, and taking it over runs it here in place", async ({ page }) => {
+  await bootAgainstRealDaemon(page, { kind: "process", pid: 4821, cwd: CWD });
   await openSession(page, MIRRORED);
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
-  // Correctly absent: a mirror's process is not CADRE's to rebind (§3.3).
   await expect(page.getByRole("button", { name: /Run in a terminal/ })).toHaveCount(0);
 
-  /**
-   * ...and the pane says so where the button would be. This is the assertion the bug is about: the
-   * gate is right, the silence is the defect.
-   */
   const note = page.getByRole("note", { name: "terminal unavailable" });
-  await expect(note, "a mirror offers no terminal and says nothing about it").toBeVisible();
-  await expect(note).toContainText(/terminal/i);
+  await expect(note, "an occupied session offers no terminal and says nothing about it").toBeVisible();
+  // The pid, not a category: CADRE knows which process it is about to end, so it says which.
+  await expect(note).toContainText(/pid 4821/);
   await expect(note).toContainText(/take over/i);
+
   /**
-   * ...and the sentence is *readable*, not merely in the DOM.
-   *
-   * `toContainText` reads `textContent`, which an ellipsis does not remove - and this note is one row
-   * in a bar, so `truncate` is the obvious styling and the caveat that qualifies the take-over ("only
-   * if that terminal is idle or closed") is at the end of the sentence, first to go. An assertion
-   * that passes on clipped text would police the wording while losing the warning.
+   * ...and the sentence is *readable*, not merely in the DOM. `toContainText` reads `textContent`,
+   * which an ellipsis does not remove - and this note is one row in a bar, so `truncate` is the
+   * obvious styling and the caveat that qualifies the take-over is at the end of the sentence,
+   * first to go. An assertion that passes on clipped text would police the wording while losing the
+   * warning.
    */
   const sentence = note.locator("span").first();
   await expect(sentence).toBeVisible();
-  await expect(sentence).toContainText(/idle or closed/i);
+  await expect(sentence).toContainText(/stop/i);
   // Narrow first, or the check cannot fail: at the default 1280 the sentence fits, so a `truncate`
-  // put back on it would clip nothing here and the guard would pass on the very styling it exists to
-  // catch. A pane this size is also the case that matters - split editors are the point of the app.
+  // put back on it would clip nothing here and the guard would pass on the very styling it exists
+  // to catch. A pane this size is also the case that matters - split editors are the point.
   await page.setViewportSize({ width: 820, height: 800 });
   const clipped = await sentence.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(clipped, "the explanation is cut off - the take-over caveat is what gets lost").toBe(false);
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // The escape is reachable from the same place, and it really is an escape: the daemon retires the
-  // mirror and starts an app-managed session, which is the shape that can enter a terminal.
+  /**
+   * The escape is reachable from the same place - and it is an **in-place** escape.
+   *
+   * The old take-over minted a new session id and forked the transcript, so the roster grew a
+   * second row and one conversation's history landed in two files. It stays at two sessions here:
+   * the spawned one, and this conversation now awake under the same id.
+   */
   await note.getByRole("button", { name: /take over/i }).click();
   await expect
     .poll(
-      () => manager!.listSessionSummaries().filter((s) => s.class === "app-managed" && s.status === "running").length,
+      () => manager!.listSessionSummaries().filter((s) => s.state === "alive" && s.status === "running").length,
       { timeout: 20_000 },
     )
     .toBe(2);
+  expect(manager!.listSessionSummaries()).toHaveLength(2);
+  expect(manager!.listSessionSummaries().map((s) => s.sessionId)).toContain("mirror-1");
 
-  // And the loop closes in the UI: the session that replaced the mirror offers the terminal.
-  const replacement = manager!
-    .listSessionSummaries()
-    .find((s) => s.class === "app-managed" && s.status === "running" && s.name !== SPAWNED)!;
-  expect(replacement.mode, "the session takeover produced cannot itself be rebound").toBe("sdk");
-  rename(replacement.sessionId, TAKEN_OVER);
+  // And the loop closes in the UI: the awakened conversation offers the terminal it could not.
+  const awakened = manager!.listSessionSummaries().find((s) => s.sessionId === "mirror-1")!;
+  expect(awakened.mode, "an awakened conversation must be rebindable").toBe("sdk");
+  rename(awakened.sessionId, TAKEN_OVER);
   await openSession(page, TAKEN_OVER);
   await expect(page.getByRole("button", { name: /Run in a terminal/ })).toBeVisible({ timeout: 20_000 });
+});
+
+/**
+ * **Dead**: nothing is running the conversation, and that is the state the old model could not
+ * represent at all - `human-started` made it read-only forever, so writing to it needed a ritual.
+ *
+ * There is no take-over to press, because there is nothing to take it from. The pane says what will
+ * happen instead, and the composer is live.
+ */
+test("a dead session offers no take-over, and says typing will resume it here", async ({ page }) => {
+  await bootAgainstRealDaemon(page, null);
+  await openSession(page, MIRRORED);
+
+  await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
+  const note = page.getByRole("note", { name: "terminal unavailable" });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText(/Nothing is running this conversation/i);
+  // No process to stop, so nothing offers to stop one.
+  await expect(note.getByRole("button")).toHaveCount(0);
+  // And it is not read-only: the composer takes input, which is what awakens it.
+  await expect(page.getByPlaceholder("Type a message...")).toBeVisible();
 });

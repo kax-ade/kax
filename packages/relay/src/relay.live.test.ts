@@ -99,7 +99,7 @@ describe.skipIf(!RUN)("relay live (Postgres)", () => {
     machine.emit("uplink", {
       type: "uplink.hello",
       sessions: [{
-        sessionId: "live-s-1", machineId, class: "app-managed", status: "running",
+        sessionId: "live-s-1", machineId, state: "alive" as const, status: "running",
         encryptedMeta: "blob", updatedAt: new Date().toISOString(),
       }],
     });

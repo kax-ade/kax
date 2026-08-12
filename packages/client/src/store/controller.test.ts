@@ -148,7 +148,7 @@ describe("controller", () => {
         status: "running",
         startedAt: "2026-06-14T00:00:00.000Z",
         lastSeq: -1,
-        class: "app-managed",
+        state: "alive" as const,
       }],
     });
     store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-14T00:00:00.000Z", event: { kind: "assistant_text", data: { text: "hi" } } });
@@ -262,7 +262,7 @@ describe("controller", () => {
         status: "running",
         startedAt: "2026-06-08T10:00:00Z",
         lastSeq: -1,
-        class: "app-managed",
+        state: "alive" as const,
       },
     });
 
@@ -278,7 +278,7 @@ describe("controller", () => {
 
     controller.takeover("s-1");
     const cmd = engine.sent.find((c) => c.type === "session.takeover");
-    expect(cmd).toMatchObject({ type: "session.takeover", sessionId: "s-1", userId: "tester" });
+    expect(cmd).toMatchObject({ type: "session.takeover", sessionId: "s-1", userId: "tester", force: false });
 
     engine.fire({
       type: "session.lifecycle",
@@ -293,7 +293,7 @@ describe("controller", () => {
         status: "running",
         startedAt: "2026-06-08T10:00:00Z",
         lastSeq: -1,
-        class: "app-managed",
+        state: "alive" as const,
       },
     });
 
@@ -319,7 +319,7 @@ describe("controller", () => {
         status: "running",
         startedAt: "2026-06-08T10:00:00Z",
         lastSeq: -1,
-        class: "app-managed",
+        state: "alive" as const,
       },
     });
 
@@ -1314,14 +1314,14 @@ describe("a spawn the daemon refuses before a session exists", () => {
   });
   const created = (
     sessionId: string,
-    cls: "app-managed" | "human-started" = "app-managed",
+    cls: "alive" | "occupied" = "alive",
   ): DaemonEventMsg => ({
     type: "session.lifecycle",
     sessionId,
     change: "created",
     summary: {
       sessionId, machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running",
-      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, class: cls,
+      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, state: cls,
     },
   });
 
@@ -1435,7 +1435,7 @@ describe("a spawn the daemon refuses before a session exists", () => {
    */
   it("does not let a discovered mirror answer a pending spawn", () => {
     const { store, engine } = spawned();
-    engine.fire(created("mirror-1", "human-started"));
+    engine.fire(created("mirror-1", "occupied"));
     engine.fire(refusal("app-7", "no adapter for vendor codex (id codex-app-server)"));
 
     expect(store.getState().spawnFailure?.reason).toBe("no adapter for vendor codex (id codex-app-server)");
@@ -1515,7 +1515,7 @@ describe("SpawnFailureNotice is shown against the spawn that caused it", () => {
     ...(requestId === undefined ? {} : { requestId }),
     summary: {
       sessionId, machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running",
-      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, class: "app-managed",
+      startedAt: "2026-06-15T09:30:00.000Z", lastSeq: -1, state: "alive" as const,
     },
   });
 

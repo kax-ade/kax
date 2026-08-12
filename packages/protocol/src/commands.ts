@@ -141,6 +141,19 @@ export const SessionTakeover = z.object({
   sessionId: SessionId,
   userId: UserId,
   clientMsgId: ClientMsgId,
+  /**
+   * Proceed even though it takes something from somebody who has not finished with it.
+   *
+   * Required for exactly one case: an `alive` session whose turn lease is **unexpired** and held by
+   * another person. That lease is a person mid-sentence, so the daemon refuses without this and
+   * names the holder in the refusal, which is what makes the client ask before it takes rather
+   * than after. An expired lease, a lease the requester already holds, a `dead` session and an
+   * `occupied` one all proceed without it — none of them interrupts anyone.
+   *
+   * Deliberately **not** a general override: it does not force a process that will not stop, and
+   * `stop`'s refusal ignores it.
+   */
+  force: z.boolean().default(false),
 });
 export type SessionTakeoverMsg = z.infer<typeof SessionTakeover>;
 

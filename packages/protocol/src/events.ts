@@ -91,10 +91,126 @@ export type SessionEventMsg = z.infer<typeof SessionEvent>;
 export const SessionStatus = z.enum(["running", "ended", "error"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
-export const SessionClass = z.enum(["app-managed", "human-started"]);
-export type SessionClass = z.infer<typeof SessionClass>;
+/**
+ * What is executing a conversation **now** — the axis that replaced `SessionClass`.
+ *
+ * `SessionClass` recorded who *started* a session, which is a historical fact that never changes,
+ * while every consumer of it was really asking who controls it. So a corpse of a CADRE-spawned
+ * session read `app-managed` and looked writable, and a session started in a terminal read
+ * `human-started` forever and was read-only forever.
+ *
+ * This is P1's conversation/binding split applied to discovery: a conversation is durable and owns
+ * the transcript, a binding is what currently executes it.
+ *
+ * - **dead** — the conversation exists; nothing is executing it. Writing to it *awakens* it: the
+ *   daemon resumes it in place, at the same id, appending to the same transcript. Never a fork.
+ * - **alive** — a binding **this daemon** owns is executing it. Chat with it, switch its view,
+ *   rebind it. Somebody else may be holding the keyboard — that is the *lease* (see {@link Turn}),
+ *   deliberately not a state: it is a property of *(viewer, session)* and changes per viewer, where
+ *   a state is a property of the session and is authored once by the daemon that owns it.
+ * - **occupied** — a process CADRE does not manage is executing it: somebody's own `claude` in a
+ *   terminal. Read it; take over to change that, which **stops that process** first.
+ *
+ * **`dead` is a default, not a conclusion**, and that is the whole safety argument. No probe is
+ * complete: a process in another config root, another user, WSL, a container or a machine sharing
+ * the directory is invisible to every signal either vendor publishes. A conversation nothing can be
+ * *seen* running reads `dead` and is awakenable, and the thing that protects the transcript is not
+ * the probe but divergence detection (§6) — CADRE owns the PTY, so a record it did not cause means
+ * a second writer exists, whatever the state said.
+ *
+ * Derived, never stored: a daemon recomputes it from its own bindings plus the vendor's live-session
+ * registry every time it publishes a summary. Read-only is a *consequence* of `occupied` and not a
+ * category of its own.
+ *
+ * **Named `occupied` rather than `controlled`** because "controlled" still makes a reader ask *by
+ * what?*, and because this codebase already spends the verb "hold" on the lease (`Turn.holder`,
+ * "Alice holds the keyboard") — reusing it here is the one reliable way to rebuild the confusion
+ * this enum exists to remove. It maps 1:1 onto the design document's `controlled`.
+ */
+export const SessionState = z.enum(["dead", "alive", "occupied"]);
+export type SessionState = z.infer<typeof SessionState>;
 
-export const SessionSummary = z.object({
+/**
+ * What occupies a session. Present **only** when a signal was positively found.
+ *
+ * Two kinds, and the split is a measured fact rather than a degree of confidence: one signal names
+ * a process and one does not, and only the first can support "take over will stop pid N".
+ *
+ * - **`process`** — a named CLI on this machine. `pid`/`cwd` are here so the warning can say
+ *   *which* process, and so take-over can stop that one and verify it stopped.
+ * - **`unnamed`** — **found, and carrying no pid**. Codex's `~/.codex/thread-writer-locks` entry
+ *   (measured: created when a thread starts being written, removed when it stops) proves something
+ *   holds the thread; Codex's own command lines carry no thread id either, so nothing can supply
+ *   the missing name. Take-over therefore **refuses to stop it** rather than killing a process
+ *   picked by vendor name, which could be any of the user's other sessions.
+ *
+ * **There is no `unknown` kind, and its absence is a deliberate reversal.** The design originally
+ * had no-signal read as `occupied`, on the rule that unknown takes the cautious branch. That was
+ * the wrong trade: being wrong toward `occupied` blocks a legitimate user *with no recourse*, while
+ * being wrong toward `dead` risks a second writer — a hazard §6's divergence detection already
+ * watches for, that a user can trivially cause anyway by opening their own terminal, and that no
+ * lock either vendor honours could have prevented. So **no signal is `dead`**, which stays a
+ * *default* rather than a conclusion. See {@link SessionState}.
+ */
+export const SessionOccupant = z.object({
+  kind: z.enum(["process", "unnamed"]),
+  pid: z.number().int().positive().optional(),
+  /**
+   * The vendor's own start-time token for `pid`, when it publishes one.
+   *
+   * **Opaque, and compared only against itself.** Measured on Claude 2.1.217/2.1.218: 8 of 23
+   * registry entries carried it, and the measured value `639218045301252010` is neither a FILETIME
+   * (which would put it in the year 3626) nor a unix epoch in any unit. Its units are undocumented
+   * and drift between CLI versions, so comparing it against anything the OS reports would be
+   * guessing dressed as verification. Two reads of *this* value, before and after a stop, are what
+   * it is good for; pid reuse by an unrelated process is caught by a separate OS-read token.
+   */
+  procStart: z.string().optional(),
+  cwd: z.string().optional(),
+  /** Free text for a UI to show verbatim when it has nothing better; never parsed. */
+  detail: z.string().optional(),
+}).refine(
+  // The two kinds are not degrees of confidence, they are different obligations: `process` is what
+  // licenses "take-over will stop pid N", `unnamed` is what forbids it. A row carrying both a
+  // `kind` and a contradicting `pid` would let a client promise something the daemon will refuse,
+  // or hide a pid the daemon is about to act on — so the shape is rejected at the edge instead.
+  (o) => (o.kind === "process") === (o.pid !== undefined),
+  { message: "a `process` occupant must carry a pid, and an `unnamed` one must not" },
+);
+export type SessionOccupant = z.infer<typeof SessionOccupant>;
+
+/**
+ * Map a pre-`state` daemon's `class` onto a state (design §8).
+ *
+ * The mapping is the honest test of the model: `human-started` → occupied if live else `dead`;
+ * `app-managed` → `alive` if its process runs else `dead`. A legacy peer publishes no liveness of
+ * its own, so `status` — the only liveness it does report — stands in for "its process runs".
+ */
+export function stateFromLegacyClass(
+  sessionClass: "app-managed" | "human-started" | undefined,
+  status: SessionStatus | undefined,
+): SessionState {
+  const running = status === "running";
+  if (sessionClass === "human-started") return running ? "occupied" : "dead";
+  return running ? "alive" : "dead";
+}
+
+/** Fill `state` from a legacy `class` when a peer sent only the latter, and drop `class`. */
+function withDerivedState(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  const row = value as Record<string, unknown>;
+  if (row.state !== undefined || row.class === undefined) return value;
+  const { class: legacy, ...rest } = row;
+  return {
+    ...rest,
+    state: stateFromLegacyClass(
+      legacy === "human-started" || legacy === "app-managed" ? legacy : undefined,
+      SessionStatus.safeParse(row.status).data,
+    ),
+  };
+}
+
+export const SessionSummary = z.preprocess(withDerivedState, z.object({
   sessionId: SessionId,
   machineId: MachineId,
   vendor: Vendor,
@@ -106,16 +222,45 @@ export const SessionSummary = z.object({
   startedAt: Timestamp,
   /**
    * When the session was last *worked on* - the thing `claude --resume` and `codex resume` show.
-   * For an app-managed session that is the daemon's clock at its last emitted event; for a
-   * human-started mirror it is the transcript file's mtime, which is the only witness the daemon
-   * has for work done outside it.
+   * While a binding of this daemon's is executing it (`alive`) that is the daemon's clock at its
+   * last emitted event; for a `dead` or `controlled` conversation it is the transcript file's mtime,
+   * which is the only witness the daemon has for work done outside it.
    *
    * Optional on purpose: a daemon older than this field omits it, and a client must fall back to
    * `startedAt` (plus whatever transcript it happens to hold) rather than showing nothing.
    */
   modifiedAt: Timestamp.optional(),
   lastSeq: z.number().int(), // -1 means no events emitted yet; not nonnegative by design
-  class: SessionClass.default("app-managed"),
+  /**
+   * What is executing this conversation now — see {@link SessionState}.
+   *
+   * Defaulted to `controlled` rather than to anything writable, because an absent state is an
+   * *unknown* one and unknown must take the cautious branch: a summary that omits it must never be
+   * mistaken for one this daemon can write to.
+   */
+  state: SessionState.default("occupied"),
+  /** What occupies it, when it is `occupied`. See {@link SessionOccupant}. */
+  occupant: SessionOccupant.optional(),
+  /**
+   * Does the daemon named by `machineId` have a conversation row for this session?
+   *
+   * **A separate axis from {@link SessionState}, on purpose.** A session can be dead-and-tracked or
+   * dead-and-untracked and they are different things: *untracked + dead* is a transcript found on
+   * disk that CADRE has never managed, so awakening it must *enrol* it — a create, not just a
+   * spawn; *tracked + dead* is one CADRE ran before whose process is gone, which already has
+   * lineage, binding history and an archive to resume against. Collapsing the two axes into one
+   * enum would repeat exactly the error `SessionClass` made: one field answering two questions.
+   *
+   * **Relative to `machineId`, and that is the whole meaning.** It is that daemon's database. A
+   * client has no conversation store of its own, so "tracked by me" is not a question it can ask,
+   * and the plain boolean plus the `machineId` already on this summary is all the wire needs.
+   *
+   * `.optional()` rather than defaulted, matching `modifiedAt` and `mode` above: a daemon older
+   * than this field omits it, and "did not report" is a different statement from "reported no".
+   * Both mean the same thing to a reader — an absent claim is not a claim — so read it as
+   * `tracked === true` and never as `!tracked`.
+   */
+  tracked: z.boolean().optional(),
   /**
    * The durable conversation this live session executes (§2). Optional because a daemon older than
    * the split omits it, and because a client must keep treating `sessionId` as the handle it
@@ -132,7 +277,7 @@ export const SessionSummary = z.object({
   mode: SessionMode.optional(),
   model: z.string().min(1).optional(),
   endpoint: z.string().min(1).optional(),
-});
+}));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
 export const SessionListResult = z.object({
@@ -287,8 +432,51 @@ export const Turn = z.object({
   sessionId: SessionId,
   holder: Viewer.nullable(),
   expiresAt: Timestamp.nullable(),
+  /**
+   * Who the lease was **taken from**, on the one path that takes it from somebody who had not
+   * finished with it.
+   *
+   * Present only on a forced acquisition, and it is not decoration. Taking the keyboard from a
+   * person mid-sentence is a thing done *to* them, and a holder name quietly changing in a status
+   * line is not being told — it is the multi-human shape of a focus steal. With this on the event,
+   * the person who lost it can recognise themselves (`takenFrom.userId === mine`) and say so
+   * prominently, and every other viewer sees an attributed hand-over rather than a lease that
+   * appeared to lapse.
+   */
+  takenFrom: Viewer.optional(),
 });
 export type TurnMsg = z.infer<typeof Turn>;
+
+/**
+ * What `session.takeover` will actually do — resolved in one call, from the two facts a client
+ * already has.
+ *
+ * The state alone answers it for `dead` and `occupied`. `alive` needs the lease consulted, because
+ * "take over a running session" means *take the keyboard* rather than *stop a process* — and that
+ * is the session's own turn state, broadcast on the same channel as its summary, not a second
+ * subsystem. This exists so no call site has to assemble the answer from two stores and get the
+ * precedence wrong.
+ */
+export function takeoverKind(
+  summary: Pick<SessionSummary, "state"> | undefined,
+  turn: { holder: Viewer | null } | undefined,
+  viewerUserId: string | undefined,
+): "none" | "awaken" | "stop-process" | "take-lease" {
+  if (summary === undefined) return "none";
+  switch (summary.state) {
+    case "dead":
+      // Not a take-over at all: writing to it awakens it, with no button and no ceremony.
+      return "awaken";
+    case "occupied":
+      return "stop-process";
+    case "alive": {
+      const holder = turn?.holder ?? null;
+      // Nobody is holding it, or it is already mine: there is nothing to take.
+      if (holder === null || holder.userId === viewerUserId) return "none";
+      return "take-lease";
+    }
+  }
+}
 
 export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;

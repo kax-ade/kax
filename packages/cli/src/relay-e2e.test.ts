@@ -66,7 +66,7 @@ describe("relay e2e (0b full path)", () => {
           status: "running",
           startedAt: new Date().toISOString(),
           lastSeq: -1,
-          class: "app-managed",
+          state: "alive" as const,
         };
         summaries.set(summary.sessionId, summary);
         emit({ type: "session.lifecycle", sessionId: summary.sessionId, change: "created", summary });

@@ -73,7 +73,8 @@ import {
   memoryFileSystem,
   minutesAgo,
   longPromptTranscriptSample,
-  mirrorSession,
+  deadSession,
+  occupiedSession,
   mirrorTranscriptSample,
   multiHumanTranscriptSample,
   permissionRequestEvent,
@@ -1681,7 +1682,7 @@ function seedSidebar(store: StoreApi<SessionState>): void {
   // A mirror the client has never attached to: started 41 minutes ago, still being typed into 9
   // minutes ago. Only the daemon's `modifiedAt` can say so - there is no transcript here to guess
   // from - and the row dates and sorts by it.
-  seedSession(store, inCadre("chat-mirror", { vendor: "codex", class: "human-started", startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  seedSession(store, inCadre("chat-mirror", { vendor: "codex", state: "occupied", tracked: false, startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
   seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
   // in the chat list are for.
@@ -2726,7 +2727,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
-      const session = mirrorSession("session-mirror-no-terminal");
+      const session = occupiedSession("session-mirror-no-terminal");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, mirrorTranscriptSample());
       return renderComponent(
@@ -3171,20 +3172,37 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "read-only-mirror",
+    id: "occupied-session",
     /*
       The roster badge this used to show came from `SessionSidebar`, which no shipping surface
       mounted - and the shipping chat list carries "no badge of any kind" by an explicit decision
       (`ChatList`), so there is nothing to re-home it to. What a reader of a mirror actually gets is
       all in the pane and all still here: the view bar's explanation of why there is no terminal, and
-      the take-over control under the transcript.
+      the take-over control under the transcript - now naming the process it will stop.
     */
-    title: "Read-Only Mirror",
-    description: "Human-started session: no terminal, and the take-over that makes it writable.",
+    title: "Occupied session",
+    description:
+      "A process outside CADRE is running this conversation: no terminal here, and a take-over that "
+      + "names the process it will stop.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
-      const session = mirrorSession("session-mirror");
+      const session = occupiedSession("session-mirror");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "dead-session",
+    title: "Dead session",
+    description:
+      "Nothing is executing this conversation. It is not read-only and there is no take-over to "
+      + "press: the composer is live, and typing awakens it in place at the same id.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = deadSession("session-dead");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, transcriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
@@ -3192,16 +3210,16 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "mirror-local-turns",
-    title: "Mirror - typed at this machine",
+    title: "Occupied - typed at this machine",
     description:
-      "A human-started session mirrored from this machine's own terminal: the human turns carry no "
+      "Read from this machine's own terminal: the human turns carry no "
       + "author (the transcript file records none), and they are the reader's - right, unlabelled.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       // One advertised machine in the local context, so `selectLocalMachineId` resolves to it -
       // the same derivation `src/main.tsx` uses for the workbench.
       seedMachines(store, [MACHINES[0]]);
-      const session = mirrorSession("session-mirror-local");
+      const session = occupiedSession("session-mirror-local");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, mirrorTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
@@ -3209,9 +3227,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "mirror-remote-turns",
-    title: "Mirror - typed on another machine",
+    title: "Occupied - typed on another machine",
     description:
-      "The same unattributed transcript, mirrored from a machine the reader is not sitting at: "
+      "The same unattributed transcript, read from a machine the reader is not sitting at: "
       + "somebody else typed it, so it stays on the left.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -3220,7 +3238,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       activateRelayAccount(store);
       seedMachines(store, MACHINES);
-      const session = mirrorSession("session-mirror-remote", {
+      const session = occupiedSession("session-mirror-remote", {
         machineId: "machine-laptop",
         vendor: "codex",
         cwd: "D:/work/cadre",

@@ -440,7 +440,9 @@ export class RelayForwarder {
     return {
       sessionId: summary.sessionId,
       machineId: this.options.machineId,
-      class: summary.class,
+      // The relay carries the *state*, not the origin (§7): a viewer on another machine needs to
+      // know whether it may write, and origin never answered that.
+      state: summary.state,
       status,
       encryptedMeta: JSON.stringify(secretboxSeal(JSON.stringify({ vendor: summary.vendor, cwd: summary.cwd }), key)),
       updatedAt: new Date().toISOString(),

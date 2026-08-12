@@ -6,6 +6,7 @@ import type { DaemonEventMsg } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery } from "./mirror-discovery.js";
+import { probeReporting } from "./liveness.testing.js";
 import { claudeSource } from "./testing/mirror-sources.js";
 import { waitFor } from "./testing/wait-for.js";
 
@@ -13,7 +14,7 @@ const dirs: string[] = [];
 afterEach(async () => { for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }); });
 
 describe("human-started mirror e2e", () => {
-  it("discovers, mirrors, replays, and rejects writes", async () => {
+  it("discovers, tails, replays, and refuses writes while a process holds it", async () => {
     const root = await mkdtemp(join(tmpdir(), "cadre-e2e-"));
     dirs.push(root);
     const projDir = join(root, "proj");
@@ -26,9 +27,14 @@ describe("human-started mirror e2e", () => {
     );
 
     const events: DaemonEventMsg[] = [];
-    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+    const mgr = new SessionManager({
+      registry: new AdapterRegistry(), now: () => "T",
+      liveness: probeReporting({ kind: "process", pid: 4821, cwd: "/home/me/proj" }),
+    });
     mgr.onEvent((e) => events.push(e));
     const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 10, sources: [claudeSource([root])] });
+    // Occupancy has to be *established*, not assumed: without a probe reporting a process, the
+    // conversation reads `dead` and typing into it would awaken it instead of being refused.
     await disc.scanOnce();
     const created = await waitFor(() =>
       events.find(
@@ -36,7 +42,8 @@ describe("human-started mirror e2e", () => {
           e.type === "session.lifecycle" && e.change === "created",
       ),
     );
-    expect(created.summary).toMatchObject({ sessionId: "sess-9", class: "human-started", cwd: "/home/me/proj" });
+    expect(created.summary).toMatchObject({ sessionId: "sess-9", state: "occupied" as const, cwd: "/home/me/proj" });
+    expect(created.summary.occupant).toMatchObject({ kind: "process", pid: 4821 });
 
     // The tailer is deferred until someone looks: discovery emits no session events.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -66,7 +73,9 @@ describe("human-started mirror e2e", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
         e.type === "session.event" && e.event.kind === "error",
     );
-    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("read-only") });
+    // Refused because something else is running it, and the refusal names the process rather than
+    // citing a category the session was born into.
+    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("pid 4821") });
 
     await disc.stop();
   });

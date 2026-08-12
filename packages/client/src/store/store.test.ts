@@ -14,7 +14,7 @@ const summary: SessionSummary = {
   status: "running",
   startedAt: "2026-06-08T10:00:00Z",
   lastSeq: -1,
-  class: "app-managed",
+  state: "alive" as const,
 };
 
 const project: ProjectInfo = {

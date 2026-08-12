@@ -61,12 +61,12 @@ function noop(): Controller {
 
 function seed(
   store: ReturnType<typeof createSessionStore>,
-  cls: "app-managed" | "human-started",
+  cls: "alive" | "occupied" | "dead",
   extra: Partial<SessionSummary> = {},
 ) {
   store.getState().applyEvent({
     type: "session.lifecycle", sessionId: "s-1", change: "created",
-    summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: cls, ...extra },
+    summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: cls, ...extra },
   });
   store.getState().applyEvent({
     type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
@@ -75,25 +75,38 @@ function seed(
 }
 
 describe("SessionPanel", () => {
-  it("renders the transcript and a writable input for an app-managed session", () => {
-    const store = createSessionStore(); seed(store, "app-managed");
+  it("renders the transcript and a writable input for a live session", () => {
+    const store = createSessionStore(); seed(store, "alive");
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("hello world")).toBeDefined();
     expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
   });
 
-  it("shows a Take over button for a running human-started (read-only) session", () => {
-    const store = createSessionStore(); seed(store, "human-started");
+  it("shows a Take over button for a session another process is running", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    // The full control, named exactly: the view bar offers a second take-over beside its explanation
-    // of why a mirror has no terminal, and a loose /Take over/ would no longer say which was pressed.
-    fireEvent.click(screen.getByText(/Take over \(resume/));
+    // Named for what it *ends*. This is the take-over that kills a process, and its label says so
+    // rather than describing the session it produces.
+    fireEvent.click(screen.getByText(/Take over \(stops that process\)/));
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
+  /**
+   * A `dead` conversation is **not** read-only, and offers no take-over at all: typing into it is
+   * what wakes it. This is the behaviour the old model could not express - `human-started` made it
+   * read-only forever, and forever meant a ritual before every message.
+   */
+  it("offers no take-over for a dead session, and leaves the composer live", () => {
+    const store = createSessionStore(); seed(store, "dead");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.queryByText(/Take over/)).toBeNull();
+    expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
+  });
+
   it("surfaces a later unresolved permission_request after an earlier one was resolved", () => {
-    const store = createSessionStore(); seed(store, "app-managed");
+    const store = createSessionStore(); seed(store, "alive");
     // First prompt, then resolved.
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
@@ -120,14 +133,14 @@ describe("SessionPanel", () => {
    * The ownership rule for a mirrored session, exercised where the facts live.
    *
    * A mirrored transcript records no identity for whoever typed, so its human turns arrive with no
-   * author at all. What decides the side is the session: `human-started` on the machine this GUI
+   * author at all. What decides the side is the session: untracked, on the machine this GUI
    * runs on was typed by the reader. `items-end` is the alignment `UserMessage` gives a turn it
    * considers the reader's.
    */
   function mirrorTurn(store: ReturnType<typeof createSessionStore>, machineId: string) {
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "created",
-      summary: { sessionId: "s-1", machineId, vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "human-started" },
+      summary: { sessionId: "s-1", machineId, vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const },
     });
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
@@ -182,7 +195,7 @@ describe("SessionPanel", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const },
     });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
@@ -195,7 +208,7 @@ describe("SessionPanel", () => {
 
   it("says why the composer is disabled for an observer", () => {
     const store = createSessionStore();
-    seed(store, "app-managed");
+    seed(store, "alive");
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence",
@@ -219,7 +232,7 @@ describe("SessionPanel", () => {
    * tool call ten minutes ago and the buttons were still live.
    */
   it("replaces the buttons with the reason when a request is withdrawn", () => {
-    const store = createSessionStore(); seed(store, "app-managed");
+    const store = createSessionStore(); seed(store, "alive");
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
       event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
@@ -249,7 +262,7 @@ describe("SessionPanel", () => {
    * so it would skip it either way.
    */
   it("falls back to an older open request when the newest was withdrawn", () => {
-    const store = createSessionStore(); seed(store, "app-managed");
+    const store = createSessionStore(); seed(store, "alive");
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
       event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
@@ -273,7 +286,7 @@ describe("SessionPanel", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const },
     });
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
@@ -332,28 +345,28 @@ describe("the chat | terminal | diff switch", () => {
   it("renders no switch at all for a session with only one view", () => {
     // A switch with one entry is noise: it offers no destination and says nothing the tab title does
     // not. The "Run in a terminal…" action is a different thing and is still offered.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
     expect(screen.queryByRole("group", { name: "session views" })).toBeNull();
     expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
   });
 
   it("offers the terminal only once the binding is a pty", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop());
     expect(views()).toEqual(["Chat", "Terminal"]);
   });
 
   it("orders the switch chat | terminal | diff when a session has both", () => {
     const store = createSessionStore();
-    seed(store, "app-managed", { mode: "pty", projectId: "p-1", worktreeId: "w-1" });
+    seed(store, "alive", { mode: "pty", projectId: "p-1", worktreeId: "w-1" });
     store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
     panel(store, noop());
     expect(views()).toEqual(["Chat", "Terminal", "Diff"]);
   });
 
   it("marks the view the reader is looking at, and leaves it reachable by keyboard", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop(), { kind: "terminal" });
     const terminal = screen.getByRole("button", { name: "Terminal" });
     expect(terminal.getAttribute("aria-current")).toBe("page");
@@ -365,13 +378,13 @@ describe("the chat | terminal | diff switch", () => {
   it("keeps the current entry listed after its own condition stops holding", () => {
     // A terminal tab whose binding has gone back to sdk still has to say where the reader is; an
     // entry that vanished would leave the switch disagreeing with the pane above it.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop(), { kind: "terminal" });
     expect(views()).toEqual(["Chat", "Terminal"]);
   });
 
   it("switches the view by opening that session's tab of that kind", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const onOpenView = vi.fn();
     panel(store, noop(), { onOpenView });
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
@@ -393,7 +406,7 @@ describe("entering PTY mode", () => {
     // The whole rule (§7.1): a T1 rebind tears the agent process down, so the click that causes it
     // must be preceded by the user being told that. This is the test that fails if the button is ever
     // wired straight to the rebind.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     panel(store, controller);
 
@@ -412,7 +425,7 @@ describe("entering PTY mode", () => {
   });
 
   it("rebinds and opens the terminal once the restart is accepted", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     const onOpenView = panel(store, controller);
 
@@ -434,7 +447,7 @@ describe("entering PTY mode", () => {
    * would restart the agent per drag frame, which is why viewers letterbox instead.
    */
   it("offers the terminal's size in the same dialog, and sends the one chosen", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     panel(store, controller);
 
@@ -455,7 +468,7 @@ describe("entering PTY mode", () => {
     // A pane retargets to another session by changing props rather than remounting
     // (`workbench/panes.tsx`), so a size held across opens is one the reader picked for a *different*
     // conversation - and there is nothing on the second dialog to reveal that.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     panel(store, controller);
 
@@ -469,7 +482,7 @@ describe("entering PTY mode", () => {
   });
 
   it("changes nothing when the restart is declined", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     const onOpenView = panel(store, controller);
 
@@ -481,13 +494,13 @@ describe("entering PTY mode", () => {
   });
 
   it("does not offer it for a read-only mirror, whose process is not ours to restart", () => {
-    const store = createSessionStore(); seed(store, "human-started", { mode: "mirror" });
+    const store = createSessionStore(); seed(store, "occupied", { mode: undefined });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
   });
 
   it("does not offer it to an observer, who may not change the binding", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
@@ -500,7 +513,7 @@ describe("entering PTY mode", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed", mode: "sdk" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "sdk" },
     });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
@@ -509,13 +522,13 @@ describe("entering PTY mode", () => {
   it("does not offer it against a daemon that predates the split", () => {
     // No `mode` on the summary means the daemon has no binding concept at all, so a rebind would be
     // refused as an unknown command rather than doing anything.
-    const store = createSessionStore(); seed(store, "app-managed");
+    const store = createSessionStore(); seed(store, "alive");
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
   });
 
   it("does not offer it when the session is already in a terminal", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Run in a terminal/ })).toBeNull();
   });
@@ -547,13 +560,14 @@ describe("saying why there is no terminal", () => {
     return screen.queryByLabelText("terminal unavailable");
   }
 
-  it("tells a reader of a mirror to take it over, and takes it over from there", () => {
-    const store = createSessionStore(); seed(store, "human-started", { mode: "mirror" });
+  it("names the process holding a session, and takes it over from there", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     const controller = noop();
     panel(store, controller);
 
-    expect(note()?.textContent).toMatch(/mirror/i);
-    expect(note()?.textContent).toMatch(/terminal/i);
+    // The pid, not a category. CADRE knows which process it is about to stop, so it says so.
+    expect(note()?.textContent).toMatch(/pid 4821/);
     // The escape lives beside the explanation. The button at the bottom of the transcript says
     // nothing about terminals, so a reader hunting for one has no reason to read it as the way there.
     const button = within(note()!).getByRole("button", { name: /take over/i });
@@ -563,20 +577,35 @@ describe("saying why there is no terminal", () => {
     /**
      * The caveat reaches the button, not just the pane.
      *
-     * The take-over under the transcript carries "only if the terminal session is idle or closed",
-     * and two CLIs on one transcript is what §2.1 calls corruption - so this second trigger states
-     * the same condition, and `aria-describedby` is what makes it arrive for a reader who lands on
-     * the button by keyboard rather than reading the row.
+     * It used to ask the reader to know something CADRE knows - "only if the terminal session is
+     * idle or closed" - and now states what take-over will *do* to the named process instead.
+     * `aria-describedby` is what makes it arrive for a reader who lands on the button by keyboard
+     * rather than reading the row.
      */
     const describedBy = button.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)?.textContent).toMatch(/idle or closed/i);
+    expect(document.getElementById(describedBy!)?.textContent).toMatch(/pid 4821/);
+  });
+
+  /**
+   * The sentence that prompted this whole distinction: a signal CADRE found but cannot attribute
+   * must not be described as one it can. It says *found*, and it does not promise to stop anything.
+   */
+  it("says a process was found but unidentifiable, without promising to stop it", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", {
+      mode: undefined,
+      occupant: { kind: "unnamed", detail: "a codex process holds this conversation's writer lock" },
+    });
+    panel(store, noop());
+    expect(note()?.textContent).toMatch(/cannot tell which one/i);
+    expect(note()?.textContent).not.toMatch(/stops that process/i);
   });
 
   it("tells an observer it is their role, and does not offer them a takeover that would be refused", () => {
     // `manager.ts` refuses takeover for observers too ("observer role is read-only"), so offering it
     // here would be exactly the invitation-to-be-refused that hiding the buttons was meant to avoid.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
@@ -588,20 +617,20 @@ describe("saying why there is no terminal", () => {
   });
 
   it("names the daemon when the daemon is what cannot say how the session runs", () => {
-    const store = createSessionStore(); seed(store, "app-managed");
+    const store = createSessionStore(); seed(store, "alive");
     panel(store, noop());
     expect(note()?.textContent).toMatch(/daemon/i);
   });
 
   it("says nothing when the button is there to be pressed", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
     expect(screen.getByRole("button", { name: /Run in a terminal/ })).toBeDefined();
     expect(note()).toBeNull();
   });
 
   it("says nothing when the session is already in a terminal - the switch is the answer", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop());
     expect(note()).toBeNull();
   });
@@ -610,7 +639,7 @@ describe("saying why there is no terminal", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "human-started", mode: "mirror" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const, mode: undefined },
     });
     panel(store, noop());
     expect(note()).toBeNull();
@@ -637,13 +666,13 @@ describe("changing a running terminal's size", () => {
   }
 
   it("is offered for a session running in a terminal", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     panel(store, noop());
     expect(screen.getByRole("button", { name: /Terminal size/ })).toBeDefined();
   });
 
   it("is not offered for a session that is not in a terminal - there is no size to change", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
     // The other action is: entering PTY mode is where a size is chosen for a session that has none.
@@ -653,14 +682,14 @@ describe("changing a running terminal's size", () => {
   it("names the size the binding is running at, once a snapshot has said so", () => {
     // `SessionSummary` carries `mode` but not `cols`/`rows`, so a snapshot is the only source - which is
     // why the label degrades to "Terminal size…" rather than claiming the 80x24 default.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setPtySize("s-1", { cols: 120, rows: 36 });
     panel(store, noop());
     expect(screen.getByRole("button", { name: "Size: 120 × 36…" })).toBeDefined();
   });
 
   it("does not restart the agent on the first click - it asks, and says it restarts", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const controller = noop();
     panel(store, controller);
 
@@ -673,7 +702,7 @@ describe("changing a running terminal's size", () => {
 
   it("refuses to restart for the size it is already on", () => {
     // A rebind to the current size is a restart that changes nothing, and the daemon would carry it out.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setPtySize("s-1", { cols: 100, rows: 30 });
     const controller = noop();
     panel(store, controller);
@@ -688,7 +717,7 @@ describe("changing a running terminal's size", () => {
   });
 
   it("rebinds at the chosen size, and does not move the reader anywhere", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setPtySize("s-1", { cols: 80, rows: 24 });
     const controller = noop();
     const onOpenView = panel(store, controller);
@@ -707,7 +736,7 @@ describe("changing a running terminal's size", () => {
     // already in a terminal before this window connected. The picker then cannot mark a current size,
     // so confirming may restart the agent at the size it is already on - which the reader has to be
     // told, or it is a silent no-op restart dressed up as a decision.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const controller = noop();
     panel(store, controller);
 
@@ -721,7 +750,7 @@ describe("changing a running terminal's size", () => {
   });
 
   it("says nothing of the kind once the size is known", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setPtySize("s-1", { cols: 100, rows: 30 });
     panel(store, noop());
 
@@ -733,7 +762,7 @@ describe("changing a running terminal's size", () => {
   it("lists a size the binding is on even when it is not one of the presets", () => {
     // A binding started elsewhere (the CLI, another client) can be any size the daemon accepted. A
     // picker that silently omitted it would report a size the session is not running at.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setPtySize("s-1", { cols: 143, rows: 37 });
     panel(store, noop());
 
@@ -743,7 +772,7 @@ describe("changing a running terminal's size", () => {
   });
 
   it("changes nothing when the restart is declined", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const controller = noop();
     panel(store, controller);
 
@@ -754,7 +783,7 @@ describe("changing a running terminal's size", () => {
   });
 
   it("is not offered to an observer, who may not change the binding", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
@@ -767,14 +796,14 @@ describe("changing a running terminal's size", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "s-1", change: "ended",
-      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed", mode: "pty" },
+      summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "pty" },
     });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
   });
 
   it("is not offered on a read-only mirror, whose process is not ours to restart", () => {
-    const store = createSessionStore(); seed(store, "human-started", { mode: "mirror" });
+    const store = createSessionStore(); seed(store, "occupied", { mode: undefined });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: /Terminal size/ })).toBeNull();
   });
@@ -785,7 +814,7 @@ describe("a transcript of a session running in a terminal", () => {
     // §3.2 calls PTY events turn-granular; measured, the unit is one content block per JSONL line (tail
     // polling at 250ms on top) - and a block is written only when finished, so the wait is however long
     // that block takes. Either way this view trails the TUI, and unsaid that reads as broken.
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     const note = screen.getByLabelText("transcript granularity");
     expect(note.textContent).toMatch(/only when a whole block finishes/);
@@ -793,7 +822,7 @@ describe("a transcript of a session running in a terminal", () => {
   });
 
   it("says nothing of the kind for an sdk session, which is live already", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.queryByLabelText("transcript granularity")).toBeNull();
   });
@@ -817,7 +846,7 @@ describe("a transcript of a session running in a terminal", () => {
     }
 
     it("says the terminal is working while bytes are flowing", () => {
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
       store.getState().setPtyIdle("s-1", false);
       const light = chat(store);
       expect(light?.getAttribute("data-pty-activity")).toBe("busy");
@@ -827,7 +856,7 @@ describe("a transcript of a session running in a terminal", () => {
     });
 
     it("says it is idle once the terminal has gone quiet", () => {
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
       store.getState().setPtyIdle("s-1", true);
       const light = chat(store);
       expect(light?.getAttribute("data-pty-activity")).toBe("idle");
@@ -837,7 +866,7 @@ describe("a transcript of a session running in a terminal", () => {
     it("shows no light at all for a terminal that has never reported", () => {
       // Tolerating the signal's absence is a requirement, not a fallback: a session that never reports
       // must not be busy forever, and must not be claimed to be idle either.
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
       expect(chat(store)).toBeNull();
       // ...while the standing fact about transcript granularity is still there, the other half.
       expect(screen.getByLabelText("transcript granularity").textContent).toMatch(/only when a whole block finishes/);
@@ -850,24 +879,24 @@ describe("a transcript of a session running in a terminal", () => {
       const store = createSessionStore();
       store.getState().applyEvent({
         type: "session.lifecycle", sessionId: "s-1", change: "created",
-        summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed", mode: "pty" },
+        summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "pty" },
       });
       store.getState().setPtyIdle("s-1", false);
       store.getState().applyEvent({
         type: "session.lifecycle", sessionId: "s-1", change: "ended",
-        summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "app-managed", mode: "pty" },
+        summary: { sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive" as const, mode: "pty" },
       });
       expect(chat(store)).toBeNull();
     });
 
     it("shows nothing for a session that is not in a terminal", () => {
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "sdk" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
       store.getState().setPtyIdle("s-1", false);
       expect(chat(store)).toBeNull();
     });
 
     it("follows the edges without the panel being remounted", () => {
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
       store.getState().setPtyIdle("s-1", false);
       chat(store);
 
@@ -879,7 +908,7 @@ describe("a transcript of a session running in a terminal", () => {
     });
 
     it("reads its own session's terminal, not another's", () => {
-      const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+      const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
       store.getState().setPtyIdle("s-2", false);
       expect(chat(store)).toBeNull();
     });
@@ -895,7 +924,7 @@ describe("a transcript of a session running in a terminal", () => {
    * is what would fail if somebody added a local append.
    */
   it("shows nothing until the tail writes the turn", async () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
@@ -911,7 +940,7 @@ describe("a transcript of a session running in a terminal", () => {
 
 describe("a terminal tab", () => {
   it("renders the terminal and no composer", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <SessionPanel sessionId="s-1" kind="terminal" onOpenView={vi.fn()} />
@@ -925,7 +954,7 @@ describe("a terminal tab", () => {
   });
 
   it("attaches to the byte stream rather than only to the transcript", () => {
-    const store = createSessionStore(); seed(store, "app-managed", { mode: "pty" });
+    const store = createSessionStore(); seed(store, "alive", { mode: "pty" });
     const controller = noop();
     render(
       <AppProvider value={{ store, controller }}>
@@ -976,7 +1005,7 @@ describe("a session the daemon no longer lists", () => {
    */
   describe("what a session pane focuses", () => {
     function panel() {
-      const store = createSessionStore(); seed(store, "app-managed");
+      const store = createSessionStore(); seed(store, "alive");
       const { container } = render(
         <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
       );
@@ -1000,7 +1029,7 @@ describe("a session the daemon no longer lists", () => {
 
   describe("a command that never left the client", () => {
     it("shows what was not sent, with the text the composer threw away", () => {
-      const store = createSessionStore(); seed(store, "app-managed");
+      const store = createSessionStore(); seed(store, "alive");
       store.getState().setSendFailure("s-1", { sessionId: "s-1", what: "Your message was not sent", draft: "deploy the thing" });
 
       render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
@@ -1011,7 +1040,7 @@ describe("a session the daemon no longer lists", () => {
     });
 
     it("belongs to its own session and nobody else's", () => {
-      const store = createSessionStore(); seed(store, "app-managed");
+      const store = createSessionStore(); seed(store, "alive");
       store.getState().setSendFailure("s-other", { sessionId: "s-other", what: "Your message was not sent" });
 
       render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
@@ -1020,7 +1049,7 @@ describe("a session the daemon no longer lists", () => {
     });
 
     it("can be dismissed", () => {
-      const store = createSessionStore(); seed(store, "app-managed");
+      const store = createSessionStore(); seed(store, "alive");
       store.getState().setSendFailure("s-1", { sessionId: "s-1", what: "Your message was not sent" });
       render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
 

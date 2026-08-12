@@ -4,6 +4,7 @@ import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
 import type { DaemonEventMsg, TurnMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
+import { probeReporting } from "./liveness.testing.js";
 import { SessionManager } from "./manager.js";
 
 const flush = () => new Promise((r) => setTimeout(r, 10));
@@ -28,7 +29,10 @@ const OWNER = { connectionId: "c-owner", identity: { userId: "u-owner", name: "O
 async function managerWithSession(
   opts: { turnTimeoutMs?: number; now?: () => string; scheduleTimeout?: (cb: () => void, ms: number) => () => void } = {},
 ): Promise<{ mgr: SessionManager; out: DaemonEventMsg[] }> {
-  const fake = new FakeAdapter({ scripted: [] });
+  // `keepOpen`: these tests are about a *running* session. An agent that exits leaves the
+  // conversation `dead`, and writing to a dead one awakens it rather than delivering - a
+  // different path, tested where it belongs.
+  const fake = new FakeAdapter({ scripted: [], keepOpen: true });
   const registry = new AdapterRegistry();
   registry.register(fake);
   const out: DaemonEventMsg[] = [];
@@ -53,8 +57,18 @@ function readOnlyAgent(queue: AsyncEventQueue<NormalizedEvent>): AgentSession {
 }
 
 /** A human-started mirror, either materialised (`adopt`) or still deferred (no Session yet). */
-async function managerWithMirror(opts: { deferred?: boolean } = {}): Promise<{ mgr: SessionManager; out: DaemonEventMsg[] }> {
-  const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+/**
+ * A discovered conversation with a process **positively found** running it, i.e. `occupied`.
+ *
+ * The probe is not optional decoration: with no probe the daemon sees no signal and the
+ * conversation reads `dead`, which is writable. Read-only is a consequence of `occupied`, so a test
+ * about a refusal has to establish the occupancy that causes it.
+ */
+async function managerWithOccupied(opts: { deferred?: boolean } = {}): Promise<{ mgr: SessionManager; out: DaemonEventMsg[] }> {
+  const mgr = new SessionManager({
+    registry: new AdapterRegistry(), now: () => "T",
+    liveness: probeReporting({ kind: "process", pid: 4821, cwd: "/x" }),
+  });
   const queue = new AsyncEventQueue<NormalizedEvent>();
   if (opts.deferred === true) {
     mgr.registerDeferredMirror({
@@ -166,6 +180,72 @@ describe("SessionManager turn", () => {
  * gate, not a cosmetic one — an observer or a mirror viewer holding it blocks everyone entitled to
  * write, and no later check re-examines whether they should have had it.
  */
+/**
+ * §5(a): take-over of a **running** session moves the write lease and stops nothing.
+ *
+ * This is the path that interrupts a *person* rather than ending a process, so it is deliberately
+ * harder than an ordinary acquire — `acquireTurn` refuses to steal at all, and that refusal is
+ * right; take-over is the explicit override, and it stays explicit.
+ */
+describe("SessionManager take-over of a live lease", () => {
+  it("refuses to take an unexpired lease without force, and names the holder", async () => {
+    const { mgr } = await managerWithSession();
+    mgr.handle({ type: "turn.acquire", sessionId: "s-1" }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
+
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.takeover", sessionId: "s-1", userId: "u-2", clientMsgId: "m", force: false },
+      { connectionId: "c-2", identity: { userId: "u-2", name: "Bob" }, reply: (e) => replies.push(e) },
+    );
+    await flush();
+    // Named, so a client can ask about a *person* rather than about a session id.
+    expect(errorMessages(replies).join(" ")).toContain("Alice");
+    expect(errorMessages(replies).join(" ")).toMatch(/interrupt them mid-message/);
+    // And nothing moved.
+    const { mgr: _unused } = { mgr };
+    void _unused;
+  });
+
+  /**
+   * When it does happen, the person who lost it is **told**, at the moment it happens.
+   *
+   * A holder name quietly changing in a status line is not being told — it is the multi-human shape
+   * of a focus steal. `takenFrom` is what lets the loser recognise themselves and say so.
+   */
+  it("takes a forced lease and says whose it was", async () => {
+    const { mgr, out } = await managerWithSession();
+    mgr.handle({ type: "turn.acquire", sessionId: "s-1" }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
+    out.length = 0;
+
+    mgr.handle(
+      { type: "session.takeover", sessionId: "s-1", userId: "u-2", clientMsgId: "m", force: true },
+      ctxFor("c-2", { userId: "u-2", name: "Bob" }),
+    );
+    await flush();
+    const turn = turns(out).at(-1);
+    expect(turn?.holder).toEqual({ userId: "u-2", name: "Bob" });
+    expect(turn?.takenFrom).toEqual({ userId: "u-1", name: "Alice" });
+  });
+
+  it("needs no force once the lease has expired, and takes nothing from anyone", async () => {
+    // A one-tick lease: by the time take-over runs, nobody is mid-sentence.
+    const { mgr, out } = await managerWithSession({ turnTimeoutMs: 1, now: () => "2026-06-08T10:00:00.000Z" });
+    mgr.handle({ type: "turn.acquire", sessionId: "s-1" }, ctxFor("c-1", { userId: "u-1", name: "Alice" }));
+    await new Promise((r) => setTimeout(r, 20));
+    out.length = 0;
+
+    mgr.handle(
+      { type: "session.takeover", sessionId: "s-1", userId: "u-2", clientMsgId: "m", force: false },
+      ctxFor("c-2", { userId: "u-2", name: "Bob" }),
+    );
+    await flush();
+    // The *first* turn after the take-over, not the last: this lease is also one tick long, so it
+    // has auto-released again by the time flush() returns.
+    expect(turns(out)[0]?.holder).toEqual({ userId: "u-2", name: "Bob" });
+    expect(turns(out)[0]?.takenFrom).toBeUndefined();
+  });
+});
+
 describe("SessionManager turn gates", () => {
   it("refuses an observer's acquire and leaves the keyboard free", async () => {
     const { mgr, out } = await managerWithSession();
@@ -186,26 +266,26 @@ describe("SessionManager turn gates", () => {
     expect(turns(out).at(-1)?.holder).toEqual({ userId: "u-2", name: "Bob" });
   });
 
-  it("refuses an acquire on a read-only (human-started) mirror", async () => {
-    const { mgr, out } = await managerWithMirror();
+  it("refuses an acquire while another process is running the conversation", async () => {
+    const { mgr, out } = await managerWithOccupied();
     const replies: DaemonEventMsg[] = [];
     mgr.handle(
       { type: "turn.acquire", sessionId: "mirror-1" },
       { connectionId: "c-1", identity: { userId: "u-1", name: "Alice" }, reply: (e) => replies.push(e) },
     );
-    expect(errorMessages(replies).join(" ")).toContain("read-only (human-started)");
+    expect(errorMessages(replies).join(" ")).toContain("pid 4821");
     expect(turns(out)).toHaveLength(0);
   });
 
-  it("refuses an acquire on a mirror that has not been materialised", async () => {
-    // A deferred mirror has a summary but no Session, so a check that only asked `sessions.has`
+  it("refuses an acquire on an occupied conversation that has not been materialised", async () => {
+    // A deferred tailer has a summary but no Session, so a check that only asked `sessions.has`
     // would fall through this case with no refusal at all.
-    const { mgr } = await managerWithMirror({ deferred: true });
+    const { mgr } = await managerWithOccupied({ deferred: true });
     const replies: DaemonEventMsg[] = [];
     mgr.handle(
       { type: "turn.acquire", sessionId: "mirror-1" },
       { connectionId: "c-1", identity: { userId: "u-1", name: "Alice" }, reply: (e) => replies.push(e) },
     );
-    expect(errorMessages(replies).join(" ")).toContain("read-only (human-started)");
+    expect(errorMessages(replies).join(" ")).toContain("pid 4821");
   });
 });

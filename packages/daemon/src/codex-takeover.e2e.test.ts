@@ -35,7 +35,7 @@ function recordingCodex(vendorSessionId: string) {
 const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
 
 describe("codex take-over e2e", () => {
-  it("resumes a discovered codex mirror via resumeThreadId and stops re-mirroring it", async () => {
+  it("awakens a discovered codex conversation via resumeThreadId, in place", async () => {
     const root = await mkdtemp(join(tmpdir(), "cadre-codex-takeover-"));
     dirs.push(root);
     const dateDir = join(root, "2026", "06", "08");
@@ -60,34 +60,30 @@ describe("codex take-over e2e", () => {
     await waitFor(() =>
       events.find(
         (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
-          e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+          e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "dead",
       ),
     );
 
     events.length = 0;
-    mgr.handle({ type: "session.takeover", sessionId: ULID, userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: ULID, userId: "u", clientMsgId: "c", force: false });
     await waitFor(() =>
       events.find(
         (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
-          e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "app-managed",
+          e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "alive",
       ),
     );
 
-    expect(
-      events.some(
-        (e) => e.type === "session.lifecycle" && e.change === "ended" && e.summary.class === "human-started",
-      ),
-    ).toBe(true);
     // Codex resumes the same thread: resumeThreadId only, no fork/resume/sessionId.
     expect(starts.at(-1)).toEqual({ resumeThreadId: ULID });
     expect(mgr.isClaimed(ULID)).toBe(true);
-    expect(mgr.listSessions()).not.toContain(ULID); // the human-started mirror was removed
+    // One entry, kept: the awakened conversation is the same session, not a copy beside it.
+    expect(mgr.listSessions()).toContain(ULID);
 
     events.length = 0;
     await disc.scanOnce();
     expect(
       events.some(
-        (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+        (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "dead",
       ),
     ).toBe(false);
 

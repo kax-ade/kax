@@ -256,7 +256,9 @@ export async function runWrapped(options: RunWrappedOptions): Promise<WrapperOut
       const summary = event.summary;
       // `cwd` is compared verbatim because the daemon echoes back what this command sent — it only
       // rewrites it for a `target`, which the wrapper never sends.
-      if (summary.vendor === vendor && summary.cwd === cwd && summary.class === "app-managed") {
+      // `alive`, not an origin test: what this heuristic needs is a session this daemon is
+      // executing and can therefore hand back, which is exactly what the state says.
+      if (summary.vendor === vendor && summary.cwd === cwd && summary.state === "alive") {
         candidates.add(event.sessionId);
       }
       return;

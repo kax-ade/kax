@@ -251,9 +251,9 @@ async function spawnTerminalSession(page: Page): Promise<SessionSummary> {
   await page.getByRole("radio", { name: /120 × 36/ }).click();
   await page.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }).click();
   await expect
-    .poll(() => manager!.listSessionSummaries().filter((s) => s.class === "app-managed").length, { timeout: 30_000 })
+    .poll(() => manager!.listSessionSummaries().filter((s) => s.state === "alive").length, { timeout: 30_000 })
     .toBe(1);
-  return manager!.listSessionSummaries().find((s) => s.class === "app-managed")!;
+  return manager!.listSessionSummaries().find((s) => s.state === "alive")!;
 }
 
 async function openTheSession(page: Page): Promise<void> {
@@ -406,7 +406,7 @@ test("terminal mode runs one real claude, and chat and terminal are two views of
   await show(page, "Chat", summary.sessionId);
   expect(launches, "switching views restarted the agent").toHaveLength(1);
   expect(() => process.kill(pid!, 0), "the PTY process died across the switches").not.toThrow();
-  const after = manager!.listSessionSummaries().find((s) => s.class === "app-managed")!;
+  const after = manager!.listSessionSummaries().find((s) => s.state === "alive")!;
   expect(after.sessionId).toBe(summary.sessionId);
   expect(after.conversationId).toBe(summary.conversationId);
   expect(after.startedAt).toBe(summary.startedAt);
@@ -470,8 +470,8 @@ test("a turn typed in chat lands once, in order, and the tail is its only writer
    *    survives: the turn reaches it only through the transcript tail.
    * 2. The vendor transcript records no identity, so `humanTurn` emits `user_message { text }` with
    *    no author (`adapter/src/mirror/transcript.ts`).
-   * 3. `useUserTurn` therefore fell through to `ownsUnattributed`, which is gated on
-   *    `class === "human-started"` - and an app-managed PTY session never is.
+   * 3. `useUserTurn` therefore fell through to `ownsUnattributed`, which is gated on the session
+   *    *not* being `alive` - and a PTY session CADRE is running always is.
    *
    * The fix is at (1), in the daemon: `manager.input` parks the sender and `Session.expectUserMessage`
    * stamps it onto the tail's own `user_message` when the text comes back. R2 still holds - the tail

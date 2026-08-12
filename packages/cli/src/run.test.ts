@@ -79,14 +79,14 @@ function lifecycle(
   client: FakeTransport,
   sessionId: string,
   change: "created" | "ended",
-  over: { cwd?: string; vendor?: "claude" | "codex"; class?: "app-managed" | "human-started" } = {},
+  over: { cwd?: string; vendor?: "claude" | "codex"; state?: "dead" | "alive" | "occupied" } = {},
 ): void {
   client.emit({
     type: "session.lifecycle", sessionId, change,
     summary: {
       sessionId, machineId: "cli", vendor: over.vendor ?? "claude", cwd: over.cwd ?? ".",
       status: change === "ended" ? "ended" : "running",
-      startedAt: "T", modifiedAt: "T", lastSeq: -1, class: over.class ?? "app-managed", name: "n",
+      startedAt: "T", modifiedAt: "T", lastSeq: -1, state: over.state ?? "alive", name: "n",
     },
   });
 }
@@ -320,7 +320,7 @@ describe("cadre run — the wrapper launch (§3.4)", () => {
     expect(client.commands("pty.attach")).toHaveLength(0);
 
     // A discovered mirror in our own cwd is not a spawn either.
-    lifecycle(client, "mirror", "created", { cwd: "/mine", class: "human-started" });
+    lifecycle(client, "mirror", "created", { cwd: "/mine", state: "occupied" as const });
     client.emit({
       type: "session.event", sessionId: "mirror", seq: 0, ts: "T",
       event: { kind: "status", data: { phase: "spawned" } },
@@ -558,7 +558,7 @@ describe("cadre run correlates its own spawn (§3.4)", () => {
       type: "session.lifecycle", sessionId: "s-theirs", change: "created", requestId: "someone-else",
       summary: {
         sessionId: "s-theirs", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
-        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, state: "alive" as const, name: "n",
       },
     });
     client.emit({
@@ -573,7 +573,7 @@ describe("cadre run correlates its own spawn (§3.4)", () => {
       type: "session.lifecycle", sessionId: "s-ours", change: "created", requestId: ours as string,
       summary: {
         sessionId: "s-ours", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
-        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, state: "alive" as const, name: "n",
       },
     });
     client.emit({
@@ -607,7 +607,7 @@ describe("cadre run correlates its own spawn (§3.4)", () => {
       type: "session.lifecycle", sessionId: "s-ours", change: "created", requestId: ours,
       summary: {
         sessionId: "s-ours", machineId: "cli", vendor: "claude", cwd: "/work", status: "running",
-        startedAt: "T", modifiedAt: "T", lastSeq: -1, class: "app-managed", name: "n",
+        startedAt: "T", modifiedAt: "T", lastSeq: -1, state: "alive" as const, name: "n",
       },
     });
     client.emit({

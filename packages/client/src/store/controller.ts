@@ -109,7 +109,12 @@ export interface Controller {
    */
   enterPtyMode(sessionId: string, size?: { cols: number; rows: number }): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
-  takeover(sessionId: string): void;
+  /**
+   * @param force proceed even though it takes an **unexpired** lease from somebody who has not
+   * finished with it. Only ever passed from a confirmation the user actually gave — the daemon
+   * refuses without it, and that refusal is what stops a one-click interruption.
+   */
+  takeover(sessionId: string, force?: boolean): void;
   grantRole(sessionId: string, userId: string, role: Role): void;
   acquireTurn(sessionId: string): void;
   releaseTurn(sessionId: string): void;
@@ -196,6 +201,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const fetchImpl = options.fetchImpl ?? fetch;
   let msgCounter = 0;
   let selectOnNextCreate = false;
+  /**
+   * Session ids this connection has already seen a `created` for. A second one names a conversation
+   * being *re-executed* (awakened, rebound), never a spawn landing.
+   */
+  const createdSessionIds = new Set<string>();
   /**
    * How many `session.spawn` commands are still waiting for an answer, so an orphan error can be
    * attributed to one.
@@ -860,10 +870,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       /**
        * A spawn landed, so no later orphan error can be blamed on it.
        *
-       * **`app-managed` only.** A `human-started` `created` is discovery finding somebody's terminal
-       * session on disk, which happens on its own schedule and has nothing to do with our request;
-       * letting one retire a pending spawn would swallow the refusal arriving a moment later and put
-       * the silence back.
+       * **`alive` only.** A `created` for anything else is discovery finding a transcript on disk,
+       * which happens on its own schedule and has nothing to do with our request; letting one
+       * retire a pending spawn would swallow the refusal arriving a moment later and put the
+       * silence back. The state is the right test rather than the old origin class, because what
+       * disqualifies such a `created` is that nothing of ours is executing it — which is also true
+       * of a discovered session that is merely dead.
        *
        * **And only when it is not visibly somebody else's.** The residual this comment used to
        * record — "another *client's* app-managed spawn landing inside our window" — is now visible
@@ -873,7 +885,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * which is the exact silence this whole surface exists to end.
        */
       const foreignCreated = event.requestId !== undefined && !pendingSpawnRequests.has(event.requestId);
-      if (event.summary.class === "app-managed" && !foreignCreated && spawnsAwaitingAnswer > 0) {
+      /**
+       * A **repeat** `created` for an id is not a spawn's answer.
+       *
+       * Awakening resumes a conversation *in place*, under the id it already had, and emits a
+       * `created` that is `alive` and carries no `requestId` — exactly the shape the fallback below
+       * treats as "our spawn landed". Left alone, typing into a dead session would retire somebody
+       * else's pending spawn and swallow the refusal that spawn was about to get.
+       *
+       * Counted here rather than read from the store deliberately: the store has already applied
+       * this very event by the time this runs, so `sessions.has` answers "yes" for a first `created`
+       * too and would disqualify every spawn there is.
+       */
+      const alreadyKnown = createdSessionIds.has(event.sessionId);
+      createdSessionIds.add(event.sessionId);
+      if (event.summary.state === "alive" && !foreignCreated && !alreadyKnown && spawnsAwaitingAnswer > 0) {
         spawnsAwaitingAnswer -= 1;
       }
       // The success half of the same correlation: the daemon echoes the `requestId` on the `created`
@@ -885,14 +911,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // order, so the oldest outstanding request is the one this answer belongs to as far as
       // anything here can tell — which is exactly the accuracy the fallback path has.
       if (event.requestId !== undefined) pendingSpawnRequests.delete(event.requestId);
-      else if (event.summary.class === "app-managed") {
+      else if (event.summary.state === "alive" && !alreadyKnown) {
         const oldest = pendingSpawnRequests.values().next();
         if (oldest.done !== true) pendingSpawnRequests.delete(oldest.value);
       }
       // Focus follows the same rule as the wait. Left unconditional, a `created` that *names another
       // client's request* — one we have just established is not ours — opened their session in our
       // editor and disarmed the flag, so our own session arrived a moment later unfocused.
-      if (selectOnNextCreate && !foreignCreated) {
+      if (selectOnNextCreate && !foreignCreated && !alreadyKnown) {
         selectOnNextCreate = false;
         openSession(event.sessionId);
       }
@@ -1408,12 +1434,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: `Your "${decision}" decision was not sent` }) },
       );
     },
-    takeover(sessionId) {
+    takeover(sessionId, force = false) {
       const { userId } = store.getState();
-      // Best-effort follow: selects/attaches the next app-managed session created
-      // (shared with spawn). Not correlated to this exact takeover - see plan out-of-scope.
+      // Best-effort follow: selects/attaches the next session created (shared with spawn). Not
+      // correlated to this exact takeover - see plan out-of-scope.
       selectOnNextCreate = true;
-      engine.send({ type: "session.takeover", sessionId, userId, clientMsgId: `${userId}-${++msgCounter}` });
+      // `force` travels only from a confirmation the user actually gave. It is what lets the daemon
+      // refuse to take an unexpired lease out of somebody's hands on a single click, and passing it
+      // unconditionally here would defeat that refusal from the one side that must not.
+      engine.send({ type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` });
     },
     grantRole(sessionId, userId, role) {
       engine.send({ type: "role.grant", sessionId, userId, role });

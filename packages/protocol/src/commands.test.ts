@@ -119,13 +119,15 @@ describe("SessionAttach", () => {
 
 describe("SessionTakeover", () => {
   it("parses a session.takeover command", () => {
-    const msg = { type: "session.takeover", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1" };
+    const msg = { type: "session.takeover", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1", force: false };
     const parsed = ClientCommand.parse(msg);
-    expect(parsed).toEqual(msg);
+    // `force` defaults false: a take-over that interrupts a person must be asked for explicitly,
+    // and a command that omits the flag has not asked.
+    expect(parsed).toEqual({ ...msg, force: false });
   });
 
   it("rejects a takeover missing userId", () => {
-    const r = ClientCommand.safeParse({ type: "session.takeover", sessionId: "s-1", clientMsgId: "c-1" });
+    const r = ClientCommand.safeParse({ type: "session.takeover", sessionId: "s-1", clientMsgId: "c-1", force: false });
     expect(r.success).toBe(false);
   });
 });

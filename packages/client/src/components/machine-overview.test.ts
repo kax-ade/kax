@@ -22,7 +22,7 @@ function session(sessionId: string, machineId: string): SessionSummary {
     status: "running",
     startedAt: "2026-06-15T09:30:00.000Z",
     lastSeq: 0,
-    class: "app-managed",
+    state: "alive" as const,
   };
 }
 

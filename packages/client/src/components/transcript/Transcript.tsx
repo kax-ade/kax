@@ -85,7 +85,7 @@ export function TranscriptRuntimeProvider({
    */
   viewerUserId?: string | undefined;
   /**
-   * Whether turns that name no author are the reader's. True for a `human-started` session on
+   * Whether turns that name no author are the reader's. True for a session CADRE is not executing, on
    * this machine, where the unnamed human at the keyboard is the reader; see `viewer.tsx`.
    */
   ownsUnattributed?: boolean;

@@ -84,7 +84,7 @@ describe("relay live layer", () => {
     machine.emit("uplink", {
       type: "uplink.hello",
       sessions: [{
-        sessionId: "s-1", machineId, class: "app-managed", status: "running",
+        sessionId: "s-1", machineId, state: "alive" as const, status: "running",
         encryptedMeta: "blob", updatedAt: new Date().toISOString(),
       }],
     });
@@ -229,7 +229,7 @@ describe("relay live layer", () => {
     machine.emit("uplink", {
       type: "uplink.session.upsert",
       session: {
-        sessionId: "s-evil", machineId: "someone-else", class: "app-managed",
+        sessionId: "s-evil", machineId: "someone-else", state: "alive" as const,
         status: "running", encryptedMeta: "x", updatedAt: new Date().toISOString(),
       },
     });
@@ -251,11 +251,11 @@ describe("relay live layer", () => {
       type: "uplink.hello",
       sessions: [
         {
-          sessionId: "s-own", machineId, class: "app-managed", status: "running",
+          sessionId: "s-own", machineId, state: "alive" as const, status: "running",
           encryptedMeta: "own", updatedAt: new Date().toISOString(),
         },
         {
-          sessionId: "s-foreign", machineId: "someone-else", class: "app-managed",
+          sessionId: "s-foreign", machineId: "someone-else", state: "alive" as const,
           status: "running", encryptedMeta: "foreign", updatedAt: new Date().toISOString(),
         },
       ],
@@ -268,7 +268,7 @@ describe("relay live layer", () => {
   it("ignores removal of foreign sessions", async () => {
     const foreignMachineId = (await store.createMachine("pk-foreign", "foreign-box", adminId)).id;
     await store.upsertSession({
-      sessionId: "s-foreign", machineId: foreignMachineId, class: "app-managed",
+      sessionId: "s-foreign", machineId: foreignMachineId, state: "alive" as const,
       status: "running", encryptedMeta: "foreign", updatedAt: new Date().toISOString(),
     });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
@@ -360,7 +360,7 @@ describe("relay live layer", () => {
       second.emit("uplink", {
         ...helloWith(lease),
         sessions: [{
-          sessionId: "s-live", machineId, class: "app-managed", status: "running",
+          sessionId: "s-live", machineId, state: "alive" as const, status: "running",
           encryptedMeta: "blob", updatedAt: new Date().toISOString(),
         }],
       });

@@ -104,14 +104,14 @@ export interface ChatListInput {
 /**
  * When a session was last worked on - the reference point `claude --resume` and `codex resume` use.
  *
- * The daemon's `modifiedAt` is the answer whenever it is there: it is the transcript file's mtime
- * for a human-started mirror and the last emitted event for an app-managed session, so it holds for
- * sessions this client has never attached to. A daemon older than that field omits it, which is
+ * The daemon's `modifiedAt` is the answer whenever it is there: it is the last emitted event while
+ * a binding of the daemon's is executing the conversation, and the transcript file's mtime for one
+ * that is dead or occupied, so it holds for sessions this client has never attached to. A daemon older than that field omits it, which is
  * why the two local candidates remain: the newest event of whatever transcript this client happens
  * to hold, and `startedAt` as the floor.
  *
- * `modifiedAt` *supersedes* `startedAt` rather than competing with it. For a discovered mirror
- * `startedAt` is when this daemon first saw the transcript, which is newer than the file's mtime -
+ * `modifiedAt` *supersedes* `startedAt` rather than competing with it. For a discovered
+ * conversation `startedAt` is when this daemon first saw the transcript, which is newer than the file's mtime -
  * so taking the newest of the two would re-date every mirror to the moment the daemon booted and
  * throw away the whole point of the field.
  *

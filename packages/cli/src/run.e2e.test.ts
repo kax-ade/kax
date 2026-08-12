@@ -98,11 +98,11 @@ describe("cadre run, end to end against a real PTY child", () => {
     // socket, and into this terminal.
     await waitFor(() => terminal.painted().includes("READY"), "the child's first bytes");
 
-    // The daemon owns it, and says so: an app-managed pty session, not a discovered mirror.
+    // The daemon owns it, and says so: a live pty binding of its own, not a discovered transcript.
     const summaries = manager.listSessionSummaries();
     expect(summaries).toHaveLength(1);
     const sessionId = summaries[0]?.sessionId as string;
-    expect(summaries[0]).toMatchObject({ vendor: "claude", class: "app-managed", status: "running" });
+    expect(summaries[0]).toMatchObject({ vendor: "claude", state: "alive" as const, status: "running" });
     expect(manager.bindingOf(sessionId)).toMatchObject({ mode: "pty", cols: 100, rows: 30 });
 
     // Bytes in: a keystroke from this terminal reaches the process — the thing `send()` throws

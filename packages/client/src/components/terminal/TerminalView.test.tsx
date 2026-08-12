@@ -95,7 +95,7 @@ function harness(summary: Partial<SessionSummary> = {}): Harness {
       status: "running",
       startedAt: "2026-08-10T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
       mode: "pty",
       ...summary,
     },

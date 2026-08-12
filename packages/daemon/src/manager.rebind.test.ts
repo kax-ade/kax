@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { BindingSpec, DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import { SessionMode, SessionRebind } from "@cadre/protocol";
+import { probeReporting } from "./liveness.testing.js";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import type { ConversationStore } from "./conversation/store.js";
@@ -481,26 +483,51 @@ describe("rebind rules", () => {
     await h.mgr.stopAll();
   });
 
-  it("refuses to rebind a read-only mirror — the escape from one is takeover", async () => {
+  /**
+   * A discovered conversation carries **no mode at all**, which is what the deleted `mirror` member
+   * was standing in for: nothing of CADRE's is executing it, so there is no binding, so there is
+   * nothing to name. `mode` is meaningful only while `state === "alive"`.
+   */
+  it("gives a discovered conversation no binding mode", async () => {
     const registry = new AdapterRegistry();
-    const events: DaemonEventMsg[] = [];
     const mgr = new SessionManager({ registry, now: () => "T" });
-    mgr.onEvent((e) => events.push(e));
     const queue = new AsyncEventQueue<NormalizedEvent>();
     mgr.adopt({
-      sessionId: "mirror-1", machineId: "m", vendor: "claude", cwd: "/x",
+      sessionId: "found-1", machineId: "m", vendor: "claude", cwd: "/x",
       agent: { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } },
     });
     await flush();
-    expect(mgr.listSessionSummaries()[0]!.mode).toBe("mirror");
+    expect(mgr.listSessionSummaries()[0]!.mode).toBeUndefined();
+    expect(mgr.listSessionSummaries()[0]!.state).toBe("dead");
+    await mgr.stopAll();
+  });
+
+  /**
+   * Rebinding an **occupied** conversation is refused, and the refusal names the process — because
+   * the escape from one is a take-over that stops it, not a rebind that would put a second writer
+   * on the transcript.
+   */
+  it("refuses to rebind a conversation another process is running", async () => {
+    const registry = new AdapterRegistry();
+    const mgr = new SessionManager({
+      registry, now: () => "T",
+      liveness: probeReporting({ kind: "process", pid: 4821, cwd: "/x" }),
+    });
+    const queue = new AsyncEventQueue<NormalizedEvent>();
+    mgr.adopt({
+      sessionId: "held-1", machineId: "m", vendor: "claude", cwd: "/x",
+      agent: { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } },
+    });
+    await flush();
+    expect(mgr.listSessionSummaries()[0]!.state).toBe("occupied");
 
     const replies: DaemonEventMsg[] = [];
     mgr.handle(
-      { type: "session.rebind", sessionId: "mirror-1", to: { mode: "sdk" }, acceptTier: "T1", interrupt: false },
+      { type: "session.rebind", sessionId: "held-1", to: { mode: "sdk" }, acceptTier: "T1", interrupt: false },
       { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: (e) => replies.push(e) },
     );
     await flush();
-    expect(JSON.stringify(replies)).toContain("session is read-only (human-started); use takeover");
+    expect(JSON.stringify(replies)).toContain("pid 4821");
     await mgr.stopAll();
   });
 
@@ -553,14 +580,18 @@ describe("rebind rules", () => {
     await h.mgr.stopAll();
   });
 
-  it("refuses mirror as a destination — it is a staging state (§3)", async () => {
-    const { adapter, starts } = recordingAdapter();
-    const h = await spawn(adapter);
-    h.mgr.handle({ type: "session.rebind", sessionId: "s-1", to: { mode: "mirror" }, acceptTier: "T1", interrupt: false }, h.ctx);
-    await flush();
-    expect(starts).toHaveLength(1);
-    expect(h.errors().join()).toMatch(/mirror is a staging state, not a rebind destination/);
-    await h.mgr.stopAll();
+  /**
+   * `mirror` used to be a `SessionMode` the daemon had to refuse by hand, with a message that gave
+   * the game away: "a staging state, not a rebind destination" is a mode saying it is not one. It
+   * is gone from the enum, so it is now rejected as *not a mode at all* - which is both the truth
+   * and one fewer hand-written refusal to keep in step.
+   */
+  it("no longer knows mirror as a mode at all", () => {
+    expect(SessionMode.safeParse("mirror").success).toBe(false);
+    expect(SessionMode.options).toEqual(["sdk", "pty", "acp"]);
+    expect(SessionRebind.safeParse({
+      type: "session.rebind", sessionId: "s-1", to: { mode: "mirror" }, acceptTier: "T1", interrupt: false,
+    }).success).toBe(false);
   });
 
   it("refuses to resume a codex thread whose native id is not known yet", async () => {
