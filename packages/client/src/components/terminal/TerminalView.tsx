@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { SendFailureNotice } from "../SendFailureNotice.js";
+import { TerminalFocusHint, useTerminalFocusEscape } from "./focusEscape.js";
 import { cellSizeOf, encodeKeystrokeChunks, fitToBox, letterboxScale, ptyAction, type PtyFrame } from "./ptyStream.js";
 import { selectViewerUserId } from "../../store/context.js";
 import type { TerminalSink, TerminalSinkFactory } from "./sink.js";
@@ -149,6 +150,15 @@ export function TerminalView({
   const [sinkError, setSinkError] = useState<string | undefined>(undefined);
   /** A terminal exists and is open. Drives the effects that can only run against a live one. */
   const [ready, setReady] = useState(false);
+  /**
+   * The way back out of the terminal - see `focusEscape.tsx`.
+   *
+   * This view is where the trap is worst, because the effect below **takes** focus the moment the
+   * terminal is ready: a keyboard user who pressed Enter on the Terminal entry was put somewhere
+   * they could not leave without a mouse. The taking is still right (a terminal you have to click
+   * before typing is not a terminal); what was missing is the door.
+   */
+  const { tabMovesFocus, hintId, sinkOptions: escapeOptions } = useTerminalFocusEscape();
 
   const drain = useCallback(() => {
     const sink = sinkRef.current;
@@ -243,7 +253,7 @@ export function TerminalView({
     let cancelled = false;
     let sink: TerminalSink | undefined;
     const built = sizeRef.current ?? { cols: DEFAULT_PTY_COLS, rows: DEFAULT_PTY_ROWS };
-    void createSink(host, built)
+    void createSink(host, { ...built, ...escapeOptions })
       .then((created) => {
         if (cancelled) {
           created.dispose();
@@ -276,7 +286,7 @@ export function TerminalView({
       sink?.dispose();
       // The queue is kept: whatever has not been written yet is still owed to the next renderer.
     };
-  }, [createSink, started, drain]);
+  }, [createSink, started, drain, escapeOptions]);
 
   /**
    * Keystrokes out. §7.2 R3: whether they are allowed is the daemon's decision, never this one.
@@ -504,6 +514,11 @@ export function TerminalView({
           </p>
         ) : null}
       </div>
+      {/*
+        Only once there is a terminal to be trapped in. Said above a session that has no terminal it
+        would be advice about a screen that is not there.
+      */}
+      {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
       {noTerminal && onOpenChat ? (
         <p className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
           Switching it to a terminal restarts the agent, and is offered on the transcript, or{" "}

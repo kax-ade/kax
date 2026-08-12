@@ -142,7 +142,41 @@ async function loadFont(family: string): Promise<void> {
  * bounded ring and replays it as the snapshot, so a *second* scrollback here would show a history
  * that no other viewer has and that a re-attach would silently discard. The screen is the screen.
  */
-export const createXtermSink: TerminalSinkFactory = async (host, { cols, rows }) => {
+/**
+ * The way out of the terminal, and the reason it is this key and not another.
+ *
+ * **A terminal is an absolute keyboard trap by construction.** xterm maps `Tab` to `\t` and
+ * `preventDefault()`s it, `Escape` to `ESC`, `Ctrl+C` to `ETX` - correctly, because a TUI needs all
+ * three. Measured on `session-terminal` before this existed: focus lands in the terminal on load
+ * (`TerminalView` takes it deliberately, so the pane is usable at all) and **twelve** different keys -
+ * `Tab`, `Shift+Tab`, `Escape`, `F6`, `Shift+F6`, `Ctrl+F6`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Alt+Tab`,
+ * `Alt+ArrowLeft`, `Ctrl+M`, `Escape` then `Tab` - all left `document.activeElement` as
+ * `textarea.xterm-helper-textarea`. A keyboard user who opened this pane could reach neither the
+ * transcript, nor the composer, nor Settings. Only a mouse or a reload.
+ *
+ * **Shift+F6, and it toggles rather than jumps.** Two candidates had precedent in this same app,
+ * both from Monaco: `Ctrl+M` (its "toggle tab moves focus") and `Shift+F6`.
+ *
+ * - `Ctrl+M` **is** a keystroke here: it is carriage return, byte 0x0D, the same thing `Enter` sends.
+ *   Stealing it would take a real key away from the program to hand it to the chrome.
+ * - `Shift+F6` costs the program `\x1b[17;2~`, a sequence essentially nothing binds. That is the
+ *   trade, and it is the cheap side of it.
+ *
+ * It toggles "Tab moves focus" instead of jumping focus somewhere chosen here, because a jump has to
+ * pick a destination and there is no right one: forward lands after the terminal and a `Shift+Tab`
+ * back would re-enter the trap, so the user ping-pongs. A toggle hands `Tab` **and** `Shift+Tab` back
+ * to the browser's own sequential navigation, which goes both ways and needs no DOM walking to be
+ * correct. It is reversible with the same key, which is what keeps `Tab` available to the program.
+ *
+ * Everything else still reaches the PTY, deliberately and including `Escape` and `Ctrl+C`: a terminal
+ * whose `Escape` did not reach `vim` would be broken in exchange for an escape hatch nobody needs
+ * twice.
+ */
+function isFocusEscape(event: KeyboardEvent): boolean {
+  return event.key === "F6" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+}
+
+export const createXtermSink: TerminalSinkFactory = async (host, { cols, rows, describedBy, onTabMovesFocusChange }) => {
   const { Terminal: XTerm } = await import("@xterm/xterm");
   const fontFamily = fontFromDocument();
   // Before the constructor, which is where the cell size is measured. See `loadFont`.
@@ -161,10 +195,53 @@ export const createXtermSink: TerminalSinkFactory = async (host, { cols, rows })
     fontWeightBold: FONT_WEIGHT_BOLD,
     theme: themeFromDocument(),
   });
+  /**
+   * Whether `Tab` currently moves focus instead of reaching the program. Off by default: a terminal
+   * that could not send a tab would be a worse terminal than one you have to press a key to leave.
+   */
+  let tabMovesFocus = false;
+  /**
+   * Returning `false` is the whole mechanism: xterm's `_keyDown` bails **before** `cancel(event)`,
+   * so the browser's own default runs - which for `Tab` is exactly the sequential focus move we
+   * want, in whichever direction `Shift` says. Nothing here calls `preventDefault` on `Tab` for that
+   * reason, and it does call it on `Shift+F6`, where Chrome's own F6 (move focus to the browser
+   * chrome) would otherwise fire on top of ours.
+   *
+   * The handler also runs for `keyup`, and that matters rather than being tidiness: xterm's `_keyUp`
+   * re-focuses the terminal unless the custom handler refuses the event, so an escape that only
+   * answered `keydown` would be undone by the release of the same key.
+   */
+  term.attachCustomKeyEventHandler((event) => {
+    if (isFocusEscape(event)) {
+      event.preventDefault();
+      // `repeat` is excluded from the *toggle* but not from the swallow: holding the key past the
+      // autorepeat threshold would otherwise flip the mode once per repeat, so whether Tab escapes
+      // would depend on how long a finger stayed down. One press, one flip.
+      if (event.type === "keydown" && !event.repeat) {
+        tabMovesFocus = !tabMovesFocus;
+        onTabMovesFocusChange?.(tabMovesFocus);
+      }
+      return false;
+    }
+    if (tabMovesFocus && event.key === "Tab") return false;
+    return true;
+  });
+  /*
+    Said once at birth, so the thing describing this terminal cannot start out describing a
+    different one. The mode lives in this closure and every new sink begins with it off, while the
+    hint's state lives in a React hook that outlives a sink - so a rebuilt renderer would inherit a
+    hint claiming `Tab` moves focus while this sink sends it to the child. Reporting the initial
+    value costs a no-op `setState` and closes that gap by construction.
+  */
+  onTabMovesFocusChange?.(tabMovesFocus);
   term.open(host);
   // xterm's own textarea is the element that actually receives keystrokes, so that is what the
   // editor pane must focus - a wrapper `div` would swallow the focus and type nowhere.
-  host.querySelector<HTMLElement>(".xterm-helper-textarea")?.setAttribute(TERMINAL_FOCUS_ATTR, "");
+  const textarea = host.querySelector<HTMLElement>(".xterm-helper-textarea");
+  textarea?.setAttribute(TERMINAL_FOCUS_ATTR, "");
+  // ...and it is also the element a screen reader describes when focus arrives, which is why the
+  // escape is documented *here* and not only in the visible hint beside the screen.
+  if (describedBy !== undefined) textarea?.setAttribute("aria-describedby", describedBy);
 
   return {
     write(bytes) {

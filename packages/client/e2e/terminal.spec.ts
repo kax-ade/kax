@@ -347,3 +347,142 @@ test.describe("the chat | terminal | diff switch", () => {
  * What replaced it is the fit assertion at the top of this file, plus `TerminalView.test.tsx`'s
  * multi-viewer block, which pins whose pane wins when several people are watching one screen.
  */
+
+/**
+ * **The terminal used to be an absolute keyboard trap, and this is what proves it is not.**
+ *
+ * Measured before the fix, on this scenario and on `shell-terminal`: focus lands in the terminal on
+ * load, and all twelve of `Tab`, `Shift+Tab`, `Escape`, `F6`, `Shift+F6`, `Ctrl+F6`, `Ctrl+Tab`,
+ * `Ctrl+Shift+Tab`, `Alt+Tab`, `Alt+ArrowLeft`, `Ctrl+M` and `Escape`-then-`Tab` left
+ * `document.activeElement` as `textarea.xterm-helper-textarea`. 12 / 12.
+ *
+ * These drive the app rather than reading the markup, because "the attribute is present" was never
+ * the question - the question is whether a person can get out.
+ */
+test.describe("getting the keyboard back out of a terminal", () => {
+  /** Where focus actually is, named the way a person would describe it. */
+  const focusIsTerminal = (page: Page): Promise<boolean> =>
+    page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea") === true);
+
+  /** Every keystroke the page put on the wire, decoded - the only place a key reaching the PTY shows. */
+  const keystrokes = async (page: Page): Promise<string[]> =>
+    page.evaluate(() =>
+      ((window.__cadreScenario?.sent ?? []) as { type?: string; dataB64?: string }[])
+        .filter((command) => command.type === "pty.input")
+        .map((command) => atob(command.dataB64 ?? "")),
+    );
+
+  for (const [name, scenario, hint] of [
+    ["an agent terminal", "session-terminal", "terminal keyboard"],
+    ["a plain shell", "shell-terminal", "terminal keyboard"],
+  ] as const) {
+    test(`${name} says how to leave, and Shift+F6 does it`, async ({ page }) => {
+      await gotoScenario(page, scenario);
+      // The trap's precondition: focus is *given* to the terminal, so a keyboard user is put here
+      // without asking. That is deliberate (`TerminalView`) and is why an exit is not optional.
+      await page.locator(".xterm-helper-textarea").first().focus();
+      expect(await focusIsTerminal(page)).toBe(true);
+
+      // Discoverable: the key is on screen, and it is the description of the element that has focus -
+      // the hidden textarea - so a screen reader speaks it on arrival rather than leaving it to a
+      // sighted glance.
+      const note = page.getByLabel(hint);
+      await expect(note).toContainText("Shift+F6");
+      // Resolved the way a screen reader resolves it - by id, off the focused element - rather than
+      // by asserting the attribute exists and hoping it points somewhere.
+      const description = await page.evaluate(() => {
+        const id = document.activeElement?.getAttribute("aria-describedby");
+        return id === null || id === undefined ? null : document.getElementById(id)?.textContent ?? null;
+      });
+      expect(description).toContain("Shift+F6");
+
+      // Tab still types, which is the trade this design is making: it is a *tab*, not a way out.
+      await page.keyboard.press("Tab");
+      expect(await focusIsTerminal(page)).toBe(true);
+
+      await page.keyboard.press("Shift+F6");
+      await expect(note).toHaveAttribute("data-tab-moves-focus", "true");
+      await expect(note).toContainText("Tab moves focus out");
+
+      // ...and now it does.
+      await page.keyboard.press("Tab");
+      expect(await focusIsTerminal(page)).toBe(false);
+    });
+  }
+
+  /**
+   * **Backwards is the direction that matters**, and it is why the escape is a toggle rather than a
+   * jump to somewhere this code picked. Everything a reader of a terminal tab wants - the way back
+   * to Chat, the view switch - is *before* the terminal in the document, so a "jump forwards past
+   * the terminal" escape would put them somewhere they then have to `Shift+Tab` from, straight back
+   * into the trap. Handing both directions to the browser lands them on a real control instead.
+   */
+  test("Shift+Tab leaves backwards too, onto a real control, and the escape is reversible", async ({ page }) => {
+    await gotoScenario(page, "session-terminal");
+    await page.locator(".xterm-helper-textarea").first().focus();
+    await page.keyboard.press("Shift+F6");
+    await page.keyboard.press("Shift+Tab");
+    expect(await focusIsTerminal(page)).toBe(false);
+    // Named, not merely "not the terminal": this is the pane's own switch, which is the thing a
+    // keyboard user pressed Enter on to get here and could not get back to.
+    await expect(page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }))
+      .toBeFocused();
+
+    // Back in, and turn it off: Tab has to be a tab again, or the terminal is broken in the other
+    // direction.
+    await page.locator(".xterm-helper-textarea").first().focus();
+    await page.keyboard.press("Shift+F6");
+    await expect(page.getByLabel("terminal keyboard")).toHaveAttribute("data-tab-moves-focus", "false");
+    await page.keyboard.press("Tab");
+    expect(await focusIsTerminal(page)).toBe(true);
+  });
+
+  /**
+   * The other half of the trade, and the half a fix could silently break: a terminal that cannot
+   * send Tab, Escape or Ctrl+C is not a terminal. `Shift+F6` itself must reach nothing.
+   */
+  test("Tab, Escape and Ctrl+C still reach the program; Shift+F6 does not", async ({ page }) => {
+    await gotoScenario(page, "session-terminal");
+    await page.locator(".xterm-helper-textarea").first().focus();
+
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => keystrokes(page)).toEqual(expect.arrayContaining(["\t", "\u001b", "\u0003"]));
+
+    const before = (await keystrokes(page)).length;
+    await page.keyboard.press("Shift+F6");
+    await page.keyboard.press("Shift+F6");
+    // Two presses, no bytes: the toggle is chrome, and `\x1b[17;2~` never goes to the child.
+    expect((await keystrokes(page)).length).toBe(before);
+  });
+
+  /**
+   * **Holding the key is one press, not many.**
+   *
+   * A toggle that flips per autorepeat makes whether Tab escapes depend on how long a finger stayed
+   * down - which for a user who is already stuck and pressing harder is the worst possible
+   * behaviour. Playwright's `press` never repeats, so the repeats are synthesised: the event xterm
+   * listens for, with `repeat: true`, on the element that really has focus.
+   */
+  test("holding the escape key does not flip the mode back and forth", async ({ page }) => {
+    await gotoScenario(page, "session-terminal");
+    await page.locator(".xterm-helper-textarea").first().focus();
+
+    await page.keyboard.press("Shift+F6");
+    const note = page.getByLabel("terminal keyboard");
+    await expect(note).toHaveAttribute("data-tab-moves-focus", "true");
+
+    await page.evaluate(() => {
+      const textarea = document.querySelector(".xterm-helper-textarea");
+      for (let i = 0; i < 5; i += 1) {
+        textarea?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "F6", shiftKey: true, repeat: true, bubbles: true, cancelable: true }),
+        );
+      }
+    });
+
+    // Five repeats is an odd number, so a per-repeat toggle would land on "false" here.
+    await expect(note).toHaveAttribute("data-tab-moves-focus", "true");
+  });
+});
