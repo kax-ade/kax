@@ -812,7 +812,7 @@ function OpenSpawnFlow({ chosen }: { chosen: "chat" | "terminal" }) {
    *
    * `SpawnFlow` renders inside a Radix `Dialog`, which **portals to `document.body`**, so the radios are
    * never descendants of anything this component returns. Scoped to a ref (the way
-   * {@link OpenEnterTerminalDialog} correctly is, because its button is in the panel itself) the click
+   * a component whose own button is in the panel it renders) the click
    * silently found nothing and the shot showed `Chat` selected while claiming to show the terminal
    * variant - a plausible-looking control proving nothing, which is the exact failure these screenshots
    * exist to catch.
@@ -873,48 +873,6 @@ function seedBornInTerminal(store: StoreApi<SessionState>, sessionId = "session-
   return sessionId;
 }
 
-/**
- * The consent dialog, already open.
- *
- * Through the button a user would press rather than by rendering the dialog directly: the pairing of
- * action and consent is the rule §7.1 states, so a screenshot that bypassed the button would not be
- * evidence that the button asks.
- */
-function OpenEnterTerminalDialog({ sessionId }: { sessionId: string }) {
-  const host = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const buttons = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-    buttons.find((button) => button.textContent?.startsWith("Run in a terminal"))?.click();
-  }, []);
-
-  return (
-    <div ref={host} className="h-full">
-      <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />
-    </div>
-  );
-}
-
-/**
- * The size dialog, already open, reached through the button a user would press.
- *
- * Same reasoning as {@link OpenEnterTerminalDialog}: the pairing of action and consent is the rule, so
- * a shot that rendered the dialog directly would not be evidence that the button asks first.
- */
-function OpenTerminalSizeDialog({ sessionId }: { sessionId: string }) {
-  const host = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const buttons = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-    buttons.find((button) => button.textContent?.startsWith("Size:"))?.click();
-  }, []);
-
-  return (
-    <div ref={host} className="h-full">
-      <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />
-    </div>
-  );
-}
 
 /**
  * A PTY session's transcript with the live activity light in a given state (§7.2 R1).
@@ -2679,6 +2637,31 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-views-sdk",
+    title: "Session views - the way *into* a terminal",
+    description:
+      "An sdk session, whose pane offers Terminal as a destination rather than as a state it is "
+      + "already in. There is no confirmation dialog and no size picker in front of it any more: "
+      + "asking for the view is the request, the client sends the T1 rebind, and the daemon still "
+      + "computes the real tier and refuses anything costlier. The consent that survived is the one "
+      + "that stops somebody else's process - see session-no-terminal-mirror.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-sdk");
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId,
+        change: "created",
+        summary: { ...store.getState().sessions.get(sessionId)!, mode: "sdk" },
+      });
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
     id: "session-views-diff",
     title: "Session views - the diff of a PTY session",
     description:
@@ -2692,28 +2675,6 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <SessionPanel sessionId={sessionId} kind="diff" onOpenView={() => {}} />,
-      );
-    },
-  },
-  {
-    id: "session-enter-terminal",
-    title: "Session - the consent that entering PTY mode needs",
-    description:
-      "Entering PTY mode is a T1 rebind: it restarts the agent process, so §7.1 says it cannot be a "
-      + "silent toggle. The dialog names the three consequences a user cannot discover afterwards.",
-    render() {
-      const { store, controller } = createScenarioContext();
-      const sessionId = seedActiveTranscript(store, "session-sdk");
-      store.getState().applyEvent({
-        type: "session.lifecycle",
-        sessionId,
-        change: "created",
-        summary: { ...store.getState().sessions.get(sessionId)!, mode: "sdk" },
-      });
-      return renderComponent(
-        store,
-        controller,
-        <OpenEnterTerminalDialog sessionId={sessionId} />,
       );
     },
   },
@@ -2786,25 +2747,6 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ScenarioPtyActivity mock={mock} sessionId={sessionId} idle />,
       );
-    },
-  },
-  {
-    id: "session-terminal-size",
-    title: "Session - changing a running terminal's size",
-    description:
-      "Size is a property of the binding (§7.3), so changing it is the same T1 rebind entering PTY mode "
-      + "is: the agent restarts. Hence its own action and its own consent, the current size marked and "
-      + "unconfirmable, and nothing anywhere that looks like a resize handle.",
-    render() {
-      const { store, controller, mock } = createScenarioContext();
-      const sessionId = seedPtySession(store);
-      seedDiffableWorktree(store, sessionId);
-      // Through the wire, because a snapshot is the only frame that carries the binding's size - the
-      // session summary does not, which is why the button falls back to "Terminal size…" without one.
-      mock.emit({
-        type: "pty.snapshot", sessionId, cols: 100, rows: 30, seq: -1, dataB64: "", truncated: false,
-      });
-      return renderComponent(store, controller, <OpenTerminalSizeDialog sessionId={sessionId} />);
     },
   },
   {

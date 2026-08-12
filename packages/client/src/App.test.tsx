@@ -25,6 +25,7 @@ function noopController(): Controller {
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),
+    resizePty: vi.fn(),
     openShell: vi.fn(),
     listShells: vi.fn(),
     shellAttach: vi.fn(() => () => {}),

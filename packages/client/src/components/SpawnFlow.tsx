@@ -13,7 +13,6 @@ import {
   spawnModeArgs,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
-import { DEFAULT_TERMINAL_SIZE, sizeLabel, type TerminalSize } from "./terminalSize.js";
 
 /**
  * ## Why there is no Permissions control here
@@ -90,7 +89,6 @@ export function SpawnFlow({
    * cost a T1 restart. `chat` by default; `SpawnModeChoice` holds the reason.
    */
   const [spawnInterface, setSpawnInterface] = useState<SpawnInterface>("chat");
-  const [terminalSize, setTerminalSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   const [runIn, setRunIn] = useState("worktree.new");
   const [browseOpen, setBrowseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -121,7 +119,7 @@ export function SpawnFlow({
    * reconciles a `terminal` choice with a vendor that has no PTY adapter.
    */
   function modeArgs(): Record<string, unknown> {
-    return spawnModeArgs(vendor, spawnInterface, terminalSize, adapters);
+    return spawnModeArgs(vendor, spawnInterface, adapters);
   }
 
   function spawnCurrent() {
@@ -192,9 +190,7 @@ export function SpawnFlow({
               vendor={vendor}
               adapters={adapters}
               value={effectiveSpawnInterface(vendor, spawnInterface, adapters)}
-              size={terminalSize}
               onChange={setSpawnInterface}
-              onSize={setTerminalSize}
             />
             {hasIsolation ? (
               <>
@@ -219,13 +215,14 @@ export function SpawnFlow({
             ) : null}
             {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
             {/*
-              The button names the size when a terminal was asked for, the way the rebind dialog's does.
-              A single "Spawn" would be the last chance to notice that the pane about to open is a
-              120x36 terminal fixed for the session's life, and would be silent about it.
+              The button used to name the size ("Spawn in a terminal at 120 x 36") because the size
+              was fixed for the session's life and this was the last chance to notice it. There is no
+              size to name any more - the terminal fits the pane it opens in - so it says what it
+              opens instead.
             */}
             <Button disabled={busy} onClick={spawnCurrent}>
               {effectiveSpawnInterface(vendor, spawnInterface, adapters) === "terminal"
-                ? `Spawn in a terminal at ${sizeLabel(terminalSize)}`
+                ? "Spawn in a terminal"
                 : "Spawn"}
             </Button>
           </div>

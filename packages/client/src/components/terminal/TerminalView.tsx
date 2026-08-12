@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { SendFailureNotice } from "../SendFailureNotice.js";
-import { encodeKeystrokeChunks, letterboxScale, ptyAction, type PtyFrame } from "./ptyStream.js";
+import { cellSizeOf, encodeKeystrokeChunks, fitToBox, letterboxScale, ptyAction, type PtyFrame } from "./ptyStream.js";
+import { selectViewerUserId } from "../../store/context.js";
 import type { TerminalSink, TerminalSinkFactory } from "./sink.js";
 
 /**
@@ -23,10 +25,14 @@ const createDefaultSink: TerminalSinkFactory = async (host, options) => {
  *
  * Three properties of this view are the design, not implementation detail:
  *
- * - **It never resizes the terminal.** The size is a property of the *binding*, fixed when PTY mode
- *   was entered, and every viewer letterboxes against it (§7.3). Changing it is a T1 rebind, so
- *   there is no resize path here to get wrong - a pane of the wrong shape gets padding, and a pane
- *   too small gets a scaled-down picture of the same screen.
+ * - **It fits the terminal to the pane while this viewer is the one who may write, and letterboxes
+ *   otherwise.** The size used to be a property of the binding, fixed when PTY mode was entered,
+ *   with every viewer letterboxing against it and a T1 restart to change it - which meant a TUI laid
+ *   out for 80 columns sat in the middle of a 200-column pane and the only cure killed the agent.
+ *   `pty.resize` replaces that, and the arbitration is {@link canDriveSize}: the turn-lease holder
+ *   drives, and a viewer who is not the holder scales a picture of the result. That is the same rule
+ *   that decides who may type, deliberately - a person working in a terminal shapes the screen they
+ *   are working in, and a watcher must not reflow a TUI under them.
  * - **It never echoes.** §7.2 R2: keystrokes become bytes for the PTY master, the PTY echoes them
  *   back, and only then are they on screen. A local echo would draw input the daemon may have
  *   refused - and every write *is* refusable, because the turn lease is enforced in `cadred`.
@@ -66,6 +72,48 @@ export function TerminalView({
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const themeId = useSessionState((s) => s.themeId);
   const themeMode = useSessionState((s) => s.themeMode);
+  const userId = useSessionState(selectViewerUserId);
+  const holderUserId = useSessionState((s) => s.turns.get(sessionId)?.holder?.userId);
+  /**
+   * Read for the same reason the lease is: an observer may not write, and reflowing a TUI **is**
+   * writing to it. Without this the daemon refuses the resize (`manager.ts` checks the role first)
+   * while this view has already reflowed its own renderer - so an observer would render the child's
+   * bytes into a grid the child never had, for as long as the session lasted.
+   */
+  const isObserver = useSessionState(
+    (s) => (s.presence.get(sessionId) ?? []).find((v) => v.userId === selectViewerUserId(s))?.role === "observer",
+  );
+  /**
+   * **Whose pane decides the shape of a screen several people are watching.**
+   *
+   * The turn-lease holder drives, and when the lease is free whoever is looking may. This is not a
+   * new concept invented for geometry - it is exactly the rule `cadred` applies to a keystroke, and
+   * reusing it is what makes the answer defensible:
+   *
+   * - Typing claims the lease, so **the person typing is the person whose pane sets the size**. A
+   *   viewer cannot reflow a TUI under somebody mid-sentence, which is the failure that matters:
+   *   a reflow moves the line they are reading and re-wraps what they have written.
+   * - Two viewers measuring the same terminal would otherwise resize it on every layout change in
+   *   either, and the agent would redraw at whichever size lost the race last. `ShellTerminalView`
+   *   carries the same note for the same reason.
+   * - A **free** lease still lets a reader fit it, because the alternative is worse than the race it
+   *   avoids: a solo reader who has not typed yet would sit at the size the child was born at -
+   *   80x24 - which is the very complaint that retired the size picker. The race it admits needs two
+   *   people watching one idle terminal in differently shaped panes, converges after one round (the
+   *   fit runs on this pane's own `ResizeObserver`, which a remote resize does not fire), and ends
+   *   the moment either of them types.
+   *
+   * **The role is part of it, not only the lease.** An observer is refused a resize by the daemon
+   * exactly as they are refused a keystroke, so a view that asked anyway would reflow *its own*
+   * renderer and then render the child's bytes into a grid the child never adopted - a permanent
+   * local corruption produced by the one participant who is not allowed to change anything. (The
+   * daemon answers a refusal with the current screen, so a view that gets this wrong is corrected;
+   * this is what stops it being wrong in the first place.)
+   *
+   * The daemon enforces the same rule, so this is not the security boundary - it is what stops the
+   * ordinary case being a message the daemon throws away.
+   */
+  const canDriveSize = !isObserver && (holderUserId === undefined || holderUserId === userId);
 
   const frameRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -83,18 +131,17 @@ export function TerminalView({
   const pendingRef = useRef<Uint8Array[]>([]);
   /** Whether the queued bytes start a new screen. Set by a snapshot; see `TerminalSink.reset`. */
   const pendingResetRef = useRef(false);
-  /** The size the *stream* is currently on, readable synchronously from the frame handler. */
-  const sizeRef = useRef<{ cols: number; rows: number } | undefined>(undefined);
   /**
-   * The size the *live terminal* was built at, which is not the same thing for one render.
+   * The grid the terminal is on, readable synchronously from the frame handler.
    *
-   * Between a snapshot at a new size and the effect that rebuilds the terminal, `sinkRef` still points
-   * at the old one. Without this, a `pty.output` arriving in that window drains the queue into a
-   * terminal that is about to be disposed - and the replacement then comes up blank, because the
-   * snapshot it needed has already been consumed. Two frames in one macrotask is the ordinary case on a
-   * socket, so this is a race that happens, not one that could.
+   * One ref, where there used to be two. The second (`sinkSizeRef`) existed because a snapshot at a
+   * new size *rebuilt* the terminal, so between the snapshot and the rebuild `sinkRef` pointed at a
+   * terminal that was about to be disposed and draining into it consumed the snapshot the
+   * replacement needed. Nothing rebuilds on a size change any more - the renderer is resized in
+   * place, exactly as `ShellTerminalView` does it - so that window does not exist and neither does
+   * the ref that guarded it.
    */
-  const sinkSizeRef = useRef<{ cols: number; rows: number } | undefined>(undefined);
+  const sizeRef = useRef<{ cols: number; rows: number } | undefined>(undefined);
 
   const [size, setSize] = useState<{ cols: number; rows: number } | undefined>(undefined);
   const [truncated, setTruncated] = useState(false);
@@ -106,13 +153,6 @@ export function TerminalView({
   const drain = useCallback(() => {
     const sink = sinkRef.current;
     if (!sink) return;
-    // The live terminal is the wrong size for what is queued, so it is on its way out: hold the bytes
-    // for the one being built. See {@link sinkSizeRef}.
-    const held = sinkSizeRef.current;
-    const wanted = sizeRef.current;
-    if (held === undefined || wanted === undefined || held.cols !== wanted.cols || held.rows !== wanted.rows) {
-      return;
-    }
     if (pendingResetRef.current) {
       pendingResetRef.current = false;
       sink.reset();
@@ -149,18 +189,15 @@ export function TerminalView({
           setTruncated(action.truncated);
           pendingRef.current = [action.bytes];
           pendingResetRef.current = true;
-          const current = sizeRef.current;
-          if (current !== undefined && current.cols === action.cols && current.rows === action.rows) {
-            // Same binding size: replay into the terminal that is already open. This is the ordinary
-            // case, because every re-attach answers with a snapshot.
-            drain();
-            return;
-          }
-          // A different size means a different binding, so the terminal is rebuilt. The queue is
-          // deliberately *not* drained here: writing into a terminal that is about to be disposed
-          // would consume the snapshot the new one has to come up showing.
+          // A snapshot at a different size is a **resize**, not a new binding, so the renderer is
+          // resized in place and the snapshot replays into it. It used to mean a rebuild, because
+          // the only thing that could change an agent PTY's geometry was a new binding; now the
+          // daemon re-broadcasts a snapshot after every `pty.resize`, and rebuilding on each one
+          // would throw away the screen the snapshot is about to restore - and re-take focus.
           sizeRef.current = { cols: action.cols, rows: action.rows };
           setSize(sizeRef.current);
+          sinkRef.current?.resize?.(action.cols, action.rows);
+          drain();
           return;
         }
         case "write": {
@@ -186,14 +223,27 @@ export function TerminalView({
     return controller.ptyAttach(sessionId, onFrame);
   }, [controller, sessionId, drain, mode]);
 
-  /** Build (and rebuild) the terminal, once the binding's size is known. */
+  /**
+   * Build the terminal, once - it is resized, never rebuilt (see the `reset` branch above).
+   *
+   * **Gated on `started`, not on `size`, and that is the load-bearing part of the dependency list.**
+   * A dependency on the size object would re-run this on every resize: dispose the renderer, build a
+   * new one, and lose both the screen and the focus of whoever was typing - which is precisely what
+   * a terminal that follows the pane would do on every drag of a splitter.
+   *
+   * It still waits for the first snapshot rather than building eagerly. Not for the geometry any
+   * more, but because `size === undefined` is what renders the sentence explaining a session that
+   * has no terminal at all; building an empty black rectangle for one would say nothing true.
+   */
+  const started = size !== undefined;
   useEffect(() => {
-    if (!size) return;
+    if (!started) return;
     const host = hostRef.current;
     if (!host) return;
     let cancelled = false;
     let sink: TerminalSink | undefined;
-    void createSink(host, size)
+    const built = sizeRef.current ?? { cols: DEFAULT_PTY_COLS, rows: DEFAULT_PTY_ROWS };
+    void createSink(host, built)
       .then((created) => {
         if (cancelled) {
           created.dispose();
@@ -201,7 +251,14 @@ export function TerminalView({
         }
         sink = created;
         sinkRef.current = created;
-        sinkSizeRef.current = size;
+        // A snapshot that arrived while the renderer was loading may have moved the grid on - the
+        // module is fetched on demand, so this is an ordinary interleaving rather than a rare one.
+        // Only when it *did* move: a redundant `resize` to the size it was just built at costs an
+        // xterm reflow and a repaint for nothing.
+        const wanted = sizeRef.current;
+        if (wanted && (wanted.cols !== built.cols || wanted.rows !== built.rows)) {
+          created.resize?.(wanted.cols, wanted.rows);
+        }
         setSinkError(undefined);
         setReady(true);
         drain();
@@ -215,15 +272,11 @@ export function TerminalView({
     return () => {
       cancelled = true;
       setReady(false);
-      if (sinkRef.current === sink) {
-        sinkRef.current = undefined;
-        sinkSizeRef.current = undefined;
-      }
+      if (sinkRef.current === sink) sinkRef.current = undefined;
       sink?.dispose();
-      // The queue is kept: the only thing that rebuilds a terminal is a snapshot at a new size, and
-      // that snapshot is what is queued.
+      // The queue is kept: whatever has not been written yet is still owed to the next renderer.
     };
-  }, [createSink, size, drain]);
+  }, [createSink, started, drain]);
 
   /**
    * Keystrokes out. §7.2 R3: whether they are allowed is the daemon's decision, never this one.
@@ -270,21 +323,101 @@ export function TerminalView({
     sinkRef.current?.applyTheme();
   }, [ready, themeId, themeMode]);
 
-  /** Letterbox: measure, scale, never resize. See {@link letterboxScale} and §7.3. */
+  /**
+   * Fit the grid to the pane, and tell the daemon - **only while this view may drive the size**.
+   *
+   * The same shape `ShellTerminalView` uses, down to the guard against a redundant resize: a
+   * `ResizeObserver` fires for changes that do not cross a cell boundary, and a message per pixel
+   * would put a `SIGWINCH` on the wire for every frame of a splitter drag.
+   *
+   * See {@link canDriveSize} for why this one and not another; the daemon enforces the same rule, so
+   * a viewer who slips through here is refused there rather than reflowing the screen.
+   */
+  useEffect(() => {
+    if (!ready || !canDriveSize) return;
+    const frame = frameRef.current;
+    if (!frame) return;
+    const fit = (): void => {
+      const sink = sinkRef.current;
+      const grid = sizeRef.current;
+      if (!sink || !grid) return;
+      /**
+       * **A pane with no area knows nothing, and must not say anything.**
+       *
+       * `fitToBox` floors a zero box to 1x1 - correct for it, because `xterm.resize(0, 0)` throws
+       * and the protocol rejects a zero axis - but 1x1 is a *measurement* here, and sending it
+       * would reshape a screen several people are watching down to one cell. A hidden tab measures
+       * zero (VS Code hides an inactive pane with `display: none`), and so does a pane between
+       * mount and first layout, so this is the ordinary case rather than a corner of it. The
+       * observer fires again when the pane has a size.
+       */
+      if (frame.clientWidth <= 0 || frame.clientHeight <= 0) return;
+      const cell = cellSizeOf(sink.naturalSize(), grid);
+      /**
+       * ...and the same for the **renderer**, which is a second thing that measures zero.
+       *
+       * `naturalSize()` is the terminal's own pixel box, and it is zero for a terminal that has not
+       * been laid out - which a freshly created one has not, on the tick this effect first runs. A
+       * zero cell makes `fitToBox` floor to 1x1 exactly as a zero pane does, so guarding only the
+       * pane leaves the same 1x1 reachable by the other route: a frame with area and a renderer
+       * without one.
+       */
+      if (!(cell.width > 0) || !(cell.height > 0)) return;
+      const next = fitToBox({ width: frame.clientWidth, height: frame.clientHeight }, cell);
+      if (next.cols === grid.cols && next.rows === grid.rows) return;
+      sizeRef.current = next;
+      setSize(next);
+      sink.resize?.(next.cols, next.rows);
+      controller.resizePty(sessionId, next.cols, next.rows);
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [ready, canDriveSize, controller, sessionId]);
+
+  /**
+   * Letterbox: measure, scale, never resize (§7.4) - **for the viewers who are not driving**.
+   *
+   * Still the answer for everyone else, because the screen is one screen: a pane of the wrong shape
+   * pads, a pane too small gets a scaled-down picture rather than a clipped one, and clipping is not
+   * an option because a clipped terminal hides the line the agent is asking its question on.
+   *
+   * A driving pane is pinned to 1 rather than measured. It just fitted the grid to this box, so the
+   * measurement would come back a fraction over 1 - the flooring in `fitToBox` leaves up to a cell
+   * spare on each axis - and magnify a terminal that is already exactly the right size, blurring
+   * every glyph in it to reclaim half a column.
+   */
   useEffect(() => {
     if (!ready) return;
     const frame = frameRef.current;
     if (!frame) return;
     const measure = (): void => {
       const natural = sinkRef.current?.naturalSize() ?? { width: 0, height: 0 };
-      setScale(letterboxScale({ width: frame.clientWidth, height: frame.clientHeight }, natural));
+      const fitted = letterboxScale({ width: frame.clientWidth, height: frame.clientHeight }, natural);
+      /**
+       * A driving pane is pinned to 1 **only while its own grid fits**, and the qualification is
+       * load-bearing rather than defensive.
+       *
+       * Pinning unconditionally was wrong in the one case that matters: with the lease free, every
+       * viewer may drive, and the last resize to reach the daemon wins - so a pane that lost that
+       * race is showing somebody *else's* larger grid while believing it fitted this box itself. At
+       * a flat scale of 1 that screen is clipped, and a clipped terminal hides the line the agent is
+       * asking its question on. `fitted < 1` is precisely "it does not fit", so honouring it there
+       * costs nothing and closes the case.
+       *
+       * Above 1 the pin stands: a pane that really did fit its own grid has at most a cell's slack
+       * on each axis, and magnifying by that fraction blurs every glyph to reclaim it.
+       */
+      setScale(canDriveSize && fitted > 1 ? 1 : fitted);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(frame);
     return () => observer.disconnect();
-  }, [ready, size]);
+  }, [ready, size, canDriveSize]);
 
   /**
    * The binding says it is not a PTY. Not the same as "no snapshot yet": one is a session that has

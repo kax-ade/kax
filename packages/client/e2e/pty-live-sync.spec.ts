@@ -248,8 +248,7 @@ async function spawnTerminalSession(page: Page): Promise<SessionSummary> {
   await page.getByRole("button", { name: "new session in cadre" }).click();
   await expect(page.getByText(/Spawn in cadre/)).toBeVisible({ timeout: 15_000 });
   await page.getByRole("radio", { name: "Terminal + chat" }).click();
-  await page.getByRole("radio", { name: /120 × 36/ }).click();
-  await page.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }).click();
+  await page.getByRole("button", { name: /Spawn in a terminal/ }).click();
   await expect
     .poll(() => manager!.listSessionSummaries().filter((s) => s.state === "alive").length, { timeout: 30_000 })
     .toBe(1);
@@ -356,14 +355,13 @@ test("terminal mode runs one real claude, and chat and terminal are two views of
   await bootAgainstRealDaemon(page);
   const summary = await spawnTerminalSession(page);
 
-  // 1. The daemon made it a PTY binding, carried the size the *dialog* was clicked to all the way
-  //    into the real adapter's `start` options, and told the binding where the transcript is. The
-  //    mode and the transcript path are the daemon's own work; the size is this test's choice,
-  //    asserted at the far end of the journey rather than at the near one.
+  // 1. The daemon made it a PTY binding and told it where the transcript is. **No size travels with
+  //    the spawn** any more - the dialog has none to pick, because the terminal fits the pane it
+  //    opens in - so the child is born at the protocol default and is resized once it is on screen.
   expect(summary.mode, "the spawn did not produce a pty binding").toBe("pty");
   expect(launches).toHaveLength(1);
-  expect(launches[0]!.cols).toBe(120);
-  expect(launches[0]!.rows).toBe(36);
+  expect(launches[0]!.cols).toBeUndefined();
+  expect(launches[0]!.rows).toBeUndefined();
   expect(launches[0]!.transcriptPath, "the daemon gave the binding no structure channel").toBe(
     vendorTranscriptPath("claude", summary.sessionId, CWD),
   );
@@ -374,7 +372,6 @@ test("terminal mode runs one real claude, and chat and terminal are two views of
   // Both views, no rebind offered: the binding was born switchable.
   await expect(viewSwitch(page).getByRole("button", { name: "Chat" })).toBeVisible({ timeout: 20_000 });
   await expect(viewSwitch(page).getByRole("button", { name: "Terminal" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Run in a terminal/ })).toHaveCount(0);
 
   // 2. Real bytes from that process, in the shipping terminal view.
   await show(page, "Terminal", summary.sessionId);

@@ -8,10 +8,10 @@
  * implementation is reached through a dynamic `import()`, and the only thing crossing that boundary
  * statically is types - which are erased.
  *
- * Deliberately small. `resize` is **optional**, and its optionality is the design: an agent PTY's
- * size is a property of the binding (design §7.3) and viewers letterbox, so a terminal view of one
- * has no size-changing operation to offer. A **plain shell terminal** does — it has no binding — so
- * the same sink serves both and the caller asks rather than assumes.
+ * Deliberately small. `resize` stays **optional** so a test double is free not to implement one, but
+ * it is no longer what separates the two kinds of terminal: an agent PTY's size used to be a
+ * property of its binding (design §7.3) with every viewer letterboxing, and `pty.resize` retires
+ * that. Both callers resize now; who is *allowed* to is the daemon's decision, not the sink's.
  */
 
 export interface TerminalSink {
@@ -38,11 +38,11 @@ export interface TerminalSink {
    */
   naturalSize(): { width: number; height: number };
   /**
-   * Change the rendered grid. Present only where a size change is meaningful — see the file comment.
+   * Change the rendered grid.
    *
    * This resizes the *renderer*; telling the daemon is the caller's separate job, and the order
-   * matters: the daemon's `shell.resize` is what makes the child redraw at the new width, so a
-   * renderer resized without it shows a screen the program does not know it has.
+   * matters: the daemon's `shell.resize` / `pty.resize` is what makes the child redraw at the new
+   * width, so a renderer resized without it shows a screen the program does not know it has.
    */
   resize?(cols: number, rows: number): void;
   dispose(): void;

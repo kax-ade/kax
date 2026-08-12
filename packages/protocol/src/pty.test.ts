@@ -3,8 +3,9 @@ import { ClientCommand, DaemonEvent, EventKind } from "./index.js";
 import { BindingSpec, RebindTarget, rebindTier, SpawnArgs } from "./binding.js";
 import {
   DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS, PTY_OUTPUT_BINARY_TYPE, PtyActivity, PtyAttach, PtyInput,
-  PtyOutput, PtySnapshot, isTerminalReportOnly, ptyStreamRequestId,
+  PtyOutput, PtyResize, PtySnapshot, isTerminalReportOnly, ptyStreamRequestId,
 } from "./pty.js";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "./shell.js";
 import { BinaryFrameHeader } from "./binary.js";
 import { FS_READ_CHUNK, FS_WRITE_CHUNK } from "./fs.js";
 
@@ -42,6 +43,21 @@ describe("the pty terminal channel (§7.2, §7.4)", () => {
 
   it("keeps a pty.output seq non-negative — it names a chunk that exists", () => {
     expect(PtyOutput.safeParse({ type: "pty.output", sessionId: "s", seq: -1, dataB64: "" }).success).toBe(false);
+  });
+
+  it("carries a resize as its own command, bounded on both axes", () => {
+    // A terminal that follows the pane is driven by a `ResizeObserver`, so a nonsense geometry is
+    // one bad measurement away rather than one hostile client away - and an unbounded `cols` reaches
+    // `child.resize` on a pre-authorization path.
+    expect(ClientCommand.parse({ type: "pty.resize", sessionId: "s-1", cols: 120, rows: 36 }))
+      .toEqual({ type: "pty.resize", sessionId: "s-1", cols: 120, rows: 36 });
+    expect(PtyResize.safeParse({ type: "pty.resize", sessionId: "s-1", cols: 0, rows: 24 }).success).toBe(false);
+    expect(PtyResize.safeParse({ type: "pty.resize", sessionId: "s-1", cols: 80, rows: 0 }).success).toBe(false);
+    expect(PtyResize.safeParse({ type: "pty.resize", sessionId: "s-1", cols: 80.5, rows: 24 }).success).toBe(false);
+    expect(PtyResize.safeParse({ type: "pty.resize", sessionId: "s-1", cols: MAX_TERMINAL_COLS + 1, rows: 24 }).success)
+      .toBe(false);
+    expect(PtyResize.safeParse({ type: "pty.resize", sessionId: "s-1", cols: 80, rows: MAX_TERMINAL_ROWS + 1 }).success)
+      .toBe(false);
   });
 
   it("lets a client ask for terminal bytes on the binary path, and defaults to not asking", () => {

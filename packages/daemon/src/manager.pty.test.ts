@@ -25,19 +25,33 @@ interface FakePty {
 function fakePtyChannel(cols: number, rows: number, pid: number): FakePty {
   const listeners: ((chunk: Uint8Array) => void)[] = [];
   const writes: string[] = [];
+  // Mutable, and read through getters below, because a real agent PTY resizes now (`pty.resize`):
+  // a channel whose `cols` were captured once would report the geometry the child was born at
+  // forever, and every assertion about a resize would pass against a screen that never moved.
+  let size = { cols, rows };
   return {
     written: () => writes.join(""),
     emit: (text) => { for (const listener of [...listeners]) listener(new Uint8Array(Buffer.from(text, "utf8"))); },
     listeners: () => listeners.length,
     channel: {
-      cols, rows, pid,
+      get cols() { return size.cols; },
+      get rows() { return size.rows; },
+      pid,
       onData(listener) {
         listeners.push(listener);
         return () => { listeners.splice(listeners.indexOf(listener), 1); };
       },
       write(data) { writes.push(Buffer.from(data).toString("utf8")); },
+      resize(nextCols, nextRows) { size = { cols: nextCols, rows: nextRows }; },
     },
   };
+}
+
+/** A channel with no `resize` — a fake, a replay, or any consumer that does not offer one. */
+function unresizablePtyChannel(cols: number, rows: number, pid: number): FakePty {
+  const fake = fakePtyChannel(cols, rows, pid);
+  const { resize: _dropped, ...rest } = fake.channel;
+  return { ...fake, channel: rest };
 }
 
 interface StartedPty {
@@ -52,7 +66,7 @@ interface StartedPty {
 }
 
 /** A `pty`-mode adapter over a fake terminal: everything the daemon touches, no process. */
-function ptyAdapter(options: { id?: string; pid?: number } = {}): {
+function ptyAdapter(options: { id?: string; pid?: number; resizable?: boolean } = {}): {
   adapter: AgentAdapter;
   starts: StartedPty[];
   latest: () => StartedPty;
@@ -64,7 +78,8 @@ function ptyAdapter(options: { id?: string; pid?: number } = {}): {
     capabilities: { interactiveApprovals: false, mode: "pty" },
     async start(opts) {
       const queue = new AsyncEventQueue<NormalizedEvent>();
-      const pty = fakePtyChannel(opts.cols ?? 80, opts.rows ?? 24, options.pid ?? 1234);
+      const make = options.resizable === false ? unresizablePtyChannel : fakePtyChannel;
+      const pty = make(opts.cols ?? 80, opts.rows ?? 24, options.pid ?? 1234);
       const sends: string[] = [];
       const session: AgentSession = {
         events: queue,
@@ -346,7 +361,7 @@ describe("a pty binding is a real destination (§3.1, §4.1)", () => {
   });
 });
 
-describe("a resize is a rebind, not a viewer action (§7.3)", () => {
+describe("a rebind that names a size is still a restart, and is priced as one", () => {
   it("refuses a size change that was not paid for", async () => {
     const { adapter } = ptyAdapter();
     const h = await spawnPtySession([adapter], { mode: "pty", cols: 80, rows: 24 });
@@ -356,7 +371,8 @@ describe("a resize is a rebind, not a viewer action (§7.3)", () => {
     );
     await flush();
     expect(h.errors("conn").join()).toMatch(/costs T1/);
-    // Unchanged: one viewer cannot reflow everyone else's screen.
+    // Unchanged: *this* message restarts the process, so it cannot happen on T0 consent. The cheap
+    // path to the same screen is `pty.resize`, which is not a rebind at all.
     expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 80, rows: 24 });
     await h.mgr.stopAll();
   });
@@ -411,6 +427,168 @@ describe("a resize is a rebind, not a viewer action (§7.3)", () => {
     expect(h.mgr.bindingOf("s-1")).toMatchObject({ mode: "sdk" });
     expect(h.mgr.bindingOf("s-1")?.cols).toBeUndefined();
     expect(h.mgr.bindingOf("s-1")?.rows).toBeUndefined();
+    await h.mgr.stopAll();
+  });
+});
+
+describe("pty.resize: the terminal follows the pane of whoever may write to it", () => {
+  const snapshots = (frames: DaemonEventMsg[]): PtySnapshotMsg[] =>
+    frames.filter((f): f is PtySnapshotMsg => f.type === "pty.snapshot");
+
+  it("resizes the child and records the size it actually took", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 160, rows: 48 }, h.ctxFor("a", "alice"));
+    await flush();
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([160, 48]);
+    // Read back from the channel, so `bindingOf` describes the process rather than its birth size -
+    // otherwise a later `{ cols: 160 }` rebind would be charged a restart to change nothing.
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 160, rows: 48 });
+    await h.mgr.stopAll();
+  });
+
+  it("tells everyone watching, so a viewer stops letterboxing against the old grid", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("b", "bob"));
+    await flush();
+    expect(snapshots(h.replies("b")).at(-1)).toMatchObject({ cols: 80, rows: 24 });
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 120, rows: 36 }, h.ctxFor("a", "alice"));
+    await flush();
+    // The geometry lives in the snapshot and nowhere else on this channel, so a second one is the
+    // only way a viewer who did not resize learns the screen changed shape.
+    expect(snapshots(h.replies("b")).at(-1)).toMatchObject({ cols: 120, rows: 36 });
+    await h.mgr.stopAll();
+  });
+
+  it("refuses a viewer who is not the one typing, so nobody reflows a TUI mid-sentence", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    // Typing is what claims the lease, so this is Alice at the keyboard.
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("ls") }, h.ctxFor("a", "alice"));
+    await flush();
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 200, rows: 60 }, h.ctxFor("b", "bob"));
+    await flush();
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([80, 24]);
+    // No *error*, unlike a refused keystroke: a client only sends this when it believes the rule
+    // holds, so the refusal means it lost a race, and a notice per `ResizeObserver` tick during
+    // somebody else's turn would bury the pane in sentences about nothing the reader did.
+    expect(h.errors("b")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  /**
+   * **Silence would not be enough, and this is why.**
+   *
+   * A client resizes its *own* renderer before asking - that is what makes a drag feel like a drag -
+   * so a refused resize leaves that renderer on a grid the child never adopted, and every byte after
+   * it is drawn into the wrong shape until something else re-snapshots. The refusal therefore
+   * answers with the screen as it actually is: no error, no broadcast, one frame to the caller that
+   * says "it did not move" in the language this channel already speaks.
+   */
+  it("hands a refused caller the screen as it is, so it cannot be left on a grid nothing has", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("ls") }, h.ctxFor("a", "alice"));
+    await flush();
+    const before = snapshots(h.replies("b")).length;
+
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 200, rows: 60 }, h.ctxFor("b", "bob"));
+    await flush();
+
+    expect(snapshots(h.replies("b")).at(-1)).toMatchObject({ cols: 80, rows: 24 });
+    expect(snapshots(h.replies("b")).length).toBe(before + 1);
+    // Only the caller. Everybody else's screen did not change, so telling them would be a rebuild
+    // of every terminal in the session for one client's race.
+    expect(snapshots(h.replies("a"))).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("corrects an observer the same way", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "obs", role: "observer" }, h.ctxFor("conn", "u"));
+    await flush();
+
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 200, rows: 60 }, h.ctxFor("o", "obs"));
+    await flush();
+
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([80, 24]);
+    expect(snapshots(h.replies("o")).at(-1)).toMatchObject({ cols: 80, rows: 24 });
+    await h.mgr.stopAll();
+  });
+
+  it("lets the lease holder resize while they hold it", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("ls") }, h.ctxFor("a", "alice"));
+    await flush();
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 200, rows: 60 }, h.ctxFor("a", "alice"));
+    await flush();
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([200, 60]);
+    await h.mgr.stopAll();
+  });
+
+  it("lets anyone who may write resize while the lease is free", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    // Nobody has typed, so nobody holds the keyboard. A session nobody is working in is shaped by
+    // whoever is looking at it - otherwise a solo reader's terminal would sit at its birth size
+    // until they typed, which is exactly the "why is this 80 columns" the picker used to cause.
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 132, rows: 43 }, h.ctxFor("b", "bob"));
+    await flush();
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([132, 43]);
+    await h.mgr.stopAll();
+  });
+
+  it("does not claim the lease, so opening a pane never takes the keyboard", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 132, rows: 43 }, h.ctxFor("b", "bob"));
+    await flush();
+    // Alice can still take the keyboard by typing. Had the resize claimed it, merely *fitting* a
+    // terminal would lock every other participant out for the life of the lease - the same defect
+    // `isTerminalReportOnly` exists to prevent, arriving by another door.
+    h.mgr.handle({ type: "pty.input", sessionId: "s-1", dataB64: b64("mine") }, h.ctxFor("a", "alice"));
+    await flush();
+    expect(latest().pty.written()).toBe("mine");
+    expect(h.errors("a")).toEqual([]);
+    await h.mgr.stopAll();
+  });
+
+  it("refuses an observer, because reflowing a TUI is writing to it", async () => {
+    const { adapter, latest } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "role.grant", sessionId: "s-1", userId: "obs", role: "observer" }, h.ctxFor("conn", "u"));
+    await flush();
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 200, rows: 60 }, h.ctxFor("o", "obs"));
+    await flush();
+    expect([latest().pty.channel.cols, latest().pty.channel.rows]).toEqual([80, 24]);
+    await h.mgr.stopAll();
+  });
+
+  it("moves nothing, and broadcasts nothing, when the channel had no size to change", async () => {
+    const { adapter } = ptyAdapter({ resizable: false });
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    h.mgr.handle({ type: "pty.attach", sessionId: "s-1" }, h.ctxFor("b", "bob"));
+    await flush();
+    const before = snapshots(h.replies("b")).length;
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 120, rows: 36 }, h.ctxFor("b", "bob"));
+    await flush();
+    // The caller is corrected - it resized its own renderer for a change that did not happen - and
+    // the snapshot it gets names the size the terminal is still on rather than the one it asked for.
+    expect(snapshots(h.replies("b"))).toHaveLength(before + 1);
+    expect(snapshots(h.replies("b")).at(-1)).toMatchObject({ cols: 80, rows: 24 });
+    expect(h.mgr.bindingOf("s-1")).toMatchObject({ cols: 80, rows: 24 });
+    await h.mgr.stopAll();
+  });
+
+  it("ignores a resize for a session with no terminal", async () => {
+    const sdk = sdkAdapter();
+    const h = await spawnPtySession([sdk.adapter], {});
+    h.mgr.handle({ type: "pty.resize", sessionId: "s-1", cols: 120, rows: 36 }, h.ctxFor("a", "alice"));
+    await flush();
+    expect(h.errors("a")).toEqual([]);
     await h.mgr.stopAll();
   });
 });

@@ -26,6 +26,7 @@ function makeController(): Controller {
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),
     sendPtyInput: vi.fn(),
+    resizePty: vi.fn(),
     openShell: vi.fn(),
     listShells: vi.fn(),
     shellAttach: vi.fn(() => () => {}),
@@ -182,19 +183,20 @@ describe("SpawnFlow (interface choice)", () => {
     expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
   });
 
-  it("sends mode pty with the chosen size when a terminal is asked for", async () => {
+  it("sends mode pty and no size when a terminal is asked for", async () => {
     const user = userEvent.setup();
     const controller = renderFlow();
 
     await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
-    await user.click(screen.getByRole("radio", { name: /120 × 36/ }));
-    // The button names what it is about to fix for the life of the binding (§7.3).
-    await user.click(screen.getByRole("button", { name: /Spawn in a terminal at 120 × 36/ }));
+    // No size to pick and none to name: the button used to read "Spawn in a terminal at 120 × 36"
+    // because the size was fixed for the life of the binding and this was the last chance to
+    // notice it. The terminal fits the pane it opens in now.
+    await user.click(screen.getByRole("button", { name: /Spawn in a terminal/ }));
 
     expect(controller.spawnTo).toHaveBeenCalledWith(
       { kind: "project", projectId: "p-2" },
       "claude",
-      { mode: "pty", cols: 120, rows: 36 },
+      { mode: "pty" },
       "m-1",
     );
   });
@@ -249,14 +251,13 @@ describe("SpawnFlow (interface choice)", () => {
     );
 
     await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
-    await user.click(screen.getByRole("radio", { name: /100 × 30/ }));
-    await user.click(screen.getByRole("button", { name: /Spawn in a terminal at 100 × 30/ }));
+    await user.click(screen.getByRole("button", { name: /Spawn in a terminal/ }));
 
-    // The checkout's own keys survive, and the mode keys arrive beside them - neither clobbers the other.
+    // The checkout's own keys survive, and the mode key arrives beside them - neither clobbers the other.
     expect(controller.spawnTo).toHaveBeenCalledWith(
       { kind: "project", projectId: "p-2" },
       "claude",
-      { checkoutId: "c-1", orgProjectId: "org-p-1", mode: "pty", cols: 100, rows: 30 },
+      { checkoutId: "c-1", orgProjectId: "org-p-1", mode: "pty" },
       "m-remote",
     );
   });
@@ -293,7 +294,6 @@ describe("SpawnFlow (interface choice)", () => {
     );
 
     await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
-    await user.click(screen.getByRole("radio", { name: /120 × 36/ }));
     await user.click(screen.getByRole("button", { name: /Browse new path/ }));
     /*
       Driven through `PathPicker`'s own Select button rather than by calling the handler: this branch only
@@ -307,7 +307,7 @@ describe("SpawnFlow (interface choice)", () => {
       expect(controller.spawnTo).toHaveBeenCalledWith(
         { kind: "project", projectId: "p-new" },
         "claude",
-        { checkoutId: "c-new", orgProjectId: "org-p-9", mode: "pty", cols: 120, rows: 36 },
+        { checkoutId: "c-new", orgProjectId: "org-p-9", mode: "pty" },
         "m-1",
       );
     });

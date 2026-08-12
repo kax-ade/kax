@@ -3,39 +3,28 @@ import {
   DEFAULT_SESSION_VIEW_KIND,
   SERIALIZED_VERSION,
   deserializeSessionEditor,
-  sessionEditorLabel,
   sessionEditorMatches,
   serializeSessionEditor,
 } from "./sessionEditorInput.js";
 
 describe("session editor identity", () => {
-  it("treats the same session and kind as the same editor", () => {
-    expect(sessionEditorMatches({ sessionId: "a", kind: "chat" }, { sessionId: "a", kind: "chat" })).toBe(true);
+  it("treats one session as one editor, whichever view it is being looked at as", () => {
+    // **The change this file exists to pin.** Identity used to be `(sessionId, kind)`, so asking a
+    // session for its terminal opened a *second* tab for a conversation the reader already had
+    // open - two tabs with the same name and no way to tell which was which. Chat, terminal and
+    // diff are three ways of looking at one conversation, so they are one editor.
+    expect(sessionEditorMatches({ sessionId: "a" }, { sessionId: "a" })).toBe(true);
   });
 
-  it("treats different kinds of one session as different editors", () => {
-    // The whole point: without this, opening the diff view focuses the chat tab.
-    expect(sessionEditorMatches({ sessionId: "a", kind: "chat" }, { sessionId: "a", kind: "diff" })).toBe(false);
-  });
-
-  it("treats the same kind of different sessions as different editors", () => {
-    expect(sessionEditorMatches({ sessionId: "a", kind: "chat" }, { sessionId: "b", kind: "chat" })).toBe(false);
-  });
-});
-
-describe("session editor labels", () => {
-  it("leaves the chat tab undecorated", () => {
-    expect(sessionEditorLabel("build the thing", "chat")).toBe("build the thing");
-  });
-
-  it("distinguishes a second tab of the same session", () => {
-    // Two identically-labelled tabs for one session are indistinguishable to the user.
-    expect(sessionEditorLabel("build the thing", "diff")).toBe("build the thing (diff)");
+  it("still treats different sessions as different editors", () => {
+    // The half that must not go with it: collapsing the *views* of one session must not collapse
+    // anything else. Two sessions are two tabs, as every file is its own tab.
+    expect(sessionEditorMatches({ sessionId: "a" }, { sessionId: "b" })).toBe(false);
   });
 });
 
 describe("session editor serialization", () => {
-  it("round-trips a kind", () => {
+  it("round-trips the view a tab was left on", () => {
     const raw = serializeSessionEditor({ sessionId: "s-1", kind: "diff" });
     expect(raw).toBeDefined();
     expect(deserializeSessionEditor(raw!)).toEqual({ sessionId: "s-1", kind: "diff" });
@@ -52,7 +41,7 @@ describe("session editor serialization", () => {
     expect(deserializeSessionEditor(JSON.stringify({ v: 99, sessionId: "s-1", kind: "chat" }))).toBeUndefined();
   });
 
-  it("round-trips a terminal tab, so a PTY view survives a restart", () => {
+  it("round-trips a terminal view, so a reader who left a session in one finds it there", () => {
     const raw = serializeSessionEditor({ sessionId: "s-1", kind: "terminal" });
     expect(raw).toBeDefined();
     expect(deserializeSessionEditor(raw!)).toEqual({ sessionId: "s-1", kind: "terminal" });

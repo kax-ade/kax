@@ -16,7 +16,6 @@ import type {
   SpawnTargetMsg,
   Vendor,
 } from "@cadre/protocol";
-import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
@@ -83,6 +82,17 @@ export interface Controller {
   /** Keystrokes for a session's terminal. `dataB64` is base64 of the raw bytes. */
   sendPtyInput(sessionId: string, dataB64: string): void;
   /**
+   * Fit a session's terminal to the pane driving it.
+   *
+   * **Not a rebind**, which is the whole of the change it belongs to: this reaches `child.resize`
+   * and costs a `SIGWINCH`, where the size used to be a property of the binding and moving it
+   * restarted the agent. Who may is the daemon's decision (never an observer; the turn lease must be
+   * free or theirs), and a refusal is silent - the screen simply stays as it is, which the caller
+   * can already see. Callers still apply the same rule before sending, so the ordinary case is not a
+   * message the daemon throws away.
+   */
+  resizePty(sessionId: string, cols: number, rows: number): void;
+  /**
    * Open a plain shell terminal — a panel that runs a shell rather than an agent.
    *
    * Separate from everything above it because a shell is not a session: it has no conversation, no
@@ -104,8 +114,13 @@ export interface Controller {
    * Move a conversation into `pty` mode: the T1 rebind that **restarts the agent process** (§4.1).
    *
    * `acceptTier: "T1"` is not a formality. The daemon computes the real tier and refuses anything
-   * above what the caller consented to, so sending it is the client asserting that it has told the
-   * user their agent is about to restart. Never call this without having done so.
+   * above what the caller consented to, so sending it is the client asserting the user asked for
+   * this. Asking for the terminal view *is* that request, so the switch sends it - what was dropped
+   * is the confirmation dialog in front of it, not the tier the daemon checks.
+   *
+   * `size` is the geometry the child is **born** at, and callers now leave it off: the terminal
+   * fits itself to the pane on its first measurement ({@link resizePty}). It is kept for a caller
+   * that genuinely knows one in advance.
    */
   enterPtyMode(sessionId: string, size?: { cols: number; rows: number }): void;
   decide(sessionId: string, requestId: string, decision: "allow" | "deny"): void;
@@ -1411,14 +1426,25 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: "Your keystrokes were not sent" }) },
       );
     },
+    resizePty(sessionId, cols, rows) {
+      // No `send(..., { failure })` wrapper, unlike `sendPtyInput`. A keystroke that reached nothing
+      // has to be told about because the user typed it and it is gone; a resize that reached nothing
+      // leaves the screen exactly as it was, and a notice per `ResizeObserver` tick would be noise
+      // about something nobody did on purpose.
+      engine.send({ type: "pty.resize", sessionId, cols, rows });
+    },
     enterPtyMode(sessionId, size) {
       engine.send({
         type: "session.rebind",
         sessionId,
         to: {
           mode: "pty",
-          cols: size?.cols ?? DEFAULT_PTY_COLS,
-          rows: size?.rows ?? DEFAULT_PTY_ROWS,
+          // **Omitted when the caller names none**, rather than defaulted to 80x24 here. The daemon
+          // has the same default and applies it to the child it starts, so sending it changed
+          // nothing - and now that the terminal fits the pane a moment later, a size on this message
+          // is a claim about a rectangle the caller has not measured. The one caller that names a
+          // size is a caller that genuinely knows one.
+          ...(size === undefined ? {} : { cols: size.cols, rows: size.rows }),
         },
         acceptTier: "T1",
         // Deliberately not `interrupt`: §4.2 makes a rebind require idle, and interrupting a turn

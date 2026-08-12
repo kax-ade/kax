@@ -44,6 +44,15 @@ interface NodePtyProcess {
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): NodePtyDisposable;
   write(data: string | Buffer): void;
   kill(signal?: string): void;
+  /**
+   * `SIGWINCH` for the child, and the update of `cols`/`rows` that goes with it.
+   *
+   * Not optional in node-pty's own surface (it has been on `IPty` since 0.6), but declared here
+   * anyway as the two properties that follow it: after a `resize`, `child.cols` and `child.rows`
+   * report the new geometry, which is why {@link spawnPty}'s channel reads them through getters
+   * rather than capturing them at spawn.
+   */
+  resize(cols: number, rows: number): void;
   /** node-pty >= 0.10. Declared optional so a prebuild that predates them is still callable. */
   pause?(): void;
   resume?(): void;
@@ -126,9 +135,13 @@ export interface SpawnPtyOptions {
  * A live PTY, exposed as the daemon-facing {@link PtyChannel} plus the two lifecycle hooks the
  * adapter needs.
  *
- * `resize` is absent by design: §7.3 fixes the size when the binding is created, so there is no
- * per-viewer resize to offer. The size a caller passes here is the only one this process will ever
- * have; changing it means a new binding, which the daemon prices as a restart.
+ * **`resize` is present now, and its former absence is worth recording.** §7.3 used to fix the size
+ * when the binding was created — so this channel deliberately offered no resize, and a size change
+ * was a new binding that the daemon priced as a restart of the agent. That was never a limit of the
+ * technology (`shell.ts` has always called the same `child.resize`); it was a policy that bought one
+ * settled geometry for several viewers and charged a process restart for a number nobody can guess
+ * before they have seen the pane. `pty.resize` replaces it: the terminal follows the pane of
+ * whoever may write, and the daemon arbitrates who that is.
  */
 export interface PtyHandle {
   readonly channel: PtyChannel;
@@ -160,6 +173,7 @@ function toBytes(chunk: Buffer | string): Uint8Array {
 
 export function spawnPty(options: SpawnPtyOptions): PtyHandle {
   const pty = loadNodePty();
+  let exited = false;
   const child = pty.spawn(options.file, options.args, {
     name: options.term ?? "xterm-256color",
     cols: options.cols,
@@ -172,10 +186,16 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
     encoding: null,
   });
   const channel: PtyChannel = {
-    // Read back from the process rather than echoed from the request: node-pty is the authority on
-    // what it actually allocated, and the snapshot every viewer letterboxes against must be that.
-    cols: child.cols,
-    rows: child.rows,
+    // **Getters, not the values captured at spawn** — the same shape `shell.ts` uses, and for the
+    // same reason: these follow `resize`, so a consumer that read them once would letterbox every
+    // viewer against a geometry the child no longer has. Read back from the process rather than
+    // echoed from the request because node-pty is the authority on what it actually allocated.
+    get cols() {
+      return child.cols;
+    },
+    get rows() {
+      return child.rows;
+    },
     pid: child.pid,
     onData(listener) {
       const subscription = child.onData((chunk) => {
@@ -186,6 +206,16 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
     write(data) {
       child.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
     },
+    resize(cols, rows) {
+      if (exited) return;
+      try {
+        child.resize(cols, rows);
+      } catch {
+        // A resize of a PTY whose child has just gone throws on some platforms. The terminal is
+        // ending either way, and a failed resize is not a reason to take the caller down with it.
+        // Identical to `shell.ts`, deliberately: one behaviour for one call.
+      }
+    },
     // Real backpressure, not a courtesy: node-pty's `pause` stops reading the master, the pipe fills,
     // and the child's next write blocks. That is what keeps one viewer on a bad link from making the
     // daemon buffer a TUI's redraws without bound. Forwarded conditionally because the declared type
@@ -194,7 +224,6 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
     ...(typeof child.pause === "function" ? { pause: () => child.pause?.() } : {}),
     ...(typeof child.resume === "function" ? { resume: () => child.resume?.() } : {}),
   };
-  let exited = false;
   return {
     channel,
     onExit(listener) {

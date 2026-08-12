@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@cadre/protocol";
 import {
   MAX_LETTERBOX_SCALE,
+  cellSizeOf,
   decodeBase64,
   encodeBase64,
   encodeKeystroke,
   encodeKeystrokeChunks,
+  fitToBox,
   letterboxScale,
   ptyAction,
 } from "./ptyStream.js";
@@ -164,5 +167,37 @@ describe("letterboxing a fixed screen (§7.3)", () => {
     // 'not laid out yet', so nothing would ever bring it back.
     expect(letterboxScale({ width: 0, height: 0 }, { width: 800, height: 400 })).toBe(1);
     expect(letterboxScale({ width: 400, height: 300 }, { width: 0, height: 0 })).toBe(1);
+  });
+});
+
+describe("fitting a terminal to its pane — the driving view's calculation, for either kind", () => {
+  it("floors, so a half-visible column is never claimed", () => {
+    expect(fitToBox({ width: 209, height: 119 }, { width: 10, height: 20 })).toEqual({ cols: 20, rows: 5 });
+  });
+
+  it("never goes below 1x1, whatever a pane that has not been laid out measures", () => {
+    // `xterm.resize(0, 0)` throws, and a `shell.resize` / `pty.resize` of 0 is rejected by the protocol's bounds.
+    expect(fitToBox({ width: 0, height: 0 }, { width: 10, height: 20 })).toEqual({ cols: 1, rows: 1 });
+    expect(fitToBox({ width: -5, height: 100 }, { width: 10, height: 20 })).toEqual({ cols: 1, rows: 5 });
+    expect(fitToBox({ width: 100, height: 100 }, { width: 0, height: 0 })).toEqual({ cols: 1, rows: 1 });
+  });
+
+  it("caps at the protocol's own bounds, so a huge window cannot ask for a huge screen buffer", () => {
+    const huge = fitToBox({ width: 1e6, height: 1e6 }, { width: 1, height: 1 });
+    expect(huge).toEqual({ cols: MAX_TERMINAL_COLS, rows: MAX_TERMINAL_ROWS });
+  });
+
+  it("survives a non-finite measurement rather than sending NaN to the daemon", () => {
+    expect(fitToBox({ width: Number.NaN, height: 100 }, { width: 10, height: 20 })).toEqual({ cols: 1, rows: 5 });
+  });
+});
+
+describe("cellSizeOf", () => {
+  it("derives a cell from the rendered grid, using only the public surface", () => {
+    expect(cellSizeOf({ width: 800, height: 480 }, { cols: 80, rows: 24 })).toEqual({ width: 10, height: 20 });
+  });
+
+  it("reports nothing for a terminal that has not been laid out", () => {
+    expect(cellSizeOf({ width: 0, height: 0 }, { cols: 0, rows: 0 })).toEqual({ width: 0, height: 0 });
   });
 });

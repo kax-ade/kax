@@ -506,10 +506,16 @@ export function rebindTier(
   if (to.endpoint !== undefined && to.endpoint !== from.endpoint) bump("T1");
   if (to.mcpServers !== undefined && !sameMcp(from.mcp, to.mcpServers, fromServers)) bump("T1");
   if (to.model !== undefined && to.model !== from.model) bump(canSetModelInPlace ? "T0" : "T1");
-  // §7.3: the terminal size belongs to the binding, so changing it is a rebind and costs a restart.
-  // This is what "viewers letterbox rather than resize" means when stated as a rule the daemon can
-  // enforce: a viewer cannot resize anyone's screen, and a *deliberate* size change is priced like
-  // every other binding change instead of being a free side effect of dragging a pane.
+  // A `session.rebind` that names a different size still restarts, and is still priced as one.
+  //
+  // **The reason has changed, and the old one is now false.** This used to say that §7.3 made the
+  // size a property of the binding, so a viewer could not resize anyone's screen and a deliberate
+  // change had to be bought with a restart. `pty.resize` retires that: a terminal follows the pane
+  // of whoever may write to it, arbitrated in `cadred` by the same turn lease that arbitrates
+  // typing, and costs nothing. What survives is narrower and still true — *this* message tears the
+  // process down and starts a new one, so a target that names a size the live binding does not have
+  // describes a restart, and the tier has to say so. The cheap path is simply no longer spelled as
+  // a rebind.
   //
   // Charged only when the resulting binding is a PTY. An `sdk` binding has no terminal, and
   // restarting an agent because a client volunteered its pane size would be a restart for nothing.
