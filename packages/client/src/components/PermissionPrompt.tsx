@@ -1,6 +1,15 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, X } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
+
+/**
+ * How long **Allow** stays inert after a request appears.
+ *
+ * Long enough that a click already in flight cannot land on a question that arrived in the meantime,
+ * short enough that a reader who has actually read the request never notices it. This is the same
+ * reasoning browsers use to delay activation on permission dialogs.
+ */
+const ALLOW_ARM_MS = 400;
 
 /**
  * The element a prompt may take focus *within*.
@@ -58,6 +67,36 @@ export function PermissionPrompt({
   /** Where focus was when this became actionable, so a decision hands it straight back. */
   const cameFrom = useRef<HTMLElement | null>(null);
   const pending = resolution === undefined && withdrawal === undefined;
+  /**
+   * The request a decision has already been sent for.
+   *
+   * **Clicking Allow used to change nothing on screen.** The bar waits for the daemon's
+   * `approval_resolved`, so a user on a slow link got no acknowledgement and clicking twice was the
+   * ordinary response, not a freak one.
+   */
+  const [sentFor, setSentFor] = useState<string | null>(null);
+  const decided = sentFor === requestId;
+  /**
+   * Whether **Allow** has been on screen long enough for this particular request to have been read.
+   *
+   * This is the guard for the measured defect, and the defect is worse than a double-send. The bar
+   * shows *the latest unanswered request* (`SessionPanel`), so when one resolves and another arrives
+   * the same element, in the same place, with the same button at the same coordinates, silently
+   * becomes a different question. A second click intended for the first request therefore approves a
+   * command the user has never seen — measured going from a test-run command to `rm -rf /`, and
+   * back-to-back tool calls are how these agents normally behave.
+   *
+   * So a newly-arrived request cannot be approved by a click that was already on its way. **Deny is
+   * deliberately not delayed**: it is the safe direction, and making the conservative answer harder
+   * to give than the dangerous one would be the wrong trade.
+   */
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    setSentFor(null);
+    setArmed(false);
+    const timer = setTimeout(() => setArmed(true), ALLOW_ARM_MS);
+    return () => clearTimeout(timer);
+  }, [requestId]);
   /**
    * Ids rather than a bare `aria-label`: the name and the description are the text already on screen,
    * and duplicating them into an attribute is how the two drift apart.
@@ -145,8 +184,32 @@ export function PermissionPrompt({
           </span>
         ) : (
           <>
-            <button className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90" onClick={() => onDecide(requestId, "allow")}>Allow</button>
-            <button ref={denyButton} className="rounded-md border border-border px-3 py-1 hover:bg-accent" onClick={() => onDecide(requestId, "deny")}>Deny</button>
+            {/*
+              Disabled once decided, so the click is acknowledged and cannot be repeated, and
+              disabled until `armed` so a request that has only just replaced another cannot be
+              approved by a click aimed at its predecessor. `aria-disabled` is not enough here - this
+              must not be actionable, not merely announced as inert.
+            */}
+            <button
+              className="rounded-md bg-primary px-3 py-1 text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={decided || !armed}
+              onClick={() => { setSentFor(requestId); onDecide(requestId, "allow"); }}
+            >
+              {decided ? "Sending…" : "Allow"}
+            </button>
+            {/*
+              **Deny is never delayed and never gated on `armed`.** It is the conservative answer, and
+              a design that makes the safe direction harder to reach than the dangerous one has the
+              trade backwards. It is still disabled once decided, because sending twice is noise.
+            */}
+            <button
+              ref={denyButton}
+              className="rounded-md border border-border px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={decided}
+              onClick={() => { setSentFor(requestId); onDecide(requestId, "deny"); }}
+            >
+              {decided ? "Sending…" : "Deny"}
+            </button>
           </>
         )}
       </span>

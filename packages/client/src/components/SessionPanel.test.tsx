@@ -106,7 +106,14 @@ describe("SessionPanel", () => {
     expect(screen.getByPlaceholderText("Type a message...")).toBeDefined();
   });
 
-  it("surfaces a later unresolved permission_request after an earlier one was resolved", () => {
+  /**
+   * `async`, and it waits for Allow to arm: **Allow is inert for the first moments a request is on
+   * screen.** That guard exists because of this very selection rule — a newly arrived request
+   * inherits the previous one's position and button, so the second click of a double-click was
+   * measured approving a command the user had never read. The assertion is unchanged: the *later*
+   * request is the one offered. It is just answered the way a user can answer it.
+   */
+  it("surfaces a later unresolved permission_request after an earlier one was resolved", async () => {
     const store = createSessionStore(); seed(store, "alive");
     // First prompt, then resolved.
     store.getState().applyEvent({
@@ -126,7 +133,9 @@ describe("SessionPanel", () => {
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
     // The second prompt's tool is shown, with live decision buttons.
     expect(screen.getByText("Permission requested: Write")).toBeDefined();
-    fireEvent.click(screen.getByText("Allow"));
+    const allow = screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement;
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    fireEvent.click(allow);
     expect(controller.decide).toHaveBeenCalledWith("s-1", "r-2", "allow");
   });
 
@@ -262,7 +271,7 @@ describe("SessionPanel", () => {
    * newer of the two. Withdrawing the older one would prove nothing: the search runs newest-first,
    * so it would skip it either way.
    */
-  it("falls back to an older open request when the newest was withdrawn", () => {
+  it("falls back to an older open request when the newest was withdrawn", async () => {
     const store = createSessionStore(); seed(store, "alive");
     store.getState().applyEvent({
       type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
@@ -279,7 +288,9 @@ describe("SessionPanel", () => {
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("Permission requested: Bash")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    const allow = screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement;
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    fireEvent.click(allow);
     expect(controller.decide).toHaveBeenCalledWith("s-1", "r-1", "allow");
   });
 
