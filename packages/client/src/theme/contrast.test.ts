@@ -5,14 +5,17 @@ import {
   MIN_ACCENT_CONTRAST,
   MIN_ACCENT_FG_CONTRAST,
   MIN_RING_CONTRAST,
+  MIN_UI_COMPONENT_CONTRAST,
   composite,
   contrastRatio,
+  paletteContrastFailures,
   parseColor,
   parseRgb,
   quantize,
   resolveAccent,
   resolveFocusRing,
   toHex,
+  type AuditPalette,
 } from "./contrast.js";
 
 /** The measurement the app makes, re-made here against the value that is actually emitted. */
@@ -415,5 +418,53 @@ describe("resolveAccent", () => {
     const accent = resolveAccent(palette);
     expect(accent).toMatch(/^#[0-9a-f]{8}$/);
     expect(washOn(accent, palette.surface).separation).toBeGreaterThanOrEqual(MIN_ACCENT_CONTRAST);
+  });
+});
+
+describe("paletteContrastFailures", () => {
+  /** A palette that clears every pairing, so a test can break exactly one thing and see only that. */
+  const PASSING: AuditPalette = {
+    bg: "#ffffff", surface: "#f7f7f8", fg: "#17171c", muted: "#70707c", border: "#8f8f94",
+    accent: "#4c67fb", accentFg: "#ffffff", ok: "#007d4a", warn: "#936303", err: "#c0362c",
+  };
+
+  it("passes a palette that clears every pairing", () => {
+    expect(paletteContrastFailures(PASSING)).toEqual([]);
+  });
+
+  it("names the pairing, the ratio and the floor for a colour that misses", () => {
+    // The shipped Technical Precision border before this calibration: 1.23 against the window, on a
+    // composer whose border is the only thing marking where the field is.
+    const failures = paletteContrastFailures({ ...PASSING, border: "#e7e7ec" });
+    expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["border/bg", "border/surface"]);
+    expect(failures[0]!.ratio).toBeCloseTo(1.23, 2);
+    expect(failures[0]!.floor).toBe(MIN_UI_COMPONENT_CONTRAST);
+    expect(failures[0]!.why).toContain("text field");
+  });
+
+  it("holds text to 4.5 and a boundary to 3, rather than one number for both", () => {
+    // 3.5:1 against the window: legible enough to *outline* a field, not enough to *be* text. A
+    // single floor would either fail the border for a ratio the specification allows or pass the
+    // status text at one it does not.
+    const grey = "#8a8a8a";
+    expect(paletteContrastFailures({ ...PASSING, border: grey }).length).toBe(0);
+    expect(paletteContrastFailures({ ...PASSING, ok: grey }).map((f) => `${f.source}/${f.behind}`))
+      .toEqual(["ok/bg", "ok/surface"]);
+  });
+
+  it("measures a translucent colour as painted, not as its opaque channels", () => {
+    // A half-transparent foreground on white composites to a mid grey at 3.4:1 - a fifth of what its
+    // channels claim. Reading those instead would report 17.9 and certify text nobody can read.
+    const failures = paletteContrastFailures({ ...PASSING, fg: "#17171c80" });
+    expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["fg/bg", "fg/surface"]);
+    expect(failures[0]!.ratio).toBeCloseTo(3.42, 2);
+  });
+
+  it("reports a colour it cannot read instead of passing it", () => {
+    // `lab()` is a notation `parseColor` does not parse. Skipping the pairing silently would let a
+    // palette clear the floors by being unmeasurable, which is the one way to fail without failing.
+    const failures = paletteContrastFailures({ ...PASSING, ok: "lab(50% 40 59.5)" });
+    expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["ok/bg", "ok/surface"]);
+    expect(failures[0]!.ratio).toBeUndefined();
   });
 });
