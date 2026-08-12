@@ -136,3 +136,33 @@
   display: flex;
   flex-direction: column;
 }
+
+/* ---------------------------------------------------------------------------
+   Restyle: rounded chrome (buddy-mode spec §3).
+
+   Corners only. **Tab height is not here on purpose** - it is a JavaScript
+   constant that VS Code both paints from and lays out from, so setting it in CSS
+   moves the tabs without moving the box beneath them. `workbench/chrome.ts` has
+   the reasoning and the guard.
+
+   Written against @codingame/monaco-vscode-api 36.0.0. These are VS Code's own
+   class names, which its `exports` map exposes but does not promise to keep, so
+   everything that depends on them lives in this one block: a version bump that
+   breaks the look breaks it here and nowhere else.
+   --------------------------------------------------------------------------- */
+
+/* Tabs read as cards sitting on the bar rather than as cells cut out of it. The
+   bottom corners stay square so the active tab still joins the editor below it -
+   rounding all four is what makes a tab strip look like a row of buttons. */
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab {
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+}
+
+/* Panels. `overflow: hidden` is what actually clips the children to the radius;
+   without it a scrollbar or a selection paints back over the rounded corner.
+   The part *slots* keep their own definite box (see above) - this only rounds
+   the wrapper, so `layoutPart`'s measurements are untouched. */
+.cadre-part-host {
+  border-radius: 10px;
+}

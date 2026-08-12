@@ -32,6 +32,7 @@ import type { FileSystem } from "../fs/types.js";
 import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
 import type { WorkspaceRootSpec } from "./roots.js";
+import { applyTabHeight } from "./chrome.js";
 import { registerExplorerActions } from "./explorerActions.js";
 import { registerFileDecorations } from "./fileDecorations.js";
 import {
@@ -599,6 +600,11 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // imports only resolve inside Vite and `e2e/screenshots.spec.ts` imports the
     // scenario registry from **Node** to enumerate the scenario ids.
     await import("../editor/monacoSetup.js");
+
+    // Before initialize(), and for a harder reason than the provider below: the tab height is a
+    // constant read when a tabs control lays out, so patching it afterwards would leave whichever
+    // groups already exist at the old height. See `chrome.ts`.
+    await workbenchStartStep("tab-height", () => applyTabHeight());
 
     // Before initialize(): registerCustomProvider calls
     // checkServicesNotInitialized() and throws afterwards - which is also why this is a step: a
