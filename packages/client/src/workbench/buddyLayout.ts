@@ -181,6 +181,198 @@ export function capBuddyReferences(
 }
 
 // ---------------------------------------------------------------------------
+// Directing an open, so there is nothing to correct
+// ---------------------------------------------------------------------------
+
+/**
+ * Where an editor that is *about to* open should be sent.
+ *
+ * The enforcement below is reactive by construction: VS Code opens an editor
+ * wherever it likes (the active group, usually the left one), the loop notices and
+ * moves it, and because that move is deferred to a fresh task - which it must be,
+ * see {@link createBuddyLayout} - the user sees the tab appear on the left and jump
+ * right. Correcting it is the safety net; **not needing to correct it is the fix**,
+ * and this is the rule that says where the open should have gone.
+ */
+export type BuddyOpenTarget =
+  /** Open into this existing group. */
+  | { readonly kind: "group"; readonly groupKey: string }
+  /** The reference group does not exist yet: split, then open into what that made. */
+  | { readonly kind: "split" }
+  /** Nothing to say - let VS Code choose, exactly as it does in workbench mode. */
+  | { readonly kind: "default" };
+
+/**
+ * Which group an open should be directed at, given what is on screen.
+ *
+ * The same two rules the planner enforces, read forwards instead of backwards: a
+ * session belongs in the left group (I1), everything else in the right one (I2),
+ * and when the right one does not exist yet it is made rather than borrowed. The
+ * one case that answers "default" is a lone group holding no session: the
+ * references already have the full width (I3), so there is nothing to direct.
+ */
+export function planBuddyOpen(snapshot: BuddySnapshot, role: BuddyRole): BuddyOpenTarget {
+  const [first, second] = snapshot.groups;
+  if (!first) return { kind: "default" };
+  // Always the leftmost group, even when it is currently holding references: I1
+  // puts the session on the left, and the loop moves whatever else is there out.
+  if (role === "session") return { kind: "group", groupKey: first.key };
+  if (second) return { kind: "group", groupKey: second.key };
+  return first.editors.some((editor) => editor.sessionId !== undefined)
+    ? { kind: "split" }
+    : { kind: "default" };
+}
+
+/** The one method buddy mode decorates: `IEditorService.openEditor`. */
+export interface BuddyOpenHost {
+  openEditor(...args: unknown[]): unknown;
+}
+
+/**
+ * Everything {@link directBuddyOpens} needs from the workbench, as callbacks.
+ *
+ * Same split as the rest of this file: the decision is here and testable, the VS
+ * Code types are in `buddyLayout.workbench.ts`.
+ */
+export interface BuddyOpenDirection {
+  /**
+   * The groups as they are right now.
+   *
+   * **Must not be the enforcement loop's `snapshot()`**: that one mints editor keys
+   * into a map the loop resolves moves through, and re-taking it from inside an
+   * open would invalidate the keys of a pass that is mid-step.
+   */
+  snapshot(): BuddySnapshot;
+  /** Which group this `openEditor` argument belongs in. Anything not a session is a reference. */
+  roleOf(editor: unknown): BuddyRole;
+  /** False once the layout has degraded or been disposed; every open then passes through. */
+  enforcing(): boolean;
+  /** Make the reference group and hand back its key. `undefined` if it could not be made. */
+  splitReferenceGroup(): string | undefined;
+  /**
+   * VS Code's preferred-group value for a group key, or `undefined` if that group has gone.
+   *
+   * **An identifier, not the group object**, and the difference is a race. `openEditor`
+   * resolves the editor before it resolves the group, and that resolution can await -
+   * long enough for the reference group to be removed (the enforcement loop drops a
+   * group that is surplus while the editor is still on its way into it). VS Code looks
+   * a numeric group up at the moment it needs it and falls back to the active group
+   * when the lookup misses, which is a flash; a captured object would still be handed
+   * to `group.openEditor` after it had been disposed, which is an editor that never
+   * appears anywhere.
+   */
+  preferredGroup(groupKey: string): unknown;
+  /** A failure to *decide*. Never a failure to open - see below. */
+  report(what: string, error: unknown): void;
+}
+
+/**
+ * VS Code's own `isPreferredGroup`, which its `exports` map does not expose.
+ *
+ * `typeof obj === 'number' || isEditorGroup(obj)` in the original, with `isEditorGroup`
+ * testing a numeric `id` and the group's own methods. It is how the decoration tells
+ * "the caller named a group" (second argument) from "the caller passed options": wrong
+ * in the lenient direction and an options object is mistaken for a group, so nothing is
+ * directed; wrong in the strict direction and a deliberate `SIDE_GROUP` is overruled.
+ * Copied rather than imported, so it lives here where it can be tested without a
+ * workbench.
+ */
+export function isVsCodePreferredGroup(value: unknown): boolean {
+  if (typeof value === "number") return true;
+  if (value === null || typeof value !== "object") return false;
+  const candidate = value as { id?: unknown; openEditor?: unknown };
+  return typeof candidate.id === "number" && typeof candidate.openEditor === "function";
+}
+
+/** Reported when directing an open failed. Buddy mode then behaves as it did before. */
+export const BUDDY_UNDIRECTED = "Buddy mode could not open files straight into their group";
+
+/** Set on the wrapper, so a second install can refuse rather than stack. */
+const DIRECTED = Symbol.for("cadre.buddyDirectedOpenEditor");
+
+/**
+ * Send an open to the group buddy mode wants, instead of moving it afterwards.
+ *
+ * `IEditorService.openEditor` is decorated rather than our own call sites because
+ * **every** open funnels through it - the Explorer's, a transcript link's, a
+ * restore's - and there is no `onWillOpenEditor` to hook in 36.0.0 (neither
+ * `IEditorService` nor `IEditorGroupsService` declares one; groups expose
+ * `onDidModelChange`, `onDidActiveEditorChange` and `onWillMoveEditor`, all of
+ * which fire too late to place anything).
+ *
+ * Three properties this has to have, and all three are tested:
+ *
+ * - **Reversible.** The returned function restores the method exactly - including
+ *   the case where it was inherited from the prototype and there was no own
+ *   property to put back - and does nothing if something else has since replaced
+ *   it, rather than stamping our captured original over someone else's wrapper.
+ * - **Not stackable.** Installing over our own wrapper throws instead of nesting,
+ *   because a nested wrapper is one no uninstall can remove.
+ * - **Never fatal.** Any failure while deciding delegates to the original call
+ *   untouched and reports once: a tab that flashes and jumps is a far better
+ *   outcome than a file that will not open at all.
+ *
+ * The reactive loop stays regardless. Directing is the fast path, not a
+ * replacement for the invariants - a drag, a restore or anything that reaches a
+ * group directly still has to be corrected.
+ */
+export function directBuddyOpens(host: BuddyOpenHost, direction: BuddyOpenDirection): () => void {
+  const original = host.openEditor;
+  if (typeof original !== "function") throw new Error("IEditorService.openEditor is not a function");
+  if ((original as { [DIRECTED]?: boolean })[DIRECTED] === true) {
+    throw new Error("IEditorService.openEditor is already directed by buddy mode");
+  }
+  const previous = Object.getOwnPropertyDescriptor(host, "openEditor");
+
+  /**
+   * The group to hand VS Code, or `undefined` for "leave this call alone".
+   *
+   * A caller that named a group keeps it: `openEditor(input, SIDE_GROUP)` is a
+   * deliberate request (the markdown pane's "open to the side" is one), and
+   * overruling it here would break a feature to save a flash the loop can fix.
+   */
+  function choose(args: readonly unknown[]): unknown {
+    if (!direction.enforcing()) return undefined;
+    const [editor, second, third] = args;
+    if (third !== undefined || isVsCodePreferredGroup(second)) return undefined;
+    const target = planBuddyOpen(direction.snapshot(), direction.roleOf(editor));
+    if (target.kind === "default") return undefined;
+    const groupKey = target.kind === "split" ? direction.splitReferenceGroup() : target.groupKey;
+    if (groupKey === undefined) return undefined;
+    return direction.preferredGroup(groupKey);
+  }
+
+  function directed(this: unknown, ...args: unknown[]): unknown {
+    let group: unknown;
+    try {
+      group = choose(args);
+    } catch (error) {
+      // Reported, then forgotten: the open itself must still happen.
+      direction.report(BUDDY_UNDIRECTED, error);
+    }
+    // The third argument either way, which is the one overload-independent thing
+    // about this method: VS Code reads a preferred group from the second argument
+    // *or* the third, and we only get here when the second is not one. So the
+    // second is passed through untouched - options for a typed input, unused for
+    // an untyped one, whose options travel inside the input itself.
+    if (group === undefined) return (original as (...rest: unknown[]) => unknown).apply(host, args);
+    return (original as (...rest: unknown[]) => unknown).call(host, args[0], args[1], group);
+  }
+
+  Object.defineProperty(directed, DIRECTED, { value: true });
+  host.openEditor = directed as BuddyOpenHost["openEditor"];
+  // Assignment can silently fail - a frozen service, an accessor with no setter -
+  // and a decoration that is not installed must be reported rather than believed.
+  if (host.openEditor !== directed) throw new Error("IEditorService.openEditor could not be decorated");
+
+  return () => {
+    if (host.openEditor !== directed) return;
+    if (previous) Object.defineProperty(host, "openEditor", previous);
+    else delete (host as Partial<BuddyOpenHost>).openEditor;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Enforcement
 // ---------------------------------------------------------------------------
 
@@ -226,6 +418,15 @@ export interface BuddyLayoutOptions {
   report(what: string, error: unknown): void;
   /** A swap that could not keep its whole promise. See {@link BuddySwapReport}. */
   onSwap?(report: BuddySwapReport): void;
+  /**
+   * Enforcement has ended - disposed, or degraded (§5) - and will not resume.
+   *
+   * Called exactly once, from both paths, because {@link directBuddyOpens}'s
+   * decoration has to come off in both: a degraded layout that kept directing
+   * opens at a right group it has just collapsed would be the half-arranged
+   * window §5 exists to avoid, dressed up as a fix.
+   */
+  onStopped?(): void;
   /**
    * How a reaction is deferred off the event that provoked it. `setTimeout(0)` by
    * default, and the default is load-bearing - see {@link createBuddyLayout}.
@@ -559,6 +760,7 @@ export function createBuddyLayout(options: BuddyLayoutOptions): BuddyLayoutHandl
     stopped = true;
     unwatchWorkbench();
     unwatchSession();
+    options.onStopped?.();
     options.report(BUDDY_DEGRADED, error);
     // Swallowed here rather than in `collapse`, so `settled()` cannot be handed a
     // rejection for a failure that has already been reported once.
@@ -612,6 +814,7 @@ export function createBuddyLayout(options: BuddyLayoutOptions): BuddyLayoutHandl
       stopped = true;
       unwatchWorkbench();
       unwatchSession();
+      options.onStopped?.();
     },
   };
 }

@@ -1643,6 +1643,120 @@ test.describe("buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(corrected);
   });
 
+  /**
+   * The flash, which is the one thing a final-state assertion cannot see.
+   *
+   * Enforcement is reactive: VS Code used to open a file in the active (left) group,
+   * the loop noticed a task later and moved it right, and the user saw a tab appear
+   * on the wrong side and jump. Every assertion above passes either way, because they
+   * all read the settled layout. So this one watches group membership *across* the
+   * open and asserts the file was **never** in the left group - which is what
+   * directing the open through `IEditorService.openEditor` buys.
+   *
+   * The recording starts before the open and covers groups created during it, so the
+   * split that makes the reference group is inside the window being watched.
+   */
+  test("a file opened while working never appears in the session's group", async ({ page }) => {
+    await gotoScenario(page, "buddy-session-only");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__cadreWorkbench!.watchEditorPlacement());
+
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const placements = await page.evaluate(() => window.__cadreWorkbench!.editorPlacements());
+    const holds = (group: string[] | undefined): boolean =>
+      (group ?? []).some((editor) => editor.endsWith("sample.ts"));
+    // The recorder saw the open at all - without this the assertion below is vacuous
+    // and would pass on a file that never opened.
+    expect(placements.some((layout) => layout.some(holds))).toBe(true);
+    expect(placements.filter((layout) => holds(layout[0]))).toEqual([]);
+    // And it landed where it belongs, so "never on the left" was not bought by never
+    // opening it at all.
+    const settled = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(settled).toHaveLength(2);
+    expect(settled[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    expect(settled[1]!.typeIds).toHaveLength(1);
+  });
+
+  /**
+   * **A group must never be a clipping context**, whatever the corners cost.
+   *
+   * Rounding the seam the obvious way - `border-radius` plus `overflow: hidden` on
+   * `.editor-group-container` - shipped for a few hours and was measured: the first
+   * clipping ancestor of `.monaco-editor .overflowingContentWidgets` became the group,
+   * 453px wide in a split, so a hover, a suggest popup, parameter hints or the find
+   * widget were cut off at the seam. `textEditor.js` asks for `fixedOverflowWidgets`,
+   * but `view.js` only hoists those widgets when an `overflowWidgetsDomNode` is
+   * supplied and the workbench supplies none - they stay in the group's DOM at
+   * `position: static`, so an ancestor clip is inescapable.
+   *
+   * This walks the same path the measurement did. It is deliberately about the *DOM*
+   * rather than about a popup's pixels: a screenshot of a suggest widget would only
+   * fail when a widget happened to reach the edge, and the next person to reach for
+   * `overflow: hidden` here needs to fail immediately.
+   */
+  test("no editor group clips the editor's overflowing widgets", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const clip = await page.evaluate(() => {
+      const widgets = document.querySelector(".monaco-editor .overflowingContentWidgets");
+      if (!widgets) return { found: false } as const;
+      for (let node = widgets.parentElement; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        return {
+          found: true,
+          isGroup: node.classList.contains("editor-group-container"),
+          cls: node.className.toString(),
+          width: Math.round(node.getBoundingClientRect().width),
+        } as const;
+      }
+      return { found: true, isGroup: false, cls: "<nothing clips>", width: 0 } as const;
+    });
+
+    // The container exists in every Monaco editor, so a `false` here means the probe
+    // walked the wrong DOM rather than that the layout is fine.
+    expect(clip.found).toBe(true);
+    expect(clip).toMatchObject({ isGroup: false });
+  });
+
+  /**
+   * The seam is a gap now (see `styles.css`), and the gap is painted *over* the
+   * boundary rather than moved into it - precisely so the sash keeps its geometry.
+   * That is a claim about the split still being draggable, so it is measured: drag
+   * the sash left and the two groups' widths follow.
+   */
+  test("the gap between the groups is paint, not layout: the sash still drags", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const containers = page.locator(".monaco-workbench .part.editor .editor-group-container");
+    await expect(containers).toHaveCount(2);
+    const before = await containers.first().boundingBox();
+    /**
+     * The gap is **paint**: the two group boxes still meet, edge to edge, and the 6px
+     * of app background between them is an overlay drawn across the boundary. This is
+     * the assertion that says so - a seam built from padding, a margin or a border
+     * would separate the boxes and pass every other assertion in this file while
+     * desynchronising the sash from the edge the user sees.
+     */
+    const right = await containers.nth(1).boundingBox();
+    expect(Math.round(right!.x)).toBe(Math.round(before!.x + before!.width));
+
+    const sash = page.locator(".monaco-workbench .part.editor .monaco-sash.vertical").first();
+    const grip = await sash.boundingBox();
+    expect(grip).not.toBeNull();
+    await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip!.x + grip!.width / 2 - 120, grip!.y + grip!.height / 2, { steps: 10 });
+    await page.mouse.up();
+
+    await expect
+      .poll(async () => Math.round((await containers.first().boundingBox())!.width))
+      .toBeLessThan(Math.round(before!.width) - 100);
+  });
+
   /** I1 in the window rather than in the planner: two sessions, one session tab. */
   test("a second session takes the left group rather than adding a tab to it", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
@@ -1653,7 +1767,68 @@ test.describe("buddy mode", () => {
     // the one the user last activated - which is the half that says I1 kept the *right*
     // session rather than merely one of them.
     expect(await page.evaluate(() => window.__cadreWorkbench!.mounted())).toEqual(["session-second"]);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.panes.activeSessionId())).toBe("session-second");
+    /**
+     * **Not `panes.activeSessionId()`**, which reads the *focused* editor rather than
+     * the left group's.
+     *
+     * That assertion used to hold for a reason nobody chose: the file opened in the
+     * left group, and the correction that moved it right did so with `preserveFocus`,
+     * so focus stayed on the session it had just been taken from. Now the open is
+     * directed into the reference group (see the flash test above) and the file takes
+     * focus there - which is what opening a file into a side group does in VS Code, and
+     * what a user clicking a file in the Explorer means. Which session the left group
+     * kept is `mounted()`'s answer, and it is the claim this test is about; the focused
+     * editor is asserted below so the change is written down rather than absorbed.
+     */
+    const focused = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    expect(focused?.resource).toContain("sample.ts");
+  });
+
+  /**
+   * Leaving buddy mode gives the editor part back, **including the opens**.
+   *
+   * Directing them means buddy mode holds a decoration on `IEditorService.openEditor`
+   * for as long as it is on, so §1's "workbench mode is not modified" now depends on
+   * that decoration coming off again. The unit tests cover the restore itself; this
+   * covers the wiring from a mode switch to it, which is the link they cannot see.
+   *
+   * The mode is switched the way a user switches it - Settings → Appearance - and the
+   * discriminating step is activating the *session's* group first: in workbench mode a
+   * file opens in the active group and stays there, so a decoration still installed
+   * would show up here as the file landing on the right anyway.
+   */
+  test("leaving buddy mode stops directing opens, not only correcting them", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.openEditorDirected())).toBe(true);
+
+    await page.getByRole("button", { name: "open settings" }).click();
+    await page.getByRole("button", { name: "Workbench", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeHidden();
+    // The wrapper is *gone*, not merely quiet: an inert one left on the service would
+    // behave identically today and be indistinguishable from a bug tomorrow.
+    await expect
+      .poll(() => page.evaluate(() => window.__cadreWorkbench!.openEditorDirected()))
+      .toBe(false);
+
+    // The session's tab, so the left group is the active one when the file opens.
+    await page.locator(".tabs-container .tab", { hasText: "session-second" }).click();
+    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), "C:/work/cadre/docs/BUDGETS.md");
+
+    await expect
+      .poll(async () => {
+        const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+        return layout[0]!.typeIds.length;
+      })
+      .toBe(2);
+    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    // `.md` resolves to our own preview pane rather than to Monaco, which is why the
+    // type id is ours - the point is only that it is a *second tab in the left group*,
+    // where buddy mode would never have let one land.
+    expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor", "cadre.markdownPreview"]);
+    expect(layout[1]!.typeIds).toHaveLength(1);
   });
 
   /**
