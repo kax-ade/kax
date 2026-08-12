@@ -2688,7 +2688,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
-      const session = occupiedSession("session-mirror-no-terminal");
+      const session = occupiedSession("session-occupied-no-terminal");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, mirrorTranscriptSample());
       return renderComponent(
@@ -3129,7 +3129,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
-      const session = occupiedSession("session-mirror");
+      const session = occupiedSession("session-occupied");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, transcriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
@@ -3161,7 +3161,7 @@ export const SCENARIOS: Scenario[] = [
       // One advertised machine in the local context, so `selectLocalMachineId` resolves to it -
       // the same derivation `src/main.tsx` uses for the workbench.
       seedMachines(store, [MACHINES[0]]);
-      const session = occupiedSession("session-mirror-local");
+      const session = occupiedSession("session-occupied-local");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, mirrorTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
@@ -3180,7 +3180,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       activateRelayAccount(store);
       seedMachines(store, MACHINES);
-      const session = occupiedSession("session-mirror-remote", {
+      const session = occupiedSession("session-occupied-remote", {
         machineId: "machine-laptop",
         vendor: "codex",
         cwd: "D:/work/cadre",
