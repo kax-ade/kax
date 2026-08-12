@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { Ban, Check, X } from "lucide-react";
+import { isTypingTarget } from "../hooks/useKeybindings.js";
 
 /**
  * The element a prompt may take focus *within*.
@@ -81,13 +82,28 @@ export function PermissionPrompt({
      * direction. So focus moves only from `<body>` (nobody is anywhere) or from inside this prompt's
      * own session panel.
      */
+    /**
+     * **Never out of a field someone is typing in**, wherever it is.
+     *
+     * The scope rule below was written to stop a background pane's prompt stealing focus, and it
+     * allowed taking it from anywhere *inside* this prompt's own panel. The composer is inside that
+     * panel. So the one place focus must never be taken from was the one place the rule permitted,
+     * and it was measured doing it: a half-typed draft stayed half-typed while the rest of the
+     * sentence went to the Deny button - where its first space **activated Deny**, recording a
+     * decision the user never made, attributed to them.
+     *
+     * Deny is the conservative direction, so nothing unsafe was granted. That does not make an
+     * unmeant decision in an audit trail acceptable.
+     */
+    const typing = isTypingTarget(previous);
     const scope = container.current?.closest(`[${PROMPT_SCOPE_ATTR}]`);
     const mayTake =
-      previous === null ||
-      previous === document.body ||
-      scope === null ||
-      scope === undefined ||
-      scope.contains(previous);
+      !typing &&
+      (previous === null ||
+        previous === document.body ||
+        scope === null ||
+        scope === undefined ||
+        scope.contains(previous));
     cameFrom.current = previous instanceof HTMLElement ? previous : null;
     if (mayTake) denyButton.current?.focus();
     return () => {

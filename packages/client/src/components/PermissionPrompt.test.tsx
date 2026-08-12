@@ -28,21 +28,23 @@ describe("PermissionPrompt", () => {
   });
 
   it("moves focus to Deny, the safe default", () => {
-    const composer = document.createElement("textarea");
-    document.body.appendChild(composer);
-    composer.focus();
-    expect(document.activeElement).toBe(composer);
+    // Deliberately not a text field: see "never takes focus out of a field being typed in". What
+    // this pins is that the prompt *is* reachable, not that it may interrupt anyone.
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    expect(document.activeElement).toBe(elsewhere);
 
     pendingPrompt();
 
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" }));
-    composer.remove();
+    elsewhere.remove();
   });
 
   it("hands focus back to where it came from once decided", () => {
-    const composer = document.createElement("textarea");
-    document.body.appendChild(composer);
-    composer.focus();
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
 
     const view = pendingPrompt();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" }));
@@ -51,9 +53,9 @@ describe("PermissionPrompt", () => {
       <PermissionPrompt requestId="r-1" tool="Bash" onDecide={vi.fn()} resolution={{ name: "Ada", decision: "allow" }} />,
     );
 
-    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).toBe(elsewhere);
     expect(screen.queryByRole("alertdialog")).toBeNull(); // no longer a decision to make
-    composer.remove();
+    elsewhere.remove();
   });
 
   /**
@@ -62,9 +64,9 @@ describe("PermissionPrompt", () => {
    * for a request the gate had already refused.
    */
   it("stops being a decision, and returns focus, when the request is withdrawn", () => {
-    const composer = document.createElement("textarea");
-    document.body.appendChild(composer);
-    composer.focus();
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
 
     const view = pendingPrompt();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" }));
@@ -78,13 +80,13 @@ describe("PermissionPrompt", () => {
       />,
     );
 
-    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).toBe(elsewhere);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     // The reason, and nobody's name against it.
     expect(screen.getByRole("status").textContent).toContain("nobody answered within 600s");
     expect(screen.getByRole("status").textContent).not.toMatch(/ by /);
-    composer.remove();
+    elsewhere.remove();
   });
 
   it("does not yank focus back from somewhere the user has since moved to", () => {
@@ -130,25 +132,57 @@ describe("PermissionPrompt", () => {
     other.remove();
   });
 
-  it("still takes focus from elsewhere in its own pane", () => {
+  /**
+   * This used to unmount and re-render, which put focus back on `<body>` before the effect ran - so
+   * it asserted the body case under a name about the pane case, and passed no matter what the scope
+   * rule did. `rerender` keeps the focused node, which is what makes both of these mean something.
+   */
+  it("still takes focus from a non-typing element in its own pane", () => {
     const view = render(
       <div {...{ [PROMPT_SCOPE_ATTR]: "session-mine" }}>
-        <textarea aria-label="composer" />
+        <button type="button">open diff</button>
+      </div>,
+    );
+    const other = view.getByRole("button", { name: "open diff" });
+    other.focus();
+    expect(document.activeElement).toBe(other);
+
+    view.rerender(
+      <div {...{ [PROMPT_SCOPE_ATTR]: "session-mine" }}>
+        <button type="button">open diff</button>
         <PermissionPrompt requestId="r-4" tool="Bash" onDecide={vi.fn()} />
+      </div>,
+    );
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Deny" }));
+  });
+
+  it("never takes focus out of a field being typed in, even in its own pane", () => {
+    const view = render(
+      <div {...{ [PROMPT_SCOPE_ATTR]: "session-mine" }}>
+        <textarea aria-label="composer" defaultValue="half a sen" />
       </div>,
     );
     const composer = view.getByLabelText("composer");
     composer.focus();
-    // Re-render so the effect runs with focus inside the pane.
-    view.unmount();
 
-    const second = render(
+    view.rerender(
       <div {...{ [PROMPT_SCOPE_ATTR]: "session-mine" }}>
-        <textarea aria-label="composer" />
-        <PermissionPrompt requestId="r-4" tool="Bash" onDecide={vi.fn()} />
+        <textarea aria-label="composer" defaultValue="half a sen" />
+        <PermissionPrompt requestId="r-5" tool="Bash" onDecide={vi.fn()} />
       </div>,
     );
-    expect(document.activeElement).toBe(second.getByRole("button", { name: "Deny" }));
+
+    /**
+     * The scope rule permitted this, because the composer is inside the prompt's own panel - so the
+     * one place focus must never leave was the one place it was allowed to leave. Measured in the
+     * shipping app before the fix: a draft stopped at "half a sen" while the rest of the sentence
+     * went to the Deny button, where its first **space activated Deny** - recording a decision the
+     * user never made, against their name. Deny is the conservative direction, so nothing unsafe was
+     * granted; that does not make an unmeant decision in an audit trail acceptable.
+     */
+    expect(document.activeElement).toBe(composer);
+    // Still announced, still reachable - only the grab is withheld.
+    expect(view.getByRole("alertdialog")).toBeDefined();
   });
 
   it("gives two prompts on the same page distinct ids", () => {
