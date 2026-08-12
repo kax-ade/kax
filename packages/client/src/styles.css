@@ -177,3 +177,220 @@
 .cadre-part-host {
   border-radius: var(--radius-lg);
 }
+
+/* ---------------------------------------------------------------------------
+   Editor groups: a split is two cards, not one box with a line down it.
+
+   Also @codingame/monaco-vscode-api 36.0.0, and part of the same block for the
+   same reason - `.editor-group-container`, `.monaco-split-view2` and
+   `.split-view-view` are VS Code's own class names.
+
+   `.cadre-part-host`'s radius rounds the *outside* of the editor part, so the
+   two groups buddy mode makes met at a square, hairline seam. Three rules fix
+   that: round each group, paint a gap over the seam, and put the app background
+   behind both so the clipped corners and the gap read as the same empty space.
+
+   **Nothing here changes a measured box, and that is the whole design.** VS
+   Code's grid sizes a group from JavaScript - `EditorGroupView.layout` is
+   *handed* a width and height by the split view rather than reading the DOM -
+   so padding, a margin or a border that shrank the container would leave the
+   group's own contents laid out at the old size, overflowing into the gap, with
+   the sash still dragging the old boundary. The gap is therefore an overlay
+   painted *over* the boundary: same boxes, same sash geometry, same drag.
+
+   The overlay is VS Code's own mechanism. `.monaco-split-view2.separator-border`
+   already paints a 1px `::before` at the leading edge of every view but the
+   first (that hairline is what is there today, from `editorGroup.border`); these
+   rules widen it to the gap, paint it in the app background, and add the
+   trailing half so the gap is centred on the boundary rather than eating one
+   group's edge. They are written to stand alone - full geometry, not a colour
+   override - so the gap survives a theme whose `editorGroup.border` is
+   transparent and the class is absent.
+
+   **`.editor-group-container` must never be a clipping context**, and that is the
+   whole reason the corners are done the long way below. The obvious rule -
+   `border-radius` plus `overflow: hidden` on the group - was written first and
+   measured: the first clipping ancestor of `.monaco-editor
+   .overflowingContentWidgets` became the group itself, 453px wide in a split,
+   so hover, suggest, parameter hints and the find widget were cut off at the
+   seam instead of at the editor part. `textEditor.js` asks for
+   `fixedOverflowWidgets: true`, but `view.js` only hoists those widgets out of
+   the editor when an `overflowWidgetsDomNode` is supplied, and the workbench
+   supplies none - they stay in the group's DOM, `position` computes to `static`,
+   and there is no escape from an ancestor clip. The warning above
+   `#workbench.monaco-workbench` is the same failure in a different part: it
+   looks like "the popup is broken", not like a CSS bug.
+
+   So each corner is painted by the element that *already* clips there, and the
+   group keeps `overflow: visible`:
+
+   - **top** - `> .title`, VS Code's own tab bar, which carries the header
+     background and already has `overflow: hidden` of its own;
+   - **bottom** - the pane and its background boxes, ending at `.monaco-editor >
+     .overflow-guard`, which also already clips and which the overflow widgets
+     are deliberately *outside* of (that is what the guard is for).
+
+   A radius with no `overflow` still rounds an element's own background, which is
+   what rounds the empty group and the pane wrappers; only the innermost element
+   whose children paint into the corner needs the clip, and in both cases VS Code
+   put one there already. `e2e/workbench.spec.ts` walks up from the widget
+   container and fails if a group ever becomes the first clipper again. */
+.monaco-workbench .part.editor > .content {
+  /* Half of it goes either side of the boundary. **Fixed, not derived from the
+     radius scale the corners use**, because this is a gap and the gaps it has to
+     agree with are fixed: `AppShell` spaces the rail, the sidebar and the editor
+     part with `gap-1.5`/`p-1.5` (6px). A radius-derived seam would be wider than
+     every other gap in the window under a rounder theme, which is the opposite of
+     reading like the rest of the chrome. */
+  --cadre-editor-seam: 6px;
+  /* What the rounded corners and the gap reveal. The group containers paint the
+     editor background over all of it but the corners. */
+  background: var(--background);
+}
+
+/* The group's own background - what an empty group shows - and **no `overflow`**. */
+.monaco-workbench .part.editor > .content .editor-group-container {
+  border-radius: var(--radius-lg);
+}
+
+/* Top corners: the tab bar paints them, and clips its own tabs to them. */
+.monaco-workbench .part.editor > .content .editor-group-container > .title {
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
+/* Bottom corners, down the chain of boxes that paint the pane's background. Each
+   of these fills the group's width and ends at its bottom edge, so each would
+   square off the corner the one above it just rounded. `> *` is the pane itself
+   (a Monaco editor, a diff editor, one of our React panes) and deliberately goes
+   no deeper: the two editors *inside* a diff do not touch the group's corners,
+   and rounding them would put a notch in the middle of it. */
+.monaco-workbench .part.editor > .content .editor-group-container > .editor-container,
+.monaco-workbench .part.editor > .content .editor-group-container > .editor-container > .editor-instance,
+.monaco-workbench .part.editor > .content .editor-group-container > .editor-container > .editor-instance > * {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+}
+
+/* The one clip, and it is one VS Code already made: `.overflow-guard` is the box
+   the editor's lines, minimap and scrollbars are cut to, and the overflowing
+   content widgets are its siblings rather than its children - which is precisely
+   why rounding it costs no popup. */
+.monaco-workbench
+  .part.editor
+  > .content
+  .editor-group-container
+  > .editor-container
+  > .editor-instance
+  > .monaco-editor
+  > .overflow-guard {
+  border-bottom-left-radius: var(--radius-lg);
+  border-bottom-right-radius: var(--radius-lg);
+}
+
+/* Columns: half the gap on the trailing edge of one group, half on the leading
+   edge of the next. `pointer-events: none` and VS Code's own `z-index: 5` keep
+   the sash (z-index 35, and a sibling of these views) both above the gap and
+   the thing the mouse reaches, so the split still drags.
+
+   `.monaco-grid-branch-node >` is what keeps this to the *grid of groups*.
+   `.monaco-split-view2` is a generic widget, and an editor that used one for its
+   own contents would otherwise get 6px of app background painted through the
+   middle of it. Every split view the grid owns is a branch node's direct child
+   (`gridview.js`: `new SplitView(this.element)` on a `.monaco-grid-branch-node`),
+   including the nested ones a 2x2 arrangement makes, so nothing the grid draws is
+   lost by the narrowing. */
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.horizontal
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:first-child)::before,
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.horizontal
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: calc(var(--cadre-editor-seam) / 2);
+  z-index: 5;
+  pointer-events: none;
+  background: var(--background);
+}
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.horizontal
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:first-child)::before {
+  left: 0;
+}
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.horizontal
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:last-child)::after {
+  right: 0;
+}
+
+/* Rows. Buddy mode never makes one (§2: at most two groups, side by side), but
+   workbench mode does and shares this stylesheet - a gap on one axis only would
+   be the seam defect again for anyone who splits down. */
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.vertical
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:first-child)::before,
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.vertical
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: calc(var(--cadre-editor-seam) / 2);
+  z-index: 5;
+  pointer-events: none;
+  background: var(--background);
+}
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.vertical
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:first-child)::before {
+  top: 0;
+}
+.monaco-workbench
+  .part.editor
+  > .content
+  .monaco-grid-branch-node
+  > .monaco-split-view2.vertical
+  > .monaco-scrollable-element
+  > .split-view-container
+  > .split-view-view:not(:last-child)::after {
+  bottom: 0;
+}

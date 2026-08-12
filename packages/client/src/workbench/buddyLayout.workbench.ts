@@ -13,10 +13,14 @@
 
 import type { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
+  BUDDY_UNDIRECTED,
   createBuddyLayout,
+  directBuddyOpens,
   type BuddyEditor,
   type BuddyLayoutHandle,
   type BuddyMemoryStore,
+  type BuddyOpenDirection,
+  type BuddyOpenHost,
   type BuddySnapshot,
   type BuddySwapReport,
   type BuddyWorkbench,
@@ -107,11 +111,24 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     return groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[];
   }
 
+  /**
+   * The session an editor *is*, if it is one.
+   *
+   * Read off the resource rather than off the class, so it answers for an untyped
+   * input (`{ resource }`) as well as for a live `SessionEditorInput` - which is
+   * what {@link BuddyOpenDirection.roleOf} is handed, and it can be either.
+   */
+  function sessionIdOf(editor: EditorLike | undefined): string | undefined {
+    const resource = editor?.resource;
+    if (!resource || typeof (resource as { scheme?: unknown }).scheme !== "string") return undefined;
+    return sessionRefFromResource(resource)?.sessionId;
+  }
+
   function describe(editor: EditorLike, group: GroupLike, index: number): BuddyEditor {
     const resource = editor.resource?.toString();
     const key = `${group.id}::${index}::${resource ?? editor.typeId ?? "editor"}`;
     byKey.set(key, { group, editor });
-    const sessionId = editor.resource ? sessionRefFromResource(editor.resource)?.sessionId : undefined;
+    const sessionId = sessionIdOf(editor);
     const dirty = editor.isDirty?.() === true ? { dirty: true as const } : {};
     // A session editor's resource is identity, never storage (see `panes.tsx`), so it
     // is deliberately not carried into the memory: I4 remembers references, and a
@@ -178,15 +195,70 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   };
 
   live?.dispose();
+  let undirect: (() => void) | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
     activeSessionId: deps.activeSessionId,
     watchActiveSession: deps.watchActiveSession,
     report: deps.report,
+    onStopped() {
+      undirect?.();
+      undirect = undefined;
+    },
     ...(deps.onSwap ? { onSwap: deps.onSwap } : {}),
   });
   live = handle;
+
+  const direction: BuddyOpenDirection = {
+    /**
+     * A second, keyless read of the groups - **not** `workbench.snapshot()`.
+     *
+     * That one clears and refills `byKey`, which the enforcement loop resolves its
+     * moves through between taking a snapshot and applying a step. An open can land
+     * in that window (it is what the loop is reacting to), and re-keying underneath
+     * it would make `moveEditor` find nothing and drop a correction silently. This
+     * needs group order and "does this group hold a session" and nothing else.
+     */
+    snapshot() {
+      return {
+        groups: orderedGroups().map((group) => ({
+          key: String(group.id),
+          editors: group.editors.map((editor, index) => {
+            const sessionId = sessionIdOf(editor);
+            return { key: `${group.id}::${index}`, ...(sessionId === undefined ? {} : { sessionId }) };
+          }),
+        })),
+      };
+    },
+    roleOf: (editor) => (sessionIdOf(editor as EditorLike | undefined) === undefined ? "reference" : "session"),
+    enforcing: () => handle.enforcing(),
+    splitReferenceGroup() {
+      const [first] = orderedGroups();
+      if (!first) return undefined;
+      // The same split the loop would have made a task later (`addReferenceGroup`),
+      // made now so the editor can be opened into it rather than moved into it.
+      const added = groupsService.addGroup(first as never, GroupDirection.RIGHT) as unknown as
+        | GroupLike
+        | undefined;
+      return added === undefined ? undefined : String(added.id);
+    },
+    // The id rather than the group - see `BuddyOpenDirection.preferredGroup`. Looked up
+    // here so a key for a group that has already gone answers "nothing to direct"
+    // rather than handing VS Code a number it will fall back from.
+    preferredGroup: (groupKey) => orderedGroups().find((group) => String(group.id) === groupKey)?.id,
+    report: deps.report,
+  };
+  try {
+    undirect = directBuddyOpens(editorService as unknown as BuddyOpenHost, direction);
+  } catch (error) {
+    // Not fatal, by design: without the decoration every open still lands, and the
+    // enforcement loop still moves it to where it belongs. The user sees the flash
+    // this was meant to remove, which is a much smaller failure than an editor that
+    // cannot be opened at all.
+    deps.report(BUDDY_UNDIRECTED, error);
+  }
+
   return {
     settled: () => handle.settled(),
     enforcing: () => handle.enforcing(),

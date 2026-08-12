@@ -17,12 +17,18 @@ import { describe, expect, it, vi } from "vitest";
 import {
   BUDDY_DEGRADED,
   BUDDY_REFERENCE_CAP,
+  BUDDY_UNDIRECTED,
   capBuddyReferences,
   createBuddyLayout,
+  directBuddyOpens,
+  isVsCodePreferredGroup,
   planBuddyLayout,
+  planBuddyOpen,
   type BuddyEditor,
   type BuddyMemoryStore,
+  type BuddyOpenDirection,
   type BuddyReferenceMemory,
+  type BuddyRole,
   type BuddySnapshot,
   type BuddySwapReport,
   type BuddyWorkbench,
@@ -157,6 +163,298 @@ describe("planBuddyLayout", () => {
       ["file:/a.ts", "file:/b.ts", "file:/c.ts"],
     ]);
     expect(planBuddyLayout(applied, "s-1").settled).toBe(true);
+  });
+});
+
+/**
+ * Directing an open, which is the half that keeps a new tab from *flashing* in the
+ * left group before the loop below moves it right.
+ *
+ * The rule is tested here; that VS Code's own opens go through the decorated method
+ * is `e2e/workbench.spec.ts`'s job, because it is a claim about VS Code rather than
+ * about us.
+ */
+describe("planBuddyOpen", () => {
+  it("sends a session to the leftmost group (I1)", () => {
+    expect(planBuddyOpen(snapshot([session("s-1")], [file("/a.ts")]), "session")).toEqual({
+      kind: "group",
+      groupKey: "g0",
+    });
+  });
+
+  /**
+   * The left group is the session's *destination*, not a description of what is in
+   * it: a window still holding references on the left is one the loop is about to
+   * rearrange, and sending the session anywhere else would add a second correction.
+   */
+  it("sends a session left even when the left group is holding references", () => {
+    expect(planBuddyOpen(snapshot([file("/a.ts")], [file("/b.ts")]), "session")).toEqual({
+      kind: "group",
+      groupKey: "g0",
+    });
+  });
+
+  it("sends a file to the right group when there is one (I2)", () => {
+    expect(planBuddyOpen(snapshot([session("s-1")], [file("/a.ts")]), "reference")).toEqual({
+      kind: "group",
+      groupKey: "g1",
+    });
+  });
+
+  it("splits when the only group is the session's", () => {
+    expect(planBuddyOpen(snapshot([session("s-1")]), "reference")).toEqual({ kind: "split" });
+  });
+
+  /** I3: the references already have the whole part, so there is nothing to direct. */
+  it("says nothing when the only group is already the reference group", () => {
+    expect(planBuddyOpen(snapshot([file("/a.ts")]), "reference")).toEqual({ kind: "default" });
+    expect(planBuddyOpen(snapshot([]), "reference")).toEqual({ kind: "default" });
+  });
+
+  it("says nothing about an editor part with no groups at all", () => {
+    expect(planBuddyOpen({ groups: [] }, "session")).toEqual({ kind: "default" });
+    expect(planBuddyOpen({ groups: [] }, "reference")).toEqual({ kind: "default" });
+  });
+});
+
+/**
+ * The predicate that decides whether the caller already named a group.
+ *
+ * A copy of VS Code's `isPreferredGroup`, and the reason it is tested at all is that
+ * it is a copy: too lenient and an options object is read as a group, so nothing is
+ * ever directed; too strict and an `IEditorGroup` passed by a caller who meant it is
+ * overruled. The object case is the one no other test in this repo reaches - every
+ * call site here passes `SIDE_GROUP`, a number.
+ */
+describe("isVsCodePreferredGroup", () => {
+  it("accepts the numbers VS Code uses for groups", () => {
+    expect(isVsCodePreferredGroup(0)).toBe(true);
+    expect(isVsCodePreferredGroup(3)).toBe(true);
+    // ACTIVE_GROUP, SIDE_GROUP, AUX_WINDOW_GROUP.
+    expect(isVsCodePreferredGroup(-1)).toBe(true);
+    expect(isVsCodePreferredGroup(-2)).toBe(true);
+    expect(isVsCodePreferredGroup(-3)).toBe(true);
+  });
+
+  it("accepts a group object, which is what an `IEditorGroup` argument looks like", () => {
+    expect(isVsCodePreferredGroup({ id: 2, openEditor: () => {}, editors: [] })).toBe(true);
+  });
+
+  it("rejects the editor options that share the argument position", () => {
+    expect(isVsCodePreferredGroup({ pinned: true, preserveFocus: true })).toBe(false);
+    expect(isVsCodePreferredGroup({ index: 0 })).toBe(false);
+    // An object with an id but no group behaviour is not a group - an editor input, say.
+    expect(isVsCodePreferredGroup({ id: 1 })).toBe(false);
+    expect(isVsCodePreferredGroup(undefined)).toBe(false);
+    expect(isVsCodePreferredGroup(null)).toBe(false);
+    expect(isVsCodePreferredGroup("SIDE_GROUP")).toBe(false);
+  });
+});
+
+/**
+ * The decoration itself: it has to direct, it has to keep out of the way of a caller
+ * that named its own group, and above all it has to come off cleanly.
+ */
+describe("directBuddyOpens", () => {
+  /** `openEditor` on the prototype, as VS Code's `EditorService` has it - see the restore test. */
+  class FakeEditorService {
+    calls: unknown[][] = [];
+    openEditor(...args: unknown[]): unknown {
+      this.calls.push(args);
+      return "opened";
+    }
+  }
+
+  function direction(
+    groups: BuddySnapshot,
+    overrides: Partial<BuddyOpenDirection> = {},
+  ): BuddyOpenDirection & { splits: number } {
+    const base = {
+      splits: 0,
+      snapshot: () => groups,
+      roleOf: (editor: unknown) =>
+        ((editor as { sessionId?: string } | undefined)?.sessionId === undefined
+          ? "reference"
+          : "session") as BuddyRole,
+      enforcing: () => true,
+      splitReferenceGroup(): string | undefined {
+        base.splits += 1;
+        return "g-split";
+      },
+      preferredGroup: (groupKey: string) => `id-of-${groupKey}`,
+      report: () => {},
+    };
+    return Object.assign(base, overrides);
+  }
+
+  const split = snapshot([session("s-1")], [file("/a.ts")]);
+
+  it("opens a file into the reference group instead of wherever VS Code would", () => {
+    const service = new FakeEditorService();
+    directBuddyOpens(service, direction(split));
+
+    service.openEditor({ resource: "cadre://machine/b.ts" });
+
+    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }, undefined, "id-of-g1"]]);
+  });
+
+  it("opens a session into the left group", () => {
+    const service = new FakeEditorService();
+    directBuddyOpens(service, direction(split));
+
+    service.openEditor({ sessionId: "s-2" }, { pinned: true });
+
+    expect(service.calls).toEqual([[{ sessionId: "s-2" }, { pinned: true }, "id-of-g0"]]);
+  });
+
+  it("splits first when the reference group does not exist yet", () => {
+    const service = new FakeEditorService();
+    const deps = direction(snapshot([session("s-1")]));
+    directBuddyOpens(service, deps);
+
+    service.openEditor({ resource: "cadre://machine/a.ts" });
+
+    expect(deps.splits).toBe(1);
+    expect(service.calls[0]?.[2]).toBe("id-of-g-split");
+  });
+
+  /**
+   * A caller that named a group meant it - the markdown pane's "open to the side"
+   * passes `SIDE_GROUP` - so both argument positions VS Code reads a group from are
+   * left alone. The loop is still there if that turns out to break an invariant.
+   */
+  it("leaves a call that named its own group untouched", () => {
+    const service = new FakeEditorService();
+    directBuddyOpens(service, direction(split));
+
+    service.openEditor({ resource: "cadre://machine/b.ts" }, -2);
+    service.openEditor({ typeId: "text" }, { pinned: true }, -2);
+    // An `IEditorGroup` in the same position, which is the other half of VS Code's
+    // own `isPreferredGroup` and the half no call site in this app exercises.
+    const group = { id: 7, openEditor: () => {} };
+    service.openEditor({ resource: "cadre://machine/c.ts" }, group);
+
+    expect(service.calls).toEqual([
+      [{ resource: "cadre://machine/b.ts" }, -2],
+      [{ typeId: "text" }, { pinned: true }, -2],
+      [{ resource: "cadre://machine/c.ts" }, group],
+    ]);
+  });
+
+  it("passes every open through once buddy mode has stopped enforcing", () => {
+    const service = new FakeEditorService();
+    directBuddyOpens(service, direction(split, { enforcing: () => false }));
+
+    service.openEditor({ resource: "cadre://machine/b.ts" });
+
+    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+  });
+
+  /** §5's rule applied to the fast path: a flash is a far better failure than no editor. */
+  it("still opens - and reports once - when deciding throws", () => {
+    const service = new FakeEditorService();
+    const report = vi.fn();
+    directBuddyOpens(
+      service,
+      direction(split, {
+        snapshot: () => {
+          throw new Error("no groups service");
+        },
+        report,
+      }),
+    );
+
+    expect(service.openEditor({ resource: "cadre://machine/b.ts" })).toBe("opened");
+    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+    expect(report).toHaveBeenCalledWith(BUDDY_UNDIRECTED, expect.any(Error));
+  });
+
+  /**
+   * Reversibility, and the reason it is not `service.openEditor = original`:
+   * `EditorService` carries the method on its **prototype**, so restoring by
+   * assignment would leave an own property behind that shadows every future
+   * prototype - a wrapper by another name.
+   */
+  it("restores the method exactly, leaving no own property behind", () => {
+    const service = new FakeEditorService();
+    expect(Object.hasOwn(service, "openEditor")).toBe(false);
+
+    const undirect = directBuddyOpens(service, direction(split));
+    expect(Object.hasOwn(service, "openEditor")).toBe(true);
+    undirect();
+
+    expect(Object.hasOwn(service, "openEditor")).toBe(false);
+    service.openEditor({ resource: "cadre://machine/b.ts" });
+    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+  });
+
+  it("restores an own property that was there before it", () => {
+    const service = new FakeEditorService();
+    const own = function own(this: unknown, ...args: unknown[]): unknown {
+      service.calls.push(["own", ...args]);
+      return "own";
+    };
+    service.openEditor = own;
+
+    const undirect = directBuddyOpens(service, direction(split));
+    undirect();
+
+    expect(service.openEditor).toBe(own);
+  });
+
+  it("refuses to stack a second decoration rather than nesting one it cannot remove", () => {
+    const service = new FakeEditorService();
+    const undirect = directBuddyOpens(service, direction(split));
+
+    expect(() => directBuddyOpens(service, direction(split))).toThrow(/already directed/);
+
+    undirect();
+    expect(Object.hasOwn(service, "openEditor")).toBe(false);
+  });
+
+  /** Someone else got there after us; our captured original is stale, so leave theirs. */
+  it("does not stamp over a replacement installed after it", () => {
+    const service = new FakeEditorService();
+    const undirect = directBuddyOpens(service, direction(split));
+    const later = function later(): unknown {
+      return "later";
+    };
+    service.openEditor = later;
+
+    undirect();
+
+    expect(service.openEditor).toBe(later);
+  });
+
+  /**
+   * A decoration that did not take must not be *believed*, and the two ways it can
+   * fail need different guards: a read-only property throws on assignment under ESM's
+   * strict mode, while an accessor that swallows the write does not - so the install
+   * reads the property back rather than trusting the assignment. Either way the
+   * caller sees a throw, reports it, and buddy mode falls back to correcting opens.
+   */
+  it("throws rather than pretending when the assignment is refused", () => {
+    const service = new FakeEditorService();
+    Object.defineProperty(service, "openEditor", {
+      configurable: true,
+      writable: false,
+      value: service.openEditor.bind(service),
+    });
+
+    expect(() => directBuddyOpens(service, direction(split))).toThrow(TypeError);
+  });
+
+  it("throws rather than pretending when the assignment is silently swallowed", () => {
+    const service = new FakeEditorService();
+    const kept = service.openEditor.bind(service);
+    Object.defineProperty(service, "openEditor", {
+      configurable: true,
+      get: () => kept,
+      set: () => {},
+    });
+
+    expect(() => directBuddyOpens(service, direction(split))).toThrow(/could not be decorated/);
+    expect(service.openEditor).toBe(kept);
   });
 });
 
@@ -316,6 +614,7 @@ function start(
     memory?: BuddyMemoryStore;
     report?: (what: string, error: unknown) => void;
     onSwap?: (report: BuddySwapReport) => void;
+    onStopped?: () => void;
     now?: () => number;
     cap?: number;
   } = {},
@@ -331,6 +630,7 @@ function start(
       return () => listeners.delete(listener);
     },
     report: options.report ?? (() => {}),
+    ...(options.onStopped ? { onStopped: options.onStopped } : {}),
     ...(options.onSwap ? { onSwap: options.onSwap } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.cap === undefined ? {} : { cap: options.cap }),
@@ -676,6 +976,36 @@ describe("createBuddyLayout", () => {
 
     expect(workbench.opened).toEqual([]);
     expect(handle.enforcing()).toBe(false);
+  });
+
+  /**
+   * `onStopped` is what takes {@link directBuddyOpens}'s decoration off, so both ways
+   * enforcement can end have to fire it - **once**. A degrade that kept directing
+   * opens at a reference group it has just collapsed would be a half-arranged window
+   * wearing a fix's clothes, and a dispose that left the wrapper installed would have
+   * buddy mode still steering a workbench-mode window.
+   */
+  it("says when it has stopped, on dispose and on degrading, and only once", async () => {
+    const disposed = new FakeWorkbench();
+    disposed.open(session("s-1"));
+    const onDispose = vi.fn();
+    const { handle } = start(disposed, { activeSessionId: "s-1", onStopped: onDispose });
+    await handle.settled();
+    handle.dispose();
+    handle.dispose();
+    expect(onDispose).toHaveBeenCalledTimes(1);
+
+    const degrading = new FakeWorkbench();
+    degrading.refuseMoves = true;
+    degrading.open(session("s-1"));
+    degrading.open(file("/a.ts"));
+    const onDegrade = vi.fn();
+    const degraded = start(degrading, { activeSessionId: "s-1", onStopped: onDegrade });
+    await degraded.handle.settled();
+    expect(degraded.handle.enforcing()).toBe(false);
+    expect(onDegrade).toHaveBeenCalledTimes(1);
+    degraded.handle.dispose();
+    expect(onDegrade).toHaveBeenCalledTimes(1);
   });
 
   it("stops reacting once disposed, leaving the groups as they are", async () => {

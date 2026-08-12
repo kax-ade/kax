@@ -164,6 +164,29 @@ declare global {
       /** Which editor types are open, per group, left to right. The mode is visible in this. */
       editorLayout(): Promise<{ typeIds: string[] }[]>;
       /**
+       * Start recording **where every editor is, on every change**, until the page goes.
+       *
+       * The flash buddy mode used to have - a file opening in the left group and jumping
+       * right a task later - is invisible to any assertion about the final layout, which
+       * is settled and correct either way. It is only visible *across* the open, so this
+       * records a placement per group-model event and {@link editorPlacements} hands back
+       * the whole sequence: a tab that was ever in the wrong group left a frame behind.
+       *
+       * Calling it again resets the log, and it subscribes to groups added later - the
+       * split that makes the reference group is itself part of the open being watched.
+       */
+      watchEditorPlacement(): Promise<void>;
+      /** Every recorded placement since {@link watchEditorPlacement}, groups left to right. */
+      editorPlacements(): Promise<string[][][]>;
+      /**
+       * Whether buddy mode's decoration is currently on `IEditorService.openEditor`.
+       *
+       * The only way to see a *leaked* wrapper from a test: one that is still installed
+       * but inert reads exactly like no wrapper at all through behaviour, so leaving
+       * buddy mode is checked against the live service rather than against what it does.
+       */
+      openEditorDirected(): Promise<boolean>;
+      /**
        * Wait for buddy mode's arrangement to finish. Resolves immediately in workbench mode.
        *
        * Every buddy assertion needs it: the enforcement reacts to an open, so "the file is
@@ -1131,6 +1154,8 @@ function WorkbenchBoot({
       const panes = await import("../workbench/panes.js");
       const history = await import("../workbench/history.js");
       let pinned = scenarioWorkspaceSource();
+      /** Filled by `watchEditorPlacement`; see its comment. */
+      let placements: string[][][] = [];
       window.__cadreWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
@@ -1207,6 +1232,57 @@ function WorkbenchBoot({
         async buddySettled() {
           const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
           await buddyLayoutSettled();
+        },
+        async watchEditorPlacement() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const groups = await api.getService(api.IEditorGroupsService);
+          type WatchedGroup = {
+            readonly editors: readonly { typeId?: string; resource?: { toString(): string } }[];
+            onDidModelChange(listener: () => void): { dispose(): void };
+            onDidActiveEditorChange(listener: () => void): { dispose(): void };
+          };
+          const service = groups as unknown as {
+            readonly groups: readonly WatchedGroup[];
+            onDidAddGroup(listener: (group: WatchedGroup) => void): { dispose(): void };
+          };
+          placements = [];
+          const record = (): void => {
+            placements.push(
+              groups.getGroups(api.GroupsOrder.GRID_APPEARANCE).map((group) =>
+                (group as unknown as WatchedGroup).editors.map(
+                  (editor) => editor.resource?.toString() ?? editor.typeId ?? "",
+                ),
+              ),
+            );
+          };
+          const attached = new Set<WatchedGroup>();
+          const attach = (group: WatchedGroup): void => {
+            if (attached.has(group)) return;
+            attached.add(group);
+            group.onDidModelChange(record);
+            group.onDidActiveEditorChange(record);
+          };
+          for (const group of service.groups) attach(group);
+          // A group added *during* the open has to be watched from the moment it
+          // exists: directing a file into a freshly split group is exactly the case
+          // this test is about, and a recorder that only knew the groups it started
+          // with would see nothing and pass.
+          service.onDidAddGroup((group) => {
+            attach(group);
+            record();
+          });
+          record();
+        },
+        async editorPlacements() {
+          return placements;
+        },
+        async openEditorDirected() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const editorService = await api.getService(api.IEditorService);
+          const open = (editorService as unknown as { openEditor: Record<symbol, unknown> }).openEditor;
+          // The marker `directBuddyOpens` stamps on its wrapper. An own-property test
+          // would answer "someone decorated this", which is a different question.
+          return open[Symbol.for("cadre.buddyDirectedOpenEditor")] === true;
         },
         async editorLayout() {
           const api = await import("@codingame/monaco-vscode-api");
