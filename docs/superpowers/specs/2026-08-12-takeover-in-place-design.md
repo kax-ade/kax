@@ -1,156 +1,145 @@
-# Take-over in place: adopt a session rather than fork it
+# Take-over in place: adopt on intent, not as a ritual
 
-Status: design (revised after independent review — the first draft was unsound)
+Status: design (revised twice — first draft was unsound; second gained the implicit trigger)
 Date: 2026-08-12
-Scope: `packages/daemon`, `packages/protocol`, `packages/adapter`
+Scope: `packages/daemon`, `packages/protocol`, `packages/adapter`, `packages/client`
 
 ## 1. What happens today, and why
 
-`SessionManager.takeover` (`manager.ts:1866`) mints a **new session id** and forked-resumes:
+`SessionManager.takeover` (`manager.ts:1866`) mints a **new session id** and forked-resumes,
+so taking over a session you started in your own terminal leaves **two entries** and forks the
+history into a second transcript. It predates PTY mode, when the SDK adapter was the only
+option and could not continue an interactive session in place. `cadre run claude` removed that
+constraint: `--resume <id>` under a PTY writes to the pinned id.
 
-```ts
-const newId = this.newId();
-const args = summary.vendor === "claude"
-  ? { resume: resumeId, forkSession: true, sessionId: newId }
-  : { resumeThreadId: resumeId };          // Codex has no fork
-```
+## 2. The trigger: intent, not a button
 
-So taking over a session you started in your own terminal leaves **two entries** and forks the
-history into a second transcript. Take-over predates PTY mode, when the SDK adapter was the
-only option and could not continue an interactive session in place. That constraint is gone:
-`cadre run claude` demonstrated `--resume <id>` under a PTY writing to the pinned id.
+Take-over is not a thing a user should have to *decide to do*. It is what must happen before
+the thing they actually asked for. So it fires on **write intent** against a mirror:
 
-## 2. The correction the review forced
+- **sending the first message**, and
+- **switching it to the terminal view** for the first time.
 
-The first draft claimed a liveness check could make adoption safe. **It cannot**, and the
-reasons are structural rather than fixable by ordering:
+Both currently fail — `session.input` on a mirror is refused, and the terminal view is offered
+only for a `pty` binding. Instead of refusing, the daemon adopts and then performs the
+requested action. The user asked to talk to the session; they get to talk to the session.
 
-- **`enqueueRebind` cannot help.** It serialises *CADRE's own* rebinds to guarantee one live
-  process per session id. The process being checked here is one **CADRE never started**, so
-  invariant I1's mechanism does not reach it.
-- **The window cannot be closed.** Between reading the registry and Claude opening the
-  transcript there is an interval no amount of "check later" removes. A second scan detects a
-  collision *after* a write may already have happened.
-- **And the window is not the main problem.** Adoption does not revoke the human's ability to
-  run `claude --resume <id>` **afterwards**. Even a perfect check at spawn time says nothing
-  about five minutes later.
+The explicit control does not disappear — it becomes the **contested** path (§4), and remains
+available for someone who wants to adopt without yet writing.
+
+## 3. What the check can and cannot establish
+
+The first draft claimed a liveness check makes adoption safe. It does not, and the reasons are
+structural:
+
+- **`enqueueRebind` cannot help.** It serialises *CADRE's own* rebinds; the process in question
+  is one CADRE never started, so invariant I1's mechanism does not reach it.
+- **The window cannot be closed.** Between reading the registry and the CLI opening the
+  transcript there is an interval no re-check removes.
+- **The window is not even the main risk.** Adoption does not stop the human running
+  `claude --resume <id>` afterwards.
 - **"21 of 21 pids alive" measures freshness, not completeness.** It proves those entries were
-  not stale. It does **not** prove every live session publishes one. So "directory readable, no
-  matching entry" ⇒ dead is precisely the absent-signal-as-negative-signal error the first
-  draft warned about two paragraphs earlier and then committed.
+  not stale; it does not prove every live session publishes one.
 
-Preventing a second writer would need an advisory lock both CADRE and Claude Code honour.
-There is none, and inventing one on Claude's side is not available to us.
+**This matters for the implicit trigger.** Adopting automatically on absence is *not* justified
+by the check having proven the session dead — it has not. It is justified by §5's detection
+being the thing that protects the data, and by the alternative being worse: a refusal, or a
+ritual, in front of the overwhelmingly common case where nothing is competing. The user is
+never told it is safe. They are simply not interrupted for a hazard that is being watched for.
 
-**So this feature cannot be built on prevention. It is built on refusal, convention and
-detection — and it says so.**
+## 4. Contested: offer it, name the process, and stop it properly
 
-Worth noting the existing code already lives on that convention: `takeover`'s own comment
-mitigates the Codex interleave "by the idle-terminal convention". This design makes the
-convention explicit and observable instead of implicit.
+When the registry *does* show a live process for this session, adoption still proceeds — but
+only through the explicit control, and only after saying what it will do.
 
-## 3. What replaces the guarantee
+The warning names the other session concretely (its pid, and its cwd where they differ), and
+states that taking over **stops it**. That is the honest framing: one writer replacing another
+is strictly safer than two writers racing, and refusing outright would leave the user to go and
+kill it themselves with less information than CADRE has.
 
-**Three layers, none of which pretends to be exclusion.**
+Stopping is not a kill:
 
-**(a) Liveness may refuse, never bless.** `~/.claude/sessions/<pid>.json` gives `sessionId`,
-`pid` and `procStart`. A live match is a **hard refusal** naming the process. Absence is *not*
-permission — it is merely the absence of an objection, and the copy must never say "safe".
+1. **`SIGTERM`-equivalent first**, and wait. A CLI mid-write needs to finish its line — a
+   truncated JSONL record is corruption of exactly the kind this design exists to avoid.
+2. **Verify it is gone** by `pid` *and* `procStart`, so a reused pid is not mistaken for
+   success.
+3. **If it will not die, refuse.** Do not escalate to a force-kill for the convenience of
+   proceeding: an unkillable process is a reason to stop, not an obstacle to route around.
+4. Only the **same user's own** process, on this machine. Anything else is refused outright.
 
-**(b) The contract is stated to the user, because it is a convention.** Adoption tells the
-human plainly: CADRE now writes this session; reopening it in your own terminal will corrupt
-it. That is the same bargain the current code already relies on, said out loud.
+## 5. Detection, which is what actually protects the data
 
-**(c) Divergence is detected after the fact, which is the layer that actually protects data.**
-CADRE owns the PTY, so it knows every byte it caused. A transcript record appearing that its
-own child did not produce means a second writer exists. That is observable, and on observing
-it CADRE stops writing, says so loudly, and preserves both views rather than continuing into a
-merge nobody can untangle.
+CADRE owns the PTY, so it knows every byte it caused. A transcript record it did not cause
+means a second writer exists — whatever the registry said, and whether it appeared before or
+after adoption.
 
-Detection is the honest primitive here. Prevention was never available.
+On observing one, CADRE **stops writing**, says so, and preserves both views rather than
+continuing into a merge nobody can untangle. This is the layer that makes §2's automatic
+adoption defensible, and it is the only one that works against a writer in another config root,
+another user, WSL, a container, or a machine sharing the directory — none of which the registry
+can see.
 
-## 4. Intent is explicit; there is no silent fallback
-
-The first draft said both "refuse" and "fall back to fork", which are different products.
-Falling back silently would produce the duplicate the feature exists to avoid, under a control
-that just promised not to.
-
-So the command carries the caller's intent — `adopt` or `fork` — and a refusal to adopt is
-**an error the caller handles**, not an automatic downgrade. Offering fork afterwards is a UI
-decision made with the user present.
-
-## 5. Failure modes, each with a defined answer
+## 6. Failure modes
 
 | Condition | Answer |
 |---|---|
-| Live entry matches | Refuse, name the pid |
-| Registry missing, unreadable, or an entry unparseable | Refuse to adopt — **unknown is not dead** |
-| Entry appears after the check | Detect via (c); stop, report, preserve both |
-| `procStart` mismatch (reused pid) | Not live |
+| No live entry | Adopt silently, then do what the user asked |
+| Live entry | Explicit control only, warning names the process, stop-then-adopt (§4) |
+| Registry missing / unreadable / entry unparseable | Treat as **contested** — unknown is not dead, so it takes the warned path rather than the silent one |
+| Other process will not stop | Refuse; leave the mirror readable |
+| Entry appears after adoption | §5 detects it, stops, preserves both |
 | Vendor is not Claude | Adoption unavailable; fork as today |
-| `--resume` fails | **Do not claim the mirror is unchanged** — see §6 |
-| Caller is an observer | Refused, as today |
-| Caller is a non-observer who did not start the session | See §7 |
+| `--resume` fails | Do not claim the mirror is unchanged — §7 |
+| Observer | Refused before any of this |
+| Non-observer who did not start it | See §8 |
 
-## 6. Ordering, and what is not guaranteed on failure
+The third row is the one to get right: an unreadable registry must not fall into the *silent*
+path. It is the same absent-signal error in a new place.
 
-The first draft asserted "the mirror is unchanged" when resume fails. That is not knowable:
-`claude --resume` may append or migrate the transcript before failing. So the transition is
-staged and each stage says what it did — the persisted mode, the tailer, and `binding_changed`
-must not be committed before the child is known to be running, or a failure leaves neither a
-working mirror nor a managed session.
+## 7. Ordering, and what is not guaranteed on failure
 
-The stream needs a barrier the rebind path does not currently provide: the tailer must be
-**drained** before it is stopped, `binding_changed` ordered after the last mirror record and
-before the first PTY-produced one. Overlapping them duplicates records; cutting early loses
-the final one.
+`claude --resume` may append or migrate the transcript before failing, so "the mirror is
+unchanged" is not knowable. The transition is staged: persisted mode, tailer shutdown and
+`binding_changed` are not committed until the child is known to be running, or a failure leaves
+neither a working mirror nor a managed session.
 
-**Audit the rebind path before reusing it.** A T1 rebind today stops a process CADRE owns and
-holds a handle to. A mirror has a tailer and a process CADRE never owned, so stop, rollback,
-readiness and cleanup each need checking rather than assuming adoption is "an instance" of
-rebind.
+The tailer must be **drained** before it is stopped, with `binding_changed` ordered after the
+last mirror record and before the first owned one. Overlapping duplicates records; cutting
+early loses the final one.
 
-## 7. Authorization: an observer check is not an ownership check
+**Audit the rebind path before reusing it.** A T1 rebind stops a process CADRE owns and holds a
+handle to; a mirror has a tailer and a process CADRE never owned.
 
-Refusing observers only separates readers from writers. In a shared-machine deployment any
-non-observer could otherwise adopt a session **another person started**, gaining write access
-to their conversation, cwd and tools. `acceptTier: "T1"` records that the caller accepts a
-restart; it authorizes nothing.
+## 8. Authorization
 
-Adoption of a session this principal did not start is therefore its own grant, distinct from
-the ability to spawn or to write.
+Refusing observers separates readers from writers, not owners from strangers. Adopting a
+session **another person started** is its own grant — it takes write access to their
+conversation, cwd and tools. `acceptTier: "T1"` records that a restart is accepted; it
+authorizes nothing.
 
-## 8. Identity: the transcript, not the session id
+And because adoption is now implicit, the grant is checked at the *trigger*, not at a button
+the user chose to press.
 
-The hazard is two writers on **one file**. Joining on `sessionId` alone can refuse an unrelated
-process holding the same id in another cwd, and can miss the same file reached through a
-symlink, a case difference, a UNC path or a container mount. The safety key is the
-**canonicalised transcript path**, with `sessionId` as the lookup rather than the identity.
-
-Note also that a registry is per config root: `CLAUDE_CONFIG_DIR`, another user, WSL or a
-container each have their own, and a writer in any of them is invisible here. Another reason
-(c) carries the weight.
-
-## 9. Scope and version
+## 9. Scope
 
 Claude only. Codex has no PTY adapter (no `--session-id`, measured) and `codex resume`
-continues the same thread regardless, so its take-over is unchanged — and `mirrorResumeIds`
-and `takenOver` **stay**, because that path still needs them. The first draft proposed deleting
-them, which would have broken the vendor it was not changing.
+continues the same thread regardless. Its take-over is unchanged, and `mirrorResumeIds` and
+`takenOver` **stay** — the first draft proposed deleting state the vendor it was not changing
+still needs.
 
-That `--resume` writes the same file and appends rather than rewrites is an **observation from
-one version**, not a contract. Gate it on a measured version range and re-measure rather than
-assuming it across releases.
+That `--resume` writes the same file and appends rather than rewrites is an observation from
+one version, not a contract. Gate it on a measured version range.
 
 ## 10. Testing
 
-The property under test is not "CADRE sequences itself correctly" — planting a registry entry
-inside our own serialised section proves only that. It must be tested against a **real second
-Claude process**, at each of: before it publishes a registry entry, between our check and its
-first write, after our child is ready, and after adoption has succeeded.
+The property is not "CADRE sequences itself correctly". It must be tested against a **real
+second Claude process**, at each of: before it publishes a registry entry, between the check
+and its first write, after our child is ready, and after adoption succeeded.
 
-Plus: an unreadable registry refuses; an unparseable entry refuses; `procStart` mismatch counts
-as dead; adoption of another principal's session is refused; the tailer drains before it stops;
-`binding_changed` lands between the last mirror record and the first owned one; a failed resume
-leaves a state the user is told about rather than a silent half-transition; and Codex take-over
-is asserted unchanged rather than assumed.
+Plus: sending a message to an uncontested mirror adopts and delivers it, in that order, with no
+prompt; switching to terminal does the same; a contested mirror shows the warning and does
+*not* adopt until confirmed; a confirmed contested take-over stops the other process and
+verifies by pid **and** `procStart`; an unstoppable process refuses; an unreadable registry
+takes the warned path, not the silent one; adoption of another principal's session is refused;
+the tailer drains before it stops; a failed resume leaves a state the user is told about; and
+Codex take-over is asserted unchanged.
