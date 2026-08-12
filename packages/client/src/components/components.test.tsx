@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { SessionSummary } from "@cadre/protocol";
 
 vi.mock("../editor/MonacoEditor.js", () => ({
@@ -13,13 +13,30 @@ import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 
 describe("PermissionPrompt", () => {
-  it("fires onDecide with allow/deny", () => {
+  /**
+   * Two renders, not two clicks on one prompt. **A request can now be answered once**: the first
+   * decision disables both buttons, because clicking Allow used to change nothing on screen and a
+   * user on a slow link clicking again was measured answering a *different* request that had taken
+   * the bar over in the meantime. Asserting allow-then-deny on a single prompt would be asserting
+   * the bug.
+   *
+   * Allow is awaited because it arms on a short delay; Deny is live immediately, by design — the
+   * safe direction must never be harder to reach than the dangerous one.
+   */
+  it("fires onDecide with allow", async () => {
     const onDecide = vi.fn();
     render(<PermissionPrompt requestId="r-1" tool="Bash" onDecide={onDecide} />);
-    fireEvent.click(screen.getByText("Allow"));
+    const allow = screen.getByRole("button", { name: "Allow" }) as HTMLButtonElement;
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    fireEvent.click(allow);
     expect(onDecide).toHaveBeenCalledWith("r-1", "allow");
-    fireEvent.click(screen.getByText("Deny"));
-    expect(onDecide).toHaveBeenCalledWith("r-1", "deny");
+  });
+
+  it("fires onDecide with deny, without waiting", () => {
+    const onDecide = vi.fn();
+    render(<PermissionPrompt requestId="r-2" tool="Bash" onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(onDecide).toHaveBeenCalledWith("r-2", "deny");
   });
 });
 

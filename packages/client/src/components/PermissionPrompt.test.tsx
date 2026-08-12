@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 
@@ -210,5 +210,60 @@ describe("PermissionPrompt", () => {
 
     expect(document.activeElement).toBe(composer);
     composer.remove();
+  });
+});
+
+/**
+ * The measured defect: **a second click approves a different, unread request.**
+ *
+ * `SessionPanel` renders whichever request is still unanswered, so when one resolves and another
+ * arrives, the same element in the same position with the same button silently becomes a different
+ * question. Clicking Allow changed nothing on screen - the bar waits for the daemon - so a user on a
+ * slow link clicking twice was ordinary behaviour, and the second click was measured landing on a
+ * freshly-arrived `rm -rf /` the user had never seen.
+ */
+describe("PermissionPrompt: a click can only answer the request it was aimed at", () => {
+  it("does not let a click approve a request that has only just replaced another", async () => {
+    const onDecide = vi.fn();
+    const view = render(<PermissionPrompt requestId="r-1" tool="Bash(pnpm test)" onDecide={onDecide} />);
+    // Armed after the delay, so the first request can be answered normally.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Allow" })).not.toHaveProperty("disabled", true));
+    screen.getByRole("button", { name: "Allow" }).click();
+    expect(onDecide).toHaveBeenCalledWith("r-1", "allow");
+
+    // The daemon has not answered yet; a new request takes the bar over. This is the moment the
+    // second click of a double-click would land.
+    view.rerender(<PermissionPrompt requestId="r-DANGER" tool="Bash(rm -rf /)" onDecide={onDecide} />);
+    screen.getByRole("button", { name: /Allow/ }).click();
+
+    // Never approved, and specifically never approved *by that click*.
+    expect(onDecide).toHaveBeenCalledTimes(1);
+    expect(onDecide).not.toHaveBeenCalledWith("r-DANGER", "allow");
+  });
+
+  it("acknowledges the click instead of looking untouched, and refuses to send twice", async () => {
+    const onDecide = vi.fn();
+    render(<PermissionPrompt requestId="r-1" tool="Bash" onDecide={onDecide} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Allow" })).not.toHaveProperty("disabled", true));
+
+    // `fireEvent`, not `.click()`: the assertion below is on what the user *sees* after the click,
+    // so the re-render has to have been flushed.
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    // The feedback is the whole point: with none, clicking again is the reasonable thing to do.
+    expect(screen.getAllByText("Sending…").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Sending…" })[0]!);
+    expect(onDecide).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Deny is deliberately not delayed. Making the conservative answer harder to give than the
+   * dangerous one would have the trade backwards - the delay exists to protect against approving
+   * something unread, and denying something unread costs a retry.
+   */
+  it("leaves Deny available immediately", () => {
+    const onDecide = vi.fn();
+    render(<PermissionPrompt requestId="r-1" tool="Bash" onDecide={onDecide} />);
+    screen.getByRole("button", { name: "Deny" }).click();
+    expect(onDecide).toHaveBeenCalledWith("r-1", "deny");
   });
 });
