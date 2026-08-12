@@ -23,6 +23,7 @@ import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workben
 import { buildChatListModel } from "../components/session-list.js";
 import { detectWindows } from "../workbench/fsProvider.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
+import { WorktreeDiscardConfirm } from "../workbench/WorktreeDiscardConfirm.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -1575,6 +1576,12 @@ function workbenchScenario(
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
           </Suspense>
+          {/*
+            The third call `src/main.tsx` makes: "Discard worktree" publishes a confirmation rather
+            than dispatching, so without this surface the scenario page would offer a menu item that
+            silently does nothing where the app asks first.
+          */}
+          <WorktreeDiscardConfirm />
         </>,
       )}
     </PlatformProvider>

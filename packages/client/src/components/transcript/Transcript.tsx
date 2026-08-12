@@ -1,4 +1,16 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -31,7 +43,12 @@ import { ViewerProvider } from "./viewer.js";
  *    converted objects, so the conversion goes through `createMessageMemo`, which reuses the
  *    objects for the entries an event did not change. Without it every entry misses and
  *    `fromThreadMessageLike` re-runs for the whole transcript per streamed token.
- * 3. **`isRunning` is deliberately not passed.** Our sessions are *sendable* precisely while they
+ * 3. **The runtime is handed a window, not the conversation.** `useExternalStoreRuntime` builds a
+ *    per-message resource graph for every message it holds, which is a linear term paid on every
+ *    streamed token no matter how little of it is on screen. So the slice happens *above* the
+ *    runtime - see {@link WINDOW_STEP} - and the conversion above that stays whole-array, because
+ *    tool pairing and id uniqueness cannot be decided from a slice.
+ * 4. **`isRunning` is deliberately not passed.** Our sessions are *sendable* precisely while they
  *    run, and assistant-ui's composer refuses Enter while `thread.isRunning` is true
  *    (`ComposerInput`: `if (threadState.isRunning && !hasQueue) return`). Wiring session status to
  *    `isRunning` would therefore disable the composer for exactly the sessions that accept input.
@@ -65,6 +82,158 @@ const READ_ONLY_ON_NEW = async (): Promise<never> => {
   throw new Error("This transcript is read-only.");
 };
 
+/**
+ * How much of the conversation is live at once, and how much more a scroll to the top adds.
+ *
+ * The unit is a **converter message** - one per session event - and choosing that unit is the whole
+ * of this design. The window used to be over the thread's message *ids*, which is wrong by a factor
+ * of an entire agent turn: `joinExternalMessages` folds a contiguous run of assistant output into a
+ * single message, and `assistant_text`, `tool_call` and `tool_result` all carry the assistant role,
+ * so hundreds of tool calls between two human turns - an ordinary autonomous session - are *one id*
+ * and every part of them mounts. Measured against the id window: 4,000 pure-assistant events put
+ * 11,025 nodes under the viewport across three messages while the window reported it was holding
+ * nothing back at all, and 20,000 events reached 60,025.
+ *
+ * Windowing here rather than at the bottom of the tree fixes the other half of the same wound. The
+ * dominant cost of a long transcript is not its DOM: it is the per-message resource graph
+ * assistant-ui builds for every message **in the thread**, which a CPU profile at 6,000 events put
+ * at 73% of the frame with only 128 messages mounted. So `useExternalStoreRuntime` is handed the
+ * window, not the conversation, and everything downstream of it - chunking, joining, conversion,
+ * fibers, DOM - is bounded by construction rather than by a second window further down.
+ *
+ * A step is several screens deep, so the reader reaches the top of it by scrolling rather than by
+ * flicking, and a transcript shorter than one step renders exactly as it did before.
+ */
+const WINDOW_STEP = 120;
+
+/** How close to the top of what is mounted the reader gets before the next step is mounted. */
+const WINDOW_LOOKAHEAD_PX = 600;
+
+/**
+ * How far the tail is allowed to run past the window before the window is moved after it.
+ *
+ * Moving it is a state update in a layout effect, so doing it per message would double the renders
+ * on the hot path for no benefit. With the slack, the window holds between one and one-and-a-third
+ * steps and the move happens once per 40 messages.
+ */
+const WINDOW_SLACK = 40;
+
+/** Below this many pixels from the end, the viewport counts as pinned to the bottom. */
+const AT_BOTTOM_PX = 32;
+
+/**
+ * Where the live window starts, given where the reader has asked it to start and how many messages
+ * there are now.
+ *
+ * Two properties, and both are load-bearing:
+ *
+ * - **Output extends the window, it does not slide it.** The answer does not depend on `count`
+ *   once the request is satisfiable, so a message appended below a reader who has scrolled up
+ *   leaves every message they are looking at exactly where it was. Sliding after the tail is a
+ *   separate, deliberate act - see {@link TranscriptRuntimeProvider} - taken only when nobody is
+ *   looking at the messages that would be dropped.
+ * - **It never slices past the end.** A pane retargeted at a shorter transcript keeps the request
+ *   it accumulated on the previous one; without the clamp that renders an empty conversation.
+ */
+export function windowStart(requestedStart: number, count: number): number {
+  return Math.max(0, Math.min(requestedStart, count - Math.min(WINDOW_STEP, count)));
+}
+
+/**
+ * The window as it stands *this render*, which is where following the tail has to be decided.
+ *
+ * It used to be decided in a layout effect, and that is a whole commit too late. A transcript that
+ * arrives all at once - a pane mounted before its backfill lands, a reconnect, a session switch -
+ * goes from nothing to thousands of messages in one render, and the effect only moves the window
+ * after the runtime has already been handed every one of them. One frame of exactly the cost the
+ * window exists to avoid, on precisely the paths where the conversation is longest.
+ *
+ * `atBottom` is a scroll observation read during render, which is impure in the letter but not in
+ * the spirit: it cannot change while a render is running, and re-reading it yields the same answer,
+ * so a double-invoked render agrees with itself. The alternative - state - would re-render the whole
+ * transcript on every scroll event, which is the thing the ref exists to avoid.
+ *
+ * {@link WINDOW_SLACK} is what keeps this from moving per message. Without it the head of the
+ * window would change on every event, and the head's id is the id of the whole joined chunk, so
+ * every message on screen would remount per token.
+ */
+export function liveWindowStart(requestedStart: number, count: number, atBottom: boolean): number {
+  const tail = Math.max(0, count - WINDOW_STEP);
+  if (atBottom && tail >= requestedStart + WINDOW_SLACK) return tail;
+  return windowStart(requestedStart, count);
+}
+
+/**
+ * The window may not begin on a tool result, so it begins on the nearest entry above one that is
+ * not.
+ *
+ * A `{role:"tool"}` entry is not a message: `joinExternalMessages` folds it into the `tool-call`
+ * part it names and **silently ignores it** when that call is not in the same chunk. So a window
+ * whose first entries are results for calls above it renders nothing for them - which is right, the
+ * calls are off-window - but a window made *entirely* of them renders nothing at all: no content, no
+ * scrollbar, therefore no scroll event, therefore no way to ask for the calls, and the reader is
+ * left staring at an empty transcript with no way back. 120 parallel tool calls followed by their
+ * 120 results is the input that produces it.
+ *
+ * Backing off is bounded by the length of the run of results, and it guarantees the head of the
+ * window is a real message with an id of its own - which is also what makes an extension always
+ * visible to {@link WindowedMessages}, since the joined chunk takes its id from that head.
+ *
+ * Entry 0 can never be a tool entry (`convert.ts` only emits one when it has already emitted the
+ * call it folds into), so the walk always terminates on a message.
+ */
+export function windowHead(messages: readonly ConverterMessage[], start: number): number {
+  let head = start;
+  while (head > 0 && messages[head]?.role === "tool") head -= 1;
+  return head;
+}
+
+/**
+ * The live window, shared between the component that decides it and the one that can see the
+ * scroll box.
+ *
+ * They have to be two components. What is live is decided *above* the runtime - that is the point,
+ * the library must not be handed the whole conversation - and the only thing that knows whether the
+ * reader is at the top or the bottom of the scrollback is inside the viewport, several layers down.
+ */
+interface TranscriptWindow {
+  /** How many messages sit above the window; 0 when the whole conversation is live. */
+  start: number;
+  /**
+   * Which conversation the window belongs to. Carried so that a pending scroll anchor captured in
+   * one transcript is thrown away rather than applied to the next one in a reused pane.
+   */
+  sessionId: string;
+  /**
+   * Whether the reader is at the end, as of the last time the viewport actually scrolled.
+   *
+   * A ref rather than state, so that scrolling re-renders nothing: the answer is only ever
+   * consulted when the window wants to move.
+   *
+   * Read from the scroll listener rather than measured at the moment the window wants to move, and
+   * that is not a detail: by the time a commit's effects run, the new message is already in the
+   * layout but the viewport's own stick-to-bottom has not run yet, so a live measurement reports
+   * the height of the new content as distance from the bottom and concludes the reader has scrolled
+   * away - every single time. Measured that way the window never moved at all.
+   */
+  atBottom: MutableRefObject<boolean>;
+  /** Mount one more step upwards, from wherever the window currently starts. */
+  extend: () => void;
+}
+
+/**
+ * What a transcript thread rendered with no runtime provider above it gets: the whole conversation,
+ * and no way to ask for more. The honest default - nothing would be able to satisfy the request.
+ */
+const WHOLE_CONVERSATION: TranscriptWindow = {
+  start: 0,
+  sessionId: "",
+  atBottom: { current: true },
+  extend: () => {},
+};
+
+const WindowContext = createContext<TranscriptWindow>(WHOLE_CONVERSATION);
+
 export function TranscriptRuntimeProvider({
   events,
   sessionId,
@@ -94,12 +263,81 @@ export function TranscriptRuntimeProvider({
   // Per transcript, and never a module constant: the memo holds the previous conversion, so two
   // transcripts sharing one would each throw away the other's identities on every event.
   const convert = useMemo(() => createMessageMemo(), []);
-  const converted = useMemo(() => convert(events, sessionId), [convert, events, sessionId]);
+  // Whole-array, always: tool pairing, orphan detection and id uniqueness all need to see every
+  // event (see `convert.ts`), and a window over the *events* would turn a result whose call sits
+  // above the window into a fabricated "unknown tool" line. It is the messages that are windowed,
+  // one step later, and the memo is what keeps their identities stable across the slice.
+  const conversation = useMemo(() => convert(events, sessionId), [convert, events, sessionId]);
+
+  /**
+   * Where the reader has asked the window to start. Only ever *behind* what is rendered: the window
+   * itself is derived below, and this is written back to it after the fact, so that a reader who
+   * expanded it keeps the expansion across the events that follow.
+   */
+  const [requestedStart, setRequestedStart] = useState(() => Math.max(0, conversation.length - WINDOW_STEP));
+  const atBottom = useRef(true);
+  /** The conversation this window's state belongs to; see the reset below. */
+  const windowedSession = useRef(sessionId);
+  /** The last *committed* window start, so `extend` can step from it without re-creating itself. */
+  const committedStart = useRef(0);
+
+  /**
+   * A different conversation in a reused pane brings its predecessor's window with it, and a window
+   * the previous reader had expanded would make the new transcript live in full. Decided here rather
+   * than in the effect that records it, for the reason given on {@link liveWindowStart}: an effect
+   * is a commit too late, and that commit is the expensive one.
+   */
+  const retargeted = windowedSession.current !== sessionId;
+  const start = windowHead(
+    conversation,
+    retargeted
+      ? Math.max(0, conversation.length - WINDOW_STEP)
+      : liveWindowStart(requestedStart, conversation.length, atBottom.current),
+  );
+  /**
+   * The slice the library sees. Memoized on the slice's own inputs rather than rebuilt per render:
+   * `useExternalMessageConverter` keys its work on the identity of this array, so a fresh one per
+   * render would re-chunk and re-join the window on every commit.
+   */
+  const windowed = useMemo(
+    () => (start === 0 ? conversation : conversation.slice(start)),
+    [conversation, start],
+  );
   const messages = useExternalMessageConverter<ConverterMessage>({
     callback: IDENTITY,
-    messages: converted,
+    messages: windowed,
     isRunning: false,
   });
+
+  /**
+   * Record what was rendered. The window is derived, so this only writes the derivation back - it
+   * never decides anything - which is what keeps `requestedStart` from springing back to a stale
+   * expansion after the conversation has been replaced by a shorter one.
+   */
+  useLayoutEffect(() => {
+    if (windowedSession.current !== sessionId) {
+      windowedSession.current = sessionId;
+      atBottom.current = true;
+    }
+    committedStart.current = start;
+    if (start !== requestedStart) setRequestedStart(start);
+  }, [start, requestedStart, sessionId]);
+
+  /**
+   * Stable across every event, so the viewport's scroll listener is bound once rather than rebound
+   * per token. It steps from the *committed* start rather than from the requested one, because the
+   * two differ whenever the window was derived rather than asked for - after a tail slide, after a
+   * retarget, after a clamp - and stepping from a stale request could resolve to the window already
+   * on screen, leaving the reader scrolling into a top that never moves.
+   */
+  const extend = useCallback(() => {
+    setRequestedStart(Math.max(0, committedStart.current - WINDOW_STEP));
+  }, []);
+
+  const liveWindow = useMemo<TranscriptWindow>(
+    () => ({ start, sessionId, atBottom, extend }),
+    [start, sessionId, extend],
+  );
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -118,9 +356,11 @@ export function TranscriptRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ViewerProvider userId={viewerUserId} ownsUnattributed={ownsUnattributed}>
-        {children}
-      </ViewerProvider>
+      <WindowContext.Provider value={liveWindow}>
+        <ViewerProvider userId={viewerUserId} ownsUnattributed={ownsUnattributed}>
+          {children}
+        </ViewerProvider>
+      </WindowContext.Provider>
     </AssistantRuntimeProvider>
   );
 }
@@ -213,64 +453,40 @@ const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
 const VIEWPORT_ATTR = "data-transcript-viewport";
 
 /**
- * How many messages are mounted at once, and how many more a scroll to the top adds.
+ * Where the reader was when they asked for a step, and what that answer was measured against.
  *
- * `ThreadPrimitive.Messages` mounts every message, always - it resolves to
- * `Array.from({length: messagesLength})` - and the cost is not the message DOM: most of it
- * survives rendering nothing at all, because it is the library's per-message resource graph, and
- * it shows up as React fibers rather than as store data (measured at ~21 KiB of heap per event
- * against 0.80 MiB for the same events in the store). That is a *linear* term on every keystroke
- * of agent output, and windowing is the only thing that removes it.
- *
- * A step is several screens deep, so the reader reaches the top of it by scrolling rather than by
- * flicking, and a transcript shorter than one step renders exactly as it did before.
+ * The last two fields are not bookkeeping: without them a step that never arrives, or a pane
+ * retargeted mid-request, leaves a measurement that gets applied to a viewport it says nothing
+ * about.
  */
-const WINDOW_STEP = 120;
-
-/** How close to the top of what is mounted the reader gets before the next step is mounted. */
-const WINDOW_LOOKAHEAD_PX = 600;
-
-/**
- * How far the tail is allowed to run past the window before the window is moved after it.
- *
- * Moving it is a state update in a layout effect, so doing it per message would double the renders
- * on the hot path for no benefit. With the slack, the window holds between one and one-and-a-third
- * steps and the move happens once per 40 messages.
- */
-const WINDOW_SLACK = 40;
-
-/** Below this many pixels from the end, the viewport counts as pinned to the bottom. */
-const AT_BOTTOM_PX = 32;
-
-/**
- * Where the mounted window starts, given where the reader has asked it to start and how many
- * messages there are now.
- *
- * Two properties, and both are load-bearing:
- *
- * - **Output extends the window, it does not slide it.** The answer does not depend on `count`
- *   once the request is satisfiable, so a message appended below a reader who has scrolled up
- *   leaves every message they are looking at exactly where it was. Sliding after the tail is a
- *   separate, deliberate act - see `WindowedMessages` - taken only when nobody is looking at the
- *   messages that would be dropped.
- * - **It never slices past the end.** A pane retargeted at a shorter transcript keeps the request
- *   it accumulated on the previous one; without the clamp that renders an empty conversation.
- */
-export function windowStart(requestedStart: number, count: number): number {
-  return Math.max(0, Math.min(requestedStart, count - Math.min(WINDOW_STEP, count)));
+interface Anchor {
+  scrollHeight: number;
+  scrollTop: number;
+  /** The head id at capture time; the step has arrived when it differs. */
+  head: string | undefined;
+  /** The window start at capture time; the request is void if the window has moved down instead. */
+  atStart: number;
+  /** The conversation at capture time; the request is void if the pane now shows another. */
+  sessionId: string;
 }
 
 /**
- * The mounted window of the transcript: the newest {@link WINDOW_STEP} messages, extended upwards
- * as the reader scrolls into the top of it.
+ * Every message the runtime holds - which is the window, and nothing else.
  *
- * The start moves in two ways, and the difference between them is the whole design.
+ * This component mounts all of them on purpose. It is the *runtime* that is windowed, one layer up
+ * in {@link TranscriptRuntimeProvider}, because the expensive thing about a long transcript is not
+ * its DOM but what assistant-ui builds per message in the thread. Holding messages back here while
+ * handing the library all of them - which is what this used to do - removed the cheap half of the
+ * cost and left the linear one. What is left here is the half only the scroll box can do: notice
+ * where the reader is, and ask for more.
  *
- * **Down, after the tail** - so that a session streamed into for an hour mounts a window rather
- * than an hour. Only ever while the viewport is pinned to the bottom, which is exactly when the
- * messages leaving the top are ones nobody is looking at; after the move the content above shrinks
- * and the browser keeps the view at the end, so there is nothing to compensate for. A reader who
- * has scrolled up anywhere fails that test, and their window simply grows downwards instead.
+ * The window's start moves in two ways, and the difference between them is the whole design.
+ *
+ * **Down, after the tail** - so that a session streamed into for an hour holds a window rather than
+ * an hour. Only ever while the viewport is pinned to the bottom, which is exactly when the messages
+ * leaving the top are ones nobody is looking at; after the move the content above shrinks and the
+ * browser keeps the view at the end, so there is nothing to compensate for. A reader who has
+ * scrolled up anywhere fails that test, and their window simply grows downwards instead.
  *
  * **"The browser keeps the view at the end" is only true because the viewport disables scroll
  * anchoring.** It was not, and the sentence above was false: Chromium's default `overflow-anchor`
@@ -279,56 +495,68 @@ export function windowStart(requestedStart: number, count: number): number {
  * the measurements. The assumption is recorded here because it is the kind that reads as obviously
  * correct and is silently load-bearing.
  *
- * **Up, on demand** - when the reader reaches the top of what is mounted. That does move
- * everything down, which is why the scroll offset is re-anchored in a layout effect against the
- * height the content gained: without it, mounting a step would throw away the reader's place,
- * which is the thing they were scrolling to find.
+ * **Up, on demand** - when the reader reaches the top of what is held. That does move everything
+ * down, which is why the scroll offset is re-anchored in a layout effect against the height the
+ * content gained: without it, mounting a step would throw away the reader's place, which is the
+ * thing they were scrolling to find.
  *
  * This is windowing, not virtualization: there are no spacers, no measured heights and no estimate
  * to be wrong about, and a reader who scrolls to the beginning of a 5,000-message transcript ends
- * up with what today's code mounts on arrival. That is deliberate - "the reader asked for all of
- * it" is a different case from "the agent emitted a token", and only the second one is per-token.
+ * up with what the whole transcript used to cost on arrival. That is deliberate - "the reader asked
+ * for all of it" is a different case from "the agent emitted a token", and only the second one is
+ * per-token.
  */
 function WindowedMessages() {
   const ids = unstable_useThreadMessageIds();
-  const [requestedStart, setRequestedStart] = useState(() => Math.max(0, ids.length - WINDOW_STEP));
+  const { start, sessionId, atBottom, extend } = useContext(WindowContext);
   const marker = useRef<HTMLDivElement>(null);
-  /** Scroll metrics captured just before a step is mounted; consumed by the layout effect. */
-  const anchor = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined);
+  /** Scroll metrics captured just before a step is asked for; consumed by the layout effect. */
+  const anchor = useRef<Anchor | undefined>(undefined);
+  /** The id at the top of what is mounted, so the scroll listener can read it without a rebind. */
+  const head = useRef(ids[0]);
+
   /**
-   * Whether the reader is at the end, as of the last time the viewport actually scrolled.
+   * Re-anchor once a step has actually arrived, and no sooner.
    *
-   * Read from the scroll listener rather than measured when the window wants to move, and that is
-   * not a detail: by the time a commit's effects run, the new message is already in the layout but
-   * the viewport's own stick-to-bottom has not run yet, so a live measurement reports the height of
-   * the new content as distance from the bottom and concludes the reader has scrolled away - every
-   * single time. Measured that way the window never moved at all.
+   * Deliberately no dependency array, and deliberately keyed on the head *id* rather than on the
+   * window's start. The start now lives above the runtime, and `useExternalStoreRuntime` republishes
+   * its adapter from a passive effect - so the commit that changes `start` is not the commit that
+   * renders the new messages, and an effect keyed on `start` would restore the scroll offset against
+   * a viewport whose content had not grown yet. The first mounted id changes when, and only when,
+   * the step is really there - an append below never touches it - and {@link windowHead} is what
+   * guarantees the converse, by putting the head of every window on a message with an id of its own.
+   *
+   * The arithmetic preserves distance from the *bottom*, which is what makes a late anchor harmless:
+   * applied to a viewport whose height has not changed, it restores the offset to itself.
+   *
+   * An anchor is thrown away rather than applied when the thing it was measured against is gone -
+   * the window moved the other way (a tail slide), or the pane was pointed at another conversation
+   * entirely. Applying it then would drop the reader at an offset computed from somebody else's
+   * transcript.
    */
-  const atBottom = useRef(true);
-  /** The first id of the thread this window's state belongs to; see the reset below. */
-  const threadHead = useRef(ids[0]);
-
-  const start = windowStart(requestedStart, ids.length);
-  const visible = start === 0 ? ids : ids.slice(start);
-
   useLayoutEffect(() => {
     const saved = anchor.current;
-    if (!saved) return;
-    anchor.current = undefined;
-    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
-    if (!viewport) return;
-    viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
-  }, [start]);
+    if (saved) {
+      if (saved.sessionId !== sessionId || start > saved.atStart) {
+        anchor.current = undefined;
+      } else if (saved.head !== ids[0]) {
+        anchor.current = undefined;
+        const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+        if (viewport) viewport.scrollTop = saved.scrollTop + (viewport.scrollHeight - saved.scrollHeight);
+      }
+    }
+    head.current = ids[0];
+  });
 
   /**
    * One listener, two jobs, and they have to be one listener.
    *
-   * It records whether the reader is at the end, and it is also what mounts the next step when
+   * It records whether the reader is at the end, and it is also what asks for the next step when
    * they reach the top of what is held. An IntersectionObserver on the marker was the obvious way
    * to do the second, and it is wrong: a window of 120 short messages can be shorter than the
    * viewport plus the lookahead, so the marker is *already* visible while the reader sits at the
-   * bottom. It would fire, the window would grow, the tail-follow below would immediately pull it
-   * back, and the two would trade the same 120 messages back and forth forever. Reading the scroll
+   * bottom. It would fire, the window would grow, the tail-follow would immediately pull it back,
+   * and the two would trade the same 120 messages back and forth forever. Reading the scroll
    * offset instead lets the two questions share the one answer that separates them - a reader at
    * the end is not reading history, whatever is on their screen.
    */
@@ -337,37 +565,31 @@ function WindowedMessages() {
     if (!viewport) return undefined;
     const onScroll = () => {
       atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
-      if (atBottom.current || start === 0 || viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
-      anchor.current = { scrollHeight: viewport.scrollHeight, scrollTop: viewport.scrollTop };
-      setRequestedStart(Math.max(0, start - WINDOW_STEP));
+      // A pending anchor means a step has been asked for and has not arrived. Asking for a second
+      // one would measure the viewport it is already about to change, and the two would land one
+      // after the other with only the first compensated - the reader would be thrown by exactly the
+      // height of the second. One step in flight at a time; the next scroll after it lands asks
+      // again.
+      if (atBottom.current || start === 0 || anchor.current || viewport.scrollTop > WINDOW_LOOKAHEAD_PX) return;
+      anchor.current = {
+        scrollHeight: viewport.scrollHeight,
+        scrollTop: viewport.scrollTop,
+        head: head.current,
+        atStart: start,
+        sessionId,
+      };
+      extend();
     };
     viewport.addEventListener("scroll", onScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", onScroll);
-  }, [start]);
-
-  // Follow the tail, but only from the bottom - which is exactly when the messages leaving the top
-  // are ones nobody is looking at.
-  useLayoutEffect(() => {
-    // A different conversation in a reused pane brings its predecessor's window with it, and a
-    // window the previous reader had expanded would mount the new transcript whole. The first id
-    // is what tells them apart: an append never changes it.
-    if (threadHead.current !== ids[0]) {
-      threadHead.current = ids[0];
-      atBottom.current = true;
-      setRequestedStart(Math.max(0, ids.length - WINDOW_STEP));
-      return;
-    }
-    const tail = Math.max(0, ids.length - WINDOW_STEP);
-    if (tail < requestedStart + WINDOW_SLACK || !atBottom.current) return;
-    setRequestedStart(tail);
-  }, [ids, requestedStart]);
+  }, [start, sessionId, atBottom, extend]);
 
   return (
     <>
       {/*
         An empty, zero-height marker, always present. It is the scroll box's handle: the effects
-        reach the viewport by climbing from it, and the one that follows the tail has to be able to
-        do that *before* anything is held back.
+        reach the viewport by climbing from it, and they have to be able to do that *before*
+        anything is held back.
       */}
       <div
         ref={marker}
@@ -375,7 +597,7 @@ function WindowedMessages() {
         data-transcript-window
         {...(start > 0 ? { "data-holding-back": String(start) } : {})}
       />
-      {visible.map((messageId) => (
+      {ids.map((messageId) => (
         <ThreadPrimitive.Unstable_MessageById key={messageId} messageId={messageId} components={MESSAGE_COMPONENTS} />
       ))}
     </>

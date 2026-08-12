@@ -46,6 +46,58 @@ test.describe("worktree status in the Explorer", () => {
   });
 });
 
+/**
+ * The one destructive thing an Explorer right-click can do.
+ *
+ * "Discard worktree" used to send `worktree.remove` on the click: no dialog, no undo, and one
+ * mis-aimed right-click - the rows are 22 px apart - away from removing an agent's checkout. This is
+ * the gate that a menu click *asks* and that only an answer dispatches, driven through the real VS
+ * Code context menu because the menu is the whole surface being complained about.
+ */
+test.describe("discarding a worktree from the Explorer", () => {
+  const sent = (page: import("@playwright/test").Page) =>
+    page.evaluate(() => (window.__cadreScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""));
+
+  async function openDiscardPrompt(page: import("@playwright/test").Page) {
+    await gotoScenario(page, "workbench-multi-root");
+    await page
+      .locator(".explorer-folders-view .monaco-list-row")
+      .filter({ hasText: "cadre (feat/sidebar)" })
+      .first()
+      .click({ button: "right" });
+    const item = page.getByRole("menuitem", { name: "Discard worktree" });
+    await expect(item).toBeVisible();
+    // A VS Code menu arms its mouse-up handler on a 100 ms `RunOnceScheduler`, so a click sooner than
+    // that is silently ignored - no error, no dispatch, and a green test that proved nothing.
+    await page.waitForTimeout(250);
+    await item.click();
+  }
+
+  test("asks before it removes anything, and sends nothing until it is answered", async ({ page }) => {
+    await openDiscardPrompt(page);
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("feat/sidebar");
+    // The mitigating fact, said rather than left to be guessed at: git refuses to remove a dirty
+    // worktree, so uncommitted work is not what is at stake.
+    await expect(dialog).toContainText(/uncommitted/i);
+    expect(await sent(page)).not.toContain("worktree.remove");
+
+    await dialog.getByRole("button", { name: "Discard worktree" }).click();
+
+    await expect.poll(() => sent(page)).toContain("worktree.remove");
+  });
+
+  test("removes nothing when the prompt is declined", async ({ page }) => {
+    await openDiscardPrompt(page);
+
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await sent(page)).not.toContain("worktree.remove");
+  });
+});
+
 test.describe("a workbench that could not start", () => {
   test("says so, with a retry, over the empty parts", async ({ page }) => {
     await gotoScenario(page, "workbench-start-failed");
