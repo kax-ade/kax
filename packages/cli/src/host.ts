@@ -11,6 +11,8 @@ import {
   FsManager,
   fsRootsFrom,
   localOwnerRoleResolver,
+  ClaudeLiveness,
+  CodexLiveness,
   MirrorDiscovery,
   NoneProvider,
   PerforceProvider,
@@ -21,7 +23,9 @@ import {
   SqliteConversationStore,
   TranscriptVault,
   VcsRegistry,
+  VendorLiveness,
   type ConversationStore,
+  type LivenessProbe,
   type SessionKeyStore,
   type SessionManagerArchiveDeps,
 } from "cadred";
@@ -146,7 +150,7 @@ export function readMirrorConfig(configDir: string): MirrorConfig {
 }
 
 export interface SessionHostOptions {
-  /** Enable read-only mirroring of human-started sessions. Off by default so
+  /** Enable discovery of conversations started outside CADRE. Off by default so
    * tests do not scan the real home directory. */
   mirror?: boolean;
   machineId?: string;
@@ -159,6 +163,11 @@ export interface SessionHostOptions {
   onSessionKeyRotated?: (sessionId: string, newKey: string) => void | Promise<void>;
   /** Mirror bounds; read from config.json under stateDir when omitted. */
   mirrorConfig?: MirrorConfig;
+  /**
+   * What tells `occupied` from `dead`. Injected by tests, which cannot publish real
+   * `~/.claude/sessions` entries without racing every other Claude on the machine.
+   */
+  liveness?: LivenessProbe;
   /** Conversation/binding metadata store (§2.2). Defaults to SQLite under `stateDir`. */
   conversations?: ConversationStore;
   /** Local transcript durability (§2.2). Defaults to `<stateDir>/transcripts`. */
@@ -233,6 +242,10 @@ export function createSessionHostHandle(options: SessionHostOptions = {}): Sessi
     vault: options.vault ?? new TranscriptVault(join(stateDir, "transcripts")),
     locateTranscript: locateTranscriptById,
     vendorTranscriptPath,
+    // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
+    // constructed, never conditional on mirroring being on: without it every discovered session
+    // reads `occupied` forever, which is the cautious answer but also a permanently unusable one.
+    liveness: options.liveness ?? new VendorLiveness({ claude: new ClaudeLiveness(), codex: new CodexLiveness() }),
   };
   if (options.sessionKeyStore !== undefined) managerDeps.sessionKeyStore = options.sessionKeyStore;
   if (options.archive !== undefined) managerDeps.archive = options.archive;

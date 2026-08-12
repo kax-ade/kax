@@ -22,7 +22,7 @@ export interface ViewerIdentity {
    *
    * A mirrored transcript records no identity for the person who typed - the vendor files simply
    * do not carry one - so those turns arrive with no author at all. That absence is not a reason
-   * to draw them as a stranger's: a `human-started` session **on the machine this GUI runs on**
+   * to draw them as a stranger's: a session CADRE is not executing **on the machine this GUI runs on**
    * was typed at that machine, by the person now reading it. The same session mirrored from
    * another machine was not, and stays on the left.
    *

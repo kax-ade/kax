@@ -441,8 +441,14 @@ function printPsRoster(
     }
 
     for (const session of machineSessions) {
-      const readOnly = session.class === "human-started" ? "  [read-only]" : "";
-      stdout(`  ${session.sessionId}  ${session.vendor}  ${session.status}  ${session.cwd}${readOnly}`);
+      // The state, not a read-only badge. "Read-only" was a consequence being printed as though it
+      // were a property, and it named neither what is running the session nor what to do about it.
+      const note = session.state === "occupied"
+        ? `  [occupied${session.occupant?.pid === undefined ? "" : ` by pid ${session.occupant.pid}`}]`
+        : session.state === "dead"
+          ? "  [dead]"
+          : "";
+      stdout(`  ${session.sessionId}  ${session.vendor}  ${session.status}  ${session.cwd}${note}`);
     }
   }
 }

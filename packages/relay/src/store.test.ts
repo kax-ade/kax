@@ -1028,7 +1028,7 @@ describe("InMemoryRelayStore", () => {
     const admin = await store.bootstrapAdmin("pk-admin", "Admin");
     const machine = await store.createMachine("pk-m", "dev-box", admin!.id);
     const session = {
-      sessionId: "s-1", machineId: machine.id, class: "app-managed" as const,
+      sessionId: "s-1", machineId: machine.id, state: "alive" as const,
       status: "running" as const, encryptedMeta: "blob", updatedAt: new Date().toISOString(),
     };
     await store.upsertSession(session);
@@ -1103,7 +1103,7 @@ describe("InMemoryRelayStore key grants + lookups", () => {
     expect((await store.findUserById(admin!.id))?.publicKey).toBe("pk-admin");
     expect(await store.findUserById("nope")).toBeNull();
     const session = {
-      sessionId: "s-1", machineId: machine.id, class: "app-managed" as const,
+      sessionId: "s-1", machineId: machine.id, state: "alive" as const,
       status: "running" as const, encryptedMeta: "blob", updatedAt: new Date().toISOString(),
     };
     await store.upsertSession(session);

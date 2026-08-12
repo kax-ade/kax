@@ -71,7 +71,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     status: "running",
     startedAt: "2026-06-15T09:00:00.000Z",
     lastSeq: -1,
-    class: "app-managed",
+    state: "alive" as const,
     ...over,
   };
 }
@@ -100,7 +100,7 @@ function seed(store: ReturnType<typeof createSessionStore>): void {
     type: "session.list.result",
     sessions: [
       session("s-1", { projectId: "p-1", name: "Fix the transport race" }),
-      session("s-2", { projectId: "p-1", machineId: "m-2", vendor: "codex", class: "human-started" }),
+      session("s-2", { projectId: "p-1", machineId: "m-2", vendor: "codex", state: "occupied" as const }),
       session("s-3", { cwd: "D:/scratch/api" }),
     ],
   });

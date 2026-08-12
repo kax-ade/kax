@@ -112,7 +112,7 @@ const summary = (sessionId: string, machineId: string): SessionSummary => ({
   status: "running",
   startedAt: "2026-06-14T00:00:00.000Z",
   lastSeq: -1,
-  class: "app-managed",
+  state: "alive" as const,
 });
 
 function makeTransport(failures = new Set<string>(), extra: Partial<MultiMachineTransportOptions> = {}) {

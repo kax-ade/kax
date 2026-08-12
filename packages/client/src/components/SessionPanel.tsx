@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
@@ -50,7 +50,41 @@ export function SessionPanel({
   // identity, and a fresh literal per render would rebuild the runtime adapter every render.
   const events = useSessionState((s) => s.transcripts.get(sessionId)) ?? NO_EVENTS;
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
-  const readOnly = useSessionState((s) => s.sessions.get(sessionId)?.class === "human-started");
+  /**
+   * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
+   * process CADRE does not manage is executing it. A `dead` one is not read-only — typing into it
+   * awakens it — which is the whole behaviour change, and why this is no longer "is it a mirror".
+   */
+  const occupied = useSessionState((s) => s.sessions.get(sessionId)?.state === "occupied");
+  const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
+  /**
+   * What to say, and what to promise, for each of the two things a *found* signal can be.
+   *
+   * There is no third "cannot tell" branch any more, and that is the model rather than the copy:
+   * `occupied` is only ever derived from a signal that was positively found, so this is never
+   * rendering a guess. The sentence it replaced did exactly that — "Something outside CADRE is
+   * running this session (codex publishes no live-session registry, so CADRE cannot tell whether one
+   * is running). Taking it over stops that process first." — asserting a fact, admitting in
+   * parentheses it did not have the fact, and then promising to act on it.
+   */
+  const occupancy: { says: string; action: string; caveat: string } =
+    occupant?.kind === "process" && occupant.pid !== undefined
+      ? {
+          says: `Something outside CADRE is running this session (pid ${occupant.pid}`
+            + `${occupant.cwd === undefined ? "" : ` in ${occupant.cwd}`}).`,
+          action: "Take over (stops that process)",
+          caveat: `This asks pid ${occupant.pid} to stop, waits for it to finish writing, and refuses if it will not stop.`,
+        }
+      : {
+          // `unnamed`: found, and carrying no pid. "Found" is the word doing the work - this is not
+          // the old "cannot tell", and offering to stop a process picked by vendor name could end
+          // any of the reader's other sessions.
+          says: "CADRE found a process holding this conversation, but cannot tell which one.",
+          action: "Take over",
+          caveat: occupant?.detail
+            ?? "Because CADRE cannot identify it, it will not stop it for you - close that session and try again.",
+        };
+
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
   const connection = useSessionState((s) => s.connection);
   // A command of this session's that did not take effect is rendered by `SendFailureNotice`, which
@@ -66,10 +100,19 @@ export function SessionPanel({
   /**
    * Whose the *unattributed* turns are.
    *
-   * A mirrored transcript records no identity for the person who typed, so its human turns arrive
-   * with no author (`adapter/src/mirror/transcript.ts`). On this machine that person is the reader
-   * - `human-started` means somebody ran `claude`/`codex` in a terminal, and `machineId` says
-   * which machine's terminal. Mirrored from elsewhere, it is somebody else's and stays on the left.
+   * A tailed transcript records no identity for the person who typed, so its human turns arrive
+   * with no author (`adapter/src/mirror/transcript.ts`). On this machine that person is the reader:
+   * a conversation no binding of CADRE's is executing was typed into by a human at a terminal, and
+   * `machineId` says which machine's. Read from elsewhere, it is somebody else's and stays on the
+   * left.
+   *
+   * **Tested against `tracked`, not against the state**, and that is not interchangeable. The
+   * question is "did CADRE write these turns", which is about the past — and a state moves. A
+   * PTY session CADRE ran and which has since exited becomes `dead`, and a state-based test would
+   * flip every one of its unattributed turns to the reader's on the way, re-attributing history
+   * because a process ended. `tracked` only ever goes false -> true, and it goes true at exactly
+   * the moment CADRE starts stamping authorship, so turns written before it are the human's and
+   * turns after it carry a name of their own.
    * Machine ids are compared case-insensitively, matching how they are folded into `cadre://`
    * authorities everywhere else. A local machine the client cannot name (`undefined`) claims
    * nothing: an unknown machine must never match, or the guess it stands in for would be the
@@ -77,7 +120,8 @@ export function SessionPanel({
    */
   const localMachineId = useSessionState(selectLocalMachineId);
   const typedHere =
-    session?.class === "human-started" &&
+    session !== undefined &&
+    session.tracked !== true &&
     localMachineId !== undefined &&
     session.machineId.toLowerCase() === localMachineId.toLowerCase();
   const myRole = viewers.find((v) => v.userId === myUserId)?.role ?? "collaborator";
@@ -87,6 +131,10 @@ export function SessionPanel({
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
   const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
+  /** True while this reader is the one the keyboard was taken from. */
+  const tookFromMe = turn?.takenFrom !== undefined && turn.takenFrom.userId === userId;
+  /** Confirmation state for the one take-over that interrupts a person rather than ending a process. */
+  const [takingLease, setTakingLease] = useState(false);
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
   /**
    * The terminal view exists exactly while the live binding is a PTY (§7.1), which is the same shape
@@ -102,7 +150,14 @@ export function SessionPanel({
    * over first), an ended session has nothing to restart, and an observer may not change the binding;
    * hiding the buttons keeps them from being invitations to be refused.
    */
-  const canRebind = !readOnly && !isObserver && status === "running" && session?.mode !== undefined;
+  /**
+   * `mode !== undefined` no longer stands in for "this daemon reports how sessions run" on its own:
+   * with `mirror` gone from `SessionMode`, a conversation nothing of ours executes simply has no
+   * mode. So the mode is read **only where it means something** — while the session is `alive` —
+   * and `undefined` there keeps its single original meaning, a daemon that predates the split.
+   */
+  const alive = session?.state === "alive";
+  const canRebind = alive && !isObserver && status === "running" && session?.mode !== undefined;
   const canEnterPty = canRebind && !isPty;
   /**
    * What to say when a running conversation offers no way into a terminal - and what to do about it.
@@ -128,19 +183,25 @@ export function SessionPanel({
       ? undefined
       : isObserver
         ? { why: "Only a collaborator can run this in a terminal.", takeover: false }
-        : readOnly
+        : occupied
           ? {
-              // The caveat travels with the action. The take-over under the transcript carries it
-              // ("only if the terminal session is idle or closed") and it is not decoration: two CLIs
-              // on one transcript is what §2.1 calls corruption, so a second trigger that dropped it
-              // would be a quieter way to do the damage.
-              why: "Mirrors a session started outside CADRE. Take it over to run it in a terminal here"
-                + " - only if that terminal is idle or closed.",
+              // Names the process, and says what taking over *does to it*. The old copy said only
+              // "take it over ... if that terminal is idle", which put the burden of knowing on the
+              // reader; CADRE knows the pid, so it says the pid and says it will be stopped.
+              why: `${occupancy.says} ${occupancy.caveat}`,
               takeover: true,
             }
-          : session?.mode === undefined
-            ? { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false }
-            : undefined;
+          : !alive
+            ? {
+                // `dead`: there is nothing to take over and nothing to warn about. Opening the
+                // terminal *is* the awakening, so this says what will happen rather than refusing.
+                why: "Nothing is running this conversation. Opening a terminal resumes it here,"
+                  + " in place - same history, no copy.",
+                takeover: false,
+              }
+            : session?.mode === undefined
+              ? { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false }
+              : undefined;
   /** Ties the take-over button to the sentence that qualifies it. Per pane, so two panes never collide. */
   const noteId = `terminal-unavailable-${sessionId}`;
   /**
@@ -559,7 +620,7 @@ export function SessionPanel({
         *other people*. A change here that is not announced leaves a reader composing into a session
         somebody else now holds - so it is a status region too.
       */}
-      {!readOnly && status === "running" ? (
+      {!occupied && status === "running" ? (
         <div
           role="status"
           aria-label="keyboard"
@@ -573,6 +634,17 @@ export function SessionPanel({
           ) : (
             <span><Key className="inline h-3 w-3" aria-hidden /> Keyboard free</span>
           )}
+          {/*
+            Said **to the person it happened to**, at the moment it happened. A forced hand-over
+            takes the keyboard from somebody who had not finished with it, and the only other
+            evidence of it is a name changing in the line above - which is exactly the silent
+            dispossession this notice exists to prevent.
+          */}
+          {tookFromMe ? (
+            <span role="alert" className="font-medium text-destructive">
+              {holder?.name ?? "Someone"} took the keyboard from you.
+            </span>
+          ) : null}
           {iHoldIt ? (
             <button
               type="button"
@@ -580,6 +652,20 @@ export function SessionPanel({
               onClick={() => controller.releaseTurn(sessionId)}
             >
               Release
+            </button>
+          ) : holder ? (
+            /*
+              Contested. `turn.acquire` will not steal - deliberately, because an advisory lease that
+              silently reassigns is not a lease - so the escape is the take-over that says whose it
+              is and asks first. `force` travels only from this confirmation, which is what lets the
+              daemon refuse a one-click interruption of somebody mid-sentence.
+            */
+            <button
+              type="button"
+              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+              onClick={() => setTakingLease(true)}
+            >
+              Take the keyboard from {holder.name}
             </button>
           ) : (
             <button
@@ -590,6 +676,28 @@ export function SessionPanel({
               Take the keyboard
             </button>
           )}
+          {takingLease && holder ? (
+            <span role="alertdialog" aria-label="take the keyboard" className="flex items-center gap-2">
+              <span>
+                {holder.name} is writing. Taking it now interrupts them mid-message - nothing stops
+                and nothing restarts, but their next keystroke will be refused.
+              </span>
+              <button
+                type="button"
+                className="rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90"
+                onClick={() => { setTakingLease(false); controller.takeover(sessionId, true); }}
+              >
+                Take it
+              </button>
+              <button
+                type="button"
+                className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+                onClick={() => setTakingLease(false)}
+              >
+                Leave it
+              </button>
+            </span>
+          ) : null}
         </div>
       ) : null}
       {/*
@@ -633,9 +741,9 @@ export function SessionPanel({
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               Session ended - decision no longer applicable.
             </div>
-          ) : readOnly ? (
+          ) : occupied ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-              Read-only mirror - permission decisions are made where this session was started.
+              Something outside CADRE is running this session - it answers its own prompts.
             </div>
           ) : isObserver ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
@@ -654,18 +762,22 @@ export function SessionPanel({
           only copy of it left is this notice - assistant-ui clears the composer on submit.
         */}
         <SendFailureNotice sessionId={sessionId} />
-        {readOnly && status === "running" ? (
+        {occupied && status === "running" ? (
           <div className="m-2 rounded-md border border-border px-3 py-2">
             <button
               type="button"
               className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
               onClick={() => controller.takeover(sessionId)}
             >
-              Take over (resume as writable session)
+              {occupancy.action}
             </button>
-            <p className="px-1 pt-1 text-xs text-muted-foreground">
-              Only take over if the terminal session is idle or closed.
-            </p>
+            {/*
+              The one thing the old copy asked the reader to know - whether the other terminal is
+              idle - CADRE knows when it knows, and says so when it does not. The label and the
+              caveat come from the same place so the button can never promise more than the sentence
+              above it claims.
+            */}
+            <p className="px-1 pt-1 text-xs text-muted-foreground">{occupancy.caveat}</p>
           </div>
         ) : (
           /*

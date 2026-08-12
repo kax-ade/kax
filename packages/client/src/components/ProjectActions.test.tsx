@@ -156,7 +156,7 @@ describe("spawn", () => {
       type: "session.list.result",
       sessions: [{
         sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "D:/scratch/api", name: "",
-        status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, class: "app-managed",
+        status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
       }],
     });
     renderSwitcher(store);

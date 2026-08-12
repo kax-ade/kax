@@ -75,7 +75,7 @@ const detach = (mgr: SessionManager, sessionId: string, connectionId: string) =>
   mgr.handle({ type: "session.detach", sessionId }, ctx(connectionId));
 
 describe("MirrorDiscovery", () => {
-  it("adopts a fresh transcript as a human-started session", async () => {
+  it("adopts a fresh transcript as a dead conversation with no binding", async () => {
     const root = await tmpRoot();
     await writeTranscript(root, "abc-1", "/home/me/proj");
     const { mgr, events } = makeManager();
@@ -87,7 +87,11 @@ describe("MirrorDiscovery", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
         e.type === "session.lifecycle" && e.change === "created",
     );
-    expect(created?.summary).toMatchObject({ class: "human-started", vendor: "claude", cwd: "/home/me/proj" });
+    // `dead`, not read-only: discovery registers a *conversation*, and what may be done with it
+    // follows from whether anything can be seen running it - which nothing here can.
+    expect(created?.summary).toMatchObject({ state: "dead" as const, vendor: "claude", cwd: "/home/me/proj" });
+    // And no binding mode, because nothing of CADRE's is executing it.
+    expect(created?.summary.mode).toBeUndefined();
     await disc.stop();
   });
 
@@ -134,7 +138,7 @@ describe("MirrorDiscovery", () => {
     await disc.stop();
   });
 
-  it("mirrors a human-started codex rollout via a codex source", async () => {
+  it("discovers a codex rollout via a codex source", async () => {
     const root = await tmpRoot();
     const day = join(root, "2026", "06", "08"); await mkdir(day, { recursive: true });
     const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
@@ -145,7 +149,7 @@ describe("MirrorDiscovery", () => {
       sources: [codexSource([root])] });
     await disc.scanOnce(); await flush();
     const created = events.find((e): e is Extract<DaemonEventMsg,{type:"session.lifecycle"}> => e.type === "session.lifecycle" && e.change === "created");
-    expect(created?.summary).toMatchObject({ sessionId: ULID, class: "human-started", vendor: "codex", cwd: "/home/me/proj" });
+    expect(created?.summary).toMatchObject({ sessionId: ULID, state: "dead" as const, vendor: "codex", cwd: "/home/me/proj" });
     await disc.stop();
   });
 
@@ -256,7 +260,7 @@ describe("MirrorDiscovery", () => {
     await disc.scanOnce();
     await flush();
     const humanCreated = events.some(
-      (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+      (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "occupied",
     );
     expect(humanCreated).toBe(false);
   // Prove discovery short-circuited before tracking/starting a tailer (not just manager dedup).
@@ -308,7 +312,7 @@ describe("MirrorDiscovery deferred adoption", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
         e.type === "session.lifecycle" && e.change === "created",
     );
-    expect(created?.summary).toMatchObject({ sessionId: "defer-1", class: "human-started", cwd: "/home/me/proj", lastSeq: -1 });
+    expect(created?.summary).toMatchObject({ sessionId: "defer-1", state: "dead" as const, cwd: "/home/me/proj", lastSeq: -1 });
     expect(tails).toHaveLength(0);
     expect(mgr.isDeferredMirror("defer-1")).toBe(true);
     await disc.stop();

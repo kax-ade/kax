@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionClass, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionOccupant, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionState, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
@@ -14,6 +14,7 @@ import { Session } from "./session.js";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { type ArchiveClientLike, readBytes, SessionArchiver, statSize } from "./archive/archiver.js";
 import { restoreForkTranscript as defaultRestoreForkTranscript, type RestoreForkTranscript } from "./archive/fork.js";
+import type { LivenessProbe } from "./liveness.js";
 
 export type DaemonEventHandler = (event: DaemonEventMsg) => void;
 export type ResolveSpawnTargetResult = { cwd: string; projectId: string; worktreeId?: string; ref?: string };
@@ -166,6 +167,13 @@ export interface SessionManagerDeps {
    * that has to reboot a machine to exercise a branch cannot exercise it.
    */
   bootedAt?: () => number;
+  /**
+   * What tells `controlled` from `dead` for a conversation this daemon does not execute.
+   *
+   * **Absent means every such conversation reads `controlled`**, which is the cautious branch and
+   * the correct default: a daemon with no way to look must not conclude that nothing is running.
+   */
+  liveness?: LivenessProbe;
 }
 
 /**
@@ -230,9 +238,29 @@ export class SessionManager {
   private readonly maxLiveMirrors: number;
   private readonly sessionBindings = new Map<string, string>();
   private readonly handlers = new Set<DaemonEventHandler>();
+  /**
+   * How this daemon came to know about a session — **internal bookkeeping, never on the wire**.
+   *
+   * This is what is left of `SessionClass` after the liveness model replaced it, and the reduction
+   * is the point: origin answers exactly two questions, both of them about *files on disk* rather
+   * than about what a user may do. `spawned` means CADRE launched the process, so its transcript is
+   * CADRE's to claim from discovery and to copy into the vault; `discovered` means discovery found
+   * the transcript, so evicting it from the roster is a cache decision rather than ending anything.
+   *
+   * Every other consumer of the old class was asking who controls the session now, and those all
+   * moved to {@link stateOf}. Keeping origin *here* rather than on `SessionSummary` is what stops it
+   * being read as a permission again.
+   */
+  private readonly origins = new Map<string, "spawned" | "discovered">();
+  /**
+   * Conversations awakened or taken over in place, keyed by vendor-native id.
+   *
+   * Named for what it does rather than for the fork it used to manage: discovery must not re-adopt a
+   * transcript CADRE is now writing. Never cleared, because the transcript outlives the session.
+   */
   private readonly takenOver = new Set<string>();
   private readonly mirrorResumeIds = new Map<string, string>();
-  // Vendor-native session ids (e.g. Codex thread ids) of app-managed sessions, so
+  // Vendor-native session ids (e.g. Codex thread ids) of sessions CADRE spawned, so
   // discovery skips cadred's own rollouts (filename ULID == thread id). Like takenOver,
   // intentionally never cleared: the rollout file outlives the session. See isClaimed / spec §5.
   private readonly claimedNativeIds = new Set<string>();
@@ -310,6 +338,30 @@ export class SessionManager {
   private readonly conversations?: ConversationStore;
   private readonly isProcessAlive: (pid: number) => boolean;
   private readonly bootedAt: () => number;
+  private readonly liveness?: LivenessProbe;
+  /**
+   * Last state **and occupant** broadcast per session, so a liveness refresh emits what changed.
+   *
+   * Keyed on both because `occupied -> occupied` with a different process is a real change: a
+   * client holding the old pid would offer to stop something that no longer exists.
+   */
+  private readonly lastBroadcastState = new Map<string, string>();
+  /**
+   * sessionId -> does the conversation store already hold a row for this transcript.
+   *
+   * The second axis (see `isTracked`), cached because the roster is published synchronously while
+   * the answer lives in SQLite. Absent means "not established yet", which publishes as `false`.
+   */
+  private readonly trackedSessions = new Map<string, boolean>();
+  /**
+   * Awakenings in flight, keyed by session.
+   *
+   * Invariant I1 at the one entry that is triggered *implicitly*: two messages typed into a dead
+   * conversation in quick succession must not start two agents against one transcript. The second
+   * waits for the first and then delivers, which is also why the map holds the promise rather than
+   * a boolean.
+   */
+  private readonly awakening = new Map<string, Promise<void>>();
   // Native session ids whose PTY belonged to a *previous* daemon life and is still running
   // (see reconcileLiveSessions). Never adopted, and refused as a rebind/resume target: launching a
   // second CLI against a transcript one is already writing is invariant I1's failure case.
@@ -348,6 +400,7 @@ export class SessionManager {
     // rather than cached: it drifts by a second either way, and every comparison against it has a
     // margin far larger than that.
     this.bootedAt = deps.bootedAt ?? (() => Date.now() - osUptime() * 1000);
+    this.liveness = deps.liveness;
     this.vault = deps.vault;
     this.locateTranscript = deps.locateTranscript ?? deps.archive?.locateTranscript;
     this.captureIntervalMs = deps.captureIntervalMs ?? DEFAULT_CAPTURE_INTERVAL_MS;
@@ -405,7 +458,7 @@ export class SessionManager {
         this.decision(command, ctx);
         return;
       case "session.list":
-        ctx.reply({ type: "session.list.result", sessions: [...this.summaries.values()] });
+        ctx.reply({ type: "session.list.result", sessions: this.publishableAll() });
         return;
       case "session.attach":
         this.attach(command, ctx);
@@ -450,11 +503,11 @@ export class SessionManager {
   }
 
   listSessionSummaries(): SessionSummary[] {
-    return [...this.summaries.values()];
+    return this.publishableAll();
   }
 
   listSessionSummariesFor(bindingId: string): SessionSummary[] {
-    return [...this.summaries.values()].filter((summary) => this.sessionBindings.get(summary.sessionId) === bindingId);
+    return this.publishableAll().filter((summary) => this.sessionBindings.get(summary.sessionId) === bindingId);
   }
 
   async stop(sessionId: string): Promise<void> {
@@ -480,7 +533,7 @@ export class SessionManager {
       const summary = this.summaries.get(sessionId);
       if (summary) {
         summary.status = "ended";
-        this.emit({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary } });
+        this.emit({ type: "session.lifecycle", sessionId, change: "ended", summary: this.publishable(sessionId) ?? summary });
       }
     }
     // After the agent is gone, so the final pass copies whatever it flushed on the way out.
@@ -494,6 +547,12 @@ export class SessionManager {
     this.summaries.delete(sessionId);
     this.sessionBindings.delete(sessionId);
     this.mirrorResumeIds.delete(sessionId);
+    // The derived axes go with the summary they described. `origins` in particular: leaving
+    // "spawned" behind would make a later rediscovery of the same transcript read `alive` on the
+    // strength of a session that has ended.
+    this.origins.delete(sessionId);
+    this.trackedSessions.delete(sessionId);
+    this.lastBroadcastState.delete(sessionId);
     this.resolved.delete(sessionId);
     this.pendingRequests.delete(sessionId);
     for (const [key, pending] of this.escalations) {
@@ -805,9 +864,9 @@ export class SessionManager {
       if (agentSession.vendorSessionId) {
         this.claimedNativeIds.add(agentSession.vendorSessionId);
         // Race fix: for vendors whose native id is only known after start (Codex), discovery
-        // may have already adopted our own fresh session as a "human-started" mirror before we
+        // may have already registered our own fresh session as a discovered transcript before we
         // could claim the id. Evict that bogus mirror now (frees its tailer, emits ended).
-        // The new app-managed sessionId is newId() (app-N), never the vendorSessionId/ULID, so
+        // The new sessionId is newId() (app-N), never the vendorSessionId/ULID, so
         // this only ever matches a pre-existing mirror — never the session we're about to register.
         if (this.sessions.has(agentSession.vendorSessionId)) {
           void this.stop(agentSession.vendorSessionId);
@@ -818,11 +877,19 @@ export class SessionManager {
         sessionId, machineId: p.machineId, vendor: p.vendor, cwd: p.cwd,
         // Spawning is work: a session with no events yet was last touched when it started. The
         // first status event overwrites this a moment later anyway.
-        status: "running", startedAt, modifiedAt: startedAt, lastSeq: -1, class: "app-managed",
+        status: "running", startedAt, modifiedAt: startedAt, lastSeq: -1, tracked: true,
+        // `state` is derived on every emit (see `publishable`), so the stored row carries the
+        // schema default and never a claim of its own. This one is `alive` for exactly as long as
+        // the process this method just started keeps running.
+        state: "alive",
         name: p.name ?? basename(p.cwd),
         projectId: p.projectId,
         worktreeId: p.worktreeId,
       };
+      // CADRE launched this process, so its transcript is CADRE's to claim from discovery and to
+      // capture. Set before `register`, because the `created` lifecycle it emits derives the state
+      // from exactly this. See `origins`.
+      this.origins.set(sessionId, "spawned");
       const conversationId = p.conversationId ?? this.conversationOf.get(sessionId)?.conversationId ?? this.newConversationId();
       this.conversationOf.set(sessionId, {
         conversationId,
@@ -859,13 +926,14 @@ export class SessionManager {
     vendor: Vendor;
     cwd: string;
     agent: AgentSession;
-    sessionClass?: SessionClass;
     resumeId?: string;
     bindingId?: string;
   }): void {
     if (this.sessions.has(params.sessionId)) return;
     if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
-    this.register(params.sessionId, mirrorSummary(params, this.now()), params.agent, params.bindingId);
+    this.origins.set(params.sessionId, "discovered");
+    this.register(params.sessionId, discoveredSummary(params, this.now()), params.agent, params.bindingId);
+    this.resolveTracked(params.sessionId, params.resumeId ?? params.sessionId);
   }
 
   /** Register a discovered mirror by summary alone: everything the roster, takeover
@@ -877,7 +945,6 @@ export class SessionManager {
     vendor: Vendor;
     cwd: string;
     factory: MirrorFactory;
-    sessionClass?: SessionClass;
     resumeId?: string;
     bindingId?: string;
     /** The transcript file's mtime. Defaults to now, i.e. "first seen". */
@@ -885,7 +952,8 @@ export class SessionManager {
   }): void {
     if (this.sessions.has(params.sessionId) || this.deferredMirrors.has(params.sessionId)) return;
     if (params.resumeId) this.mirrorResumeIds.set(params.sessionId, params.resumeId);
-    const summary = mirrorSummary(params, this.now());
+    this.origins.set(params.sessionId, "discovered");
+    const summary = discoveredSummary(params, this.now());
     this.summaries.set(params.sessionId, summary);
     if (params.bindingId) this.sessionBindings.set(params.sessionId, params.bindingId);
     this.deferredMirrors.set(params.sessionId, {
@@ -893,7 +961,11 @@ export class SessionManager {
       startSeq: 0,
       lastAttachedTick: 0,
     });
-    this.emit({ type: "session.lifecycle", sessionId: params.sessionId, change: "created", summary: { ...summary } });
+    this.emit({ type: "session.lifecycle", sessionId: params.sessionId, change: "created", summary: this.publishable(params.sessionId) ?? summary });
+    // Asked *after* the row is on the roster, and re-published if the answer is yes: a conversation
+    // CADRE ran before is indistinguishable from a stranger's until the store says otherwise, and
+    // waiting on SQLite before listing it would put a database read in front of the roster.
+    this.resolveTracked(params.sessionId, params.resumeId ?? params.sessionId);
   }
 
   /** True while a mirror is registered but has no tailer (deferred or evicted). */
@@ -904,7 +976,9 @@ export class SessionManager {
   /** Retire a mirror completely: emits ended, then drops the summary and any tailer.
    * Used by discovery to bound the listed set over long uptime (design D6). */
   async dropMirror(sessionId: string): Promise<void> {
-    if (this.summaries.get(sessionId)?.class !== "human-started") return;
+    // An **origin** question: evicting a row discovery created is a cache decision, where
+    // retiring one CADRE spawned would end a session somebody is using.
+    if (this.origins.get(sessionId) !== "discovered") return;
     await this.stop(sessionId);
   }
 
@@ -1006,12 +1080,12 @@ export class SessionManager {
     s.status = status;
     if (status !== "running") this.sessionBindings.delete(sessionId);
     const change = status === "running" ? "created" : status;
-    this.emit({ type: "session.lifecycle", sessionId, change, summary: { ...s } });
+    this.emit({ type: "session.lifecycle", sessionId, change, summary: this.publishable(sessionId) ?? s });
   }
 
   /**
    * Record when a session's underlying transcript was last written. Used by discovery, which is
-   * the only thing that can see a human-started session being worked on.
+   * the only thing that can see a session being worked on by something other than this daemon.
    *
    * Deliberately silent: no lifecycle event, no roster push. The value rides the messages the
    * daemon already sends - every `session.list.result`, and the `session.lifecycle` that a status
@@ -1030,16 +1104,171 @@ export class SessionManager {
       return;
     }
     summary.name = command.name;
-    this.emit({ type: "session.lifecycle", sessionId: command.sessionId, change: "created", summary: { ...summary } });
+    this.emit({ type: "session.lifecycle", sessionId: command.sessionId, change: "created", summary: this.publishable(command.sessionId) ?? summary });
   }
 
-  /** True if a transcript with this id should NOT be mirrored: it belongs to an
-   * app-managed session, or its resume id was taken over. See spec §5. */
+  /** True if a transcript with this id should NOT be discovered: CADRE spawned the process writing
+   * it, or it was awakened/taken over in place. An **origin** question, not a state one — a session
+   * CADRE spawned and which has since died still owns its transcript path. See spec §5. */
   isClaimed(id: string): boolean {
-    const s = this.summaries.get(id);
-    if (s && s.class === "app-managed") return true;
+    if (this.origins.get(id) === "spawned") return true;
     if (this.claimedNativeIds.has(id)) return true;
     return this.takenOver.has(id);
+  }
+
+  /**
+   * What is executing this conversation right now (design §2/§3). Derived on every read.
+   *
+   * The order of the two questions is the model:
+   *
+   * 1. **Does a binding of this daemon's execute it?** That is `alive`, and the daemon knows it
+   *    directly. When the process it names exits, `status` leaves `running` and the same
+   *    conversation becomes `dead` — precisely the transition the old `app-managed` class could not
+   *    express, where a corpse read writable.
+   * 2. **Otherwise, is somebody else executing it?** That is the probe's question, and its answer
+   *    defaults to *yes*. `dead` is only ever returned when a probe positively looked and found
+   *    nothing, and it is safe only because divergence detection is watching (§6).
+   *
+   * Note what is **not** here: whether another person holds the keyboard. That is the turn lease,
+   * and it is a property of *(viewer, session)* rather than of the session — the same summary would
+   * have to say two different things to two viewers. `alive` plus `takeoverKind` is where that
+   * question is answered.
+   */
+  stateOf(sessionId: string): SessionState {
+    const summary = this.summaries.get(sessionId);
+    if (summary === undefined) return "dead";
+    if (this.origins.get(sessionId) === "spawned" || this.conversationOf.has(sessionId)) {
+      // A conversation whose binding is ours, for exactly as long as that binding runs.
+      return summary.status === "running" ? "alive" : "dead";
+    }
+    return this.occupantOf(sessionId) === null ? "dead" : "occupied";
+  }
+
+  /**
+   * What occupies a session this daemon does not execute, or `null` for "nothing I can see".
+   *
+   * Consulted in two places that disagree about cost, so both are answered here: a summary stamps
+   * it on every emit (synchronous, cached), and take-over reads it to name the process it is about
+   * to stop (design §5b).
+   */
+  occupantOf(sessionId: string): SessionOccupant | null {
+    const summary = this.summaries.get(sessionId);
+    if (summary === undefined) return null;
+    if (this.origins.get(sessionId) === "spawned" || this.conversationOf.has(sessionId)) return null;
+    const nativeId = this.mirrorResumeIds.get(sessionId) ?? sessionId;
+    // A PTY from a *previous* life of this daemon, still running. This is a `process` occupant and
+    // not some third "another CADRE" category: its parent cadred is gone, so nothing is reading
+    // that terminal and there is no counterparty to hand the right to write to. A PTY master cannot
+    // be inherited by a process that did not create it, so the only way to reclaim the conversation
+    // is to stop the orphan — which is exactly what a `process` occupant means.
+    const foreign = this.foreignPtyStillRunning(nativeId);
+    if (foreign) {
+      return { kind: "process", pid: foreign.pid, cwd: foreign.cwd, detail: "a terminal orphaned by an earlier cadred is still running it" };
+    }
+    // No probe configured is no signal, so `dead` — see `SessionOccupant`. What makes that safe is
+    // not the probe but §6's divergence detection, which is watching either way.
+    return this.liveness?.occupantOf(summary.vendor, nativeId) ?? null;
+  }
+
+  /**
+   * Does this daemon hold a conversation row for the session — the second, independent axis.
+   *
+   * Not derivable from anything in memory for the case that matters. `stop()` deletes the summary
+   * and the `conversationOf` entry outright, so a conversation CADRE ran yesterday comes back
+   * through discovery indistinguishable from a stranger's transcript: `origins` says `discovered`,
+   * `conversationOf` is empty, and the store is the only witness. Resolved once when a session is
+   * registered (see `resolveTracked`) and cached, so this stays synchronous.
+   */
+  private isTracked(sessionId: string): boolean {
+    if (this.origins.get(sessionId) === "spawned") return true;
+    return this.trackedSessions.get(sessionId) === true;
+  }
+
+  /**
+   * Ask the store whether it already knows this transcript, then re-publish if the answer changed.
+   *
+   * Fire-and-forget from registration: a roster row must not wait on SQLite, and the honest initial
+   * value is `false` — "this daemon has not claimed it" — which is also what an absent answer means.
+   */
+  private resolveTracked(sessionId: string, nativeId: string): void {
+    const store = this.conversations;
+    if (store === undefined) return;
+    void store.conversationForNativeId(nativeId).then(
+      (conversationId) => {
+        const known = conversationId !== null;
+        if (known === (this.trackedSessions.get(sessionId) === true)) return;
+        if (!this.summaries.has(sessionId)) return; // retired while the read was in flight
+        this.trackedSessions.set(sessionId, known);
+        const summary = this.publishable(sessionId);
+        if (summary) this.emit({ type: "session.lifecycle", sessionId, change: "created", summary });
+      },
+      () => {
+        // A metadata read must not affect a live roster; `false` stands, which claims nothing.
+      },
+    );
+  }
+
+  /**
+   * A summary as it goes on the wire: the stored row plus the two axes derived *now*.
+   *
+   * State is derived and never stored, so it exists only at the boundary. Every `session.lifecycle`
+   * and every `session.list.result` goes through here; a caller that clones `this.summaries`
+   * directly would publish a row with the schema default instead.
+   */
+  private publishable(sessionId: string): SessionSummary | undefined {
+    const summary = this.summaries.get(sessionId);
+    if (summary === undefined) return undefined;
+    const state = this.stateOf(sessionId);
+    const occupant = state === "occupied" ? this.occupantOf(sessionId) : null;
+    this.lastBroadcastState.set(sessionId, stateKey(state, occupant));
+    return {
+      ...summary,
+      state,
+      tracked: this.isTracked(sessionId),
+      ...(occupant === null ? {} : { occupant }),
+      // **`mode` is stripped unless the conversation is `alive`**, which makes the rule structural
+      // rather than documentary: a mode describes a binding, and a `dead` or `occupied`
+      // conversation has none. Leaving the last one on the row would let a client read a stale
+      // `pty` as "there is a terminal here" for a process that is gone.
+      ...(state === "alive" ? {} : { mode: undefined }),
+    };
+  }
+
+  /** Every summary, stamped with its derived state. The roster's answer. */
+  private publishableAll(): SessionSummary[] {
+    const out: SessionSummary[] = [];
+    for (const sessionId of this.summaries.keys()) {
+      const row = this.publishable(sessionId);
+      if (row !== undefined) out.push(row);
+    }
+    return out;
+  }
+
+  /**
+   * Re-read liveness and broadcast the sessions whose state changed.
+   *
+   * State is derived, which would make it *silent* without this: the process occupying a discovered
+   * conversation exits and nothing tells anybody, so a roster keeps offering to stop a process that
+   * is already gone instead of letting the user simply type. Driven by discovery's sweep, which is
+   * the same cadence the transcript watcher already runs at.
+   */
+  async refreshLiveness(): Promise<void> {
+    if (this.liveness === undefined) return;
+    await this.liveness.refresh();
+    for (const sessionId of [...this.summaries.keys()]) {
+      const previous = this.lastBroadcastState.get(sessionId);
+      const state = this.stateOf(sessionId);
+      // Compared *with the occupant*, not by state alone. One `claude` exiting and another taking
+      // the same conversation leaves the state `occupied` throughout, and a client that never heard
+      // about the change would offer to stop a pid that no longer exists — naming a different
+      // process from the one take-over would actually act on.
+      if (stateKey(state, state === "occupied" ? this.occupantOf(sessionId) : null) === previous) continue;
+      const summary = this.publishable(sessionId);
+      // `created` rather than a state-specific change: the roster's contract is that a `created`
+      // carries the current summary, and inventing a new `change` value would break every client
+      // that switches on the three it knows.
+      if (summary) this.emit({ type: "session.lifecycle", sessionId, change: "created", summary });
+    }
   }
 
   private register(
@@ -1064,16 +1293,17 @@ export class SessionManager {
       (e) => {
         if (e.type === "session.event" && e.sessionId === sessionId) {
           summary.lastSeq = e.seq;
-          // App-managed only. A mirror's events are stamped with the clock at the moment the
-          // tailer *reads* the line, so backfilling a week-old transcript on first attach would
-          // date it "just now". The file's mtime is the honest witness there, and discovery
-          // feeds it through markModified().
-          if (summary.class === "app-managed") advanceModified(summary, e.ts);
-          // App-managed only, and independent of whether a ContactChannel is configured: what makes a
-          // decision auditable must not depend on an optional dependency. A mirror is refused as
-          // read-only before it ever reaches `decision`, so tracking one would only accumulate ids
-          // nothing can ever drain — a slow leak over a long-lived tail.
-          if (e.event.kind === "permission_request" && summary.class === "app-managed") {
+          // `alive` only. A tailed transcript's events are stamped with the clock at the moment
+          // the tailer *reads* the line, so backfilling a week-old file on first attach would date
+          // it "just now". The file's mtime is the honest witness there, and discovery feeds it
+          // through markModified(). Asked of the *state* rather than of the mode, because "is a
+          // binding of ours producing these events" is exactly what the state answers.
+          if (this.stateOf(sessionId) === "alive") advanceModified(summary, e.ts);
+          // `alive` only, and independent of whether a ContactChannel is configured: what makes a
+          // decision auditable must not depend on an optional dependency. A session nothing of ours
+          // is executing cannot answer a prompt — `decision` refuses it — so tracking one would only
+          // accumulate ids nothing can ever drain, a slow leak over a long-lived tail.
+          if (e.event.kind === "permission_request" && this.stateOf(sessionId) === "alive") {
             const data = (e.event.data ?? {}) as { requestId?: string; tool?: string };
             if (data.requestId) {
               this.trackPendingRequest(sessionId, data.requestId);
@@ -1124,7 +1354,7 @@ export class SessionManager {
           if (s) {
             s.status = status;
             this.sessionBindings.delete(id);
-            this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: { ...s } });
+            this.emit({ type: "session.lifecycle", sessionId: id, change: status, summary: this.publishable(id) ?? s });
           }
           void this.finalizeArchiver(id);
         },
@@ -1162,7 +1392,7 @@ export class SessionManager {
         type: "session.lifecycle",
         sessionId,
         change: "created",
-        summary: { ...summary },
+        summary: this.publishable(sessionId) ?? summary,
         ...(requestId === undefined ? {} : { requestId }),
       });
     }
@@ -1718,10 +1948,56 @@ export class SessionManager {
     this.emitPresence(command.sessionId);
   }
 
-  private input(command: Extract<ClientCommandMsg, { type: "session.input" }>, ctx: ReplyContext): void {
-    // Class first: a mirror is read-only whether or not its tailer is materialised.
-    if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.emitError(command.sessionId, "session is read-only (human-started); use takeover", command.clientMsgId);
+  /**
+   * **Write intent** — the trigger that replaced the take-over ritual (design §4).
+   *
+   * Sending the first message to a `dead` conversation *awakens* it and then delivers the message,
+   * in that order, with no prompt. No button, no ceremony: the user asked to talk to a session, and
+   * they get to talk to it. Awakening is a resume in place at the same id, so there is one entry and
+   * one history — never a fork.
+   *
+   * The silence here is not a claim that awakening is safe. It is justified by divergence detection
+   * (§6) being the thing that protects the data, and by the alternative — a refusal, or a ritual —
+   * standing in front of the overwhelmingly common case where nothing is competing.
+   */
+  private input(
+    command: Extract<ClientCommandMsg, { type: "session.input" }>,
+    ctx: ReplyContext,
+    /**
+     * True when this call is the retry an awakening was performed *for*.
+     *
+     * **Exactly one awakening per message, and this is what enforces it.** Without it the retry can
+     * find the conversation `dead` again — a resumed agent that exits immediately, or a status
+     * change racing the retry — and awaken a second time, which awakens a third, unbounded.
+     * Measured: it exhausted a test worker's heap in `turn.e2e.test.ts`. One attempt, then an
+     * honest refusal.
+     */
+    awakened = false,
+  ): void {
+    // An id nobody has heard of is **unknown**, not dead — checked first so it keeps answering with
+    // the `clientMsgId` echo that lets a client hand the typed message back, rather than being
+    // routed into an awakening that has nothing to awaken.
+    if (!this.summaries.has(command.sessionId)) {
+      this.emitError(command.sessionId, `unknown session ${command.sessionId}`, command.clientMsgId);
+      return;
+    }
+    // State next, and before `sessions.has`: a conversation nothing of ours executes is
+    // unwritable whether or not its tailer has been materialised.
+    const state = this.stateOf(command.sessionId);
+    if (state === "occupied") {
+      this.emitError(command.sessionId, this.occupiedRefusal(command.sessionId), command.clientMsgId);
+      return;
+    }
+    if (state === "dead" && !awakened) {
+      void this.awaken(command.sessionId, ctx, { then: () => this.input(command, ctx, true) });
+      return;
+    }
+    if (state === "dead") {
+      this.emitError(
+        command.sessionId,
+        "the session was resumed but is no longer running, so your message was not delivered",
+        command.clientMsgId,
+      );
       return;
     }
     const session = this.sessions.get(command.sessionId);
@@ -1783,13 +2059,16 @@ export class SessionManager {
     }
   }
 
-  private emitTurn(sessionId: string): void {
+  private emitTurn(sessionId: string, takenFrom?: Viewer): void {
     const t = this.turns.get(sessionId);
     this.emit({
       type: "turn",
       sessionId,
       holder: t ? t.holder : null,
       expiresAt: t ? t.expiresAt : null,
+      // Only ever set by a forced hand-over. Broadcast rather than sent to the loser alone, so every
+      // viewer sees an attributed take rather than a lease that looks like it lapsed on its own.
+      ...(takenFrom === undefined ? {} : { takenFrom }),
     });
   }
 
@@ -1822,10 +2101,11 @@ export class SessionManager {
     command: Extract<ClientCommandMsg, { type: "turn.acquire" }>,
     ctx: ReplyContext,
   ): void {
-    // Class first, matching `input`: a mirror is read-only whether or not its tailer is materialised,
-    // so this has to be answerable before `sessions.has`.
-    if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.replyError(ctx, command.sessionId, "session is read-only (human-started); use takeover");
+    // State first, matching `input`, and before `sessions.has`. Only `occupied` is refused: a
+    // `dead` conversation has nothing to arbitrate, and taking its lease before typing into it is
+    // how a client reserves the keyboard for the awakening it is about to trigger.
+    if (this.stateOf(command.sessionId) === "occupied") {
+      this.replyError(ctx, command.sessionId, this.occupiedRefusal(command.sessionId));
       return;
     }
     if (!this.sessions.has(command.sessionId)) return;
@@ -1855,51 +2135,277 @@ export class SessionManager {
     this.emitTurn(command.sessionId);
   }
 
-  /** Promote a human-started mirror into a writable app-managed session. Claude
-   * forks the transcript (resume + forkSession + a fresh sessionId); Codex resumes
-   * the same thread (resumeThreadId). See spec §6/§7.
-   * Known limitation: if the spawn fails after the mirror is stopped, the error
-   * surfaces on the new session id (not the original); see plan out-of-scope.
-   * Known limitation (Codex): resume continues the same thread (no fork isolation), so a
-   * human turn on the original terminal between stop() and the new session starting can
-   * interleave. Mitigated by the idle-terminal convention; see plan out-of-scope. */
+  /**
+   * How a session that is not writable becomes writable — **two different operations** (design §5).
+   *
+   * They share a name in the UI and nothing else, which is why the state says which one is about to
+   * happen rather than making a caller work it out:
+   *
+   * - **`occupied`** — a process CADRE does not manage is executing it. This **stops that process**
+   *   and then awakens the conversation under CADRE. It ends a process.
+   * - **`alive`, lease held by somebody else** — a binding of ours is already executing it and
+   *   another person has the keyboard. Nothing is stopped and nothing restarts: the **right to
+   *   write** transfers, which the turn lease already models. It interrupts a person, so an
+   *   unexpired lease is refused unless the caller says it means it (`force`).
+   * - **`dead`** — nothing to take over. Awaken it, which is what typing into it would have done.
+   */
   private async takeover(command: Extract<ClientCommandMsg, { type: "session.takeover" }>, ctx: ReplyContext): Promise<void> {
     const summary = this.summaries.get(command.sessionId);
     if (!summary) {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
-    if (summary.class !== "human-started") {
-      this.emitError(command.sessionId, "session is not a read-only mirror");
-      return;
-    }
     if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
-    const resumeId = this.mirrorResumeIds.get(command.sessionId) ?? command.sessionId;
-    if (this.takenOver.has(resumeId)) return; // already taken over (e.g. double-click)
-    const adapter = this.registry.resolve(summary.vendor);
-    if (!adapter) {
-      this.emitError(command.sessionId, `no ${summary.vendor} adapter available`);
+    switch (this.stateOf(command.sessionId)) {
+      case "alive":
+        this.takeLease(command, ctx);
+        return;
+      case "dead":
+        await this.awaken(command.sessionId, ctx, {});
+        return;
+      case "occupied":
+        await this.stopAndAwaken(command, ctx);
+        return;
+    }
+  }
+
+  /**
+   * §5(a): take the write lease from whoever holds it. Nothing is stopped.
+   *
+   * `acquireTurn` refuses to steal, and that refusal is right for an ordinary acquire — the whole
+   * value of an advisory lease is that it is not silently reassignable. Take-over is the deliberate
+   * override, and it stays deliberate in three ways: an **unexpired** lease is refused without
+   * `force`, the refusal **names the holder** so a client can ask about a person rather than about a
+   * session, and the resulting `turn` event carries `takenFrom` so the person who lost it is told at
+   * the moment it happens instead of noticing a name change in a status line.
+   */
+  private takeLease(command: Extract<ClientCommandMsg, { type: "session.takeover" }>, ctx: ReplyContext): void {
+    const who = identityOf(ctx, command.userId);
+    const existing = this.turns.get(command.sessionId);
+    if (existing === undefined || existing.holder.userId === who.userId) {
+      // Free, or already this caller's. Arm it and say so; there is nothing to take.
+      this.armTurn(command.sessionId, who, ctx.connectionId);
+      this.emitTurn(command.sessionId);
       return;
     }
-    const newId = this.newId();
-    this.setRole(newId, identityOf(ctx).userId, "owner");
+    const expired = Date.parse(existing.expiresAt) <= Date.parse(this.now());
+    if (!expired && !command.force) {
+      this.replyError(
+        ctx,
+        command.sessionId,
+        `${existing.holder.name} is writing to this session and their turn has not expired; `
+        + "taking it will interrupt them mid-message",
+      );
+      return;
+    }
+    const takenFrom = existing.holder;
+    this.armTurn(command.sessionId, who, ctx.connectionId);
+    this.emitTurn(command.sessionId, takenFrom);
+  }
+
+  /**
+   * §5(b): stop the process occupying this conversation, then awaken it here.
+   *
+   * The stop is not a kill. It asks, it **waits** — a CLI mid-write has to finish its line or the
+   * transcript is truncated, which is the corruption this design exists to avoid — it verifies by
+   * `pid` and by a start token read either side, and **if the process will not stop it refuses**.
+   * An unkillable process is a reason to stop rather than an obstacle to route around, and `force`
+   * does not override this: it exists for interrupting a person, not for escalating to a kill.
+   */
+  private async stopAndAwaken(command: Extract<ClientCommandMsg, { type: "session.takeover" }>, ctx: ReplyContext): Promise<void> {
+    const summary = this.summaries.get(command.sessionId);
+    const occupant = this.occupantOf(command.sessionId);
+    // Reaching here means a signal was *found* — `occupied` is only ever derived from one — so
+    // there is always something to ask to stop, and its answer is honoured. An `unnamed` occupant
+    // refuses here rather than being killed on a guess about which process it is.
+    if (summary !== undefined && occupant !== null) {
+      if (this.liveness === undefined) {
+        this.replyError(ctx, command.sessionId, "this daemon cannot stop the process running this session");
+        return;
+      }
+      const refusal = await this.liveness.stop(summary.vendor, occupant);
+      if (refusal !== null) {
+        this.replyError(ctx, command.sessionId, `take-over refused: ${refusal}`);
+        return;
+      }
+    }
+    await this.awaken(command.sessionId, ctx, {});
+  }
+
+  /**
+   * Bring a conversation nothing is executing under a binding of this daemon's — **in place**.
+   *
+   * The single most important property is what it is not: `--resume <id>` at the *same* id, never a
+   * fork. The old take-over minted a new session id and forked the transcript, which left two roster
+   * entries and split one conversation's history across two files. One entry, one history.
+   *
+   * Ordering is staged, and deliberately so. `claude --resume` may append to or migrate the
+   * transcript before failing, so "the conversation is unchanged" is not knowable on failure — the
+   * tailer is retired and the conversation enrolled only once the child is known to be running.
+   */
+  private async awaken(
+    sessionId: string,
+    ctx: ReplyContext,
+    opts: { mode?: SessionMode; then?: () => void },
+  ): Promise<void> {
+    const summary = this.summaries.get(sessionId);
+    if (!summary) {
+      this.emitError(sessionId, `unknown session ${sessionId}`);
+      return;
+    }
+    if (this.effectiveRole(sessionId, identityOf(ctx).userId) === "observer") {
+      this.replyError(ctx, sessionId, "observer role is read-only");
+      return;
+    }
+    /**
+     * The id the vendor will resume, which is **not always the CADRE session id**.
+     *
+     * For Claude the transcript's stem *is* the session id, so the fallback is exact. Codex names
+     * its rollout after a runtime thread id, and a session CADRE spawned carries a CADRE id
+     * (`app-N`) that names nothing the vendor has heard of — so resuming a dead spawned Codex
+     * conversation on the session id would resume nothing, and would enrol a conversation row under
+     * a native key that is not the thread's. The live binding remembers the real one.
+     */
+    const resumeId = this.mirrorResumeIds.get(sessionId)
+      ?? this.conversationOf.get(sessionId)?.nativeSessionId
+      ?? this.sessions.get(sessionId)?.vendorSessionId
+      ?? sessionId;
+    if (summary.vendor !== "claude" && resumeId === sessionId && this.origins.get(sessionId) === "spawned") {
+      // Better a refusal that says why than a resume of the wrong thread, or of none.
+      this.replyError(ctx, sessionId, `cannot resume this ${summary.vendor} conversation: its native thread id is not known`);
+      return;
+    }
+    if (this.awakening.has(sessionId)) {
+      // A double-click, or a second message arriving behind the first. Queue the follow-up onto the
+      // awakening already in flight rather than starting a second agent for one conversation (I1).
+      await this.awakening.get(sessionId);
+      this.resume(sessionId, opts.then);
+      return;
+    }
+    const mode = opts.mode ?? "sdk";
+    // Codex has no PTY adapter, so a Codex conversation cannot be awakened into a terminal (§7).
+    // Reported rather than hidden, and reported as a per-vendor fact rather than as a generic
+    // refusal, because the session *can* still be awakened into an SDK binding.
+    const adapter = this.registry.resolveForMode(summary.vendor, mode)
+      ?? (mode === "sdk" ? this.registry.resolve(summary.vendor) : undefined);
+    if (!adapter) {
+      this.replyError(
+        ctx,
+        sessionId,
+        `${summary.vendor} cannot be woken into ${mode} mode on this daemon`
+        + (summary.vendor === "codex" && mode === "pty"
+          ? " — codex has no terminal adapter, so this conversation can only be woken as a chat binding"
+          : ""),
+      );
+      return;
+    }
+    const bindingId = bindingIdOf(ctx) ?? this.sessionBindings.get(sessionId);
+    const ownerUserId = identityOf(ctx).userId;
     const args: Record<string, unknown> =
       summary.vendor === "claude"
-        ? { resume: resumeId, forkSession: true, sessionId: newId }
-        // Codex has no fork: thread/resume continues the SAME thread. The resumed session's
-        // vendorSessionId == resumeId, so claimedNativeIds will also hold it (redundant with
-        // takenOver, harmless).
+        // No `forkSession`, and no fresh `sessionId`: both are what made the old take-over a fork.
+        ? { resume: resumeId, ...(mode === "pty" ? { mode } : {}) }
+        // Codex resume continues the same thread, which is what "in place" means for it.
         : { resumeThreadId: resumeId };
-    const bindingId = bindingIdOf(ctx) ?? this.sessionBindings.get(command.sessionId);
-    this.takenOver.add(resumeId);
-    await this.stop(command.sessionId);
-    await this.startManaged(newId, adapter, {
-      machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args, bindingId,
-      ownerUserId: identityOf(ctx).userId,
-    });
+    const run = (async () => {
+      // Claim before stopping: discovery must not re-adopt the transcript in the window between the
+      // tailer going away and the new binding registering.
+      this.takenOver.add(resumeId);
+      const conversationId = await this.enrol(sessionId, summary, resumeId);
+      await this.stop(sessionId);
+      this.origins.set(sessionId, "spawned");
+      this.setRole(sessionId, ownerUserId, "owner");
+      await this.startManaged(sessionId, adapter, {
+        machineId: summary.machineId, vendor: summary.vendor, cwd: summary.cwd, args, bindingId,
+        ownerUserId,
+        name: summary.name,
+        ...(conversationId === undefined ? {} : { conversationId }),
+      });
+      /**
+       * **Release the claim if the awakening did not take.**
+       *
+       * `stop()` retired the row before the resume was known to work, so a failure leaves the
+       * conversation with no summary — and a `takenOver` entry, which is never cleared by design,
+       * would then stop discovery ever listing it again. The conversation would disappear from the
+       * roster permanently, for a resume that failed once. Releasing it puts the transcript back in
+       * discovery's reach, so the next sweep restores the row and the user can try again.
+       */
+      if (!this.summaries.has(sessionId)) {
+        this.takenOver.delete(resumeId);
+        this.origins.delete(sessionId);
+      }
+    })().finally(() => { this.awakening.delete(sessionId); });
+    this.awakening.set(sessionId, run);
+    await run;
+    this.resume(sessionId, opts.then);
+  }
+
+  /**
+   * Run the action an awakening was performed *for*, but only if the awakening actually took.
+   *
+   * **This guard is load-bearing, not defensive.** The action that triggers an awakening is the same
+   * one that gets retried after it, so a conversation that is still `dead` — the resume failed, or
+   * the process exited the instant it started — would awaken, retry, awaken, retry, without bound.
+   * Measured: it exhausted a test worker's heap. A failed awakening has already reported its own
+   * error; what this adds is that the request which prompted it does not silently disappear either.
+   */
+  private resume(sessionId: string, then: (() => void) | undefined): void {
+    if (then === undefined) return;
+    if (this.stateOf(sessionId) === "alive") { then(); return; }
+    this.emitError(sessionId, "the session could not be resumed, so your message was not delivered");
+  }
+
+  /**
+   * Give an untracked conversation a row in this daemon's store, so awakening it is a *create* and
+   * not only a spawn — the second axis (`tracked`) changing value.
+   *
+   * Safe to do implicitly, which is worth stating because it looks like it should need consent. A
+   * `conversation` row is inert: an id, a cwd, timestamps. It authorises nothing on its own. What
+   * carries commitments is the `artifact` row's `owned` flag — §2.2's guard against CADRE copying or
+   * GC'ing a human's own files — and that is written by the capture loop *after* this daemon has
+   * become the transcript's writer, which is exactly when it stops being somebody else's file.
+   *
+   * Idempotent for free: `conversationForNativeId` is the documented dedup key (§3.3), so a
+   * conversation already known keeps its id, its lineage and its archive rather than gaining a
+   * second row.
+   */
+  private async enrol(sessionId: string, summary: SessionSummary, nativeId: string): Promise<string | undefined> {
+    const store = this.conversations;
+    if (store === undefined) return undefined;
+    try {
+      const existing = await store.conversationForNativeId(nativeId);
+      if (existing !== null) {
+        this.trackedSessions.set(sessionId, true);
+        return existing;
+      }
+      const conversationId = this.newConversationId();
+      await store.createConversation({ id: conversationId, cwd: summary.cwd, title: summary.name, at: this.now() });
+      this.trackedSessions.set(sessionId, true);
+      return conversationId;
+    } catch (err) {
+      // Metadata must not decide whether a user can talk to their own session. The awakening
+      // proceeds untracked, and the next capture pass will record what it can.
+      console.warn(`[daemon] enrolling ${sessionId} failed:`, err);
+      return undefined;
+    }
+  }
+
+  /** Why a session cannot be written to, naming the process where one is nameable. */
+  private occupiedRefusal(sessionId: string): string {
+    const occupant = this.occupantOf(sessionId);
+    if (occupant?.kind === "process" && occupant.pid !== undefined) {
+      return `another process is running this session (pid ${occupant.pid}`
+        + (occupant.cwd === undefined ? "" : ` in ${occupant.cwd}`)
+        + "); taking it over will stop that process";
+    }
+    // `unnamed`: something was **found**, not merely suspected. The wording says so, because the
+    // one thing this must not sound like is a guess.
+    return "another process is running this session"
+      + (occupant?.detail === undefined ? "" : ` — ${occupant.detail}`)
+      + "; close it to write to this conversation here";
   }
 
   /** The durable conversation a live session executes, or undefined for one outside the split. */
@@ -1961,11 +2467,19 @@ export class SessionManager {
     if (this.stoppingAll) return;
     const session = this.sessions.get(sessionId);
     const summary = this.summaries.get(sessionId);
-    // Class first, and before the conversation lookup: a mirror has a summary but no binding of its
-    // own, so checking the binding first would answer "unknown session" about one that plainly
-    // exists. A mirror is not CADRE's process to rebind; the escape is takeover (§3.3).
-    if (summary?.class === "human-started") {
-      this.replyError(ctx, sessionId, "session is read-only (human-started); use takeover");
+    // State first, and before the conversation lookup: a conversation nothing of ours executes has
+    // a summary but no binding, so checking the binding first would answer "unknown session" about
+    // one that plainly exists.
+    const state = this.stateOf(sessionId);
+    if (state === "occupied") {
+      this.replyError(ctx, sessionId, this.occupiedRefusal(sessionId));
+      return;
+    }
+    if (state === "dead" && this.origins.get(sessionId) === "discovered") {
+      // The second write intent (§4): switching a discovered conversation to the terminal view is a
+      // rebind request against something with no binding to rebind. Awaken it *into the mode asked
+      // for* rather than refusing, which is the whole point — the user asked for a terminal.
+      await this.awaken(sessionId, ctx, { mode: to.mode });
       return;
     }
     const live = this.conversationOf.get(sessionId);
@@ -2081,7 +2595,7 @@ export class SessionManager {
         restarted: false, lost: [],
       });
       await this.conversations?.openBinding(live.conversationId, redactBinding(next), this.now());
-      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+      this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: this.publishable(sessionId) ?? summary });
       return;
     }
 
@@ -2206,21 +2720,20 @@ export class SessionManager {
       this.rebinding.delete(sessionId);
     }
     await this.conversations?.openBinding(live.conversationId, redactBinding(next), this.now());
-    this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: { ...summary } });
+    this.emit({ type: "session.lifecycle", sessionId, change: "created", summary: this.publishable(sessionId) ?? summary });
     this.startCapture(sessionId);
   }
 
   /**
    * Why a mode cannot be a rebind destination on this daemon, or null when it can.
    *
-   * `mirror` never can — §3 calls it a staging state, never a destination. Otherwise the question is
-   * whether anything registered here can *execute* the mode, which is a lookup by `(vendor, mode)`:
+   * The question is whether anything registered here can *execute* the mode, which is a lookup by
+   * `(vendor, mode)`:
    * resolving by `(vendor, adapterId)` and then checking the mode afterwards answers "no" for a
    * daemon that has a pty adapter, because a conversation bound in `sdk` mode names no adapter at all.
    */
   private modeUnavailable(mode: SessionMode | undefined, vendor: Vendor, args: Record<string, unknown>): string | null {
     if (mode === undefined) return null;
-    if (mode === "mirror") return "mirror is a staging state, not a rebind destination";
     const adapterId = typeof args.adapterId === "string" ? args.adapterId : undefined;
     if (this.registry.resolveForMode(vendor, mode, adapterId) !== undefined) return null;
     return `mode ${mode} has no adapter on this daemon`;
@@ -2250,8 +2763,10 @@ export class SessionManager {
   private startCapture(sessionId: string): void {
     if (this.vault === undefined || this.locateTranscript === undefined) return;
     const summary = this.summaries.get(sessionId);
-    // `owned` scope only: a human-started mirror is not CADRE's to duplicate until takeover.
-    if (summary === undefined || summary.class !== "app-managed") return;
+    // `owned` scope only (§2.2): a transcript somebody else is writing is not CADRE's to
+    // duplicate. That is a question about *now* — after awakening, the same transcript is ours and
+    // is captured — so it is the state that answers it, not how the session was found.
+    if (summary === undefined || this.stateOf(sessionId) !== "alive") return;
     if (this.captures.has(sessionId)) return;
     const loop = new CaptureLoop(() => this.capturePass(sessionId), this.captureIntervalMs);
     this.captures.set(sessionId, loop);
@@ -2300,9 +2815,11 @@ export class SessionManager {
   }
 
   private decision(command: Extract<ClientCommandMsg, { type: "permission.decision" }>, ctx: ReplyContext): void {
-    // Class first: a mirror is read-only whether or not its tailer is materialised.
-    if (this.summaries.get(command.sessionId)?.class === "human-started") {
-      this.emitError(command.sessionId, "session is read-only (human-started); use takeover");
+    // State first: a conversation somebody else is executing cannot have its prompts answered
+    // here, whether or not its tailer is materialised. A `dead` one has no pending request to
+    // answer, so it falls through to the `unknown session` path rather than being special-cased.
+    if (this.stateOf(command.sessionId) === "occupied") {
+      this.emitError(command.sessionId, this.occupiedRefusal(command.sessionId));
       return;
     }
     const session = this.sessions.get(command.sessionId);
@@ -2625,7 +3142,7 @@ export class SessionManager {
     ownerUserIdHint: string | undefined,
     parentSessionId?: string,
   ): Promise<void> {
-    if (this.stoppingAll || summary.class !== "app-managed" || this.archive === undefined || this.archivers.has(summary.sessionId)) {
+    if (this.stoppingAll || this.stateOf(summary.sessionId) !== "alive" || this.archive === undefined || this.archivers.has(summary.sessionId)) {
       // No archiver will claim a key epoch for this session, so release its grants at
       // epoch 0 - the forwarder withholds them until an epoch is known.
       this.allowSessionGrantsAtEpochZero(summary.sessionId);
@@ -2748,10 +3265,17 @@ export class SessionManager {
 /**
  * Move a summary's "last worked on" forward, never backwards.
  *
- * Both feeds are wall clocks that can step: the daemon's own `now()` stamps app-managed events, and
- * a transcript's mtime can be restored or corrected under it. A row that walks backwards is worse
+ * Both feeds are wall clocks that can step: the daemon's own `now()` stamps the events of a
+ * binding it owns, and a transcript's mtime can be restored or corrected under it. A row that
+ * walks backwards is worse
  * than one that is a minute stale, so the later value always wins.
  */
+/** The identity of a published liveness answer: the state, plus which process it names. */
+function stateKey(state: SessionState, occupant: SessionOccupant | null): string {
+  if (occupant === null) return state;
+  return `${state} ${occupant.kind} ${occupant.pid ?? ""} ${occupant.procStart ?? ""}`;
+}
+
 function advanceModified(summary: SessionSummary, modifiedAt: string): void {
   const at = Date.parse(modifiedAt);
   if (Number.isNaN(at)) return;
@@ -2760,14 +3284,20 @@ function advanceModified(summary: SessionSummary, modifiedAt: string): void {
   summary.modifiedAt = modifiedAt;
 }
 
-function mirrorSummary(
+/**
+ * The summary of a conversation **discovery** found rather than CADRE started.
+ *
+ * It deliberately asserts no state: `state` is derived at the boundary (`publishable`), because
+ * whether anything is executing this transcript is a question about a process, and the answer
+ * changes without anybody registering anything.
+ */
+function discoveredSummary(
   params: {
-    sessionId: string; machineId: string; vendor: Vendor; cwd: string; sessionClass?: SessionClass;
+    sessionId: string; machineId: string; vendor: Vendor; cwd: string;
     modifiedAt?: string;
   },
   startedAt: string,
 ): SessionSummary {
-  const sessionClass = params.sessionClass ?? "human-started";
   return {
     sessionId: params.sessionId,
     machineId: params.machineId,
@@ -2779,12 +3309,15 @@ function mirrorSummary(
     startedAt,
     modifiedAt: params.modifiedAt ?? startedAt,
     lastSeq: -1,
-    class: sessionClass,
+    // Placeholders: both axes are overwritten by the derivation on every emit (`publishable`).
+    // `occupied` rather than `dead` because if one ever *did* escape underived, the cautious value
+    // is the one that must escape; `tracked: false` claims nothing.
+    state: "occupied",
+    tracked: false,
     name: basename(params.cwd),
-    // A tailed human-started transcript is `mirror` mode by definition (§3): the process is not
-    // CADRE's, so there is no binding to rebind and `session.rebind` refuses it. An adopted
-    // app-managed session names no mode — the caller owns whatever process it handed over.
-    ...(sessionClass === "human-started" ? { mode: "mirror" as const } : {}),
+    // **No `mode`.** A conversation nothing of CADRE's is executing has no binding, so there is no
+    // mode to report — which is what `mirror` was pretending to be. `mode` is meaningful only while
+    // `state === "alive"`; awakening is what gives this row one.
   };
 }
 

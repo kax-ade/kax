@@ -78,7 +78,10 @@ describe("share e2e (3R two users, real manager)", () => {
     };
 
     const registry = new AdapterRegistry();
-    registry.register(new FakeAdapter({ scripted: [] }));
+    // `keepOpen`: these drive real sends. A conversation whose agent has exited is `dead`, and
+    // writing to a dead one awakens it rather than delivering - a different path, tested in the
+    // daemon where it belongs.
+    registry.register(new FakeAdapter({ scripted: [], keepOpen: true }));
     manager = new SessionManager({ registry });
 
     forwarder = new RelayForwarder({

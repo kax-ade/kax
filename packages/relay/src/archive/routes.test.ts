@@ -779,7 +779,7 @@ describe("archive routes", () => {
       await ctx.store.upsertSession({
         sessionId: "S-existing-live",
         machineId: machine.id,
-        class: "app-managed",
+        state: "alive" as const,
         status: "running",
         encryptedMeta: "meta",
         updatedAt: new Date().toISOString(),
@@ -1112,7 +1112,7 @@ describe("archive routes", () => {
       await ctx.store.upsertSession({
         sessionId: "S-contents-grant",
         machineId: "machine-1",
-        class: "app-managed",
+        state: "alive" as const,
         status: "ended",
         encryptedMeta: "meta",
         updatedAt: new Date().toISOString(),
@@ -1154,7 +1154,7 @@ describe("archive routes", () => {
       await ctx.store.upsertSession({
         sessionId: "S-contents-gc",
         machineId: "machine-gc",
-        class: "app-managed",
+        state: "alive" as const,
         status: "ended",
         encryptedMeta: "meta",
         updatedAt: new Date().toISOString(),

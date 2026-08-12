@@ -43,7 +43,7 @@ export interface TranscriptNormalizeOptions {
  * labelled "human".
  *
  * The absence is the truth, and it is a fact a client can act on: an unattributed
- * turn in a `human-started` session on the machine the GUI runs on was typed by
+ * turn in a conversation CADRE is not executing, on the machine the GUI runs on, was typed by
  * the person reading it, and one mirrored from another machine was not. Neither
  * conclusion is available once an identity has been made up.
  *

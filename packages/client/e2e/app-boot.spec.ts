@@ -97,7 +97,7 @@ const SESSION: SessionSummary = {
   startedAt: "2026-08-10T12:00:00.000Z",
   modifiedAt: "2026-08-10T12:30:00.000Z",
   lastSeq: 1,
-  class: "app-managed",
+  state: "alive" as const,
 };
 
 const PROJECT: ProjectInfo = {
@@ -139,7 +139,7 @@ const PTY_SESSION: SessionSummary = {
   startedAt: "2026-08-10T12:05:00.000Z",
   modifiedAt: "2026-08-10T12:31:00.000Z",
   lastSeq: 0,
-  class: "app-managed",
+  state: "alive" as const,
   mode: "pty",
 };
 

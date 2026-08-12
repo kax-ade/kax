@@ -44,7 +44,7 @@
  * options: an extra root is explainable ("something is running here"), whereas
  * silently having no root means the file tree cannot show the files of a session
  * the user is looking at, and nothing on screen says why. It is also the normal
- * state of a machine with nothing registered - mirrored, human-started sessions
+ * state of a machine with nothing registered - discovered sessions
  * discovered on disk - so the alternative would be an empty Explorer for a large
  * share of users.
  *

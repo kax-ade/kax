@@ -103,7 +103,7 @@ describe("SessionHeader", () => {
       status: "running",
       startedAt: "2026-06-09T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
       projectId: "p-1",
       worktreeId: "w-x",
     };
@@ -128,7 +128,7 @@ describe("SessionHeader", () => {
       status: "running",
       startedAt: "2026-06-09T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
       projectId: "p-1",
       worktreeId: "w-x",
     };
@@ -154,7 +154,7 @@ describe("SessionHeader", () => {
       status: "running",
       startedAt: "2026-06-09T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
       projectId: "p-1",
       worktreeId: "w-main",
     };
@@ -180,7 +180,7 @@ describe("SessionHeader", () => {
       status: "running",
       startedAt: "2026-06-09T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
       projectId: "p-nm",
       worktreeId: "w-x",
     };
@@ -199,7 +199,7 @@ describe("SessionHeader", () => {
       status: "running",
       startedAt: "2026-06-09T10:00:00Z",
       lastSeq: 0,
-      class: "app-managed",
+      state: "alive" as const,
     };
     render(<AppProvider value={{ store: createSessionStore(), controller: makeController() }}><SessionHeader session={session} /></AppProvider>);
 

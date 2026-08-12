@@ -18,7 +18,7 @@ const summary: SessionSummary = {
   status: "running",
   startedAt: "2026-06-25T00:00:00.000Z",
   lastSeq: -1,
-  class: "app-managed",
+  state: "alive" as const,
 };
 
 const org: OrgTree = {

@@ -72,7 +72,7 @@ type PrismaInviteRow = {
 type PrismaSessionRow = {
   id: string;
   machineId: string;
-  class: string;
+  state: string;
   status: string;
   encryptedMeta: string;
   updatedAt: Date;
@@ -174,11 +174,17 @@ function toInvite(invite: PrismaInviteRow): InviteRow {
   return row;
 }
 
-function toSessionClass(value: string): RegistrySession["class"] {
-  if (value === "app-managed" || value === "human-started") {
+function toSessionState(value: string): RegistrySession["state"] {
+  if (value === "dead" || value === "alive" || value === "occupied") {
     return value;
   }
-  throw new Error(`Invalid session class: ${value}`);
+  // A row written before the liveness model, or by a peer this relay does not understand. Mapped
+  // rather than thrown, and mapped to the *cautious* value: the alternative is a 500 on a roster
+  // read, and the alternative default would tell a client it may write to a machine that has said
+  // nothing about what is running there.
+  if (value === "human-started") return "occupied";
+  if (value === "app-managed") return "alive";
+  return "occupied";
 }
 
 function toSessionStatus(value: string): RegistrySession["status"] {
@@ -192,7 +198,7 @@ function toSession(session: PrismaSessionRow): RegistrySession {
   return {
     sessionId: session.id,
     machineId: session.machineId,
-    class: toSessionClass(session.class),
+    state: toSessionState(session.state),
     status: toSessionStatus(session.status),
     encryptedMeta: session.encryptedMeta,
     updatedAt: session.updatedAt.toISOString(),
@@ -984,14 +990,14 @@ export class PrismaRelayStore implements RelayStore {
       create: {
         id: session.sessionId,
         machineId: session.machineId,
-        class: session.class,
+        state: session.state,
         status: session.status,
         encryptedMeta: session.encryptedMeta,
         updatedAt: new Date(session.updatedAt),
       },
       update: {
         machineId: session.machineId,
-        class: session.class,
+        state: session.state,
         status: session.status,
         encryptedMeta: session.encryptedMeta,
         updatedAt: new Date(session.updatedAt),

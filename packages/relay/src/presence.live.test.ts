@@ -35,7 +35,7 @@ describe.skipIf(!RUN)("relay presence live (Redis)", () => {
     ownerId = admin!.id;
     machineId = (await store.createMachine("pk-m", "live-box", ownerId)).id;
     await store.upsertSession({
-      sessionId: "live-s", machineId, class: "app-managed", status: "running",
+      sessionId: "live-s", machineId, state: "alive" as const, status: "running",
       encryptedMeta: "blob", updatedAt: new Date().toISOString(),
     });
     httpServer = createServer();

@@ -5,13 +5,25 @@ import { ConversationId, Vendor } from "./primitives.js";
 /**
  * How a conversation is being executed (design §3).
  *
- * - `sdk`    — the vendor's Agent SDK as a subprocess. Token-granular events, `canUseTool`
- *              approval interception, in-place model switching. The default.
- * - `pty`    — the real vendor CLI under a daemon-owned PTY (P2). Turn-granular events.
- * - `mirror` — a human's own CLI, tailed read-only. A staging state, never a destination.
- * - `acp`    — an Agent Client Protocol subprocess (§6). Not implemented.
+ * - `sdk` — the vendor's Agent SDK as a subprocess. Token-granular events, `canUseTool` approval
+ *           interception, in-place model switching. The default.
+ * - `pty` — the real vendor CLI under a daemon-owned PTY (P2). Turn-granular events.
+ * - `acp` — an Agent Client Protocol subprocess (§6). Not implemented.
+ *
+ * **There is no `mirror` mode, and the omission is the point.** It used to name "a human's own CLI,
+ * tailed read-only", described in its own doc as "a staging state, never a destination" — which is a
+ * mode admitting it is not one. A mode says *how a binding of ours executes this conversation*, and
+ * the mirror case is precisely the one where no binding of ours executes it at all. That question
+ * belongs to `SessionState`, so it went there: a session that is `dead` or `occupied` has **no
+ * binding and therefore no mode**, and its `mode` is absent.
+ *
+ * **Which makes `mode: undefined` answer two questions, so read it against the state.** `state`
+ * says whether anything of ours is executing the conversation; `mode` says how, and is meaningful
+ * **only while `state === "alive"`**. Read it there and `undefined` has exactly one meaning left —
+ * a daemon that predates the conversation/binding split and does not report modes. Read outside
+ * `alive`, it means nothing at all and a client must not infer from it.
  */
-export const SessionMode = z.enum(["sdk", "pty", "mirror", "acp"]);
+export const SessionMode = z.enum(["sdk", "pty", "acp"]);
 export type SessionMode = z.infer<typeof SessionMode>;
 
 /**

@@ -74,7 +74,7 @@ describe("relay schemas", () => {
     const capable = { ...m, capabilities: ["claude", "codex"] };
     expect(MachineInfo.parse(capable)).toEqual(capable);
     const s = {
-      sessionId: "s-1", machineId: "m-1", class: "app-managed",
+      sessionId: "s-1", machineId: "m-1", state: "alive" as const,
       status: "running", encryptedMeta: "blob", updatedAt: "2026-06-10T12:00:00.000+00:00",
     };
     expect(RegistrySession.parse(s)).toEqual(s);
@@ -108,7 +108,7 @@ describe("relay schemas", () => {
     const hello = {
       type: "uplink.hello",
       sessions: [{
-        sessionId: "s-1", machineId: "m-1", class: "human-started",
+        sessionId: "s-1", machineId: "m-1", state: "occupied" as const,
         status: "running", encryptedMeta: "blob", updatedAt: "2026-06-10T12:00:00.000+00:00",
       }],
     };

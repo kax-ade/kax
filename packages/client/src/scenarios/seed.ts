@@ -114,19 +114,37 @@ export function claudeSession(
     status: "running",
     startedAt: FIXED_NOW,
     lastSeq: -1,
-    class: "app-managed",
+    state: "alive",
+    tracked: true,
     ...overrides,
   };
 }
 
-export function mirrorSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+/**
+ * A conversation nothing is executing — discovered on disk, its process long gone.
+ *
+ * The state the old model could not represent at all: `human-started` made it read-only forever,
+ * and `app-managed` made a corpse look writable. Here it is neither — it is simply awakenable, and
+ * typing into it is what wakes it.
+ */
+export function deadSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return claudeSession(id, "C:/work/cadre", {
     machineId: "machine-studio",
-    class: "human-started",
-    // What the daemon actually stamps on a tailed transcript (`mirrorSummary`, `manager.ts`): the
-    // process is not CADRE's, so there is no binding to rebind. Fixtures that omitted it were a
-    // shape no daemon produces, which is how a roster made entirely of mirrors stayed untested.
-    mode: "mirror",
+    state: "dead",
+    tracked: false,
+    lastSeq: 2,
+    ...overrides,
+  });
+}
+
+export function occupiedSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return claudeSession(id, "C:/work/cadre", {
+    machineId: "machine-studio",
+    state: "occupied",
+    tracked: false,
+    occupant: { kind: "process", pid: 4821, cwd: "/home/dev/acme" },
+    // **No `mode`**, which is what the daemon actually stamps (`discoveredSummary`, `manager.ts`):
+    // nothing of CADRE's executes this conversation, so it has no binding and therefore no mode.
     lastSeq: 2,
     ...overrides,
   });

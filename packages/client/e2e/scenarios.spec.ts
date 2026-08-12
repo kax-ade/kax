@@ -211,21 +211,21 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
  * `ChatList`, the list the app really renders, carries "no badge of any kind" by an explicit
  * decision. So the two facts a reader needs are the two the pane states, and they are both here.
  */
-test("read-only mirror explains the missing terminal and offers the takeover", async ({ page }) => {
-  await gotoScenario(page, "read-only-mirror");
-  // Named in full: the view bar now carries a second take-over beside its explanation of why a
-  // mirror offers no terminal, so a loose /take over/i matches two controls rather than this one.
-  await expect(page.getByRole("button", { name: /take over \(resume/i })).toBeVisible();
-  // And the explanation itself, which is what a reader hunting for the terminal actually needs.
-  await expect(page.getByLabel("terminal unavailable")).toContainText(/terminal/i);
+test("an occupied session names the process and offers to stop it", async ({ page }) => {
+  await gotoScenario(page, "occupied-session");
+  // Named in full: the view bar carries a second take-over beside its explanation of why an
+  // occupied session offers no terminal, so a loose /take over/i matches two controls not one.
+  await expect(page.getByRole("button", { name: /take over \(stops that process\)/i })).toBeVisible();
+  // And the explanation names the pid, because CADRE knows which process it is about to end.
+  await expect(page.getByLabel("terminal unavailable")).toContainText(/pid 4821/);
 });
 
 /**
  * The mirrored-session ownership rule, measured on both sides of the fact that decides it.
  *
  * A transcript on disk records no identity for whoever typed, so these turns carry no author at
- * all. The session says whose they are: `human-started` **on this machine** was typed by the
- * reader, and the same session mirrored from another machine was not. Geometry, because "right"
+ * all. The session says whose they are: a conversation CADRE is not executing, **on this machine**,
+ * was typed by the reader; the same session read from another machine was not. Geometry, because "right"
  * and "left" is the entire claim - and the same transcript is used for both, so nothing but the
  * session can be producing the difference.
  */

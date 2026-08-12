@@ -3,6 +3,7 @@ import type { AgentAdapter, AgentSession, NormalizedEvent } from "@cadre/adapter
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
+import { mutableProbe, probeReporting } from "./liveness.testing.js";
 import { SessionManager } from "./manager.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -17,8 +18,34 @@ function readOnlyAgent(): AgentSession {
   };
 }
 
-describe("SessionManager mirror adoption + read-only guard", () => {
-  it("adopt() registers a human-started session and emits created lifecycle", async () => {
+/**
+ * An adapter whose event queue stays **open**, so the session it starts is still running when the
+ * test looks at it. `recordingAdapter` closes immediately, which is right for tests about the
+ * arguments a spawn was given and wrong for every test about a *live* state.
+ */
+function livingAdapter(vendor: "claude" | "codex" = "claude") {
+  const starts: Array<Record<string, unknown> | undefined> = [];
+  const queue = new AsyncEventQueue<NormalizedEvent>();
+  const adapter: AgentAdapter = {
+    id: vendor, vendor, capabilities: { interactiveApprovals: true },
+    async start(opts) {
+      starts.push(opts.args);
+      return { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } };
+    },
+  };
+  return { adapter, starts, queue };
+}
+
+describe("SessionManager discovery + derived state", () => {
+  /**
+   * A discovered conversation with **no signal** reads `dead`, not `occupied`.
+   *
+   * This is the rule that reversed late in the design, and it is the one worth pinning: cautious
+   * was costing a permanent refusal for any vendor whose signal never resolved, in exchange for
+   * guarding a hazard §6's divergence detection already watches for. `dead` is a *default* — "I
+   * cannot see anything running it" — never a claim that nothing is.
+   */
+  it("adopt() registers a discovered conversation as dead when nothing can be seen running it", async () => {
     const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
     const events: DaemonEventMsg[] = [];
     mgr.onEvent((e) => events.push(e));
@@ -29,7 +56,64 @@ describe("SessionManager mirror adoption + read-only guard", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
         e.type === "session.lifecycle" && e.change === "created",
     );
-    expect(created?.summary.class).toBe("human-started");
+    expect(created?.summary.state).toBe("dead");
+    // The second axis, independent of the first: found on disk, never managed here.
+    expect(created?.summary.tracked).not.toBe(true);
+  });
+
+  it("registers it as occupied when a probe names a process running it", async () => {
+    const mgr = new SessionManager({
+      registry: new AdapterRegistry(), now: () => "T",
+      liveness: probeReporting({ kind: "process", pid: 4821, cwd: "/x" }),
+    });
+    mgr.adopt({ sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent() });
+    await flush();
+    const summary = mgr.listSessionSummaries()[0]!;
+    expect(summary.state).toBe("occupied");
+    // Named, so take-over can say which process it will stop rather than asking for trust.
+    expect(summary.occupant).toMatchObject({ kind: "process", pid: 4821 });
+  });
+
+  /**
+   * The transition the old model could not express in *either* direction: a conversation whose
+   * occupying process exits stops being read-only, with nothing registered and nobody notified —
+   * so the daemon has to notice and re-publish, or the roster keeps offering to stop a corpse.
+   */
+  it("moves occupied -> dead when the process goes, and says so unprompted", async () => {
+    const probe = mutableProbe({ kind: "process", pid: 4821 });
+    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T", liveness: probe });
+    mgr.adopt({ sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent() });
+    await flush();
+    expect(mgr.listSessionSummaries()[0]!.state).toBe("occupied");
+
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    probe.set(null);
+    await mgr.refreshLiveness();
+
+    expect(mgr.listSessionSummaries()[0]!.state).toBe("dead");
+    const announced = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle",
+    );
+    expect(announced?.summary.state).toBe("dead");
+  });
+
+  /** And the other direction, which is the one the `app-managed` class got backwards. */
+  it("moves alive -> dead when the session CADRE spawned ends", async () => {
+    const { adapter } = livingAdapter();
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "a-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    await flush();
+    expect(mgr.stateOf("a-1")).toBe("alive");
+
+    // The process exits. Under `SessionClass` the summary still read `app-managed`, so a corpse
+    // looked writable — the defect in the opposite direction from the read-only mirror.
+    mgr.markStatus("a-1", "ended");
+    expect(mgr.stateOf("a-1")).toBe("dead");
+    await mgr.stopAll();
   });
 
   // A mirror's events are stamped when the tailer *reads* the line, so replaying a week-old
@@ -68,8 +152,166 @@ describe("SessionManager mirror adoption + read-only guard", () => {
     await mgr.stopAll();
   });
 
-  it("rejects session.input on a human-started session with an error event", async () => {
-    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T" });
+  /**
+   * One awakening per message — the bound on a retry that can re-trigger the thing it retries.
+   *
+   * The action that triggers an awakening is the same one retried afterwards, so a conversation
+   * that is *still* `dead` when the retry runs (the resumed agent exited at once, or a status change
+   * raced it) would awaken again, and again. Not hypothetical: before the guard this exhausted a
+   * test worker's heap in `turn.e2e.test.ts`. The `recordingAdapter` closes its queue immediately,
+   * which is exactly that shape.
+   */
+  it("awakens at most once per message, and says so rather than retrying forever", async () => {
+    /**
+     * An agent that dies **just after** it is registered, not during. That timing is the whole
+     * point: the retry finds the conversation `alive` (so it is allowed to run) and by the time it
+     * reaches the state check it is `dead` again. A queue closed synchronously in `start()` cannot
+     * reproduce it, because the awakening resolves already-dead and never retries at all.
+     */
+    const starts: Array<Record<string, unknown> | undefined> = [];
+    const registry = new AdapterRegistry();
+    registry.register({
+      id: "claude", vendor: "claude", capabilities: { interactiveApprovals: true },
+      async start(opts) {
+        starts.push(opts.args);
+        const queue = new AsyncEventQueue<NormalizedEvent>();
+        setTimeout(() => queue.close(), 0);
+        return { events: queue, async send() {}, async respondPermission() {}, async stop() { queue.close(); } };
+      },
+    });
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    mgr.adopt({
+      sessionId: "flaky-1", machineId: "local", vendor: "claude", cwd: "/x",
+      agent: readOnlyAgent(), resumeId: "flaky-1",
+    });
+    await flush();
+
+    mgr.handle({ type: "session.input", sessionId: "flaky-1", userId: "u", text: "hi", clientMsgId: "c1" });
+    for (let i = 0; i < 5; i += 1) await flush();
+
+    // Exactly one attempt to resume, however many times the retry finds it dead again. This is the
+    // assertion that fails without the bound - unbounded, `starts` grows until the heap does.
+    expect(starts.filter((a) => a && (a as Record<string, unknown>).resume === "flaky-1")).toHaveLength(1);
+    // And whatever the outcome, nothing is silently dropped: either the message was delivered to
+    // the resumed agent, or the sender was told it was not.
+    const delivered = events.some((e) => e.type === "session.event" && e.event.kind === "user_message");
+    const refused = events.some(
+      (e) => e.type === "session.event" && e.event.kind === "error"
+        && String((e.event.data as { message?: string }).message ?? "").includes("not delivered"),
+    );
+    expect(delivered || refused, "the message vanished without being delivered or refused").toBe(true);
+    await mgr.stopAll();
+  });
+
+  /**
+   * A **different** process taking the same conversation is a change, even though the state stays
+   * `occupied` throughout. Without re-publishing, a client keeps the old pid and offers to stop a
+   * process that no longer exists — naming one thing while take-over acts on another.
+   */
+  it("re-publishes when the process holding a conversation is replaced by another", async () => {
+    const probe = mutableProbe({ kind: "process", pid: 4821 });
+    const mgr = new SessionManager({ registry: new AdapterRegistry(), now: () => "T", liveness: probe });
+    mgr.adopt({ sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent() });
+    await flush();
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+
+    probe.set({ kind: "process", pid: 5930 });
+    await mgr.refreshLiveness();
+
+    const announced = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle",
+    );
+    expect(announced?.summary.occupant).toMatchObject({ pid: 5930 });
+  });
+
+  /**
+   * A conversation that is not `alive` has no binding, so it must not advertise a binding mode.
+   * Leaving the last one on the row lets a client read a stale `pty` as "there is a terminal here"
+   * for a process that is gone.
+   */
+  it("strips the binding mode from a conversation nothing is executing", async () => {
+    const { adapter } = livingAdapter();
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "a-1", now: () => "T" });
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
+    await flush();
+    await flush();
+    expect(mgr.listSessionSummaries()[0]!.mode).toBe("sdk");
+
+    mgr.markStatus("a-1", "ended");
+    expect(mgr.listSessionSummaries()[0]!.state).toBe("dead");
+    expect(mgr.listSessionSummaries()[0]!.mode).toBeUndefined();
+    await mgr.stopAll();
+  });
+
+  /**
+   * A failed awakening must not cost the user the conversation.
+   *
+   * `stop()` retires the row before the resume is known to have worked, and the claim that stops
+   * discovery re-listing it is never cleared by design — so a resume that fails would remove the
+   * row from the roster *permanently*, with no way to try again.
+   */
+  it("releases its claim on the transcript when the awakening fails", async () => {
+    const registry = new AdapterRegistry();
+    registry.register({
+      id: "claude", vendor: "claude", capabilities: { interactiveApprovals: true },
+      async start() { throw new Error("resume refused"); },
+    });
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    mgr.adopt({
+      sessionId: "doomed-1", machineId: "local", vendor: "claude", cwd: "/x",
+      agent: readOnlyAgent(), resumeId: "doomed-1",
+    });
+    await flush();
+
+    mgr.handle({ type: "session.takeover", sessionId: "doomed-1", userId: "u", clientMsgId: "c", force: false });
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    // Discovery may list it again, which is what lets the next sweep restore the row.
+    expect(mgr.isClaimed("doomed-1"), "the failed awakening kept the transcript claimed forever").toBe(false);
+  });
+
+  /**
+   * Codex names its rollout after a runtime thread id, so a conversation CADRE spawned carries a
+   * CADRE id (`app-N`) that names nothing the vendor has heard of. Resuming on it would resume
+   * nothing — and would enrol a conversation row under a native key that is not the thread's.
+   */
+  it("refuses to resume a dead codex conversation whose native thread id is unknown", async () => {
+    const { adapter, starts } = recordingAdapter("codex-app-server", "codex", undefined);
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "app-1", now: () => "T" });
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle({ type: "session.spawn", machineId: "m", vendor: "codex", cwd: "/x", args: {} });
+    await flush();
+    await flush();
+    expect(mgr.stateOf("app-1")).toBe("dead"); // the recording adapter closes at once
+
+    starts.length = 0;
+    mgr.handle(
+      { type: "session.input", sessionId: "app-1", userId: "u", text: "hi", clientMsgId: "c1" },
+      { connectionId: "c", reply: (e) => replies.push(e) },
+    );
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(starts, "it resumed a codex thread on an id codex has never heard of").toHaveLength(0);
+    expect(JSON.stringify(replies)).toContain("native thread id is not known");
+    await mgr.stopAll();
+  });
+
+  /**
+   * Write intent against an **occupied** conversation is refused, and the refusal names the process.
+   * Read-only is a consequence of `occupied` — it is never a category a session is born into.
+   */
+  it("refuses session.input while another process is running it, naming that process", async () => {
+    const mgr = new SessionManager({
+      registry: new AdapterRegistry(), now: () => "T",
+      liveness: probeReporting({ kind: "process", pid: 4821, cwd: "/x" }),
+    });
     const events: DaemonEventMsg[] = [];
     mgr.onEvent((e) => events.push(e));
     mgr.adopt({ sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent() });
@@ -80,7 +322,42 @@ describe("SessionManager mirror adoption + read-only guard", () => {
       (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
         e.type === "session.event" && e.event.kind === "error",
     );
-    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("read-only") });
+    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("pid 4821") });
+  });
+
+  /**
+   * And the behaviour that replaces the ritual: typing into a `dead` conversation **awakens** it and
+   * then delivers, in that order, with no prompt and no second entry.
+   */
+  it("awakens a dead conversation on the first message, in place, and then delivers it", async () => {
+    const { adapter, starts } = livingAdapter();
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    const events: DaemonEventMsg[] = [];
+    mgr.onEvent((e) => events.push(e));
+    mgr.adopt({
+      sessionId: "found-1", machineId: "local", vendor: "claude", cwd: "/x",
+      agent: readOnlyAgent(), resumeId: "found-1",
+    });
+    await flush();
+    expect(mgr.stateOf("found-1")).toBe("dead");
+
+    mgr.handle({ type: "session.input", sessionId: "found-1", userId: "u", text: "hi", clientMsgId: "c1" });
+    await flush();
+    await flush();
+
+    // Resumed at the same id: no `forkSession`, no fresh session id, one roster entry.
+    expect(starts.at(-1)).toEqual({ resume: "found-1" });
+    expect(mgr.listSessionSummaries().map((x) => x.sessionId)).toEqual(["found-1"]);
+    expect(mgr.stateOf("found-1")).toBe("alive");
+    // And no refusal on the way: the user asked to talk to it, so they got to talk to it.
+    const err = events.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
+        e.type === "session.event" && e.event.kind === "error",
+    );
+    expect(err).toBeUndefined();
+    await mgr.stopAll();
   });
 });
 
@@ -184,19 +461,23 @@ describe("SessionManager takeover", () => {
     await flush();
     events.length = 0;
 
-    mgr.handle({ type: "session.takeover", sessionId: "human-9", userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: "human-9", userId: "u", clientMsgId: "c", force: false });
     await flush();
 
     const changes = events
       .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
-      .map((e) => `${e.change}:${e.summary.class}`);
-    expect(changes).toContain("ended:human-started");
-    expect(changes).toContain("created:app-managed");
-    expect(starts.at(-1)).toMatchObject({ resume: "human-9", forkSession: true, sessionId: "gen-1" });
+      .map((e) => `${e.change}:${e.summary.state}`);
+    expect(changes).toContain("ended:dead");
+    expect(changes).toContain("created:alive");
+    // **In place, at the same id.** `forkSession` and a fresh `sessionId` are what made take-over
+    // leave two roster entries and split one conversation across two transcripts.
+    expect(starts.at(-1)).toEqual({ resume: "human-9" });
     expect(mgr.isClaimed("human-9")).toBe(true);
+    // One entry, one history: the awakened conversation keeps the id it was discovered under.
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["human-9"]);
   });
 
-  it("forks a mirror whose tailer was never materialised", async () => {
+  it("awakens a discovered conversation whose tailer was never materialised", async () => {
     const { adapter: claude, starts } = recordingAdapter("claude", "claude");
     const registry = new AdapterRegistry();
     registry.register(claude);
@@ -212,21 +493,21 @@ describe("SessionManager takeover", () => {
     await flush();
     events.length = 0;
 
-    mgr.handle({ type: "session.takeover", sessionId: "human-lazy", userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: "human-lazy", userId: "u", clientMsgId: "c", force: false });
     await flush();
 
     const changes = events
       .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
-      .map((e) => `${e.change}:${e.summary.class}`);
-    expect(changes).toContain("ended:human-started");
-    expect(changes).toContain("created:app-managed");
-    expect(starts.at(-1)).toMatchObject({ resume: "human-lazy", forkSession: true, sessionId: "gen-1" });
+      .map((e) => `${e.change}:${e.summary.state}`);
+    expect(changes).toContain("ended:dead");
+    expect(changes).toContain("created:alive");
+    expect(starts.at(-1)).toEqual({ resume: "human-lazy" });
     expect(mgr.isClaimed("human-lazy")).toBe(true);
-    // The retired mirror leaves no phantom summary behind.
-    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["gen-1"]);
+    // No phantom, and no second entry: the same id, awakened.
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["human-lazy"]);
   });
 
-  it("ignores a concurrent duplicate takeover (only forks once)", async () => {
+  it("ignores a concurrent duplicate takeover (awakens once)", async () => {
     const { adapter: claude, starts } = recordingAdapter("claude", "claude");
     const registry = new AdapterRegistry();
     registry.register(claude);
@@ -235,15 +516,17 @@ describe("SessionManager takeover", () => {
     mgr.adopt({ sessionId: "human-2", machineId: "local", vendor: "claude", cwd: "/x", agent: readOnlyAgent(), resumeId: "human-2" });
     await flush();
     // fire two takeovers back-to-back (synchronous dispatch, before awaits resolve)
-    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c1" });
-    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c2" });
+    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c1", force: false });
+    mgr.handle({ type: "session.takeover", sessionId: "human-2", userId: "u", clientMsgId: "c2", force: false });
     await flush();
-    const forks = starts.filter((a) => a && (a as Record<string, unknown>).forkSession === true);
-    expect(forks).toHaveLength(1);
+    // Invariant I1 at an entry that can now be triggered by typing: two agents must never be
+    // started against one transcript.
+    const resumes = starts.filter((a) => a && (a as Record<string, unknown>).resume === "human-2");
+    expect(resumes).toHaveLength(1);
   });
 
-  it("rejects takeover on an app-managed session", async () => {
-    const { adapter } = recordingAdapter("claude", "claude");
+  it("takes the keyboard rather than a process when the session is already alive", async () => {
+    const { adapter } = livingAdapter();
     const registry = new AdapterRegistry();
     registry.register(adapter);
     const mgr = new SessionManager({ registry, newId: () => "a-1", now: () => "T" });
@@ -252,18 +535,24 @@ describe("SessionManager takeover", () => {
     mgr.handle({ type: "session.spawn", machineId: "m", vendor: "claude", cwd: "/x", args: {} });
     await flush();
     events.length = 0;
-    mgr.handle({ type: "session.takeover", sessionId: "a-1", userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: "a-1", userId: "u", clientMsgId: "c", force: false });
     await flush();
+    // §5(a): nothing is stopped and nothing restarts. The write lease is what moves, and with the
+    // lease free there is nobody to take it from - so this is an acquire, not an interruption.
     const err = events.find(
       (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
         e.type === "session.event" && e.event.kind === "error",
     );
-    expect(err?.event.data).toMatchObject({ message: expect.stringContaining("not a read-only mirror") });
+    expect(err).toBeUndefined();
+    const turn = events.find((e): e is Extract<DaemonEventMsg, { type: "turn" }> => e.type === "turn");
+    expect(turn?.holder?.userId).toBe("u");
+    expect(turn?.takenFrom).toBeUndefined();
+    await mgr.stopAll();
   });
 });
 
 describe("SessionManager codex takeover", () => {
-  it("resumes a human-started codex mirror via resumeThreadId (no fork)", async () => {
+  it("resumes a discovered codex conversation via resumeThreadId (no fork)", async () => {
     const { adapter, starts } = recordingAdapter("codex-app-server", "codex", "ULID-9");
     const registry = new AdapterRegistry();
     registry.register(adapter);
@@ -274,13 +563,13 @@ describe("SessionManager codex takeover", () => {
     mgr.adopt({ sessionId: "ULID-9", machineId: "local", vendor: "codex", cwd: "/x", agent: readOnlyAgent(), resumeId: "ULID-9" });
     await flush();
     events.length = 0;
-    mgr.handle({ type: "session.takeover", sessionId: "ULID-9", userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: "ULID-9", userId: "u", clientMsgId: "c", force: false });
     await flush();
     const changes = events
       .filter((e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> => e.type === "session.lifecycle")
-      .map((e) => `${e.change}:${e.summary.class}`);
-    expect(changes).toContain("ended:human-started");
-    expect(changes).toContain("created:app-managed");
+      .map((e) => `${e.change}:${e.summary.state}`);
+    expect(changes).toContain("ended:dead");
+    expect(changes).toContain("created:alive");
     expect(starts.at(-1)).toEqual({ resumeThreadId: "ULID-9" });   // NO forkSession/resume/sessionId
     expect(mgr.isClaimed("ULID-9")).toBe(true);
   });

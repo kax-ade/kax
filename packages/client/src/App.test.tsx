@@ -83,7 +83,7 @@ describe("App mount", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle", sessionId: "m-1", change: "created",
-      summary: { sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/proj", name: "proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, class: "human-started" },
+      summary: { sessionId: "m-1", machineId: "local", vendor: "claude", cwd: "/proj", name: "proj", status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const },
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);

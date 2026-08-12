@@ -5,7 +5,7 @@ import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "
 
 export class ReadOnlySessionError extends Error {
   constructor() {
-    super("session is read-only (human-started mirror); use takeover to gain write access");
+    super("this session is not CADRE's to write to: something outside it holds the conversation");
     this.name = "ReadOnlySessionError";
   }
 }

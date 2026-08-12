@@ -156,7 +156,11 @@ export interface SessionState {
   machines: Map<string, MachineInfo>;
   transcripts: Map<string, SessionEventMsg[]>;
   presence: Map<string, PresenceViewer[]>;
-  turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
+  /**
+   * `takenFrom` is present only on a forced hand-over, and only until the next `turn` event
+   * replaces it — which is right: it describes a *moment*, not a standing condition.
+   */
+  turns: Map<string, { holder: Viewer | null; expiresAt: string | null; takenFrom?: Viewer }>;
   activeSessionId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
@@ -978,7 +982,18 @@ export function createSessionStore(): StoreApi<SessionState> {
         }
         case "turn": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-            ctx.turns.set(event.sessionId, { holder: event.holder, expiresAt: event.expiresAt });
+            /**
+             * `takenFrom` is kept on the turn, not consumed and dropped.
+             *
+             * It arrives on exactly one event - the forced hand-over - and it is the only moment the
+             * person who lost the keyboard can be told they lost it. A holder name changing quietly
+             * in a status line is not being told; it is the multi-human shape of a focus steal.
+             */
+            ctx.turns.set(event.sessionId, {
+              holder: event.holder,
+              expiresAt: event.expiresAt,
+              ...(event.takenFrom === undefined ? {} : { takenFrom: event.takenFrom }),
+            });
           });
           break;
         }

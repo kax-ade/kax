@@ -144,7 +144,7 @@ describe("SessionManager archive wiring", () => {
     expect(client.patchStatus).toHaveBeenCalledWith("s-1", { status: "complete" });
   });
 
-  it("starts an archiver when takeover creates an app-managed session", async () => {
+  it("starts an archiver when a discovered conversation is awakened", async () => {
     const registry = new AdapterRegistry();
     registry.register(openAdapter("claude", undefined, "claude"));
     const mirrorQueue = new AsyncEventQueue<NormalizedEvent>();
@@ -177,17 +177,18 @@ describe("SessionManager archive wiring", () => {
       vendor: "claude",
       cwd: "/x",
       agent: mirror,
-      sessionClass: "human-started",
       resumeId: "mirror-1",
     });
 
     manager.handle(
-      { type: "session.takeover", sessionId: "mirror-1", userId: "u-owner", clientMsgId: "c-1" },
+      { type: "session.takeover", sessionId: "mirror-1", userId: "u-owner", clientMsgId: "c-1", force: false },
       { connectionId: "c-1", identity: { userId: "u-owner", name: "Owner" }, reply: () => {} },
     );
 
-    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "app-1", machineId: "m-1" })));
-    expect(locateTranscript).toHaveBeenCalledWith("claude", "app-1", undefined);
+    // The **same** session id: awakening resumes the conversation in place, so the archive it
+    // starts belongs to the entry that was already on the roster rather than to a fork beside it.
+    await vi.waitFor(() => expect(client.createArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "mirror-1", machineId: "m-1" })));
+    expect(locateTranscript).toHaveBeenCalledWith("claude", "mirror-1", undefined);
     await manager.stopAll();
   });
 

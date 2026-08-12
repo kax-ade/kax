@@ -316,9 +316,9 @@ async function openSpawnDialog(page: Page): Promise<void> {
 /** The summary the *daemon* broadcast for the one app-managed session, once it exists. */
 async function spawnedSummary(): Promise<SessionSummary> {
   await expect
-    .poll(() => manager!.listSessionSummaries().filter((s) => s.class === "app-managed").length, { timeout: 20_000 })
+    .poll(() => manager!.listSessionSummaries().filter((s) => s.state === "alive").length, { timeout: 20_000 })
     .toBe(1);
-  return manager!.listSessionSummaries().find((s) => s.class === "app-managed")!;
+  return manager!.listSessionSummaries().find((s) => s.state === "alive")!;
 }
 
 test("the default spawn is still a chat session, and the daemon says so", async ({ page }) => {

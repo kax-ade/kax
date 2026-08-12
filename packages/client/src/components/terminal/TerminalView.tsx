@@ -56,6 +56,13 @@ export function TerminalView({
   const controller = useController();
   const known = useSessionState((s) => s.sessions.has(sessionId));
   const mode = useSessionState((s) => s.sessions.get(sessionId)?.mode);
+  /**
+   * What is executing the conversation, which is what decides whether an absent `mode` means
+   * anything. `mode` is meaningful only while `state === "alive"`; outside that there is no binding
+   * and therefore no mode, which is what the deleted `mirror` member was standing in for.
+   */
+  const state = useSessionState((s) => s.sessions.get(sessionId)?.state);
+  const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
   const themeId = useSessionState((s) => s.themeId);
   const themeMode = useSessionState((s) => s.themeMode);
@@ -342,9 +349,20 @@ export function TerminalView({
               ? "Waiting for the terminal…"
               : status !== undefined && status !== "running"
                 ? "This session has ended, so there is no terminal to attach to."
-                : mode === undefined
-                  ? "This daemon does not report how a session is being run, so it has no terminal."
-                  : `Not running in a terminal yet - the agent is in ${mode} mode. This view fills in once it is.`}
+                : state !== undefined && state !== "alive"
+                  // No binding, therefore no mode - the case that used to print "the agent is in
+                  // mirror mode", which named a mode that was really the absence of one.
+                  ? state === "occupied"
+                    // An occupant CADRE cannot identify must not be described as one it can - but
+                    // both branches say something *was found*, because with `unknown` collapsed
+                    // into `dead`, `occupied` never means "not sure".
+                    ? occupant?.kind === "unnamed"
+                      ? "CADRE found a process holding this conversation but cannot tell which one, so it has not attached a terminal."
+                      : "Something outside CADRE is running this session, so this terminal is not CADRE's to attach to. Take it over to run it here."
+                    : "Nothing is running this conversation. Opening a terminal resumes it here, in place."
+                  : mode === undefined
+                    ? "This daemon does not report how a session is being run, so it has no terminal."
+                    : `Not running in a terminal yet - the agent is in ${mode} mode. This view fills in once it is.`}
           </p>
         ) : null}
         {sinkError !== undefined ? (

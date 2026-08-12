@@ -72,7 +72,9 @@ model Session {
   project       WorkspaceProject? @relation(fields: [projectId], references: [id])
   checkoutId    String?
   checkout      ProjectCheckout? @relation(fields: [checkoutId], references: [id])
-  class         String   // "app-managed" | "human-started"
+  // What executes the session on its own machine. Replaced `class`, which recorded who *started*
+  // it -- a historical fact nobody was asking for. A row that omits it is not assumed alive.
+  state         String   @default("occupied") // "dead" | "alive" | "occupied"
   status        String   // "running" | "ended" | "error"
   encryptedMeta String   // opaque blob
   updatedAt     DateTime

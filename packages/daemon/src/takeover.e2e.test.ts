@@ -30,7 +30,7 @@ function recordingClaude() {
 }
 
 describe("take-over e2e", () => {
-  it("forks a discovered claude mirror and stops re-mirroring it", async () => {
+  it("awakens a discovered claude conversation in place and stops re-discovering it", async () => {
     const root = await mkdtemp(join(tmpdir(), "cadre-takeover-"));
     dirs.push(root);
     const projDir = join(root, "proj");
@@ -51,33 +51,32 @@ describe("take-over e2e", () => {
     await waitFor(() =>
       events.find(
         (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
-          e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+          e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "dead",
       ),
     );
 
     events.length = 0;
-    mgr.handle({ type: "session.takeover", sessionId: "sess-7", userId: "u", clientMsgId: "c" });
+    mgr.handle({ type: "session.takeover", sessionId: "sess-7", userId: "u", clientMsgId: "c", force: false });
     await waitFor(() =>
       events.find(
         (e): e is Extract<DaemonEventMsg, { type: "session.lifecycle" }> =>
-          e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "app-managed",
+          e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "alive",
       ),
     );
 
-    expect(
-      events.some(
-        (e) => e.type === "session.lifecycle" && e.change === "ended" && e.summary.class === "human-started",
-      ),
-    ).toBe(true);
-    expect(starts.at(-1)).toMatchObject({ resume: "sess-7", forkSession: true, sessionId: "app-1" });
+    // **In place.** No `forkSession`, no new session id, and the roster keeps the one entry it
+    // had - which is the whole difference between awakening a conversation and copying it.
+    expect(starts.at(-1)).toEqual({ resume: "sess-7" });
     expect(mgr.isClaimed("sess-7")).toBe(true);
-    expect(mgr.listSessions()).not.toContain("sess-7");
+    expect(mgr.listSessions()).toContain("sess-7");
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["sess-7"]);
 
+    // And discovery does not re-adopt the transcript CADRE is now writing.
     events.length = 0;
     await disc.scanOnce();
     expect(
       events.some(
-        (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.class === "human-started",
+        (e) => e.type === "session.lifecycle" && e.change === "created" && e.summary.state === "dead",
       ),
     ).toBe(false);
 

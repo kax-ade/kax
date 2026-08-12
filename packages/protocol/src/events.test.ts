@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionClass, SessionSummary, Presence, PresenceViewer } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, stateFromLegacyClass, takeoverKind } from "./events.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -69,7 +69,7 @@ const summary = {
   status: "running" as const,
   startedAt: "2026-06-08T10:00:00Z",
   lastSeq: 3,
-  class: "app-managed" as const,
+  state: "alive" as const,
 };
 
 describe("SessionListResult", () => {
@@ -86,21 +86,90 @@ describe("SessionListResult", () => {
   });
 });
 
-describe("SessionClass", () => {
-  it("accepts the two classes and rejects others", () => {
-    expect(SessionClass.safeParse("app-managed").success).toBe(true);
-    expect(SessionClass.safeParse("human-started").success).toBe(true);
-    expect(SessionClass.safeParse("nope").success).toBe(false);
+describe("SessionState", () => {
+  it("accepts the three states and rejects others", () => {
+    expect(SessionState.safeParse("dead").success).toBe(true);
+    expect(SessionState.safeParse("alive").success).toBe(true);
+    expect(SessionState.safeParse("occupied").success).toBe(true);
+    expect(SessionState.safeParse("human-started").success).toBe(false);
   });
 });
 
-describe("SessionSummary.class", () => {
-  it("defaults to app-managed when omitted", () => {
+describe("SessionSummary.state", () => {
+  /**
+   * The cautious default is the whole reason this field is not `.optional()`. A summary that says
+   * nothing about what is running it must never be mistaken for one this client may write to.
+   */
+  it("defaults to occupied, not alive, when a peer omits it", () => {
     const parsed = SessionSummary.parse({
       sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
       status: "running", startedAt: "2026-06-08T10:00:00Z", lastSeq: -1,
     });
-    expect(parsed.class).toBe("app-managed");
+    expect(parsed.state).toBe("occupied");
+    // The second axis is *absent*, not defaulted: "did not report" and "reported no" are different
+    // statements, and both mean the same to a reader - an absent claim is not a claim. Which is why
+    // every consumer tests `tracked === true` and never `!tracked`.
+    expect(parsed.tracked).toBeUndefined();
+  });
+
+  /**
+   * Design §8's migration, both ways. The mapping *is* the test of the model: an old class that
+   * cannot be expressed as a state would mean the model is missing something.
+   */
+  it("maps a pre-liveness daemon's class onto a state", () => {
+    const legacy = (cls: string, status: string) => SessionSummary.parse({
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
+      status, startedAt: "2026-06-08T10:00:00Z", lastSeq: -1, class: cls,
+    });
+    expect(legacy("human-started", "running").state).toBe("occupied");
+    expect(legacy("human-started", "ended").state).toBe("dead");
+    expect(legacy("app-managed", "running").state).toBe("alive");
+    // The case the old model got backwards: a corpse of a CADRE session read `app-managed` and
+    // looked writable. It is `dead`.
+    expect(legacy("app-managed", "ended").state).toBe("dead");
+    // And `class` does not survive onto the parsed row - one source of truth, not two.
+    expect("class" in legacy("app-managed", "running")).toBe(false);
+  });
+
+  it("maps the same way through the exported helper", () => {
+    expect(stateFromLegacyClass("human-started", "running")).toBe("occupied");
+    expect(stateFromLegacyClass("app-managed", "error")).toBe("dead");
+    // An unknown class is not a reason to invent liveness: it follows `status` like app-managed.
+    expect(stateFromLegacyClass(undefined, "running")).toBe("alive");
+  });
+
+  it("prefers a real state over a legacy class when a peer sends both", () => {
+    const parsed = SessionSummary.parse({
+      sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/x",
+      status: "running", startedAt: "2026-06-08T10:00:00Z", lastSeq: -1,
+      class: "human-started", state: "alive",
+    });
+    expect(parsed.state).toBe("alive");
+  });
+});
+
+describe("takeoverKind", () => {
+  const summary = (state: "dead" | "alive" | "occupied") => ({ state });
+  const alice = { userId: "u-alice", name: "Alice" };
+  const bob = { userId: "u-bob", name: "Bob" };
+
+  it("answers from the state alone for dead and occupied", () => {
+    expect(takeoverKind(summary("dead"), undefined, "u-bob")).toBe("awaken");
+    expect(takeoverKind(summary("occupied"), undefined, "u-bob")).toBe("stop-process");
+  });
+
+  /**
+   * The one case that needs the lease, and the reason the helper exists: a reader must not have to
+   * assemble "running, but somebody else has the keyboard" from two stores and get it wrong.
+   */
+  it("distinguishes a free lease from somebody else's on an alive session", () => {
+    expect(takeoverKind(summary("alive"), { holder: null }, "u-bob")).toBe("none");
+    expect(takeoverKind(summary("alive"), { holder: bob }, "u-bob")).toBe("none");
+    expect(takeoverKind(summary("alive"), { holder: alice }, "u-bob")).toBe("take-lease");
+  });
+
+  it("offers nothing for a session it has never heard of", () => {
+    expect(takeoverKind(undefined, { holder: alice }, "u-bob")).toBe("none");
   });
 });
 

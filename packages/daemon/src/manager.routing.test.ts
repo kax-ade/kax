@@ -27,7 +27,10 @@ async function spawnOne(
 
 describe("SessionManager routing", () => {
   it("routes session.input to the adapter session", async () => {
-    const { fake, mgr } = await spawnOne();
+    // `keepOpen`, because delivering to a session is only meaningful while one is running. A
+    // conversation whose agent has exited is `dead`, and writing to a dead one awakens it - a
+    // different path, tested where it belongs.
+    const { fake, mgr } = await spawnOne([], true);
     mgr.handle({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hello", clientMsgId: "c-1" });
     await flush();
     expect(fake.sent).toEqual(["hello"]);

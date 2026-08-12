@@ -200,7 +200,7 @@ describe("relay app", () => {
     const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
     const machine = await store.createMachine("pk-private", "private-box", admin.id);
     await store.upsertSession({
-      sessionId: "s-secret", machineId: machine.id, class: "app-managed", status: "running",
+      sessionId: "s-secret", machineId: machine.id, state: "alive" as const, status: "running",
       encryptedMeta: "blob", updatedAt: new Date().toISOString(),
     });
 

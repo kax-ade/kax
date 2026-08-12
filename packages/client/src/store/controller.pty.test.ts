@@ -300,7 +300,7 @@ describe("controller pty activity", () => {
       change: "created",
       summary: {
         sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
-        status: "running", startedAt: "t", lastSeq: 0, class: "app-managed", mode: "sdk",
+        status: "running", startedAt: "t", lastSeq: 0, state: "alive" as const, mode: "sdk",
       },
     });
 
@@ -316,7 +316,7 @@ describe("controller pty activity", () => {
       type: "session.list.result",
       sessions: [{
         sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
-        status: "running", startedAt: "t", lastSeq: 0, class: "app-managed", mode: "pty",
+        status: "running", startedAt: "t", lastSeq: 0, state: "alive" as const, mode: "pty",
       }],
     });
 

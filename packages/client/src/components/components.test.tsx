@@ -23,7 +23,7 @@ describe("PermissionPrompt", () => {
   });
 });
 
-function summary(sessionId: string, cls: SessionSummary["class"]): SessionSummary {
+function summary(sessionId: string, cls: SessionSummary["state"]): SessionSummary {
   return {
     sessionId,
     machineId: "m",
@@ -33,7 +33,7 @@ function summary(sessionId: string, cls: SessionSummary["class"]): SessionSummar
     status: "running",
     startedAt: "2026-06-08T10:00:00Z",
     lastSeq: 0,
-    class: cls,
+    state: cls,
   };
 }
 
@@ -90,14 +90,14 @@ function noopController(): Controller {
   };
 }
 
-describe("SessionPanel permission prompt for read-only sessions", () => {
+describe("SessionPanel permission prompt for occupied sessions", () => {
   it("does not render the interactive prompt for a read-only session with a pending permission_request", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",
       sessionId: "s-1",
       change: "created",
-      summary: summary("s-1", "human-started"),
+      summary: summary("s-1", "occupied"),
     });
     store.getState().applyEvent({
       type: "session.event",
@@ -115,18 +115,22 @@ describe("SessionPanel permission prompt for read-only sessions", () => {
 
     expect(screen.queryByText("Allow")).toBeNull();
     expect(screen.queryByText("Deny")).toBeNull();
-    expect(screen.getByText(/permission decisions are made/i)).toBeDefined();
+    // Says what is true - something else is running it, so it answers its own prompts - rather
+    // than naming a category ("read-only mirror") the session was supposedly born into.
+    expect(screen.getByText(/answers its own prompts/i)).toBeDefined();
   });
 });
 
-describe("SessionPanel take-over button for human-started running sessions", () => {
+describe("SessionPanel take-over button for occupied running sessions", () => {
   it("renders a take-over button and calls controller.takeover with the active session id", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",
       sessionId: "s-1",
       change: "created",
-      summary: summary("s-1", "human-started"),
+      // A **named** occupant, so the button can promise to stop a specific process. Without one
+      // the copy says CADRE found something it cannot identify, and offers no such promise.
+      summary: { ...summary("s-1", "occupied"), occupant: { kind: "process" as const, pid: 4821, cwd: "/x" } },
     });
     const controller = noopController();
 
@@ -137,21 +141,21 @@ describe("SessionPanel take-over button for human-started running sessions", () 
     );
 
     // The full control under the transcript, named exactly. The view bar carries a second take-over
-    // beside its explanation of why a mirror offers no terminal, so a loose /take over/i would no
+    // beside its explanation of why an occupied session offers no terminal, so a loose /take over/i would no
     // longer say which one this asserts.
-    const button = screen.getByRole("button", { name: /take over \(resume/i });
+    const button = screen.getByRole("button", { name: /take over \(stops that process\)/i });
     expect(button).toBeDefined();
     fireEvent.click(button);
     expect(controller.takeover).toHaveBeenCalledWith("s-1");
   });
 
-  it("does not render a take-over button for an app-managed active session", () => {
+  it("does not render a take-over button for a session CADRE is running", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",
       sessionId: "s-app",
       change: "created",
-      summary: summary("s-app", "app-managed"),
+      summary: summary("s-app", "alive"),
     });
 
     render(

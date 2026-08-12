@@ -18,7 +18,10 @@ function presenceFor(out: DaemonEventMsg[]): PresenceMsg[] {
 }
 
 async function managerWithSession(): Promise<{ mgr: SessionManager; out: DaemonEventMsg[] }> {
-  const fake = new FakeAdapter({ scripted: [] });
+  // `keepOpen`: these tests are about a *running* session. An agent that exits leaves the
+  // conversation `dead`, and writing to a dead one awakens it rather than delivering - a
+  // different path, tested where it belongs.
+  const fake = new FakeAdapter({ scripted: [], keepOpen: true });
   const registry = new AdapterRegistry();
   registry.register(fake);
   const out: DaemonEventMsg[] = [];
