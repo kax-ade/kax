@@ -257,13 +257,24 @@ export function quantize<T extends Rgb>(color: T | undefined): T | undefined {
 }
 
 /**
+ * How far a boundary or a fill must sit from what is behind it.
+ *
+ * 3:1, which is WCAG 2.2 SC 1.4.11 Non-text Contrast. It governs anything whose *shape* carries
+ * the information rather than its text: the outline of a text field, the fill of a button against
+ * the page, a focus indicator. Not a judgement call like the separation floors in
+ * `workbench/theme.ts` - these are the cases the specification names.
+ */
+export const MIN_UI_COMPONENT_CONTRAST = 3;
+
+/**
  * How far the focus ring must sit from the surface behind it.
  *
- * 3:1, which is WCAG 2.2 SC 1.4.11 Non-text Contrast - the criterion written for exactly this
- * component. Unlike the 1.2 separation floor `workbench/theme.ts` calibrated for a *fill*, this one
- * is not a judgement call: a focus indicator is the case the specification names.
+ * The same criterion as {@link MIN_UI_COMPONENT_CONTRAST}, named separately because
+ * {@link resolveFocusRing} is a *runtime* ladder rather than an audit: this is the number a
+ * candidate colour has to beat before the ring is drawn `solid` instead of handed to the user
+ * agent, and reading that code should not require knowing that the palette audit shares the value.
  */
-export const MIN_RING_CONTRAST = 3;
+export const MIN_RING_CONTRAST = MIN_UI_COMPONENT_CONTRAST;
 
 export interface FocusRing {
   /** The value `--ring` is set to: `#rrggbb` for a measured colour, the palette's accent for `auto`. */
@@ -548,4 +559,161 @@ export function resolveFocusRing(palette: { accent: string; fg: string; bg: stri
   if (clears(extreme.rgb)) return { color: extreme.color, style: "solid" };
 
   return { color: palette.accent, style: "auto" };
+}
+
+/**
+ * How legible text has to be against the surface it is painted on.
+ *
+ * 4.5:1, WCAG 2.2 SC 1.4.3 Contrast (Minimum), for text below the large-text threshold. Every
+ * palette colour that reaches the screen as *type* is held to it: status text renders at 10-12px
+ * here and the 3:1 large-text allowance would be claiming a size nothing in this app uses.
+ */
+export const MIN_BODY_TEXT_CONTRAST = 4.5;
+
+/** One pairing of the audit below: a colour, what it is painted on, and the floor that applies. */
+export interface PalettePair {
+  /** The palette field painted in front. */
+  source: keyof AuditPalette;
+  /** The palette field painted behind. */
+  behind: keyof AuditPalette;
+  floor: number;
+  /** What ships this pairing, so a failure names the thing that is broken rather than two hexes. */
+  why: string;
+}
+
+/** The palette fields {@link paletteContrastFailures} reads - structurally a `ThemePalette`. */
+export interface AuditPalette {
+  bg: string;
+  surface: string;
+  fg: string;
+  muted: string;
+  border: string;
+  accent: string;
+  accentFg: string;
+  ok: string;
+  warn: string;
+  err: string;
+}
+
+/**
+ * Every pairing of two palette colours that lands on the screen, with the floor that governs it.
+ *
+ * ## Why this list and not "all pairs"
+ *
+ * A palette is ten colours, so there are ninety ordered pairs and almost none of them ever touch.
+ * Auditing all of them would reject `surface` on `bg` - a 1.07 layering the designers chose on
+ * purpose - and say nothing about whether the app is usable. So the list is the pairings the
+ * components actually paint, each one traceable to a call site, and the floor is the criterion for
+ * *that* use rather than a blanket number.
+ *
+ * ## Which floor, and why it differs
+ *
+ * - **{@link MIN_BODY_TEXT_CONTRAST} (4.5, SC 1.4.3)** wherever a colour reaches the screen as
+ *   type. `--muted-foreground`, `text-ok`, `text-warn` and `text-destructive` are all 10-12px, and
+ *   `--primary-foreground` is the label on the primary button *and* the user's own chat bubbles.
+ * - **{@link MIN_UI_COMPONENT_CONTRAST} (3, SC 1.4.11)** where the shape carries the meaning. The
+ *   border is the whole affordance of a text field - the composer is `border border-border
+ *   bg-background`, so with `bg` behind it there is nothing else marking where the field is - and
+ *   the accent is the fill of the primary button against the page as well as the first rung of
+ *   {@link resolveFocusRing}'s ladder.
+ *
+ * ## What this list assumes, and where it stops
+ *
+ * It reads the palette, not the DOM, so it is only as true as the mapping in `theme/resolve.ts` -
+ * `--primary` is `accent`, `--input` and `--border` are both `border`, and so on. That mapping is
+ * pinned by `resolve.test.ts`, which is what keeps these pairings pointed at the tokens they claim
+ * to be about. What it cannot see is a *component* that paints something else behind the text, and
+ * the next section is the case where that happens.
+ *
+ * ## Four pairings that look like they belong here and do not
+ *
+ * - **`accent` as text.** It is never body text - `text-primary` appears only on the scenario
+ *   index, which is a dev page - so holding the brand colour to 4.5 against the window would darken
+ *   every accent in the app to fix nothing.
+ * - **The derived tokens.** The `--accent` wash and `--ring` are measured at runtime by
+ *   {@link resolveAccent} and {@link resolveFocusRing}; a fixed audit of them would restate those
+ *   ladders rather than check them.
+ * - **The primary button *on hover*, which does fail and is not the palette's to fix.** The default
+ *   variant is `bg-primary ... hover:bg-primary/90`, and 90% of the fill over a *light* page
+ *   composites **towards the page** - the wrong direction for a filled button - so the white label
+ *   drops to 3.85 / 4.43 / 3.81 in the three light palettes (measured in the browser; dark mode
+ *   moves the other way and improves to ~5.2). It is not new, and this calibration improved it from
+ *   3.66 / 4.43 / 3.38, but it does not clear 4.5. Closing it from here would mean darkening the
+ *   accents by a further 0.044 in Oklab lightness - Technical Precision to `#4158ec` and Warm
+ *   Refined to `#a85127`, both then sitting at 5.4-5.5 at rest - which is a visibly deeper brand
+ *   colour in every state, bought to compensate for one hover that moves the wrong way. The
+ *   proportionate fix is a hover that darkens rather than lightens on a light page, in
+ *   `ui/button.tsx`.
+ * - **`accentFg` on `err`**, which is the omission worth arguing. `theme/resolve.ts` does pair them
+ *   (`--destructive-foreground` on `--destructive`) and in dark mode they measure **3.05** - so this
+ *   list could name it and all three built-ins would fail. It does not, because the palette cannot
+ *   fix it: the same dark `err` is `text-destructive` on the window at 6.42, and darkening it far
+ *   enough for a white label to clear 4.5 (`#cc4b41`) drops that shipped text to 4.33. The two
+ *   floors pull in opposite directions, so a dark destructive button needs a *dark* label - a
+ *   derivation `theme/resolve.ts` would have to make and does not. Nothing paints the pair today
+ *   (the `destructive` variant in `ui/button.tsx` has no call site, and `bg-destructive` reaches the
+ *   screen only as a status dot with no text on it), but note what that means for this guard: the
+ *   day someone writes `<Button variant="destructive">` the label will be at 3.05 and these tests
+ *   will still be green. The derivation is the fix, not a floor here.
+ */
+export const PALETTE_PAIRS: readonly PalettePair[] = [
+  { source: "fg", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "--foreground on the window" },
+  { source: "fg", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "--card-foreground on a card" },
+  { source: "muted", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "--muted-foreground on the window" },
+  { source: "muted", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "--muted-foreground on a card" },
+  { source: "ok", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "text-ok on the window" },
+  { source: "ok", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "text-ok on a card" },
+  { source: "warn", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "text-warn on the window" },
+  { source: "warn", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "text-warn on a card" },
+  { source: "err", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on the window" },
+  { source: "err", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on a card" },
+  { source: "accentFg", behind: "accent", floor: MIN_BODY_TEXT_CONTRAST, why: "the primary button label, and the user's own chat bubbles" },
+  { source: "border", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the only edge a text field on the window has" },
+  { source: "border", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the only edge a text field on a card has" },
+  { source: "accent", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button against the window, and the focus ring" },
+  { source: "accent", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button on a card, and the focus ring" },
+] as const;
+
+/** A pairing that misses its floor, or one this cannot read. `ratio` is absent when unmeasurable. */
+export interface ContrastFailure extends PalettePair {
+  ratio?: number;
+}
+
+/**
+ * The pairings of {@link PALETTE_PAIRS} this palette fails, empty for one that passes.
+ *
+ * A **report**, not a repair: unlike `resolveAccent` and `resolveFocusRing`, which derive a token a
+ * user cannot express or cannot be allowed to break, this touches nothing. `border`, `ok` and
+ * `accent` are colours a theme author chose and named, and silently repainting them would mean no
+ * palette in the app looked like the file that defined it. So the built-ins are held to the floors
+ * by a test (`builtins.test.ts`) and a third-party theme is measured only if someone asks.
+ *
+ * A colour is composited over what is behind it at its own alpha, because that is what a
+ * half-transparent foreground does on screen; the *surface's* alpha is ignored, since what sits
+ * under a card is not knowable here - so a palette whose `bg` or `surface` is translucent is not
+ * fully measurable by this, and `builtins.test.ts` holds the built-ins to opaque backgrounds rather
+ * than letting the gap pass unnoticed. A pairing where either colour is in a notation
+ * {@link parseColor} does not read comes back with no `ratio` - unmeasurable is reported, never
+ * assumed to pass.
+ *
+ * Unlike {@link resolveAccent}, this does **not** {@link quantize} first. That step exists there
+ * because the value it returns is emitted through {@link toHex}, so the byte rounding is real and a
+ * pair that clears a floor before it can fall under it after. A palette colour is emitted *verbatim*
+ * by `theme/resolve.ts` - `--primary: #4c67fb`, the author's own string - and the browser composites
+ * it at full precision, so rounding here would measure a colour the screen never shows. Identical
+ * for six-digit hex, which is every built-in; the difference is in a decimal `rgb()` or an `oklch()`.
+ */
+export function paletteContrastFailures(palette: AuditPalette): ContrastFailure[] {
+  const failures: ContrastFailure[] = [];
+  for (const pair of PALETTE_PAIRS) {
+    const source = parseColor(palette[pair.source]);
+    const behind = parseColor(palette[pair.behind]);
+    if (source === undefined || behind === undefined) {
+      failures.push({ ...pair });
+      continue;
+    }
+    const ratio = contrastRatio(composite(source, source.a, behind), behind);
+    if (ratio < pair.floor) failures.push({ ...pair, ratio });
+  }
+  return failures;
 }
