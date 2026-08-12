@@ -567,7 +567,12 @@ export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
  *   is the field's description, so "why can I not type" is answerable without guessing.
  */
 export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: boolean; reason?: string }) {
-  const note = reason ?? (readOnly ? "Read-only mirror - this session was started outside CADRE." : undefined);
+  // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
+  // both: it used the deleted `mirror` concept, and it justified read-only by where the session came
+  // from, which is exactly the conflation `SessionState` replaced. Read-only is a consequence now,
+  // so the honest fallback says only that writing is unavailable; every caller that knows *why*
+  // passes `reason`, which wins.
+  const note = reason ?? (readOnly ? "This session cannot be written to from here." : undefined);
   // `useId`, not a constant: a split editor mounts two session panes at once, and two elements
   // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
   // first.
