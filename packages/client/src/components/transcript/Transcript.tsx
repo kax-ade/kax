@@ -272,6 +272,13 @@ export function windowStart(requestedStart: number, count: number): number {
  * and the browser keeps the view at the end, so there is nothing to compensate for. A reader who
  * has scrolled up anywhere fails that test, and their window simply grows downwards instead.
  *
+ * **"The browser keeps the view at the end" is only true because the viewport disables scroll
+ * anchoring.** It was not, and the sentence above was false: Chromium's default `overflow-anchor`
+ * preserves the reader's visual position when content is removed above them, which pulls the view
+ * *off* the end rather than leaving it there. See the `[overflow-anchor:none]` on the viewport for
+ * the measurements. The assumption is recorded here because it is the kind that reads as obviously
+ * correct and is silently load-bearing.
+ *
  * **Up, on demand** - when the reader reaches the top of what is mounted. That does move
  * everything down, which is why the scroll offset is re-anchored in a layout effect against the
  * height the content gained: without it, mounting a step would throw away the reader's place,
@@ -401,7 +408,23 @@ export function TranscriptThread() {
         aria-live="off"
         aria-label="transcript"
         {...{ [VIEWPORT_ATTR]: "" }}
-        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm"
+        /**
+         * `[overflow-anchor:none]` is load-bearing, and its absence was a measured defect.
+         *
+         * Chromium anchors scrolling to a visible element by default. When the window below drops a
+         * step off the top, that anchoring preserves the reader's *visual* position instead of
+         * letting the content shrink under a viewport pinned to the end — so the view lands tens of
+         * thousands of pixels above the bottom. Measured: a 400-event burst, twice, put the viewport
+         * 273,000px from the end with 640 messages mounted and 20,481 DOM nodes.
+         *
+         * It never recovers on its own. `atBottom` is written only from the scroll listener, and a
+         * torn viewport stops auto-scrolling, so no scroll events fire at all and the ref latches
+         * false forever: the conversation goes on streaming off-screen, windowing stays defeated,
+         * and there is no scroll-to-bottom control to get back with.
+         *
+         * With anchoring off, the same run holds at 120 mounted, 3,841 nodes, and 0px from the end.
+         */
+        className="scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden px-4 py-2 text-sm [overflow-anchor:none]"
       >
         <WindowedMessages />
       </ThreadPrimitive.Viewport>
