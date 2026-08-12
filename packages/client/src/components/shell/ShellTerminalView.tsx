@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useController, useSessionState } from "../../react/context.js";
+import { TerminalFocusHint, useTerminalFocusEscape } from "../terminal/focusEscape.js";
 import { cellSizeOf, encodeKeystrokeChunks, fitToBox } from "../terminal/ptyStream.js";
 import type { TerminalSink, TerminalSinkFactory } from "../terminal/sink.js";
 import { shellAction, type ShellFrame } from "./shellStream.js";
@@ -50,6 +51,13 @@ export function ShellTerminalView({
   const [ready, setReady] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [sinkError, setSinkError] = useState<string | undefined>(undefined);
+  /**
+   * The same escape as the agent terminal's, from the same place - see `terminal/focusEscape.tsx`.
+   *
+   * Shared rather than re-derived because the trap is shared: both views hand their keys to one
+   * `xtermSink`, and it was measured trapping all twelve escape attempts here too.
+   */
+  const { tabMovesFocus, hintId, sinkOptions: escapeOptions } = useTerminalFocusEscape();
 
   const controlling = shell?.controlling ?? false;
 
@@ -117,7 +125,7 @@ export function ShellTerminalView({
     if (!host) return;
     let cancelled = false;
     let sink: TerminalSink | undefined;
-    void createSink(host, gridRef.current)
+    void createSink(host, { ...gridRef.current, ...escapeOptions })
       .then((created) => {
         if (cancelled) {
           created.dispose();
@@ -140,7 +148,7 @@ export function ShellTerminalView({
       if (sinkRef.current === sink) sinkRef.current = undefined;
       sink?.dispose();
     };
-  }, [createSink, drain]);
+  }, [createSink, drain, escapeOptions]);
 
   /**
    * Fit the grid to the pane, and tell the daemon.
@@ -232,6 +240,7 @@ export function ShellTerminalView({
           </p>
         ) : null}
       </div>
+      {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
     </div>
   );
 }

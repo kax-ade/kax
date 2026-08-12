@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import type { PtyOutputMsg, PtySnapshotMsg, SessionSummary } from "@cadre/protocol";
 import { TerminalView } from "./TerminalView.js";
 import { decodeBase64, encodeBase64, type PtyFrame } from "./ptyStream.js";
-import type { TerminalSink, TerminalSinkFactory } from "./sink.js";
+import type { TerminalSink, TerminalSinkFactory, TerminalSinkOptions } from "./sink.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore, type SessionState } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -747,5 +747,75 @@ describe("the terminal view", () => {
     });
 
     expect(h.attaches).toBe(1);
+  });
+});
+
+/**
+ * **The described-and-visible half of the terminal's escape hatch.**
+ *
+ * The key itself is xterm's and is driven in Chromium (`e2e/terminal.spec.ts`); what a jsdom test
+ * can answer is the wiring around it, and the wiring is where it can silently come apart: the mode
+ * lives in the sink's closure while the sentence describing it lives in React state, so nothing but
+ * this callback keeps the two agreeing.
+ */
+describe("the way out of the terminal", () => {
+  /**
+   * A harness whose factory hands back the options it was given, so the contract between the view
+   * and the sink can be exercised directly rather than inferred from what xterm did with it.
+   */
+  function escapeHarness(): { harness: Harness; options: () => TerminalSinkOptions | undefined } {
+    const h = harness();
+    let captured: TerminalSinkOptions | undefined;
+    const inner = h.createSink;
+    const wrapped: Harness = new Proxy(h, {
+      get: (target, key, receiver) =>
+        key === "createSink"
+          ? (async (host: HTMLElement, options: TerminalSinkOptions) => {
+              captured = options;
+              return inner(host, options);
+            }) satisfies TerminalSinkFactory
+          : Reflect.get(target, key, receiver) as unknown,
+    });
+    return { harness: wrapped, options: () => captured };
+  }
+
+  it("describes the escape on the element that actually holds focus, and says it on screen", async () => {
+    const { harness: h, options } = escapeHarness();
+    mount(h);
+    await deliver(h, snapshot());
+
+    const hint = screen.getByLabelText("terminal keyboard");
+    // The visible half: a sighted keyboard user who is stuck reads the key without leaving.
+    expect(hint.textContent).toContain("Shift+F6");
+    // The spoken half: the sink is told which element to describe, and it is this one. Without the
+    // id crossing that boundary, a screen reader user gets nothing at all - the terminal's focus
+    // holder is a hidden textarea with no relation to any of this text.
+    expect(options()?.describedBy).toBe(hint.id);
+    expect(hint.id).not.toBe("");
+  });
+
+  it("follows the sink's mode rather than keeping its own idea of it", async () => {
+    const { harness: h, options } = escapeHarness();
+    mount(h);
+    await deliver(h, snapshot());
+
+    const hint = () => screen.getByLabelText("terminal keyboard");
+    expect(hint().getAttribute("data-tab-moves-focus")).toBe("false");
+    expect(hint().textContent).toContain("Tab, Escape and Ctrl+C go to the program");
+
+    // What the sink reports when the user presses the escape.
+    act(() => options()?.onTabMovesFocusChange?.(true));
+    expect(hint().getAttribute("data-tab-moves-focus")).toBe("true");
+    expect(hint().textContent).toContain("Tab moves focus out");
+
+    // ...and back. A one-way escape would leave the terminal unable to send a tab.
+    act(() => options()?.onTabMovesFocusChange?.(false));
+    expect(hint().getAttribute("data-tab-moves-focus")).toBe("false");
+  });
+
+  it("says nothing about escaping a terminal that does not exist yet", () => {
+    const { harness: h } = escapeHarness();
+    mount(h);
+    expect(screen.queryByLabelText("terminal keyboard")).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
@@ -35,6 +35,140 @@ function composerReason(status: string | undefined, isObserver: boolean): string
   return undefined;
 }
 
+
+/**
+ * How long a command that costs something stays acknowledged before its control re-arms.
+ *
+ * The guard below exists to stop a **double click**, which is over in 500 ms; it is not a lock. So it
+ * has to expire, because the alternative is worse than the defect: a takeover the daemon *refuses*
+ * changes nothing observable in this pane (the refusal lands in the transcript), and a guard that
+ * only cleared on success would leave the one control that could retry permanently dead.
+ *
+ * Ten seconds, because the thing being waited on is a process being asked to stop and then waited
+ * for - the daemon's own takeover path - and re-arming while that is still in flight would invite
+ * exactly the second send this exists to prevent.
+ */
+const COMMAND_ACK_MS = 10_000;
+
+/**
+ * The one take-over that interrupts a **person** rather than ending a process, and the three
+ * accessibility properties it had none of.
+ *
+ * Measured on `multi-human-presence`: focus "Take the keyboard from Bea", press Enter, and a
+ * `role="alertdialog"` appears - with focus still on the button behind it. `alertdialog` carries no
+ * implicit live behaviour and there was no `aria-live`, so **a screen reader said nothing at all**
+ * and the honest conclusion for its user was that the button did not work. Three Tabs walked out of
+ * the confirmation with it still open, and answering either way left focus on `<body>`.
+ *
+ * This is `PermissionPrompt`'s pattern, deliberately - that component solved the same problem for
+ * the same kind of interruption, and a second solution would be a second thing to get wrong:
+ *
+ * 1. **It is named and described by the text it already shows**, so what is announced is what is on
+ *    screen rather than a label that can drift from it.
+ * 2. **Focus moves to the safe option.** `Leave it` - the answer that interrupts nobody. Unlike
+ *    `PermissionPrompt` there is no scope test before taking focus: this thing only exists because
+ *    the reader pressed a button one tick ago, so there is no question whose keyboard it is.
+ * 3. **Focus comes back**, to that same button, and only if focus is still in here - a reader who
+ *    has moved on is not yanked back. When the button itself is gone (a successful take-over
+ *    replaces it with `Release`) the row is the fallback, because the row is what now says who holds
+ *    the keyboard. Landing on `<body>` is the one outcome ruled out.
+ *
+ * `aria-modal` is deliberately absent, exactly as in `PermissionPrompt`: this is an inline strip in a
+ * status row, not an overlay, and claiming modality would tell assistive tech the rest of the pane is
+ * inert when it is not. Tab therefore leaves it, as it leaves that one - `Escape` is the way to
+ * decline without moving, and it is offered because a confirmation you can only answer by finding a
+ * button is a worse confirmation.
+ */
+function TakeKeyboardConfirm({
+  holderName,
+  fallbackFocus,
+  sent,
+  onConfirm,
+  onCancel,
+}: {
+  holderName: string;
+  /** Where focus goes when the control that opened this no longer exists. */
+  fallbackFocus: React.RefObject<HTMLElement>;
+  /**
+   * A forced take-over has already been sent and not yet answered.
+   *
+   * The guard has to live **in here** rather than on the button that opens this, and the reason is
+   * the other fix in this file: the confirmation restores focus to the control it came from, and a
+   * `disabled` control cannot take focus - so disabling the opener would have swapped a double-send
+   * for a lost keyboard. Re-opening to read the sentence again therefore stays possible; sending it
+   * twice does not.
+   */
+  sent: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const container = useRef<HTMLSpanElement>(null);
+  const leaveButton = useRef<HTMLButtonElement>(null);
+  /** Where focus was when this opened, so a decision hands it straight back. */
+  const cameFrom = useRef<HTMLElement | null>(null);
+  const idBase = useId();
+  const titleId = `${idBase}-title`;
+  const bodyId = `${idBase}-body`;
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    cameFrom.current = previous instanceof HTMLElement ? previous : null;
+    leaveButton.current?.focus();
+    return () => {
+      // Restore only if this strip still holds focus. `document.activeElement` is `<body>` by the
+      // time an unmount's cleanup runs - the nodes are already detached - which means the user had
+      // not moved elsewhere. Same reasoning, same three cases, as `PermissionPrompt`'s.
+      const active = document.activeElement;
+      const heldFocus = active === null || active === document.body || container.current?.contains(active) === true;
+      const target = cameFrom.current;
+      cameFrom.current = null;
+      if (!heldFocus) return;
+      if (target?.isConnected === true) target.focus();
+      else fallbackFocus.current?.focus();
+    };
+  }, [fallbackFocus]);
+
+  return (
+    <span
+      ref={container}
+      role="alertdialog"
+      aria-labelledby={titleId}
+      aria-describedby={bodyId}
+      className="flex items-center gap-2"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        // Stopped here so a pane-level or workbench-level Escape handler does not also act on a key
+        // the user meant for this one question.
+        event.stopPropagation();
+        onCancel();
+      }}
+    >
+      <span className="sr-only" id={titleId}>
+        Take the keyboard from {holderName}?
+      </span>
+      <span id={bodyId}>
+        {holderName} is writing. Taking it now interrupts them mid-message - nothing stops
+        and nothing restarts, but their next keystroke will be refused.
+      </span>
+      <button
+        type="button"
+        className="rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        disabled={sent}
+        onClick={onConfirm}
+      >
+        {sent ? "Sending…" : "Take it"}
+      </button>
+      <button
+        ref={leaveButton}
+        type="button"
+        className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
+        onClick={onCancel}
+      >
+        Leave it
+      </button>
+    </span>
+  );
+}
 
 /**
  * `onOpenView` is injected rather than imported: `panes.tsx` imports this
@@ -142,6 +276,43 @@ export function SessionPanel({
   const tookFromMe = turn?.takenFrom !== undefined && turn.takenFrom.userId === userId;
   /** Confirmation state for the one take-over that interrupts a person rather than ending a process. */
   const [takingLease, setTakingLease] = useState(false);
+  /**
+   * **A command that has been sent and not yet answered**, so a second click cannot send it again.
+   *
+   * Measured: double-clicking "Take over (stops that process)" put **two** `session.takeover` on the
+   * wire, and double-clicking "Take the keyboard" two `turn.acquire`. Nothing on screen changed in
+   * between, because nothing here changes until the daemon answers - and for a takeover that answer
+   * is on the far side of stopping an external process, i.e. seconds of silence. Clicking again is
+   * the ordinary human response to that, not a freak one.
+   *
+   * The second send is not merely noise. `manager.ts` guards re-entrant `awaken`, but `liveness.stop()`
+   * runs *before* that guard - so the second attempt can come back as a refusal for work that
+   * actually succeeded, and the reader is told their takeover failed while it is busy working.
+   *
+   * One state for both take-over buttons on purpose: the view bar's and the transcript's send the
+   * same `session.takeover` and can be on screen together, so guarding them separately would guard
+   * neither. This is the same shape as `PermissionPrompt`'s `sentFor` - a local "sent", which
+   * disables *and* acknowledges, because a button that goes quiet is indistinguishable from one that
+   * did nothing.
+   */
+  const [sentCommand, setSentCommand] = useState<"takeover" | "keyboard" | undefined>(undefined);
+  const takeoverSent = sentCommand === "takeover";
+  const keyboardSent = sentCommand === "keyboard";
+  /**
+   * Cleared by the outcome, whichever way it goes - the process is no longer holding the
+   * conversation, or the keyboard changed hands - and otherwise by {@link COMMAND_ACK_MS}, so a
+   * refusal cannot leave the control that would retry it disabled forever.
+   */
+  useEffect(() => {
+    setSentCommand(undefined);
+  }, [sessionId, occupied, holder?.userId, status]);
+  useEffect(() => {
+    if (sentCommand === undefined) return undefined;
+    const timer = setTimeout(() => setSentCommand(undefined), COMMAND_ACK_MS);
+    return () => clearTimeout(timer);
+  }, [sentCommand]);
+  /** Where the take-over confirmation hands focus back to when its own button has gone. */
+  const keyboardRow = useRef<HTMLDivElement>(null);
   const canDiff = !!(session?.worktreeId && project?.vcs.capabilities.fileStatus);
   /**
    * The terminal view exists exactly while the live binding is a PTY (§7.1), which is the same shape
@@ -407,10 +578,11 @@ export function SessionPanel({
                 the accessible name still matches what is on screen.
               */
               aria-describedby={noteId}
-              className="shrink-0 rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
-              onClick={() => controller.takeover(sessionId)}
+              className="shrink-0 rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={takeoverSent}
+              onClick={() => { setSentCommand("takeover"); controller.takeover(sessionId); }}
             >
-              Take over
+              {takeoverSent ? "Taking over…" : "Take over"}
             </button>
           ) : null}
         </p>
@@ -656,8 +828,16 @@ export function SessionPanel({
       */}
       {!occupied && status === "running" ? (
         <div
+          ref={keyboardRow}
           role="status"
           aria-label="keyboard"
+          /*
+            Programmatically focusable, never in the tab order: the take-over confirmation restores
+            focus here when the button it came from has been replaced by the very take-over it
+            confirmed. It is the row that now says who holds the keyboard, which is the answer the
+            reader was waiting for.
+          */
+          tabIndex={-1}
           className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
         >
           {holder ? (
@@ -704,33 +884,25 @@ export function SessionPanel({
           ) : (
             <button
               type="button"
-              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
-              onClick={() => controller.acquireTurn(sessionId)}
+              className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={keyboardSent}
+              onClick={() => { setSentCommand("keyboard"); controller.acquireTurn(sessionId); }}
             >
-              Take the keyboard
+              {keyboardSent ? "Asking…" : "Take the keyboard"}
             </button>
           )}
           {takingLease && holder ? (
-            <span role="alertdialog" aria-label="take the keyboard" className="flex items-center gap-2">
-              <span>
-                {holder.name} is writing. Taking it now interrupts them mid-message - nothing stops
-                and nothing restarts, but their next keystroke will be refused.
-              </span>
-              <button
-                type="button"
-                className="rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90"
-                onClick={() => { setTakingLease(false); controller.takeover(sessionId, true); }}
-              >
-                Take it
-              </button>
-              <button
-                type="button"
-                className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
-                onClick={() => setTakingLease(false)}
-              >
-                Leave it
-              </button>
-            </span>
+            <TakeKeyboardConfirm
+              holderName={holder.name}
+              fallbackFocus={keyboardRow}
+              sent={takeoverSent}
+              onConfirm={() => {
+                setTakingLease(false);
+                setSentCommand("takeover");
+                controller.takeover(sessionId, true);
+              }}
+              onCancel={() => setTakingLease(false)}
+            />
           ) : null}
         </div>
       ) : null}
@@ -800,10 +972,16 @@ export function SessionPanel({
           <div className="m-2 rounded-md border border-border px-3 py-2">
             <button
               type="button"
-              className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
-              onClick={() => controller.takeover(sessionId)}
+              className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={takeoverSent}
+              onClick={() => { setSentCommand("takeover"); controller.takeover(sessionId); }}
             >
-              {occupancy.action}
+              {/*
+                The acknowledgement says what is being waited *for*, not just that something is
+                happening: this take-over asks a process outside CADRE to stop and waits for it to
+                finish writing, which is seconds during which the only other feedback is silence.
+              */}
+              {takeoverSent ? "Stopping that process…" : occupancy.action}
             </button>
             {/*
               The one thing the old copy asked the reader to know - whether the other terminal is

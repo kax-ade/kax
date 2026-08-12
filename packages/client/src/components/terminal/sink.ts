@@ -51,6 +51,23 @@ export interface TerminalSink {
 export interface TerminalSinkOptions {
   cols: number;
   rows: number;
+  /**
+   * The id of the element that says how to get the keyboard back out of the terminal.
+   *
+   * Set as `aria-describedby` on whatever element actually receives keystrokes, which for xterm is a
+   * hidden textarea the view never sees. That is the only element a screen reader will describe when
+   * focus lands here, so an escape documented anywhere else is documented nowhere: see
+   * {@link file://./focusEscape.tsx}.
+   */
+  describedBy?: string;
+  /**
+   * The user toggled whether Tab types or moves focus.
+   *
+   * The mode lives in the sink because the sink is the only thing that sees the keystroke, and it is
+   * reported out so the view can say which way round it currently is. A view that never passes this
+   * still gets the escape - it just cannot describe it.
+   */
+  onTabMovesFocusChange?: (tabMovesFocus: boolean) => void;
 }
 
 export type TerminalSinkFactory = (host: HTMLElement, options: TerminalSinkOptions) => Promise<TerminalSink>;

@@ -32,14 +32,89 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
   showCloseButton?: boolean
 }
 
+/**
+ * **Closing a dialog used to dump focus on `<body>`, and this is the whole reason it did.**
+ *
+ * Measured on Settings, the spawn dialog and the sign-in dialog: open one, press `Escape`, and at
+ * +150 ms `document.activeElement === document.body`. The next `Tab` landed on **Disconnect** - the
+ * first stop in the document - so answering a dialog threw a keyboard user to the top of the app,
+ * nowhere near the control they opened it from.
+ *
+ * The cause is a collision between two Radix layers, and it is invisible from any single caller.
+ * `FocusScope` records the element that had focus and restores it on unmount, correctly; but
+ * `DialogContentModal` supplies its own `onCloseAutoFocus` that does
+ * `event.preventDefault(); context.triggerRef.current?.focus()` - which **cancels** that restore and
+ * substitutes a focus call on the trigger. Every dialog in this app is opened by a controlled `open`
+ * prop with no `<DialogTrigger>` (see `Modal.tsx`), so `triggerRef.current` is `null` and the
+ * substitute is a no-op. Radix's own restore is prevented; nothing replaces it.
+ *
+ * So the wrapper does it, and does it **here** rather than per caller: the defect is a property of
+ * this component, and a fix repeated at eight call sites is a fix missing from the ninth.
+ *
+ * - `onOpenAutoFocus` is where the opener is captured. It fires from `FocusScope`'s mount effect
+ *   *before* focus is moved into the dialog (`focusFirst` runs only if the event was not prevented),
+ *   so `document.activeElement` there is still the control that opened this. A `useEffect` in this
+ *   component could not be used: child effects run first, so by the time one ran the dialog would
+ *   already hold focus - and this component stays mounted across open/close, so reading it once at
+ *   first render would capture whatever had focus when the *page* loaded.
+ * - `onCloseAutoFocus` restores it. It has to `preventDefault()` to stop Radix's no-op running after
+ *   it (`composeEventHandlers` skips the internal handler when the event is prevented), which means
+ *   it takes on the whole job - hence the `isConnected` check before claiming it.
+ *
+ * When there is nothing usable to go back to - the opener was unmounted by the dialog's own action,
+ * or focus was on `<body>` to begin with - it deliberately does **not** prevent the default and
+ * leaves today's behaviour alone. Restoring focus to a detached node is not an improvement on
+ * `<body>`, and guessing a different destination would move focus somewhere the user never was.
+ *
+ * The `DropdownMenu` used by the project switcher was measured restoring correctly and is untouched:
+ * this is specific to Dialog, because it is Dialog that overrides the restore.
+ */
+function composeHandlers<E extends { defaultPrevented: boolean }>(
+  theirs: ((event: E) => void) | undefined,
+  ours: (event: E) => void,
+): (event: E) => void {
+  return (event) => {
+    theirs?.(event)
+    if (!event.defaultPrevented) ours(event)
+  }
+}
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, showCloseButton = true, ...props }, ref) => (
+>(({ className, children, showCloseButton = true, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+  const opener = React.useRef<HTMLElement | null>(null)
+  return (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      /*
+        Capture runs **first and unconditionally**, ahead of any handler the caller passed. Noting
+        where focus came from is not a "default action" a caller could sensibly cancel, and a caller
+        that prevents this event to focus a field of its own - a legitimate thing to do - would
+        otherwise silently opt out of ever getting focus back.
+      */
+      onOpenAutoFocus={(event) => {
+        const active = document.activeElement
+        // `<body>` is "nobody was anywhere", which is not somewhere to return to.
+        opener.current = active instanceof HTMLElement && active !== document.body ? active : null
+        onOpenAutoFocus?.(event)
+      }}
+      onCloseAutoFocus={composeHandlers(onCloseAutoFocus, (event) => {
+        /*
+          **Not cleared here.** It used to be, and that had one reachable failure: under StrictMode -
+          and on any other path where `FocusScope` runs its unmount cleanup without a matching mount
+          event, since the mount event is skipped when focus is already inside the container - the
+          close handler would fire once, blank the opener, and the *real* close would then find
+          nothing to restore. Leaving it is safe because every genuine open overwrites it, and a
+          slightly stale opener is a better answer than `<body>` in every case where the two differ.
+        */
+        const target = opener.current
+        if (target === null || !target.isConnected) return
+        event.preventDefault()
+        target.focus()
+      })}
       className={cn(
         "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%] sm:rounded-lg",
         className
@@ -55,7 +130,8 @@ const DialogContent = React.forwardRef<
       ) : null}
     </DialogPrimitive.Content>
   </DialogPortal>
-))
+  )
+})
 DialogContent.displayName = DialogPrimitive.Content.displayName
 
 const DialogHeader = ({

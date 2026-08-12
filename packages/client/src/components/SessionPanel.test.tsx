@@ -951,3 +951,63 @@ describe("a session the daemon no longer lists", () => {
     });
   });
 });
+
+/**
+ * **What happens to focus after a forced take-over is answered**, which no browser-level test in
+ * this repo can see: the answer arrives asynchronously, and the scenario harness's transport never
+ * sends one.
+ *
+ * This exists because a review claimed the fix only *looks* right - that the confirmation hands
+ * focus back to the "Take the keyboard from X" button, and then the daemon's reply replaces that
+ * button with "Release" and strands focus on `<body>` a second later. Measured here instead of
+ * argued about: React reconciles the three branches of that ternary as one `button` in one
+ * position with no key, so it **reuses the same DOM node** and focus survives the relabel.
+ *
+ * If that ever stops being true - somebody adds a `key`, or splits the branches into different
+ * elements - this fails, which is the point of pinning it.
+ */
+describe("focus around the take-the-keyboard confirmation", () => {
+  function withHolder(store: ReturnType<typeof createSessionStore>, userId: string, name: string): void {
+    store.getState().applyEvent({
+      type: "turn",
+      sessionId: "s-1",
+      holder: { userId, name },
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+  }
+
+  it("moves focus to the safe answer and hands it back to the opener", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    withHolder(store, "user-bea", "Bea");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const opener = screen.getByText("Take the keyboard from Bea");
+    act(() => { opener.focus(); });
+    fireEvent.click(opener);
+
+    // The safe answer, not the destructive one: an interruption must be a deliberate act.
+    expect(document.activeElement?.textContent).toBe("Leave it");
+    fireEvent.click(screen.getByText("Leave it"));
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("keeps focus on the control when the daemon's answer relabels it", () => {
+    const store = createSessionStore(); seed(store, "alive");
+    withHolder(store, "user-bea", "Bea");
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const opener = screen.getByText("Take the keyboard from Bea");
+    act(() => { opener.focus(); });
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByText("Take it"));
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", true);
+    expect(document.activeElement).toBe(opener);
+
+    // The daemon answers: the keyboard is now this reader's. The row re-renders, and the element
+    // that had focus becomes the Release button rather than being replaced by it.
+    act(() => { withHolder(store, store.getState().userId, "You"); });
+    expect(document.activeElement).toBe(opener);
+    expect(document.activeElement?.textContent).toBe("Release");
+  });
+});
