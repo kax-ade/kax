@@ -656,6 +656,24 @@ export interface AuditPalette {
  *   day someone writes `<Button variant="destructive">` the label will be at 3.05 and these tests
  *   will still be green. The derivation is the fix, not a floor here.
  */
+/**
+ * How much of the brand colour survives on a hovered primary button — the `88%` in
+ * `ui/button.tsx`'s `hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)]`.
+ *
+ * **Duplicated here on purpose, and it must be kept in step.** Tailwind needs a static class string,
+ * so the number cannot be interpolated from this constant; what this buys instead is a test that
+ * fails if a palette stops clearing the floor *at that mix*, which is the failure that actually
+ * matters. If you change the class, change this, and the test will tell you whether the palettes
+ * still hold.
+ *
+ * Why a mix towards black rather than the `hover:bg-primary/90` it replaced: an alpha fade
+ * composites the fill towards whatever is *behind* it, so on a light page hovering **lightens** the
+ * button and the white label fell to 3.84 — measured, below the 4.5 body-text floor, in the one
+ * state where the user is certainly looking at it. Darkening moves it the other way in both themes,
+ * so the label's contrast only ever rises on hover (measured 4.53 at rest, 5.58 hovered).
+ */
+export const BUTTON_HOVER_DARKEN = 0.88;
+
 export const PALETTE_PAIRS: readonly PalettePair[] = [
   { source: "fg", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "--foreground on the window" },
   { source: "fg", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "--card-foreground on a card" },

@@ -2,7 +2,14 @@ import { describe, it, expect } from "vitest";
 import { BUILTIN_THEMES } from "./index.js";
 import { ThemeSchema, type ThemePalette } from "../schema.js";
 import { resolveTheme } from "../resolve.js";
-import { paletteContrastFailures, parseColor } from "../contrast.js";
+import {
+  BUTTON_HOVER_DARKEN,
+  MIN_BODY_TEXT_CONTRAST,
+  composite,
+  contrastRatio,
+  paletteContrastFailures,
+  parseColor,
+} from "../contrast.js";
 
 const MODES = ["light", "dark"] as const;
 
@@ -86,4 +93,34 @@ describe("built-in palette contrast", () => {
     }
     expect(problems).toEqual([]);
   });
+});
+
+/**
+ * The hovered primary button, which the at-rest pairing in `PALETTE_PAIRS` does not cover.
+ *
+ * `hover:bg-primary/90` was an *alpha fade*, so it composited the fill towards the page: on a light
+ * background hovering lightened the button and the white label measured 3.84, under the body-text
+ * floor, in the one state where the reader is certainly looking at it. `ui/button.tsx` now mixes
+ * towards black instead, and this holds every shipped palette to the floor at that mix - the number
+ * has to live in two places because Tailwind needs a static class string, so this is what catches
+ * them drifting apart.
+ */
+describe("the hovered primary button", () => {
+  for (const theme of BUILTIN_THEMES) {
+    for (const mode of MODES) {
+      it(`keeps its label above the body-text floor in ${theme.id} ${mode}`, () => {
+        const palette = theme[mode] as ThemePalette;
+        const accent = parseColor(palette.accent);
+        const label = parseColor(palette.accentFg);
+        if (!accent || !label) throw new Error(`${theme.id} ${mode}: accent or accentFg is unreadable`);
+        // `composite(black, 1 - keep, accent)` is exactly what `color-mix(accent X%, #000)` paints.
+        const hovered = composite({ r: 0, g: 0, b: 0 }, 1 - BUTTON_HOVER_DARKEN, accent);
+        const ratio = contrastRatio(label, hovered);
+        expect(
+          ratio,
+          `${theme.id} ${mode}: hovered primary label is ${ratio.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(MIN_BODY_TEXT_CONTRAST);
+      });
+    }
+  }
 });

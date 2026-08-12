@@ -152,3 +152,74 @@ test.describe("an expensive action clicked twice", () => {
     await expect(page.getByRole("button", { name: "Asking…" })).toBeDisabled();
   });
 });
+
+/**
+ * The hovered primary button, measured on the real element rather than derived from the palette.
+ *
+ * `hover:bg-primary/90` was an *alpha fade*: it made the fill translucent, so it composited the
+ * brand colour towards whatever sat behind it, and on a light page hovering **lightened** the
+ * button. The white label measured 3.84 against the 4.5 body-text floor — in the single state where
+ * the reader is certainly looking at it.
+ *
+ * This hovers the button and reads what the browser actually paints, so it fails both ways the fix
+ * could rot: a palette drifting, and someone reinstating an opacity hover. A test computing the
+ * ratio from the palette alone would stay green through the second, which is the likelier one.
+ */
+test.describe("primary button contrast", () => {
+  test("the label stays above the body-text floor while the button is hovered", async ({ page }) => {
+    await gotoScenario(page, "session-transcript");
+    const send = page.getByRole("button", { name: "Send message" });
+    await page.getByRole("textbox", { name: "Message" }).fill("a message, so Send is enabled");
+    await send.hover();
+
+    const ratio = await send.evaluate((el) => {
+      const channels = (input: string): number[] => {
+        const n = (input.match(/[\d.]+/g) ?? []).map(Number);
+        // `color(srgb 0.26 …)` is 0..1; `rgb(76, 103, 251)` is 0..255. Normalise to 0..1.
+        const rgb = input.startsWith("color(") ? n.slice(0, 3) : n.slice(0, 3).map((c) => c / 255);
+        const alpha = n.length > 3 ? (n[3] ?? 1) : 1;
+        return [...rgb, alpha];
+      };
+      /**
+       * **Composite, do not read the declared value.** An alpha hover reports
+       * `rgba(r, g, b, 0.9)` here, and taking those three channels measures the colour the button
+       * would be if it were opaque - which is the at-rest colour, and passes. What the user sees is
+       * that fill blended into whatever is behind it, which on a light page is *lighter*. Reading
+       * the declaration instead of the composite is precisely how this defect stayed invisible.
+       */
+      const opaqueBehind = (start: Element | null): number[] => {
+        for (let e = start; e; e = e.parentElement) {
+          const c = channels(getComputedStyle(e).backgroundColor);
+          if ((c[3] ?? 0) === 1) return c;
+        }
+        return [1, 1, 1, 1];
+      };
+      const luminance = (c: number[]): number => {
+        const [r, g, b] = c.slice(0, 3).map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+        return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+      };
+      const style = getComputedStyle(el);
+      const behind = opaqueBehind(el.parentElement);
+      /**
+       * **Element `opacity` counts, and it is the form this defect actually took.** The composer's
+       * Send used `hover:opacity-90`, which fades the whole element - label and fill together - into
+       * the page. It appears in no colour property at all, so a test reading only
+       * `backgroundColor` measures an opaque button and passes while the real one is washed out.
+       * Folded in for every ancestor, because opacity multiplies down the tree.
+       */
+      let opacity = 1;
+      for (let e: Element | null = el; e; e = e.parentElement) opacity *= Number(getComputedStyle(e).opacity);
+      const over = (c: number[], a: number): number[] =>
+        [0, 1, 2].map((i) => (c[i] ?? 0) * a + (behind[i] ?? 0) * (1 - a));
+
+      const fill = channels(style.backgroundColor);
+      const paintedFill = over(fill, (fill[3] ?? 1) * opacity);
+      // The label is opaque over the fill, then the pair is composited at the element's opacity.
+      const paintedLabel = over(channels(style.color), opacity);
+      const [hi, lo] = [luminance(paintedLabel), luminance(paintedFill)].sort((a, b) => b - a);
+      return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
+    });
+
+    expect(ratio, `hovered Send label measured ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+});
