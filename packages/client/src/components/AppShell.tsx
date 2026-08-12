@@ -22,6 +22,8 @@ import {
   openSessionEditor,
   setSessionLabelSource,
 } from "../workbench/panes.js";
+import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
+import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
 import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
@@ -65,6 +67,7 @@ export function AppShell() {
   const activeContextId = useSessionState((s) => s.active.contextId);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const sidebarSections = useSessionState((s) => s.sidebarSections);
+  const layoutMode = useSessionState((s) => s.layoutMode);
   // Where a new terminal starts. `activeProjectKey` is the *registered daemon* project's id for the
   // ordinary case; anything else (an org project, a checkout, a cwd group) has no daemon project to
   // name, and the daemon then starts the shell in the user's home rather than guessing.
@@ -196,6 +199,73 @@ export function AppShell() {
     // composer for the whole life of the page.
   }, [controller, workbenchStarted]);
 
+  /**
+   * Buddy mode: the session is the window, everything else is beside it.
+   *
+   * The whole feature is behind this one condition, which is the constraint §1 of the
+   * spec puts above the feature itself - `workbench` mode is *not modified* by any of
+   * it. Nothing below runs, nothing subscribes, and the editor part behaves exactly as
+   * it shipped. `e2e/workbench.spec.ts` runs against scenarios pinned to `workbench`,
+   * which is what proves that rather than asserting it.
+   *
+   * Leaving buddy mode disposes the enforcer and stops there: the groups are left as
+   * they are (§4), because a mode switch that closed a file to tidy up would be the
+   * one thing a layout preference must never do.
+   */
+  useEffect(() => {
+    if (!workbenchStarted || layoutMode !== "buddy") return;
+    let cancelled = false;
+    let handle: BuddyLayoutHandle | undefined;
+    void attachBuddyLayout({
+      activeSessionId: () => store.getState().activeSessionId,
+      watchActiveSession: (listener) => {
+        let last = store.getState().activeSessionId;
+        return store.subscribe(() => {
+          const next = store.getState().activeSessionId;
+          if (next === last) return;
+          last = next;
+          listener(next);
+        });
+      },
+      memory: {
+        read: (sessionId) => store.getState().buddyReferences.get(sessionId),
+        write: (sessionId, memory) => store.getState().rememberBuddyReferences(sessionId, memory),
+      },
+      report: reportWorkbenchProblem,
+      onSwap: ({ dropped, missing }) => {
+        // §5: a truncation that says nothing reads as "we remembered everything". A
+        // *missing* file is the opposite case and stays quiet - it is not a failure
+        // the user caused, and there is nothing for them to do about it.
+        //
+        // **This branch is not independently falsifiable, and that is said rather than
+        // hidden.** The cap itself is covered (`capBuddyReferences` and the enforcer's
+        // cap test), but the wiring from `onSwap` to `reportWorkbenchProblem` needs a
+        // live workbench with thirteen files open in one session and a switch out of
+        // it - which no jsdom test can build and no scenario should. Delete these four
+        // lines and every suite stays green while a truncation goes silent; the same
+        // note `panes.tsx` carries about its terminal focus arm, for the same reason.
+        if (dropped.length > 0) {
+          reportWorkbenchProblem(
+            `Only the ${BUDDY_REFERENCE_CAP} most recently opened files are remembered for a chat`,
+            new Error(`not remembered: ${dropped.join(", ")}`),
+          );
+        }
+        if (missing.length > 0) console.info("[cadre] buddy mode dropped files that no longer exist", missing);
+      },
+    })
+      .then((started) => {
+        if (cancelled) started.dispose();
+        else handle = started;
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) reportWorkbenchProblem(BUDDY_DEGRADED, error);
+      });
+    return () => {
+      cancelled = true;
+      handle?.dispose();
+    };
+  }, [layoutMode, store, workbenchStarted]);
+
   // The workbench chrome - sidebar, tabs, trees, menus - follows the CADRE
   // palette. Without this the parts render in the stock `vs` palette and a dark
   // app has a white sidebar, which is the loudest possible "views mode is not
@@ -235,10 +305,31 @@ export function AppShell() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
       <ConnectionBar />
-      <div className="flex min-h-0 flex-1">
-        <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
+      {/*
+        §3's panel gaps: 6px between the three columns and 6px around them, with the app
+        background showing through. The radius is on `.cadre-part-host` (styles.css) and
+        was all but invisible while the panels met edge to edge - a rounded corner only
+        reads as a card when something else is behind it.
+
+        The spacing is `gap` and `padding` **on this row**, never a margin on a part host,
+        and that is load-bearing rather than stylistic: `layoutPart` measures
+        `offsetWidth`/`offsetHeight` of the slot's parent, and a part laid out at zero
+        never recovers and reports nothing. Gap and padding shrink the space the flex
+        children are laid out *into*; each column still resolves to a definite box, which
+        `e2e/workbench.spec.ts`'s "every mounted part has a non-zero box" measures on
+        first paint.
+      */}
+      <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
+        {/*
+          The rail as a card. Its own right border would draw a hairline *inside* the
+          rounded panel now that nothing is butted against it, so it is dropped here
+          rather than in `WorkspaceRail`, which is also used where that border is right.
+        */}
+        <div className="flex shrink-0 overflow-hidden rounded-lg [&>nav]:border-r-0">
+          <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
+        </div>
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
-        <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-sm">
           <ProjectSwitcher />
           <SpawnFailureNotice />
           <div className="relative min-h-0 flex-1">
@@ -250,7 +341,7 @@ export function AppShell() {
             ) : null}
           </div>
         </div>
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {showLoginPanel ? (
             <div className="absolute inset-0 z-10 bg-background/95">

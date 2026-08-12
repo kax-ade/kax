@@ -27,6 +27,9 @@ import {
 } from "./context.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
+// Types only, and from a module that imports no VS Code: the store holds buddy
+// mode's per-session memory (I4) but knows nothing about editor groups.
+import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 
 export type { ConnectionState } from "./context.js";
 
@@ -99,6 +102,25 @@ export type SidebarSections = Record<SidebarSectionId, boolean>;
 
 /** Both sections visible: a first run should show the whole sidebar, not an empty column. */
 export const DEFAULT_SIDEBAR_SECTIONS: SidebarSections = { chat: true, explorer: true };
+
+/**
+ * Which arrangement the editor part is held to. See
+ * `docs/superpowers/specs/2026-08-12-buddy-mode-layout-design.md`.
+ *
+ * - `buddy` - the session takes the left group and everything else sits beside it,
+ *   enforced (`workbench/buddyLayout.ts`).
+ * - `workbench` - VS Code's own behaviour, unmodified. Nothing enforces anything.
+ */
+export type LayoutMode = "buddy" | "workbench";
+
+/**
+ * Buddy, per §1: a user who wants an IDE can have one, but a user who wants a chat
+ * with files next to it should not have to build that arrangement by hand.
+ *
+ * Applies to an existing install too - `layoutMode` is absent from settings written
+ * before this shipped, so those load the default like a fresh one.
+ */
+export const DEFAULT_LAYOUT_MODE: LayoutMode = "buddy";
 
 export interface RelayUser {
   relayUrl: string;
@@ -228,6 +250,20 @@ export interface SessionState {
   machineDialFailures: Map<string, MachineDialFailure>;
   themeId: string;
   themeMode: ThemeMode;
+  /** Persisted like the theme, and read by `AppShell` to decide whether to enforce buddy mode. */
+  layoutMode: LayoutMode;
+  /**
+   * I4: per session, the right group's editors as they were when that session was
+   * last on screen - identity, order, and which one was active.
+   *
+   * **Not persisted, and that is deliberate.** It describes a window's arrangement
+   * rather than a preference: a resource remembered here is reopened on the next
+   * session switch, and one that has since been deleted would be a list of files
+   * that no longer exist waiting in localStorage for a machine that may not be the
+   * one that wrote it. The editor part already persists what is open across a
+   * reload; this only has to survive a session switch.
+   */
+  buddyReferences: Map<string, BuddyReferenceMemory>;
   fonts: FontSelection;
   availableThemes: Theme[];
   dockLayout?: unknown;
@@ -311,6 +347,9 @@ export interface SessionState {
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
+  setLayoutMode(mode: LayoutMode): void;
+  /** Record one session's right group. See {@link SessionState.buddyReferences}. */
+  rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
   setFonts(fonts: FontSelection): void;
   setAvailableThemes(themes: Theme[]): void;
   setDockLayout(layout: unknown): void;
@@ -334,6 +373,7 @@ interface PersistedSettings {
   pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
   themeMode: ThemeMode;
+  layoutMode: LayoutMode;
   fonts: FontSelection;
   dockLayout?: unknown;
   keybindings: KeyBindings;
@@ -360,6 +400,7 @@ function loadSettings(): PersistedSettings {
     name: userId,
     themeId: "quiet-editorial",
     themeMode: "system",
+    layoutMode: DEFAULT_LAYOUT_MODE,
     fonts: DEFAULT_FONTS,
     relayAccounts: [],
     pinnedWorkspaces: [],
@@ -408,6 +449,11 @@ function loadSettings(): PersistedSettings {
       // Merged, not replaced: settings written before a section existed carry no flag for it, and
       // spreading a partial record straight in would leave that section `undefined` (hidden).
       sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(persistedFields.sidebarSections ?? {}) },
+      // Checked rather than spread: an unknown value here is not a cosmetic default but a window
+      // that enforces nothing and explains nothing, because every reader tests for `"buddy"`.
+      layoutMode: persistedFields.layoutMode === "workbench" || persistedFields.layoutMode === "buddy"
+        ? persistedFields.layoutMode
+        : DEFAULT_LAYOUT_MODE,
     };
     if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
@@ -438,6 +484,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     pinnedWorkspaces: s.pinnedWorkspaces,
     themeId: s.themeId,
     themeMode: s.themeMode,
+    layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
@@ -558,6 +605,8 @@ export function createSessionStore(): StoreApi<SessionState> {
     active,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
+    layoutMode: initial.layoutMode,
+    buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
@@ -853,6 +902,12 @@ export function createSessionStore(): StoreApi<SessionState> {
       }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
+    setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
+    rememberBuddyReferences: (sessionId, memory) => set((s) => {
+      const buddyReferences = new Map(s.buddyReferences);
+      buddyReferences.set(sessionId, memory);
+      return { buddyReferences };
+    }),
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },

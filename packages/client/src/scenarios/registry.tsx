@@ -11,7 +11,7 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
-import type { ConnectionState, RelayUser, SessionState } from "../store/store.js";
+import type { ConnectionState, LayoutMode, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
 import { resetWorkbenchFileSystems, setWorkbenchFileSystems, syncWorkspaceRoots } from "../workbench/services.js";
@@ -164,6 +164,24 @@ declare global {
       /** Which editor types are open, per group, left to right. The mode is visible in this. */
       editorLayout(): Promise<{ typeIds: string[] }[]>;
       /**
+       * Wait for buddy mode's arrangement to finish. Resolves immediately in workbench mode.
+       *
+       * Every buddy assertion needs it: the enforcement reacts to an open, so "the file is
+       * open" is one turn earlier than "the file is in the group it belongs in", and a test
+       * that asserted on the earlier moment would be a coin flip.
+       */
+      buddySettled(): Promise<void>;
+      /**
+       * Move an editor between groups, which is what a **drag** does.
+       *
+       * Playwright can drag a tab, but a real drag depends on VS Code's own DnD
+       * pixel geometry and drop-zone hit testing - so a test written that way fails
+       * for reasons that have nothing to do with the thing under test. `moveEditor`
+       * is the operation the drop performs; driving it keeps the test about the
+       * correction rather than about the mouse.
+       */
+      dragEditor(fromGroup: number, editorIndex: number, toGroup: number): Promise<void>;
+      /**
        * Write a workbench setting, as the Settings editor would.
        *
        * `IConfigurationService.updateValue` rather than a private hook, so what a test turns off is
@@ -200,6 +218,17 @@ interface ScenarioOptions {
   connection?: ConnectionState;
   themeId?: string;
   themeMode?: "light" | "dark" | "system";
+  /**
+   * Which layout the scenario is a picture of. **Defaults to `workbench`**, not to
+   * the app's own default.
+   *
+   * The point of the default is the constraint in the buddy spec's §1: workbench
+   * mode is not modified by that work, and the way that is *proved* rather than
+   * asserted is that every existing scenario - and therefore every existing tab
+   * assertion in `e2e/workbench.spec.ts` - keeps running against the unenforced
+   * layout and keeps passing unchanged. A scenario that wants buddy says so.
+   */
+  layoutMode?: LayoutMode;
 }
 
 const RELAY_USER: RelayUser = {
@@ -470,6 +499,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
   state.setThemeMode(modeOverride() ?? options.themeMode ?? "dark");
+  // Persisted to the same origin every scenario shares, like the sidebar sections above:
+  // written on every scenario so a buddy page cannot leak into the next one navigated to.
+  state.setLayoutMode(options.layoutMode ?? "workbench");
 
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();
@@ -975,6 +1007,8 @@ function WorkbenchBoot({
   machineId,
   openPath,
   dirty,
+  buddy = false,
+  openSecondSession,
   markdown = false,
   markdownSource = false,
   markdownSideBySide = false,
@@ -983,6 +1017,10 @@ function WorkbenchBoot({
   machineId: string;
   openPath?: string;
   dirty?: boolean;
+  /** Settle buddy mode's arrangement before the page is called ready. */
+  buddy?: boolean;
+  /** Open a second session tab, so a mode's answer to "two sessions" is visible. */
+  openSecondSession?: string;
   /** `openPath` resolves to the markdown preview pane rather than to a Monaco text editor. */
   markdown?: boolean;
   markdownSource?: boolean;
@@ -1001,6 +1039,15 @@ function WorkbenchBoot({
       // Restore-only: see the header. Everything below the open branches still
       // runs, so the handle exists and the page still settles.
       const restoreOnly = new URLSearchParams(window.location.search).has("restore");
+      // **Before** the file, and that ordering is buddy mode's semantics rather than a
+      // detail: activating a session tab makes that session active, and a session
+      // switch clears the right group (§2.2). A file opened first would belong to the
+      // outgoing session and be closed a moment later - correct behaviour, and the
+      // wrong picture of "a file open beside the session you are working in".
+      if (!restoreOnly && openSecondSession !== undefined) {
+        const panes = await import("../workbench/panes.js");
+        await panes.openSessionEditor(openSecondSession);
+      }
       if (restoreOnly) {
         // Nothing to wait for that this boot caused - the layout restore is the
         // subject, and the test's own assertions poll for it.
@@ -1065,6 +1112,16 @@ function WorkbenchBoot({
         // its assertions instead of hanging the whole screenshot run.
         for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
         if (dirty) await typeIntoActiveEditor("// unsaved scenario edit\n");
+      }
+      if (buddy) {
+        // The arrangement is asynchronous by construction - it reacts to the opens
+        // above - so a shot taken now would catch the moment before the split. Poll
+        // for the enforcer (`AppShell` starts it from an effect) and then settle it.
+        const { activeBuddyLayout, buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        for (let waited = 0; waited < 200 && !activeBuddyLayout(); waited += 1) await sleep(25);
+        await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
@@ -1137,10 +1194,27 @@ function WorkbenchBoot({
           };
           await configuration.updateValue(key, value);
         },
+        async dragEditor(fromGroup: number, editorIndex: number, toGroup: number) {
+          const api = await import("@codingame/monaco-vscode-api");
+          const groups = await api.getService(api.IEditorGroupsService);
+          const ordered = groups.getGroups(api.GroupsOrder.GRID_APPEARANCE);
+          const source = ordered[fromGroup];
+          const target = ordered[toGroup];
+          const editor = source?.editors[editorIndex];
+          if (!source || !target || !editor) throw new Error("no such editor to move");
+          source.moveEditor(editor, target);
+        },
+        async buddySettled() {
+          const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+          await buddyLayoutSettled();
+        },
         async editorLayout() {
           const api = await import("@codingame/monaco-vscode-api");
           const groups = await api.getService(api.IEditorGroupsService);
-          return groups.groups.map((group) => ({
+          // Grid appearance, so index 0 is the **leftmost** group rather than the oldest.
+          // Buddy mode's whole claim is about which side something is on, and creation
+          // order answers a different question - it only happens to agree today.
+          return groups.getGroups(api.GroupsOrder.GRID_APPEARANCE).map((group) => ({
             typeIds: group.editors.map((editor) => (editor as { typeId?: string }).typeId ?? ""),
           }));
         },
@@ -1173,7 +1247,7 @@ function WorkbenchBoot({
         if (!cancelled) setReady(true);
       });
     return () => { cancelled = true; };
-  }, [machineId, openPath, dirty]);
+  }, [machineId, openPath, dirty, buddy, openSecondSession]);
 
   return ready ? null : <div data-scenario-loading className="sr-only" />;
 }
@@ -1265,6 +1339,12 @@ function workbenchScenario(
     /** With `markdownSideBySide`, scroll the source to this 0-based line before settling. */
     markdownScrollLine?: number;
     secondRoot?: boolean;
+    /**
+     * Seed and open a second session, so "what does this mode do with two of them"
+     * is a picture rather than a claim. Workbench mode gives it its own tab; buddy
+     * mode holds the left group to one (I1).
+     */
+    secondSession?: boolean;
     openWorktreeMenu?: boolean;
     /**
      * Seed the per-file VCS status the daemon reports (`worktree.status` -> `files`), so the
@@ -1291,6 +1371,17 @@ function workbenchScenario(
     { active: true },
   );
   seedTranscript(store, "session-editor", transcriptSample());
+  if (options.secondSession) {
+    seedSession(
+      store,
+      claudeSession("session-second", EDITOR_CWD, {
+        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 2,
+      }),
+    );
+    seedTranscript(store, "session-second", [
+      { kind: "assistant_text", data: { text: "A second conversation, open at the same time." } },
+    ]);
+  }
   if (options.secondRoot) {
     // Two second roots, for the two different reasons one exists: a *worktree* of
     // the same project, which must read as its labelled sibling, and a session in
@@ -1394,6 +1485,8 @@ function workbenchScenario(
             machineId="machine-studio"
             openPath={options.openFile ? EDITOR_FILE_PATH : options.openMarkdown ? EDITOR_MARKDOWN_PATH : undefined}
             dirty={options.dirty}
+            buddy={options.layoutMode === "buddy"}
+            {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
             // The `.md` path resolves to our own React pane, not to Monaco, so the boot must not
             // wait for TextMate tokens that will never be painted - and `markdownSource` needs the
             // pane's own button, which only exists once that pane has mounted.
@@ -3795,6 +3888,54 @@ export const SCENARIOS: Scenario[] = [
         secondRoot: true,
         activeProjectKey: `cwd:${SIDECAR_CWD.toLowerCase()}`,
       });
+    },
+  },
+  /**
+   * Buddy mode, both of its states, and the mode it must not have changed.
+   *
+   * The third is the control: same fixture, same two sessions and same file, with
+   * the layout left to VS Code. A reader comparing them sees the whole feature - one
+   * group of three tabs against a session that owns the window with its references
+   * beside it - and a regression in either direction shows up as the two pictures
+   * converging.
+   */
+  {
+    id: "buddy-session-only",
+    title: "Buddy - session full width",
+    description:
+      "Buddy mode with nothing open but the conversation: one group, no split, the session "
+      + "taking the whole editor part (I1 + I3).",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy" });
+    },
+  },
+  {
+    id: "buddy-split",
+    title: "Buddy - a file beside the session",
+    description:
+      "The same session with a file opened while working in it: the session holds the left group "
+      + "alone and the file sits in the right one (I1 + I2). A second session is open too, and is "
+      + "not a second tab - the left group holds exactly one editor.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", openFile: true, secondSession: true });
+    },
+  },
+  {
+    id: "buddy-split-dark",
+    title: "Buddy - a file beside the session (dark)",
+    description: "The split under the dark tokens, where the panel gaps and the group border have to read.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", openFile: true, secondSession: true });
+    },
+  },
+  {
+    id: "workbench-mode-tabs",
+    title: "Workbench - two sessions and a file, one group",
+    description:
+      "The control for the buddy pair: the same fixture in workbench mode, where two sessions and "
+      + "a file are three tabs in one group and nothing rearranges them.",
+    render() {
+      return workbenchScenario({ themeMode: "light", openFile: true, secondSession: true });
     },
   },
   {
