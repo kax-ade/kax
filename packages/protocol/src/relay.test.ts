@@ -516,3 +516,34 @@ describe("relay presence schemas (0c)", () => {
     expect(RegistryEvent.parse(off)).toEqual(off);
   });
 });
+
+describe("RegistrySession.state", () => {
+  const base = {
+    sessionId: "s-1",
+    machineId: "m-1",
+    status: "running" as const,
+    encryptedMeta: "blob",
+    updatedAt: "2026-06-15T09:30:00.000Z",
+  };
+
+  /**
+   * **Dead, not occupied.** The requirement is that a machine which does not report a state is not
+   * assumed *alive*; `dead` meets that without the cost that made `occupied` wrong everywhere else —
+   * it would make every session on a machine running an older daemon permanently unwritable, with
+   * nothing the user could do about it.
+   *
+   * Safe because this index is coarse by construction: the relay never decrypts the rest, so the
+   * value is a routing hint. Acting on it asks the session's own daemon, which derives liveness from
+   * the vendor registry on the machine where the process would actually be — the only party that can
+   * see the truth, checking at the moment it matters.
+   */
+  it("defaults to dead when a machine reports no state", () => {
+    expect(RegistrySession.parse(base).state).toBe("dead");
+  });
+
+  /** A legacy machine sending `class` is mapped, and never reaches the default above. */
+  it("maps a legacy class rather than falling through to the default", () => {
+    expect(RegistrySession.parse({ ...base, class: "human-started" }).state).toBe("occupied");
+    expect(RegistrySession.parse({ ...base, class: "app-managed" }).state).toBe("alive");
+  });
+});

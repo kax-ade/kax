@@ -89,12 +89,20 @@ export const RegistrySession = z.preprocess(
      * What executes the session on its own machine (§7): the relay carries the *state*, not the
      * origin, so a viewer on another machine learns whether it may write without a second hop.
      *
-     * Defaulted to `occupied`, deliberately: "a machine that does not report one is **not**
-     * assumed alive". The relay stores an opaque blob for everything else about a session, so this
-     * default is the only thing standing between a silent machine and a client that thinks it can
-     * write to it.
+     * Defaulted to `dead`. The design's requirement is that a machine which does not report a state
+     * is **not assumed alive**, and `dead` satisfies that as squarely as `occupied` did — without
+     * the cost that made `occupied` the wrong half of the choice everywhere else: it blocks the user
+     * with no recourse, and here it would do so for every session on any machine running a daemon
+     * older than this field.
+     *
+     * What makes it safe is that this index is *coarse by construction*. The relay stores an opaque
+     * blob for everything else and never decrypts it, so this value is a routing hint, not an
+     * authority. Acting on it means asking the session's own daemon to awaken it, and that daemon
+     * derives liveness from the vendor registry on the machine where the process would actually be —
+     * so a wrong guess here is corrected by the only party that can see the truth, at the moment it
+     * matters, rather than being frozen into a permanent refusal by a relay that cannot know.
      */
-    state: SessionState.default("occupied"),
+    state: SessionState.default("dead"),
     status: RegistrySessionStatus,
     encryptedMeta: z.string(), // opaque blob; relay never decrypts
     updatedAt: Timestamp,
