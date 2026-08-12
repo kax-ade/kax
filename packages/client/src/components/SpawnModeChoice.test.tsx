@@ -69,20 +69,20 @@ describe("spawnModeArgs", () => {
  * so the args are computed from the same state the control renders from. The callers hold this state
  * themselves rather than letting the control own it, because the vendor can change under it.
  */
-function Harness({ vendors, onArgs }: { vendors: Vendor[]; onArgs?: (a: unknown) => void }) {
+function Harness({ vendor, onArgs }: { vendor: Vendor; onArgs?: (a: unknown) => void }) {
   const [value, setValue] = useState<SpawnInterface>("chat");
   const [size, setSize] = useState<TerminalSize>(DEFAULT_TERMINAL_SIZE);
   return (
     <>
-      <SpawnModeChoice vendors={vendors} value={value} size={size} onChange={setValue} onSize={setSize} />
-      <button onClick={() => onArgs?.(spawnModeArgs(vendors[0]!, value, size))}>go</button>
+      <SpawnModeChoice vendor={vendor} value={value} size={size} onChange={setValue} onSize={setSize} />
+      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, size))}>go</button>
     </>
   );
 }
 
 describe("SpawnModeChoice", () => {
   it("defaults to chat, and says what choosing chat costs", () => {
-    render(<Harness vendors={["claude"]} />);
+    render(<Harness vendor="claude" />);
     expect(checked("Chat")).toBe("true");
     expect(checked("Terminal + chat")).toBe("false");
     // The default's own trade, stated: reaching a terminal later is the T1 restart.
@@ -94,7 +94,7 @@ describe("SpawnModeChoice", () => {
   it("offers the size picker only under terminal, and reuses the one the rebind surfaces use", async () => {
     const user = userEvent.setup();
     const onArgs = vi.fn();
-    render(<Harness vendors={["claude"]} onArgs={onArgs} />);
+    render(<Harness vendor="claude" onArgs={onArgs} />);
 
     await user.click(radio("Terminal + chat"));
     expect(screen.getByRole("radiogroup", { name: "terminal size" })).toBeDefined();
@@ -125,7 +125,7 @@ describe("SpawnModeChoice", () => {
    */
   it("states the approval cost that is true now: a gated call, refused if nobody answers", async () => {
     const user = userEvent.setup();
-    render(<Harness vendors={["claude"]} />);
+    render(<Harness vendor="claude" />);
     await user.click(radio("Terminal + chat"));
 
     // The claims that are no longer true must not survive as copy.
@@ -149,8 +149,8 @@ describe("SpawnModeChoice", () => {
     /*
       `permissionMode` is absent from `PtyArgs` and maps to no CLI flag, so the CLI's own configuration
       decides. Asserted as a statement about the *terminal* and not about "the Permissions setting above":
-      `SessionSpawnControls` has no such control, and `SpawnFlow`'s non-checkout branch never sent
-      `permissionMode` anyway, so the old wording was false on one caller and misleading on the other.
+      that select has been deleted outright - it sent values the Claude CLI refuses outright - and copy
+      pointing at a widget that is not there was already the wrong shape before it went.
     */
     expect(costs()).toMatch(/Approval settings come from the CLI/i);
     expect(costs()).not.toMatch(/setting above/i);
@@ -158,7 +158,7 @@ describe("SpawnModeChoice", () => {
 
   it("must not claim approvals stop working, because they do not", async () => {
     const user = userEvent.setup();
-    render(<Harness vendors={["claude"]} />);
+    render(<Harness vendor="claude" />);
     await user.click(radio("Terminal + chat"));
     /*
       A lease-holder answers the TUI's own prompt with a keystroke; `PtySession.respondPermission` says so
@@ -190,7 +190,7 @@ describe("SpawnModeChoice", () => {
   });
 
   it("disables terminal for a vendor that has none, and says why rather than hiding it", () => {
-    render(<Harness vendors={["codex"]} />);
+    render(<Harness vendor="codex" />);
     // Visible and disabled, not absent: a control missing for an unstated reason is the defect this
     // feature was already reported for once.
     expect(radio("Terminal + chat").disabled).toBe(true);
@@ -199,12 +199,15 @@ describe("SpawnModeChoice", () => {
     expect(note.textContent).toMatch(/Codex/);
   });
 
-  it("keeps terminal available when any offered vendor supports it, and names the ones that do not", async () => {
-    const user = userEvent.setup();
-    render(<Harness vendors={["claude", "codex"]} />);
-    await user.click(radio("Terminal + chat"));
-    expect(costs()).toMatch(/Codex cannot run in a terminal/i);
-  });
+  /*
+    A test for "keeps terminal available when *any* offered vendor supports it, and names the ones
+    that do not" stood here. It was the only exercise of `SpawnModeChoice`'s plural `vendors` prop,
+    which existed for `SessionSpawnControls` - a spawn surface mounted nowhere in the app, now
+    deleted. With one vendor the case is unreachable by construction: the costs list only renders
+    when the vendor *is* terminal-capable, so there is never an unsupported name to print beside it.
+    The prop and the bullet went with it rather than being left as a branch only this test could
+    reach.
+  */
   /**
    * `role="radio"` promises a composite widget, and a row of plain buttons does not deliver one.
    *
@@ -215,7 +218,7 @@ describe("SpawnModeChoice", () => {
    */
   it("is one tab stop with arrow-key navigation, not a row of buttons", async () => {
     const user = userEvent.setup();
-    render(<Harness vendors={["claude"]} />);
+    render(<Harness vendor="claude" />);
 
     // Exactly one option is tabbable, and it is the selected one.
     expect(radio("Chat").tabIndex).toBe(0);
@@ -236,7 +239,7 @@ describe("SpawnModeChoice", () => {
 
   it("skips an option that cannot be chosen, instead of selecting it", async () => {
     const user = userEvent.setup();
-    render(<Harness vendors={["codex"]} />);
+    render(<Harness vendor="codex" />);
     radio("Chat").focus();
     await user.keyboard("{ArrowRight}");
     // `Terminal + chat` is disabled for codex, so the only enabled option is Chat and it stays chosen -
@@ -246,7 +249,7 @@ describe("SpawnModeChoice", () => {
   });
 
   it("connects the disabled option to the sentence explaining it", () => {
-    render(<Harness vendors={["codex"]} />);
+    render(<Harness vendor="codex" />);
     const terminal = radio("Terminal + chat");
     const noteId = terminal.getAttribute("aria-describedby");
     expect(noteId, "a disabled option is out of the tab order, so the explanation must be associated").toBeTruthy();
@@ -261,7 +264,7 @@ describe("SpawnModeChoice", () => {
   it("gives the size presets the same keyboard semantics", async () => {
     const user = userEvent.setup();
     const onArgs = vi.fn();
-    render(<Harness vendors={["claude"]} onArgs={onArgs} />);
+    render(<Harness vendor="claude" onArgs={onArgs} />);
     await user.click(radio("Terminal + chat"));
 
     expect(radio("80 × 24").tabIndex).toBe(0);

@@ -186,10 +186,10 @@ describe("controller", () => {
   });
 
   /**
-   * The caller's `args` reach the wire - the half `SessionSpawnControls`'s own test cannot cover.
+   * The caller's `args` reach the wire - the half a component's own test cannot cover.
    *
-   * That test asserts against a **mocked** controller, so it proves the component builds the right args
-   * and says nothing about whether `spawn` forwards them. This was found by mutation: replacing `args`
+   * `SpawnFlow.test.tsx` asserts against a **mocked** controller, so it proves the component builds the
+   * right args and says nothing about whether `spawn` forwards them. This was found by mutation: replacing `args`
    * with `{}` in `controller.spawn` left every other test green, which is exactly the shape of the
    * original defect - a `mode` the UI computes and nothing carries.
    */

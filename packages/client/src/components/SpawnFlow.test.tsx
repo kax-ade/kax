@@ -255,7 +255,7 @@ describe("SpawnFlow (interface choice)", () => {
     expect(controller.spawnTo).toHaveBeenCalledWith(
       { kind: "project", projectId: "p-2" },
       "claude",
-      { permissionMode: "prompt", checkoutId: "c-1", orgProjectId: "org-p-1", mode: "pty", cols: 100, rows: 30 },
+      { checkoutId: "c-1", orgProjectId: "org-p-1", mode: "pty", cols: 100, rows: 30 },
       "m-remote",
     );
   });
@@ -306,7 +306,112 @@ describe("SpawnFlow (interface choice)", () => {
       expect(controller.spawnTo).toHaveBeenCalledWith(
         { kind: "project", projectId: "p-new" },
         "claude",
-        { permissionMode: "prompt", checkoutId: "c-new", orgProjectId: "org-p-9", mode: "pty", cols: 120, rows: 36 },
+        { checkoutId: "c-new", orgProjectId: "org-p-9", mode: "pty", cols: 120, rows: 36 },
+        "m-1",
+      );
+    });
+  });
+});
+
+/**
+ * The Permissions select, and why there is not one.
+ *
+ * It offered `prompt` / `allow` and sent the choice as `args.permissionMode` - on the **checkout**
+ * branches only. The daemon passes the key through untouched and the Claude adapter spreads it into
+ * the SDK's `query` options, which turns it into `--permission-mode <value>`. Neither value is one
+ * the CLI accepts. Measured through that exact path:
+ *
+ *     Claude Code process exited with code 1. stderr: error: option '--permission-mode <mode>'
+ *     argument 'prompt' is invalid. Allowed choices are acceptEdits, auto, bypassPermissions,
+ *     default, dontAsk, plan.
+ *
+ * So this is not the usual "a setting that quietly does nothing": a `claude` chat spawn into a relay
+ * checkout died at startup, and only into a checkout - which is why it survived. (A `codex` spawn was
+ * unharmed, because nothing on that path reads the key at all: `CodexAppServerSession.init` sends
+ * `approvalPolicy: "on-request"` literally.) `SpawnFlow`'s header records why no value replaces it.
+ *
+ * Two assertions, because either alone can pass while the bug is live: a control could be removed
+ * from the dialog while the key was still hard-coded into the args, and the key could be removed
+ * while the control stayed on screen offering a choice with no effect at all.
+ */
+describe("SpawnFlow (no permission mode)", () => {
+  const checkout = {
+    checkoutId: "c-1",
+    projectId: "org-p-1",
+    machineId: "m-remote",
+    path: "/remote/notes",
+    daemonProjectId: "p-2",
+    createdAt: "2026-08-10T00:00:00.000Z",
+  };
+
+  function renderCheckoutFlow(): Controller {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    const controller = makeController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow project={plainProject} checkout={checkout} onClose={vi.fn()} />
+      </AppProvider>,
+    );
+    return controller;
+  }
+
+  // "neither value it offered", not "no permission mode is deliverable": `acceptEdits` and `plan`
+  // are real and would reach the CLI. These two labels simply were not among them.
+  it("offers no Permissions control, because neither value it offered was one the CLI accepts", () => {
+    renderCheckoutFlow();
+    // The vendor select is still there, so this is not asserting an unrendered dialog.
+    expect(screen.getByLabelText(/vendor/i)).toBeDefined();
+    expect(screen.queryByLabelText(/permissions/i)).toBeNull();
+  });
+
+  it("sends no permissionMode on the checkout branch, where the invalid value used to kill the spawn", () => {
+    const controller = renderCheckoutFlow();
+    fireEvent.click(screen.getByRole("button", { name: /^spawn$/i }));
+
+    const args = (controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![2] as Record<string, unknown>;
+    expect(Object.keys(args)).not.toContain("permissionMode");
+    // ...and the branch still carries what it is actually for.
+    expect(args).toEqual({ checkoutId: "c-1", orgProjectId: "org-p-1" });
+  });
+
+  it("sends no permissionMode through the browse-and-create path either", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    const controller = makeController();
+    (controller.addDaemonProject as ReturnType<typeof vi.fn>).mockResolvedValue({ projectId: "p-new", path: "/picked" });
+    (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
+      home: "/picked", roots: [{ name: "picked", path: "/picked" }], separator: "/",
+    });
+    (controller.browseDir as ReturnType<typeof vi.fn>).mockResolvedValue({
+      machineId: "m-1", path: "/picked", parent: null, entries: [],
+    });
+    (controller.createCheckout as ReturnType<typeof vi.fn>).mockResolvedValue({
+      checkoutId: "c-new", projectId: "org-p-9", machineId: "m-1", path: "/picked",
+      daemonProjectId: "p-new", createdAt: "2026-08-10T00:00:00.000Z",
+    });
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow
+          project={plainProject}
+          orgProject={{
+            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
+            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
+          }}
+          onClose={vi.fn()}
+        />
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+
+    await vi.waitFor(() => {
+      expect(controller.spawnTo).toHaveBeenCalledWith(
+        { kind: "project", projectId: "p-new" },
+        "claude",
+        { checkoutId: "c-new", orgProjectId: "org-p-9" },
         "m-1",
       );
     });
