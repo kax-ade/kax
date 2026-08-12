@@ -100,3 +100,29 @@ test("the next Tab continues from the opener rather than the top of the app", as
   });
   expect(next).not.toBe(first);
 });
+
+/**
+ * The case the wrapper alone cannot answer: **a dialog whose opener no longer exists.**
+ *
+ * "Add project…" is a dropdown menu *item*, and the menu unmounts it on the way out — so by the time
+ * the dialog closes there is nothing to restore focus to, and it landed on `<body>` even after the
+ * shared fix. This is the one shape that needs the caller to name something that outlives the
+ * opener, which for a menu is its trigger.
+ *
+ * Worth keeping separate from the three above: they prove the wrapper works, this proves the escape
+ * hatch is wired, and a regression in either is a different mistake.
+ */
+test.describe("a dialog opened from a menu item that unmounts", () => {
+  test("returns focus to the menu's trigger rather than to the body", async ({ page }) => {
+    await gotoScenario(page, "local-boot");
+    await page.getByRole("button", { name: "active project" }).click();
+    await page.getByRole("menuitem", { name: "add project" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    const focused = await focusAfterClose(page);
+
+    expect(focused.tag, `focus landed on <${focused.tag}>`).not.toBe("BODY");
+    expect(focused.label).toBe("active project");
+  });
+});

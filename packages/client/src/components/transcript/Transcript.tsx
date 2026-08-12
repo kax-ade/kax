@@ -840,7 +840,7 @@ export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: bo
         <ComposerPrimitive.Send
           aria-label="Send message"
           className={cn(
-            "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50",
+            "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] disabled:opacity-50",
             FOCUS_RING,
           )}
         >

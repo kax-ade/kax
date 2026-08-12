@@ -110,6 +110,17 @@ const DialogContent = React.forwardRef<
           nothing to restore. Leaving it is safe because every genuine open overwrites it, and a
           slightly stale opener is a better answer than `<body>` in every case where the two differ.
         */
+        /*
+          **A dialog opened from a dropdown menu item needs nothing extra here, and that is measured
+          rather than assumed.** The worry was that the menu unmounts the item on its way out, so the
+          opener would be gone by close time and focus would land on `<body>`. It does not: Radix's
+          menu restores focus to its *trigger* as it closes, before this dialog's open handler runs,
+          so the opener captured above is the trigger - an element that outlives the menu.
+
+          A `returnFocusTo` escape hatch was built for this and then removed, because the e2e passed
+          identically with and without it. `e2e/dialog-focus.spec.ts` keeps the menu case so the
+          claim stays checked; a mechanism nothing needs is a mechanism nobody maintains.
+        */
         const target = opener.current
         if (target === null || !target.isConnected) return
         event.preventDefault()
