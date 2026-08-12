@@ -322,9 +322,9 @@ export function SessionPanel({
       >
         <p className="text-sm text-foreground">This session is no longer available.</p>
         <p className="max-w-md text-xs text-muted-foreground">
-          The daemon no longer lists it. Mirrored sessions drop out once they fall outside the
-          freshness window, and a session that ended is not kept forever. Close this tab to dismiss
-          it.
+          The daemon no longer lists it. A session discovered on disk drops out once it falls
+          outside the freshness window, and a session that ended is not kept forever. Close this tab
+          to dismiss it.
         </p>
       </div>
     );

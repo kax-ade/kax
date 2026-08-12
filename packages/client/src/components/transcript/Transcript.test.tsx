@@ -476,14 +476,27 @@ describe("transcript composer", () => {
     expect(described?.textContent).toMatch(/observer/i);
   });
 
-  it("shows a read-only note and a disabled input when marked read-only", () => {
+  /**
+   * The note must be *reachable*, not merely present: it is the answer to "why can I not type", and
+   * a paragraph a screen reader never reaches does not answer it. So this asserts the wiring through
+   * `aria-describedby`, the way the observer case above does, rather than that the words exist
+   * somewhere in the document.
+   *
+   * It deliberately does not pin the exact phrasing. The previous assertion matched `/read-only/i`
+   * against copy that read "Read-only mirror - this session was started outside CADRE", and so was
+   * holding in place both the deleted `mirror` concept and the origin-based justification that
+   * `SessionState` replaced.
+   */
+  it("describes a read-only composer with a reachable note, and disables it", () => {
     render(
       <TranscriptRuntimeProvider events={[]} sessionId="s-1" disabled>
         <TranscriptComposer readOnly />
       </TranscriptRuntimeProvider>,
     );
-    expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
-    expect(screen.getByText(/read-only/i)).toBeDefined();
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(box.disabled).toBe(true);
+    const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toMatch(/cannot be written/i);
   });
 });
 
