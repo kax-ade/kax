@@ -26,7 +26,11 @@ export function VendorIcon({ vendor, className }: { vendor: VendorSlot; classNam
       aria-label={`${label} session`}
       title={label}
       className={cn(
-        "flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-muted/60 text-muted-foreground",
+        // `rounded-sm` (`var(--radius-sm)`), not a fixed 5px: `--radius` is theme-supplied and the
+        // built-ins range from 0.375rem to 0.8rem, so a hard-coded corner is right for one theme and
+        // wrong for the rest. The small step is correct for a 20px box - it stays squarer than the
+        // rows and panels around it at whatever scale the theme sets.
+        "flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-border bg-muted/60 text-muted-foreground",
         className,
       )}
     >
