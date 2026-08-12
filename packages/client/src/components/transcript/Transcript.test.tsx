@@ -7,9 +7,11 @@ import {
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
+  liveWindowStart,
   nextAnnouncement,
   windowStart,
 } from "./Transcript.js";
+import { UNKNOWN_TOOL_NAME } from "./convert.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
@@ -569,12 +571,16 @@ describe("transcript markdown", () => {
 });
 
 /**
- * The mounted window.
+ * The live window.
  *
- * `ThreadPrimitive.Messages` mounts every message unconditionally, and the cost of that is the
- * library's per-message resource graph rather than the DOM, so it is a linear term paid on every
- * streamed token. `WindowedMessages` keeps the newest slice mounted and grows it upwards as the
- * reader scrolls; these pin both halves of that, including the case where nothing is held back.
+ * The runtime builds a per-message resource graph for every message it holds, and that is a linear
+ * term paid on every streamed token whether or not the message is on screen. So the transcript
+ * hands `useExternalStoreRuntime` a window of the conversation rather than the conversation.
+ *
+ * The unit is what these pin hardest. Windowing over the *thread's* message ids - which is what
+ * this used to do - is defeated by exactly the ordinary case: `joinExternalMessages` folds a
+ * contiguous assistant run into one message, and `assistant_text`, `tool_call` and `tool_result` all
+ * carry the assistant role, so a long autonomous run is a single id and every part of it mounts.
  */
 describe("transcript windowing", () => {
   const turns = (count: number): SessionEventMsg[] =>
@@ -591,6 +597,20 @@ describe("transcript windowing", () => {
     expect(screen.getByText("turn 280")).toBeDefined();
     expect(screen.getByText("turn 399")).toBeDefined();
     expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("280");
+  });
+
+  /**
+   * The window is the *thread*, not a subset of it that has been rendered - and this is the only
+   * assertion that can tell the two apart from the DOM.
+   *
+   * `selectGroupedWithPrevious` asks the thread for `messages[index - 1]`. Held back by the renderer,
+   * turn 280 has turn 279 behind it and reads as a continuation, so its heading is suppressed. Held
+   * back by the runtime, it is the first message there is, and takes the heading a first turn gets.
+   * A rendering-only window passes every other assertion here and fails this one.
+   */
+  it("makes the window the whole of what the runtime holds, not a slice of what it renders", () => {
+    mount(turns(400));
+    expect(visibleSpeakers()).toEqual(["Ada"]);
   });
 
   /** A transcript that fits must render exactly what it rendered before the window existed. */
@@ -618,6 +638,104 @@ describe("transcript windowing", () => {
     expect(windowStart(80, 0)).toBe(0);
     // A fresh window on a long transcript holds back everything but the newest step.
     expect(windowStart(880, 1000)).toBe(880);
+  });
+
+  /**
+   * The defect the unit change exists for, and the ordinary shape of an autonomous session: a run
+   * of agent output with no human turn in it anywhere.
+   *
+   * The whole run is **one** message - asserted here, because that is the thing that made the old
+   * id window a no-op - and the window still has to bound how much of it is live. Measured before
+   * the change: 4,000 pure-assistant events put 11,025 nodes under the viewport and the window
+   * reported it was holding back nothing at all.
+   */
+  it("bounds a long assistant run, which the join collapses into a single message", () => {
+    const { container } = mount(
+      Array.from({ length: 400 }, (_, i) => evt(i, "assistant_text", { text: `step ${i}` })),
+    );
+
+    expect(container.querySelectorAll("[data-turn-speaker]")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-turn=assistant]")).toHaveLength(120);
+    expect(screen.queryByText("step 0")).toBeNull();
+    expect(screen.queryByText("step 279")).toBeNull();
+    expect(screen.getByText("step 280")).toBeDefined();
+    expect(screen.getByText("step 399")).toBeDefined();
+    expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("280");
+  });
+
+  /**
+   * A run of tool calls is the same shape and the same message, so it bounds the same way - and it
+   * is the one where slicing could have been visibly wrong.
+   *
+   * The result of a call made *above* the window has nowhere to fold, and a converter that only saw
+   * the window would call it an orphan and draw a `[tool] unknown` line for a call that plainly
+   * happened. The conversion stays whole-array precisely so it does not: the result rides on its own
+   * call part, which is above the window, so it renders nowhere rather than wrongly.
+   */
+  it("bounds a run of tool calls, and invents no orphan for a result whose call is held back", () => {
+    const events: SessionEventMsg[] = [
+      evt(0, "tool_call", { toolCallId: "long-running", name: "Bash", input: { command: "sleep" } }),
+      ...Array.from({ length: 300 }, (_, i) =>
+        evt(i + 1, "tool_call", { toolCallId: `t-${i}`, name: "Read", input: { file_path: `f-${i}.ts` } })),
+      evt(400, "tool_result", { toolCallId: "long-running", output: "slept" }),
+    ];
+    const { container } = mount(events);
+
+    expect(container.querySelectorAll("[data-turn-speaker]")).toHaveLength(1);
+    // 120 live entries: the last 119 `tool_call`s plus the `tool_result`, which folds into a call
+    // that is not here and therefore draws nothing of its own.
+    expect(screen.getAllByText("[tool] Read")).toHaveLength(119);
+    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
+    expect(screen.queryByText("[ok] slept")).toBeNull();
+    expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("182");
+  });
+
+  /**
+   * The window that would otherwise render nothing at all, and strand the reader there.
+   *
+   * A tool result is not a message - the library folds it into the call it names and ignores it when
+   * that call is elsewhere - so a window made entirely of results has no content, no scrollbar, no
+   * scroll event, and therefore no way to ask for the calls above it. 120 parallel calls followed by
+   * their 120 results is the input. `windowHead` backs the window off onto the last real message
+   * instead, so the calls those results belong to come with them.
+   */
+  it("never opens a window on nothing, when the newest step is all tool results", () => {
+    const events: SessionEventMsg[] = [
+      ...Array.from({ length: 120 }, (_, i) =>
+        evt(i, "tool_call", { toolCallId: `c-${i}`, name: "Read", input: { file_path: `f-${i}.ts` } })),
+      ...Array.from({ length: 120 }, (_, i) => evt(200 + i, "tool_result", { toolCallId: `c-${i}`, output: `body ${i}` })),
+    ];
+    const { container } = mount(events);
+
+    // Backed off onto call 119, so the window is that call plus every result - each of which now has
+    // the call it folds into. Nothing renders as an orphan and nothing renders empty.
+    expect(container.querySelector("[data-holding-back]")?.getAttribute("data-holding-back")).toBe("119");
+    expect(screen.getAllByText("[tool] Read")).toHaveLength(1);
+    expect(screen.getByText("[ok] body 119")).toBeDefined();
+    expect(screen.queryByText(`[tool] ${UNKNOWN_TOOL_NAME}`)).toBeNull();
+  });
+
+  /**
+   * The tail rule, which has to hold on the render it is needed rather than on the commit after.
+   *
+   * A pane mounted before its backfill lands goes from nothing to thousands of messages in one
+   * render. Deciding the window in an effect hands the runtime every one of them first - one frame
+   * of exactly the cost the window exists to prevent, on the path where the transcript is longest.
+   */
+  it("follows the tail from the bottom, and only from the bottom", () => {
+    // A conversation that arrives all at once, under a reader who has not scrolled anywhere.
+    expect(liveWindowStart(0, 10_000, true)).toBe(9880);
+    // The slack: the window is not moved for every message, only once the tail has run past it by
+    // a whole `WINDOW_SLACK`. In between it simply holds a few more than a step.
+    expect(liveWindowStart(9880, 10_000, true)).toBe(9880);
+    expect(liveWindowStart(9880, 10_020, true)).toBe(9880);
+    expect(liveWindowStart(9880, 10_040, true)).toBe(9920);
+    // A reader who has scrolled up keeps their window wherever they put it, however much arrives.
+    expect(liveWindowStart(0, 10_000, false)).toBe(0);
+    expect(liveWindowStart(880, 10_000, false)).toBe(880);
+    // And still never past the end.
+    expect(liveWindowStart(880, 100, false)).toBe(0);
+    expect(liveWindowStart(880, 100, true)).toBe(0);
   });
 });
 
