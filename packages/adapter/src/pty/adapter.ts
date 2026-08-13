@@ -1,5 +1,6 @@
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { AsyncEventQueue } from "../internal/queue.js";
+import { claudeAvailability } from "../availability.js";
 import { defaultClaudeExecutableDeps, resolveClaudeExecutable } from "../claude/executable.js";
 import { normalizeClaudeTranscriptLine } from "../claude-tail/normalize.js";
 import { FileTailer, tailerOptionsFromArgs, type FileTailerOptions } from "../mirror/tail.js";
@@ -274,6 +275,13 @@ export class ClaudePtyAdapter implements AgentAdapter {
    * *capability* describes the adapter rather than one binding, and this adapter can.
    */
   readonly capabilities = { interactiveApprovals: true, mode: "pty" as const };
+  /**
+   * The `claude` probe, shared with `ClaudeAdapter`: a terminal binding runs the same executable, so
+   * a machine with no Claude Code must stop advertising `claude/pty` for the same reason it stops
+   * advertising `claude/sdk`. Registration alone answers "does this build have a PTY adapter"; this
+   * answers "is there anything for it to run".
+   */
+  readonly probe = claudeAvailability;
 
   /** Lazily created: a daemon that never spawns a gated `pty` session never opens a socket. */
   private readonly gate: PtyApprovalGate;

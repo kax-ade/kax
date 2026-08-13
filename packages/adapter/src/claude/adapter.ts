@@ -1,4 +1,5 @@
 import { AsyncEventQueue } from "../internal/queue.js";
+import { claudeAvailability } from "../availability.js";
 import { defaultClaudeExecutableDeps, resolveClaudeExecutable } from "./executable.js";
 import { normalizeClaude } from "./normalize.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
@@ -33,6 +34,11 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly id = "claude";
   readonly vendor = "claude" as const;
   readonly capabilities = { interactiveApprovals: true };
+  /**
+   * The same resolution {@link start} performs, asked without spawning anything — and shared with
+   * `ClaudePtyAdapter`, which needs the identical executable.
+   */
+  readonly probe = claudeAvailability;
 
   constructor(private readonly deps?: ClaudeDeps) {}
 

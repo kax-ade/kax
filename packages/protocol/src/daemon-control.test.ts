@@ -59,6 +59,28 @@ describe("daemon control messages", () => {
     expect(JSON.stringify(parsed)).not.toMatch(/secret|privateKey/i);
   });
 
+  /**
+   * `capabilities` says what a machine can launch; `unavailable` says why a supported vendor is not
+   * in it. Optional in both directions: a daemon that predates the field sends nothing, and absent
+   * has to mean "not reported" rather than "nothing is missing" — the fields that report an absence
+   * are exactly the ones whose own absence must not be read as a claim.
+   */
+  it("carries the unavailable vendors, and parses a daemon that does not report them", () => {
+    const withMissing = DaemonInfoResult.parse({
+      ...info,
+      capabilities: ["claude"],
+      unavailable: [{ vendor: "codex", reason: "Codex CLI was not found on PATH (looked for codex)." }],
+    });
+    expect(withMissing.unavailable).toEqual([
+      { vendor: "codex", reason: "Codex CLI was not found on PATH (looked for codex)." },
+    ]);
+    expect(DaemonInfoResult.parse(info).unavailable).toBeUndefined();
+    // A reason is the whole point of the field, so an empty one is not a legal way to report one.
+    expect(DaemonInfoResult.safeParse({ ...info, unavailable: [{ vendor: "codex", reason: "" }] }).success)
+      .toBe(false);
+    expect(DaemonInfoResult.safeParse({ ...info, unavailable: [{ vendor: "codex" }] }).success).toBe(false);
+  });
+
   it("treats the client.hello token as optional so an untokened daemon keeps working", () => {
     expect(ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U" }).success).toBe(true);
     const withToken = ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U", token: "t" });

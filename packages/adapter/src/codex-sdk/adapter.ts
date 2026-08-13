@@ -1,4 +1,5 @@
 import { AsyncEventQueue } from "../internal/queue.js";
+import { codexAvailability } from "../availability.js";
 import {
   codexSdkOptions,
   defaultCodexExecutableDeps,
@@ -37,6 +38,13 @@ export class CodexSdkAdapter implements AgentAdapter {
   readonly id = "codex-sdk";
   readonly vendor = "codex" as const;
   readonly capabilities = { interactiveApprovals: false };
+  /**
+   * The shared `codex` probe — which is `codex-app-server`'s resolution, and therefore *conservative*
+   * for this adapter: it cannot see the binary vendored inside `@openai/codex`, which the SDK can
+   * resolve in a workspace install. `codexAvailabilityProbe` records why, and why the default
+   * adapter's answer is the one a vendor-level advertisement should carry.
+   */
+  readonly probe = codexAvailability;
 
   constructor(private readonly deps?: CodexSdkDeps) {}
 

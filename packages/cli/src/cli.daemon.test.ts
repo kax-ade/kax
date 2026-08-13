@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AsyncEventQueue } from "@cadre/adapter";
+import type { AdapterAvailability, AgentAdapter } from "@cadre/adapter";
+import { AdapterRegistry } from "cadred";
+import type { DaemonInfoResultMsg, Vendor } from "@cadre/protocol";
 import type { SessionHost } from "@cadre/transport";
 import { afterEach, describe, expect, it } from "vitest";
 import { main, parseCliArgs, type CliIo } from "./cli.js";
@@ -21,6 +24,18 @@ const prevConfigDir = process.env.CADRE_CONFIG_DIR;
 const prevEngine = process.env.CADRE_ENGINE;
 
 const fakeHost: SessionHost = { handle() {}, onEvent() { return () => {}; } };
+
+/** An adapter that spawns nothing and answers a fixed availability — a machine, as data. */
+function fakeAdapter(id: string, vendor: Vendor, availability: AdapterAvailability): AgentAdapter {
+  return {
+    id,
+    vendor,
+    capabilities: { interactiveApprovals: true },
+    probe: () => availability,
+    start: () => { throw new Error("not spawned in this test"); },
+  };
+}
+
 const running: DaemonHandle[] = [];
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -192,6 +207,41 @@ describe("cadre daemon status", () => {
     expect(text).toContain(`port ${handle.port}`);
     expect(text).toContain("started from a terminal");
     expect(text).toContain(logPath(stateDir));
+  });
+
+  /**
+   * The line a teammate reads when a spawn fails. It used to print the *registered adapters* —
+   * `vendors claude, codex` on a machine with neither CLI installed — which tells the reader the
+   * vendor is fine and sends them looking elsewhere.
+   */
+  it("reports a vendor this machine cannot launch as missing, with the reason", async () => {
+    const stateDir = tempStateDir();
+    const registry = new AdapterRegistry();
+    registry.register(fakeAdapter("claude", "claude", { available: true }));
+    registry.register(fakeAdapter("codex-app-server", "codex", {
+      available: false,
+      reason: "Codex CLI was not found on PATH (looked for codex). Install Codex, or set CADRE_CODEX_PATH.",
+    }));
+    const handle = await startDaemon({ port: 0, lock: true, stateDir, adapterRegistry: registry });
+    running.push(handle);
+
+    const io = capture();
+    await expect(main(["daemon", "status", "--port", String(handle.port), "--json"], io.io)).resolves.toBe(0);
+    const status = io.json() as { info: DaemonInfoResultMsg };
+    expect(status.info.capabilities).toEqual(["claude"]);
+    expect(status.info.unavailable).toEqual([{
+      vendor: "codex",
+      reason: "Codex CLI was not found on PATH (looked for codex). Install Codex, or set CADRE_CODEX_PATH.",
+    }]);
+    // …and the mode advertisement agrees: nothing is offered for a vendor that cannot run.
+    expect(status.info.adapters).toEqual([{ vendor: "claude", mode: "sdk" }]);
+
+    const human = capture();
+    await main(["daemon", "status", "--port", String(handle.port)], human.io);
+    const text = human.out.join("\n");
+    expect(text).toContain("vendors    claude");
+    expect(text).toContain("missing    codex");
+    expect(text).toContain("CADRE_CODEX_PATH");
   });
 
   it("exits 4 with the port-in-use error shape when the port is held by something else", async () => {

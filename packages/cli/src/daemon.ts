@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { relayAuthenticate, TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
-import { PROTOCOL_VERSION, type DaemonInfoResultMsg, type MachineCapability, type Vendor } from "@cadre/protocol";
+import { PROTOCOL_VERSION, type DaemonInfoResultMsg } from "@cadre/protocol";
 import { createSessionHostHandle, locateTranscriptById } from "./host.js";
 import { acquireDaemonLock, type DaemonLock } from "./daemon-control/lock.js";
 import { logPath } from "./daemon-control/paths.js";
@@ -17,6 +17,7 @@ import {
   // through to the session host and was answered by nobody.
   isFsCommand,
   isShellCommand,
+  type AdapterAdvertisement,
   type AdapterRegistry,
   type FsManager,
   type MirrorDiscovery,
@@ -156,13 +157,18 @@ export async function startDaemon(
   let shellManager: ShellManager | undefined;
   const forwarders: RelayForwarder[] = [];
   let host: SessionHost;
-  let availableVendors: () => Vendor[] = () => [];
-  // Empty until a host is built, and **omitted from the advertisement when it is empty** (below).
-  // `adapters` is optional on the wire and absent means "not advertised", which is a different
-  // statement from "this machine can execute nothing" (see `MachineCapability`). An embedder
-  // supplying its own `options.host` has no registry to ask, so it must say nothing rather than
-  // claim it can execute no mode at all.
-  let availableAdapters: () => MachineCapability[] = () => [];
+  /**
+   * What this machine can run, in one probe pass — the source of `capabilities`, `adapters` and
+   * `unavailable` for both `daemon.info` and the relay hello, so the daemon cannot describe itself
+   * one way locally and another way remotely.
+   *
+   * Empty until a host is built, and an empty `adapters` is **omitted** from both advertisements
+   * (below): `adapters` is optional on the wire and absent means "not advertised", which is a
+   * different statement from "this machine can execute nothing" (see `MachineCapability`). An
+   * embedder supplying its own `options.host` has no registry to ask, so it must say nothing rather
+   * than claim it can execute no mode at all — and has nothing to say about missing vendors either.
+   */
+  let advertisement: () => AdapterAdvertisement = () => ({ capabilities: [], adapters: [], unavailable: [] });
   const configDir = defaultConfigDir();
   const stateDir = options.stateDir ?? configDir;
   // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
@@ -202,8 +208,7 @@ export async function startDaemon(
       host = handle.manager;
       manager = handle.manager;
       discovery = handle.discovery;
-      availableVendors = handle.availableVendors;
-      availableAdapters = handle.availableAdapters;
+      advertisement = handle.advertisement;
       projectManager = handle.projectManager;
       fsManager = handle.fsManager;
       shellManager = handle.shellManager;
@@ -213,7 +218,9 @@ export async function startDaemon(
       : host;
     let boundPort = 0;
     const info = (): DaemonInfoResultMsg => {
-      const adapters = availableAdapters();
+      // One probe pass for all three fields: `capabilities`, `adapters` and `unavailable` are one
+      // statement about this machine, and asking three times would walk `PATH` three times per call.
+      const { capabilities, adapters, unavailable } = advertisement();
       return {
         type: "daemon.info.result",
         pid: process.pid,
@@ -227,11 +234,14 @@ export async function startDaemon(
         nodeVersion: process.version,
         startedBy,
         startedAt,
-        capabilities: availableVendors(),
+        capabilities,
         // Same rule as the relay uplink, so a daemon does not describe itself one way locally and
         // another way remotely: an empty list is the absence of an advertisement, not an advertisement
         // of absence.
         ...(adapters.length === 0 ? {} : { adapters }),
+        // Why a vendor is missing from `capabilities`, for the one reader who can act on it. Omitted
+        // when there is nothing missing, so "no news" stays the common case's wire shape.
+        ...(unavailable.length === 0 ? {} : { unavailable }),
         // Ids and URLs only — never key material (§7.3).
         bindings: bindings.map((binding) => ({
           bindingId: binding.bindingId,
@@ -296,8 +306,10 @@ export async function startDaemon(
           publicKey: binding.publicKey,
           secretKey: binding.secretKey,
           listSessions: () => relayManager.listSessionSummariesFor(binding.bindingId),
-          capabilities: availableVendors,
-          adapters: availableAdapters,
+          // One call rather than the two legacy accessors: the vendor list and the mode list in a
+          // hello are one statement about this machine, and the relay holds that snapshot until the
+          // next connect.
+          advertisement,
           onEvent: (cb) => composite.onEvent(cb),
           handle: (command, ctx) => composite.handle(command, ctx),
           handleBinary: (frame, ctx) => composite.handleBinary?.(frame, ctx),

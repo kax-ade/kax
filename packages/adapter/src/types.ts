@@ -1,4 +1,5 @@
 import type { Vendor, EventKind, McpServerConfig, SessionMode } from "@cadre/protocol";
+import type { AdapterAvailability } from "./internal/availability.js";
 
 export type NormalizedEvent = { kind: EventKind; data: unknown };
 
@@ -182,4 +183,18 @@ export interface AgentAdapter {
   readonly vendor: Vendor;
   readonly capabilities: AdapterCapabilities;
   start(opts: SpawnOptions): Promise<AgentSession>;
+  /**
+   * Whether the program this adapter drives can be launched here, and why not when it cannot.
+   *
+   * Being registered says CADRE *supports* a vendor; this says the machine can *run* it. Nothing else
+   * can: a registry built at boot has no idea whether `claude` is installed, and the daemon used to
+   * advertise the two as the same fact — `vendors claude, codex` on a machine with neither.
+   *
+   * **Optional, and its absence means "unknown" rather than "unavailable".** An adapter that spawns
+   * no vendor program (a fake, a transcript tailer) has nothing to probe, and a registry must not
+   * turn silence into a refusal to advertise. Cheap enough to call per advertisement — see
+   * `createAvailabilityProbe` in `internal/availability.ts`, which every real implementation is
+   * built from.
+   */
+  probe?(): AdapterAvailability;
 }

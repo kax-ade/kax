@@ -733,8 +733,14 @@ function formatAutostart(autostart: AutostartState, verb: "enable" | "disable"):
   ];
 }
 
-/** Human copy for §7.9. `daemon.info.result` is the sole source of every fact printed here (§7.2). */
-function formatDaemonStatus(status: DaemonStatus): string[] {
+/**
+ * Human copy for §7.9. `daemon.info.result` is the sole source of every fact printed here (§7.2).
+ *
+ * Exported for its tests: this is diagnostic copy, and the states worth asserting — a vendor missing
+ * with its reason, protocol skew, a stale lock — are reached by *what the daemon answered*, which a
+ * test can hand over directly and an end-to-end status call cannot arrange on a real machine.
+ */
+export function formatDaemonStatus(status: DaemonStatus): string[] {
   if (status.state === "stopped") {
     return [
       `stopped  ${status.url}  (nothing is listening)`,
@@ -763,6 +769,11 @@ function formatDaemonStatus(status: DaemonStatus): string[] {
     `  state dir  ${info.stateDir}`,
     `  log        ${info.logFile}`,
     `  vendors    ${info.capabilities.length > 0 ? info.capabilities.join(", ") : "(none)"}`,
+    // The vendors CADRE supports here and cannot launch, each with the resolver's own sentence —
+    // which names the executable it looked for and the two ways to fix it. This line exists because
+    // its absence was actively misleading: `vendors` used to list the registered adapters, so a
+    // machine with no agent CLI installed read `claude, codex` and sent the reader elsewhere.
+    ...(info.unavailable ?? []).map((entry) => `  missing    ${entry.vendor} — ${entry.reason}`),
     `  bindings   ${info.bindings.length > 0 ? info.bindings.map((b) => `${b.machineId}@${b.relayUrl}`).join(", ") : "(none)"}`,
     ...(status.skew === undefined
       ? []

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, SessionMode } from "./binding.js";
+import { MachineCapabilitiesField, SessionMode, VendorUnavailable } from "./binding.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import {
   ShellActivity, ShellClosed, ShellError, ShellListResult, ShellOpened, ShellOutput, ShellSnapshot,
@@ -560,7 +560,20 @@ export const DaemonInfoResult = z.object({
    */
   startedBy: z.enum(["app", "cli", "foreground", "login"]),
   startedAt: Timestamp,
+  /**
+   * The vendors this daemon can **actually launch** — a registered adapter *and* an executable it can
+   * resolve on this machine. It used to be the registered adapters alone, which reported what CADRE
+   * supports and called it what the machine can run: `vendors claude, codex` on a machine with
+   * neither installed, told to someone reading that line to find out why their spawn failed.
+   */
   capabilities: z.array(Vendor),
+  /**
+   * The supported-but-not-launchable remainder, with the reason. Optional so a client built against
+   * an older daemon still parses; absent means "nothing missing, or a daemon that does not report
+   * this", and never conflicts with `capabilities` because the two are disjoint. See
+   * {@link VendorUnavailable}.
+   */
+  unavailable: z.array(VendorUnavailable).optional(),
   /**
    * The `(vendor, mode)` refinement of `capabilities` — which modes this daemon can actually execute.
    *

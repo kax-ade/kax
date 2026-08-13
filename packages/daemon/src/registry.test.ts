@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { FakeAdapter } from "@cadre/adapter";
-import type { AgentAdapter } from "@cadre/adapter";
+import type { AdapterAvailability, AgentAdapter } from "@cadre/adapter";
 import type { SessionMode, Vendor } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 
@@ -49,10 +49,12 @@ describe("AdapterRegistry", () => {
     registry.register(stubAdapter("claude"));
     registry.register(stubAdapter("codex-app-server"));
     expect(registry.availableVendors()).toEqual(["claude", "codex"]);
+    expect(registry.supportedVendors()).toEqual(["claude", "codex"]);
   });
 
   it("reports no available vendors for an empty registry", () => {
     expect(new AdapterRegistry().availableVendors()).toEqual([]);
+    expect(new AdapterRegistry().supportedVendors()).toEqual([]);
   });
 
   it("deduplicates adapters with the same vendor", () => {
@@ -60,6 +62,128 @@ describe("AdapterRegistry", () => {
     registry.register(stubAdapter("codex-app-server", "codex"));
     registry.register(stubAdapter("codex-sdk", "codex"));
     expect(registry.availableVendors()).toEqual(["codex"]);
+  });
+});
+
+/**
+ * *Supported* is not *available*, and reporting the first as the second is what `cadre daemon status`
+ * did: `vendors claude, codex` on a machine with neither CLI installed — read by someone working out
+ * why their spawn failed, and sending them to look somewhere else.
+ */
+describe("what this machine can actually run", () => {
+  /** An adapter whose program is missing, with the resolver's own sentence as the reason. */
+  function absent(id: string, vendor: Vendor, reason: string, mode?: SessionMode): AgentAdapter {
+    return { ...stubAdapter(id, vendor, mode), probe: () => ({ available: false, reason }) };
+  }
+
+  function present(id: string, vendor: Vendor, mode?: SessionMode): AgentAdapter {
+    return { ...stubAdapter(id, vendor, mode), probe: () => ({ available: true }) };
+  }
+
+  it("drops a vendor whose CLI is missing, and says why", () => {
+    const registry = new AdapterRegistry();
+    registry.register(present("claude", "claude"));
+    registry.register(absent("codex-app-server", "codex", "Codex CLI was not found on PATH (looked for codex)."));
+
+    expect(registry.supportedVendors()).toEqual(["claude", "codex"]);
+    expect(registry.availableVendors()).toEqual(["claude"]);
+    expect(registry.unavailableVendors()).toEqual([
+      { vendor: "codex", reason: "Codex CLI was not found on PATH (looked for codex)." },
+    ]);
+  });
+
+  it("advertises nothing on a machine with neither CLI, instead of both", () => {
+    const registry = new AdapterRegistry();
+    registry.register(absent("claude", "claude", "no claude here"));
+    registry.register(absent("claude-pty", "claude", "no claude here", "pty"));
+    registry.register(absent("codex-app-server", "codex", "no codex here"));
+
+    const advertisement = registry.advertisement();
+    expect(advertisement.capabilities).toEqual([]);
+    expect(advertisement.adapters).toEqual([]);
+    expect(advertisement.unavailable).toEqual([
+      // Deduplicated: both Claude adapters resolve the same executable and fail for the same reason,
+      // which read as two problems.
+      { vendor: "claude", reason: "no claude here" },
+      { vendor: "codex", reason: "no codex here" },
+    ]);
+    // Supported is unchanged — the build still has the adapters, which is a different fact.
+    expect(registry.supportedVendors()).toEqual(["claude", "codex"]);
+    expect(registry.supportedAdapters()).toEqual([
+      { vendor: "claude", mode: "pty" },
+      { vendor: "claude", mode: "sdk" },
+      { vendor: "codex", mode: "sdk" },
+    ]);
+  });
+
+  it("keeps a vendor whose other adapter can run it", () => {
+    // Two adapters, one executable each: a vendor is unrunnable only when *every* adapter says so.
+    const registry = new AdapterRegistry();
+    registry.register(absent("codex-app-server", "codex", "no codex on PATH"));
+    registry.register(present("codex-sdk", "codex"));
+    expect(registry.availableVendors()).toEqual(["codex"]);
+    expect(registry.unavailableVendors()).toEqual([]);
+  });
+
+  it("filters the (vendor, mode) advertisement by the same probes", () => {
+    // Or the mode picker offers a terminal on a machine with no `claude` to run in it, and the
+    // refusal arrives after the choice instead of before it.
+    const registry = new AdapterRegistry();
+    registry.register(present("claude", "claude"));
+    registry.register(absent("claude-pty", "claude", "node-pty loaded, claude did not", "pty"));
+    expect(registry.availableAdapters()).toEqual([{ vendor: "claude", mode: "sdk" }]);
+    expect(registry.supportedAdapters()).toEqual([
+      { vendor: "claude", mode: "pty" },
+      { vendor: "claude", mode: "sdk" },
+    ]);
+    // The vendor still runs — one of its adapters can.
+    expect(registry.availableVendors()).toEqual(["claude"]);
+  });
+
+  it("treats an adapter that cannot be probed as unknown, never as unavailable", () => {
+    // A fake or a transcript tailer spawns no vendor program. Silence must not become a refusal to
+    // advertise, or every test double would take its vendor off the air.
+    const registry = new AdapterRegistry();
+    registry.register(stubAdapter("claude"));
+    expect(registry.availableVendors()).toEqual(["claude"]);
+    expect(registry.unavailableVendors()).toEqual([]);
+  });
+
+  it("states each vendor exactly once, either way", () => {
+    const registry = new AdapterRegistry();
+    registry.register(absent("claude", "claude", "reason A"));
+    registry.register(absent("claude-pty", "claude", "reason B", "pty"));
+    const { capabilities, unavailable } = registry.advertisement();
+    // Different reasons are both kept — dropping one would hide half of what is wrong.
+    expect(unavailable).toEqual([{ vendor: "claude", reason: "reason A reason B" }]);
+    expect(capabilities).toEqual([]);
+  });
+
+  it("probes each adapter once per advertisement, however many fields are read from it", () => {
+    // The probe is a PATH walk. Three questions asked separately would walk it three times per
+    // `daemon.info` — and could, in principle, answer them inconsistently.
+    let probes = 0;
+    const counting: AgentAdapter = {
+      ...stubAdapter("claude"),
+      probe: () => { probes += 1; return { available: true }; },
+    };
+    const registry = new AdapterRegistry();
+    registry.register(counting);
+    registry.advertisement();
+    expect(probes).toBe(1);
+  });
+
+  it("asks a shared probe once, however many adapters drive the same program", () => {
+    // Both Claude adapters resolve the same `claude`, and a *miss* is deliberately never memoized
+    // inside the probe — so without deduplication a machine with no Claude Code would walk `PATH`
+    // twice for one advertisement, and four times with Codex missing too.
+    let probes = 0;
+    const shared = (): AdapterAvailability => { probes += 1; return { available: false, reason: "no claude" }; };
+    const registry = new AdapterRegistry();
+    registry.register({ ...stubAdapter("claude"), probe: shared });
+    registry.register({ ...stubAdapter("claude-pty", "claude", "pty"), probe: shared });
+    expect(registry.advertisement().unavailable).toEqual([{ vendor: "claude", reason: "no claude" }]);
+    expect(probes).toBe(1);
   });
 });
 
