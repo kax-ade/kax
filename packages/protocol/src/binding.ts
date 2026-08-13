@@ -76,6 +76,111 @@ export function advertisesMode(
 }
 
 /**
+ * Which modes CADRE has an adapter for **at all**, per vendor — the *product* half of the question
+ * {@link advertisesMode} answers the *per-machine* half of.
+ *
+ * The two are not interchangeable and the difference is the whole reason this exists. "This daemon
+ * registered no pty adapter" is a property of one install and another machine may not share it;
+ * "CADRE ships no codex pty adapter" is true of every machine there will ever be until one is
+ * written, and a refusal that cannot tell the reader which of those it is has told them nothing they
+ * can act on.
+ *
+ * **Codex has no `pty` entry, and that is a recorded boundary rather than a gap in this table**
+ * (§5.3, measured against `codex-cli 0.147.0`; restated in the session-liveness design §7, which
+ * requires it to "be reported, not hidden"). A PTY wrapper needs the native session id *before* the
+ * first byte so the daemon can claim the transcript it is about to write; `claude` hands that over
+ * with `--session-id` and Codex offers no equivalent for an interactive TUI.
+ * `packages/adapter/src/pty/adapter.ts` declares `vendor = "claude"` and there is no second PTY
+ * adapter, so this table is the whole of it.
+ *
+ * `acp` appears for no vendor: §6 designs it and nothing implements it.
+ */
+const VENDOR_MODES: Record<Vendor, readonly SessionMode[]> = {
+  claude: ["sdk", "pty"],
+  codex: ["sdk"],
+};
+
+/** Does CADRE have an adapter for this `(vendor, mode)` anywhere? See {@link VENDOR_MODES}. */
+export function vendorCanRunMode(vendor: Vendor, mode: SessionMode): boolean {
+  return VENDOR_MODES[vendor].includes(mode);
+}
+
+/** The vendors CADRE can run in a terminal — `claude` only. See {@link VENDOR_MODES}. */
+export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
+  (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "pty"));
+
+/**
+ * Why a mode could not be executed, for a caller that has to **branch** rather than read English.
+ *
+ * A `z.string()`-shaped contract rather than an enum on the wire, for the reason `FS_DENIAL_REASONS`
+ * (`fs.ts`) spells out: a reason added later must not make an older peer's parse fail, so a reader
+ * treats an unrecognised value as "refused, reason unspecified". This list is for authors.
+ */
+export const MODE_REFUSAL_REASONS = [
+  /**
+   * CADRE ships no adapter for this `(vendor, mode)` pair anywhere. A **boundary of the product**:
+   * retrying, choosing another machine or restarting the daemon changes nothing, so the only honest
+   * answer is what the conversation *can* be instead.
+   */
+  "vendor-has-no-adapter",
+  /**
+   * The pair exists in CADRE and *this daemon* registered nothing for it — the `node-pty` that
+   * failed to load (`cli/src/host.ts` probes and warns). A property of one install; another machine
+   * may well offer it.
+   */
+  "not-registered-here",
+] as const;
+export type ModeRefusalReason = (typeof MODE_REFUSAL_REASONS)[number];
+
+/** A refusal that names its reason twice: once for a person, once for a program. */
+export interface ModeRefusal {
+  reason: ModeRefusalReason;
+  message: string;
+}
+
+const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex" };
+
+/**
+ * Why `(vendor, mode)` cannot be executed, said the same way at every surface that has to say it.
+ *
+ * Spelled once in the protocol rather than at each daemon call site because the two call sites are a
+ * rebind and an awaken, they are reached by the *same* click in the client (asking for the terminal
+ * view either restarts a live binding or wakes a dead conversation into one), and two hand-written
+ * sentences for one fact is how a user comes to believe they are two different problems.
+ *
+ * `available` is what this daemon can actually run for the vendor, so the `not-registered-here` arm
+ * can say what is left instead of only what is missing.
+ */
+export function modeRefusal(
+  vendor: Vendor,
+  mode: SessionMode,
+  available: readonly SessionMode[],
+): ModeRefusal {
+  const name = VENDOR_LABELS[vendor];
+  if (!vendorCanRunMode(vendor, mode)) {
+    return {
+      reason: "vendor-has-no-adapter",
+      message: mode === "pty"
+        // Named as a limitation with a stated cause and a stated alternative. "No adapter" alone
+        // reads as breakage, and a user who reads breakage retries, switches machines, and files a
+        // bug — three things that cannot work.
+        ? `CADRE has no terminal adapter for ${vendor}, so this conversation cannot run in a `
+          + `terminal — only as a chat (sdk) binding. ${name} gives CADRE no way to tie its CLI to a `
+          + "known conversation before the first byte, which is what owning a terminal requires. "
+          + "This is a known limitation of CADRE, not a failure of this session, and no other "
+          + "machine will do better."
+        : `CADRE has no ${mode} adapter for ${vendor}, so this conversation cannot run in ${mode} mode.`,
+    };
+  }
+  return {
+    reason: "not-registered-here",
+    message: `mode ${mode} has no adapter on this daemon (it has: ${[...available].join(", ") || "none"} `
+      + `for ${vendor}). ${name} can run in ${mode} mode where an adapter for it loads, so another `
+      + "machine may offer one.",
+  };
+}
+
+/**
  * One MCP server, per conversation.
  *
  * Deliberately shaped like the vendors' own config (`type`/`command`/`args`/`env` for stdio,

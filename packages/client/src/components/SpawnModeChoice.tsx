@@ -1,4 +1,4 @@
-import { advertisesMode, type MachineCapability, type Vendor } from "@cadre/protocol";
+import { advertisesMode, TERMINAL_CAPABLE_VENDORS, type MachineCapability, type Vendor } from "@cadre/protocol";
 import { RadioRow } from "./RadioRow.js";
 
 /**
@@ -83,8 +83,12 @@ export type SpawnInterface = "chat" | "terminal";
  * "runs nothing" would take the terminal away from every install that predates the field. Absent means
  * "not advertised" - fall back to what this client assumed before. Present-and-empty is the opposite
  * and is honoured literally: a daemon that advertises adapters and lists none has none.
+ *
+ * **Imported rather than declared here**, and the move is not tidying: the daemon refuses a Codex
+ * terminal from the same table (`modeRefusal`), and `SessionPanel` states the limitation from it on
+ * the *other* surface that offers a terminal. Three copies of "which vendors have a PTY adapter"
+ * is three chances for the app to promise what the daemon will refuse.
  */
-const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] = ["claude"];
 
 /**
  * Why the Terminal option is not on offer - because the two reasons are not interchangeable and the

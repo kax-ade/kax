@@ -3327,6 +3327,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "codex-no-terminal",
+    title: "Dead session - a vendor with no terminal",
+    description:
+      "CADRE ships no Codex PTY adapter, so this conversation cannot be run in a terminal on any "
+      + "machine. The switch is absent and the pane says why, instead of offering a Terminal tab "
+      + "that waits forever on a rebind the daemon will refuse (liveness design §7).",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = deadSession("session-codex-dead", { vendor: "codex", name: "Port the CLI smoke test" });
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
     id: "mirror-local-turns",
     title: "Occupied - typed at this machine",
     description:

@@ -88,6 +88,26 @@ export const SessionEvent = z.object({
 });
 export type SessionEventMsg = z.infer<typeof SessionEvent>;
 
+/**
+ * The `data` of a `session.event` whose kind is `error`.
+ *
+ * A TypeScript shape rather than a zod schema, deliberately: `SessionEvent.event.data` is
+ * `z.unknown()` because adapters normalize vendor payloads through it, and narrowing it here would
+ * reject a payload some adapter already emits. What this buys is that the daemon and the client stop
+ * casting the same anonymous object at both ends of the wire.
+ *
+ * `denied` is the same idea as `FsError.denied` (`fs.ts`): a **refusal** carries a machine-readable
+ * reason beside the sentence, so a surface can decide how to render it without matching on English.
+ * Absent means the daemon did not classify it — a failure, or an older daemon — and a reader must
+ * fall back to `message`, never treat the absence as a reason of its own. An unrecognised value
+ * reads as "refused, reason unspecified", which is what keeps the list additive.
+ * {@link ModeRefusalReason} is the one set of values in use today.
+ */
+export interface SessionErrorData {
+  message: string;
+  denied?: string;
+}
+
 export const SessionStatus = z.enum(["running", "ended", "error"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 

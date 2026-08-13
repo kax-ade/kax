@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
-import type { BindingSpec, DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { BindingSpec, DaemonEventMsg, SessionErrorData, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { SessionMode, SessionRebind } from "@cadre/protocol";
 import { probeReporting } from "./liveness.testing.js";
 import { AdapterRegistry } from "./registry.js";
@@ -92,6 +92,8 @@ interface Harness {
   mgr: SessionManager;
   events: DaemonEventMsg[];
   errors: () => string[];
+  /** The machine-readable half of every refusal so far — `SessionErrorData.denied`. */
+  deniedReasons: () => (string | undefined)[];
   bindingEvents: () => { tier: string; restarted: boolean; from: BindingSpec; to: BindingSpec; conversationId: string }[];
   summary: () => SessionSummary;
   sessionEvents: () => SessionEventMsg[];
@@ -127,6 +129,9 @@ async function spawn(
     events,
     ctx: { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: (e: DaemonEventMsg) => events.push(e) },
     errors: () => sessionEvents().filter((e) => e.event.kind === "error").map((e) => String((e.event.data as { message: string }).message)),
+    deniedReasons: () => sessionEvents()
+      .filter((e) => e.event.kind === "error")
+      .map((e) => (e.event.data as SessionErrorData).denied),
     bindingEvents: () => sessionEvents().filter((e) => e.event.kind === "binding_changed").map((e) => e.event.data as never),
     summary: () => mgr.listSessionSummaries()[0]!,
     sessionEvents,
@@ -557,6 +562,40 @@ describe("rebind rules", () => {
     await flush();
     expect(starts).toHaveLength(1);
     expect(h.errors().join()).toMatch(/mode pty has no adapter on this daemon/);
+    // Claude *can* run in a terminal, so this daemon's silence is a property of this install and
+    // another machine may well differ. The refusal says which kind of no it is, so the two cases
+    // below cannot be read as the same problem.
+    expect(h.deniedReasons()).toEqual(["not-registered-here"]);
+    expect(h.mgr.bindingOf("s-1")?.mode).toBe("sdk");
+    await h.mgr.stopAll();
+  });
+
+  /**
+   * The per-vendor gap the liveness design §7 says "must be reported, not hidden".
+   *
+   * There is no Codex PTY adapter and there is not going to be one on some other machine, so the
+   * refusal a Codex conversation gets has to be a *different statement* from the one above. It was
+   * the same sentence: `mode pty has no adapter on this daemon` — which names the daemon, and so
+   * tells a reader to retry somewhere else, restart, or file a bug. Three things that cannot work.
+   *
+   * `denied` is the half a program reads. A client that must decide whether to *offer* a terminal at
+   * all cannot do it by matching on English, and that decision is the difference between stating a
+   * limitation up front and letting the user discover it as a pane that never fills in.
+   */
+  it("refuses a codex terminal as a boundary of CADRE, not as a missing adapter", async () => {
+    const { adapter, starts } = recordingAdapter({ vendor: "codex", id: "codex-app-server" });
+    const h = await spawn(adapter);
+    h.mgr.handle({ type: "session.rebind", sessionId: "s-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false }, h.ctx);
+    await flush();
+
+    expect(starts).toHaveLength(1);
+    const message = h.errors().join();
+    expect(message).toMatch(/no terminal adapter for codex/i);
+    // Says what it *can* be instead, so the answer is not only a wall.
+    expect(message).toMatch(/chat \(sdk\) binding/);
+    // And does not blame the daemon for something no daemon has.
+    expect(message).not.toMatch(/on this daemon/);
+    expect(h.deniedReasons()).toEqual(["vendor-has-no-adapter"]);
     expect(h.mgr.bindingOf("s-1")?.mode).toBe("sdk");
     await h.mgr.stopAll();
   });
