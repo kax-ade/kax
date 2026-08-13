@@ -254,35 +254,6 @@ export async function runDeviceLogin(opts: {
   throw new Error("device login timed out");
 }
 
-/** @deprecated Use runEnrollMachine with a workspace auth key. */
-export async function runPair(opts: {
-  relayUrl: string; code: string; name: string; configDir: string; fetchImpl?: typeof fetch;
-}): Promise<{ machineId: string; configPath: string }> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const relayUrl = opts.relayUrl.replace(/\/$/, "");
-  const keyPair = generateSigningKeyPair();
-  const res = await fetchImpl(`${relayUrl}/enroll/machine`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: opts.code, publicKey: keyPair.publicKey, name: opts.name }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(`pairing failed (${res.status}): ${body.error ?? "unknown error"}`);
-  }
-  const { machineId } = (await res.json()) as { machineId: string };
-  const binding: Binding = {
-    bindingId: bindingIdFor(relayUrl, machineId),
-    relayUrl,
-    machineId,
-    publicKey: keyPair.publicKey,
-    secretKey: keyPair.secretKey,
-    workspaceId: "",
-  };
-  appendBinding(opts.configDir, binding);
-  const configPath = bindingConfigPath(opts.configDir, binding.bindingId);
-  return { machineId, configPath };
-}
-
 export async function runLogin(opts: {
   relayUrl: string; code: string; displayName: string; configDir: string; fetchImpl?: typeof fetch;
 }): Promise<{ userId: string; configPath: string }> {

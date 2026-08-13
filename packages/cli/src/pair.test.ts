@@ -13,10 +13,9 @@ import {
   runDeviceLogin,
   runEnrollMachine,
   runLogin,
-  runPair,
 } from "./pair.js";
 
-describe("cadre pair", () => {
+describe("machine enrollment", () => {
   it("reads no bindings from an empty config dir", () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-bindings-empty-"));
     expect(readBindings(dir)).toEqual([]);
@@ -153,48 +152,17 @@ describe("cadre pair", () => {
     });
   });
 
-  it("generates a keypair, enrolls, and persists a binding", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cadre-pair-"));
-    const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
-      expect(url).toBe("http://relay.test/enroll/machine");
-      const body = JSON.parse(init!.body!) as { code: string; publicKey: string; name: string };
-      expect(body.code).toBe("AB12CD34EF");
-      expect(body.name).toBe("dev-box");
-      expect(body.publicKey.length).toBeGreaterThan(20);
-      return { ok: true, json: async () => ({ machineId: "m-relay-1", ownerUserId: "u-1" }) };
-    });
-    const result = await runPair({
-      relayUrl: "http://relay.test", code: "AB12CD34EF", name: "dev-box",
-      configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-    expect(result.machineId).toBe("m-relay-1");
-    const binding = JSON.parse(readFileSync(result.configPath, "utf8"));
-    expect(binding).toEqual({
-      bindingId: bindingIdFor("http://relay.test", "m-relay-1"),
-      relayUrl: "http://relay.test", machineId: "m-relay-1",
-      publicKey: expect.any(String), secretKey: expect.any(String), workspaceId: "",
-    });
-    expect(readBindings(dir)).toEqual([binding]);
-    expect(readRelayConfig(dir)).toEqual({
-      relayUrl: binding.relayUrl,
-      machineId: binding.machineId,
-      publicKey: binding.publicKey,
-      secretKey: binding.secretKey,
-      workspaceId: binding.workspaceId,
-    });
-  });
-
-  it("returns null config when not paired", () => {
+  it("returns null config when not enrolled", () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-pair-"));
     expect(readRelayConfig(dir)).toBeNull();
   });
 
   it("surfaces enrollment failures", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-pair-"));
-    const fetchImpl = vi.fn(async () => ({ ok: false, status: 400, json: async () => ({ error: "invalid invite" }) }));
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 400, json: async () => ({ error: "invalid auth key" }) }));
     await expect(
-      runPair({ relayUrl: "http://relay.test", code: "EXPIRED000", name: "x", configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch }),
-    ).rejects.toThrow(/invalid invite|400/);
+      runEnrollMachine({ relayUrl: "http://relay.test", authKey: "EXPIRED000", name: "x", configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow(/invalid auth key|400/);
   });
 });
 

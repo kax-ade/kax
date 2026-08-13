@@ -26,7 +26,7 @@ import { classifyStartFailure, describeFailure, EXIT_CODE_FOR_KIND, EXIT_OK } fr
 import { FileLogSink } from "./daemon-control/log-sink.js";
 import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
-import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin, runPair } from "./pair.js";
+import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin } from "./pair.js";
 import { describeOutcome, runWrapped, type WrapperTerminal } from "./run.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 import type { ShutdownSignal } from "./shutdown.js";
@@ -57,7 +57,6 @@ export type ParsedCommand =
       mirror?: boolean;
       stateDir?: string;
     }
-  | { cmd: "pair"; url: string; code: string; name: string }
   | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "login-key"; url: string; authKey: string; name: string }
   | { cmd: "login-device"; url: string; name: string }
@@ -72,7 +71,8 @@ export type ParsedCommand =
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
   | { cmd: "error"; message: string };
 
-const USAGE = [
+/** Exported so a test can hold the help text to the commands that still work. */
+export const USAGE = [
   "usage:",
   "  cadre up [--port <n>] [--no-mirror] [--state-dir <path>]",
   "  cadre daemon start [--port <n>] [--wait <ms>] [--no-mirror] [--json]",
@@ -90,9 +90,10 @@ const USAGE = [
   "    reports which you have: a KeepAlive LaunchAgent (macOS) and a systemd --user unit with",
   "    lingering (Linux) also restart a crashed daemon; a Windows Scheduled Task starts it at",
   "    logon and retries a failed start, but does not restart one that dies later.",
-  "  cadre pair <relay-url> <code> [--name <machine-name>]",
-  "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "  cadre login <relay-url> [--name <display-name>]",
+  "    sign in as a human: approve the device code in the browser this opens.",
+  "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
+  "    enrol this machine into the workspace the auth key was minted for.",
   "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre bindings",
   "  cadre logout --relay <relay-url> [--workspace <workspace-id>]",
@@ -366,14 +367,22 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         ...(values.endpoint === undefined ? {} : { endpoint: values.endpoint }),
       };
     }
+    // Retired, but still recognised. U3 replaced machine pairing codes with workspace auth keys:
+    // `POST /invites` answers 410, and `POST /enroll/machine` now takes an `authKey`, so the body
+    // this verb used to send comes back 400. Deleting the verb would turn that into
+    // `unknown command: pair`, which names no replacement — the reason to keep it is to hand the
+    // reader the command that works instead of a round trip that cannot succeed.
     if (sub === "pair") {
-      const { values, positionals } = parseArgs({
-        args: rest, allowPositionals: true,
-        options: { name: { type: "string" } },
-      });
-      const [url, code] = positionals;
-      if (!url || !code) return { cmd: "error", message: "usage: cadre pair <relay-url> <code> [--name <machine-name>]" };
-      return { cmd: "pair", url, code, name: values.name ?? hostname() };
+      return {
+        cmd: "error",
+        message: [
+          "cadre pair is retired: pairing codes were replaced by workspace auth keys.",
+          "  enrol this machine:  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
+          "  sign in as a human:  cadre login <relay-url>",
+          "An auth key is minted per workspace by someone who can manage it; ask for one for the",
+          "workspace this machine should belong to.",
+        ].join("\n"),
+      };
     }
     if (sub === "login") {
       const { values, positionals } = parseArgs({
@@ -746,19 +755,6 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
 
   if (parsed.cmd === "daemon") {
     return runDaemon(parsed, io);
-  }
-
-  if (parsed.cmd === "pair") {
-    try {
-      const { machineId, configPath } = await runPair({
-        relayUrl: parsed.url, code: parsed.code, name: parsed.name, configDir: defaultConfigDir(),
-      });
-      io.stdout(`paired as machine ${machineId}; config written to ${configPath}`);
-      return 0;
-    } catch (err) {
-      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
-      return 1;
-    }
   }
 
   if (parsed.cmd === "login") {

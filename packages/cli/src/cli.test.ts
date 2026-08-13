@@ -1,8 +1,8 @@
 import { mkdtempSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, it, expect } from "vitest";
-import { parseCliArgs, main, type CliIo } from "./cli.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { parseCliArgs, main, USAGE, type CliIo } from "./cli.js";
 import { AsyncEventQueue } from "@cadre/adapter";
 import { appendBinding, bindingIdFor, readBindings } from "./pair.js";
 
@@ -174,6 +174,24 @@ describe("parseCliArgs", () => {
       name: hostname(),
     });
   });
+
+  it("keeps the retired `pair` verb out of the usage block", () => {
+    // The help text is read top to bottom by people enrolling their first machine; a dead command
+    // in it costs them a failed relay call before they reach the one that works.
+    expect(USAGE).not.toMatch(/cadre pair/);
+    expect(USAGE).toMatch(/cadre login <relay-url> --key <auth-key>/);
+  });
+
+  it("answers the retired `pair` verb with the enrollment command that works", () => {
+    const parsed = parseCliArgs(["pair", "http://relay.test", "AB12CD34EF"]);
+    expect(parsed.cmd).toBe("error");
+    const { message } = parsed as { message: string };
+    expect(message).toMatch(/cadre pair is retired/);
+    expect(message).toMatch(/cadre login <relay-url> --key <auth-key>/);
+    // Bare `cadre pair` has to land on the same pointer: someone recalling the verb but not its
+    // arguments is exactly the reader this message exists for.
+    expect(parseCliArgs(["pair"])).toEqual(parsed);
+  });
 });
 
 describe("main", () => {
@@ -186,6 +204,23 @@ describe("main", () => {
     const code = await main(["nope"], io);
     expect(code).toBe(2);
     expect(errs.join("\n")).toMatch(/usage/i);
+  });
+
+  it("prints the pair deprecation without dialling the relay", async () => {
+    // The point of the message is to replace a round trip that can only come back 400, so the
+    // absence of the request is half the fix and worth fencing rather than assuming.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const errs: string[] = [];
+    try {
+      const code = await main(["pair", "http://relay.test", "AB12CD34EF"], testIo([], errs));
+      expect(code).toBe(2);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const printed = errs.join("\n");
+    expect(printed).toMatch(/cadre pair is retired/);
+    expect(printed).toMatch(/cadre login <relay-url> --key <auth-key>/);
   });
 
   it("refuses `cadre run` where there is no terminal, rather than attaching one it cannot drive", async () => {
