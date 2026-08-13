@@ -123,7 +123,7 @@ export const GOLDEN_VECTORS: GoldenVectors = {
         "outputB64": "SjgH0GTQdxgcwHCYnnaJHSDcpVWVSNwsd8GlAnOIKzg="
       },
       {
-        "label": "all zero bytes (y = 0) — on the curve, but small order, so refused",
+        "label": "all zero bytes (y = 0)",
         "inputHex": "0000000000000000000000000000000000000000000000000000000000000000",
         "outputB64": null
       },
@@ -138,7 +138,7 @@ export const GOLDEN_VECTORS: GoldenVectors = {
         "outputB64": "P0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s="
       },
       {
-        "label": "y = 1 (identity) — small order: mapped to the all-zero key before it was refused",
+        "label": "y = 1 (identity)",
         "inputHex": "0100000000000000000000000000000000000000000000000000000000000000",
         "outputB64": null
       },
