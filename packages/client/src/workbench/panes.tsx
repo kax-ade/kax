@@ -776,11 +776,19 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         }
         const geometry = normalizeGeometry(groupsService.getLayout());
         const groups = ordered();
-        if (geometry === null || groups.length === 0) return undefined;
-        if (countLeaves(geometry.nodes) !== groups.length) return undefined;
+        if (geometry === null || groups.length === 0 || countLeaves(geometry.nodes) !== groups.length) {
+          // A failed capture must not leave the momentary un-maximize behind:
+          // outside the teardown path this call has no license to change the UI.
+          if (maximizedGroup !== null) part.toggleMaximizeGroup();
+          return undefined;
+        }
 
         const snapshotGroups: SnapshotGroup[] = groups.map((group) => {
           const tabs: TabRecord[] = [];
+          // In *filtered* coordinates: `tabs` skips editors, so an index into
+          // `group.editors` would point at the wrong tab once anything before
+          // the active editor was skipped.
+          let active = 0;
           for (const editor of group.editors) {
             if (editor instanceof SessionEditorInput) {
               tabs.push({ kind: "session", sessionId: editor.sessionId, view: editor.kind });
@@ -791,11 +799,13 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
                 path: editor.resource.path,
                 pinned: group.isPinned(editor),
               });
+            } else {
+              // Anything else (untitled, one-off previews) is deliberately not captured.
+              continue;
             }
-            // Anything else (untitled, one-off previews) is deliberately not captured.
+            if (editor === group.activeEditor) active = tabs.length - 1;
           }
-          const activeIndex = group.activeEditor ? group.getIndexOfEditor(group.activeEditor) : 0;
-          return { tabs, active: Math.max(0, activeIndex) };
+          return { tabs, active };
         });
 
         const container = part.contentDimension;
@@ -831,15 +841,23 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             if (!guards.canShowSession(tab.sessionId as string)) return latent.push(tab), undefined;
             const kind = isSessionViewKind((tab as { view?: unknown }).view) ? (tab as { view: SessionViewKind }).view : DEFAULT_SESSION_VIEW_KIND;
             const existing = findInput(tab.sessionId as string, kind);
-            await target.openEditor(existing ?? track(new SessionEditorInput(tab.sessionId as string, kind)), options);
+            try {
+              await target.openEditor(existing ?? track(new SessionEditorInput(tab.sessionId as string, kind)), options);
+            } catch {
+              latent.push(tab); // spec §7: a tab that cannot be shown goes latent, never fails the restore
+            }
             return undefined;
           }
           if (tab.kind === "file" && "machineId" in tab && "path" in tab) {
             if (!guards.canShowFile(tab.machineId as string)) return latent.push(tab), undefined;
-            await editorService.openEditor(
-              { resource: toCadreUri(tab.machineId as string, tab.path as string), options },
-              target.id,
-            );
+            try {
+              await editorService.openEditor(
+                { resource: toCadreUri(tab.machineId as string, tab.path as string), options },
+                target.id,
+              );
+            } catch {
+              latent.push(tab); // spec §7: a tab that cannot be shown goes latent, never fails the restore
+            }
             return undefined;
           }
           latent.push(tab); // opaque / unknown kind: preserved, never parsed (spec §7)
