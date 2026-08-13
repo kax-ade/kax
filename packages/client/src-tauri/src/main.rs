@@ -2,6 +2,7 @@
 
 mod argv;
 mod exec;
+mod node;
 mod paths;
 mod reveal;
 
@@ -18,14 +19,11 @@ use tauri::Manager;
 /// `cadre_exec` refuses anything the argv allowlist does not recognise and `reveal_path` refuses
 /// anything outside the state directory — neither trusts its caller.
 
-/// Which Node runs the engine. Only needs to be *a* Node: the CLI it launches does its own
-/// version-gated discovery for the daemon it spawns, so this is not the place to duplicate that.
-fn node_exe() -> PathBuf {
-    match env::var_os("CADRE_NODE") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        // Bare name on purpose: `Command` resolves it through `PATH`, matching the CLI's PATH step.
-        _ => PathBuf::from("node"),
-    }
+/// Which Node runs the engine (§4.2). This *is* the place the version gate lives: nothing else runs
+/// before it, so a machine with no supported Node has no other way to say so. See `node.rs`.
+fn node_for_spawn() -> Result<node::ResolvedNode, String> {
+    let state_dir = paths::state_dir().ok();
+    node::resolve_node_now(state_dir.as_deref()).map_err(|err| err.to_json())
 }
 
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
@@ -67,12 +65,22 @@ fn cadre_exec(
         .engine_entry
         .ok_or_else(|| "no CADRE engine found next to the app".to_string())?;
 
+    // After the engine, because that check costs nothing and a missing engine is the more specific
+    // complaint; before the spawn, because a spawn is exactly what must not happen without a gate.
+    let node = node_for_spawn()?;
+
     let mut argv = vec![entry.clone()];
     argv.extend(checked);
 
-    let overrides = vec![(OsString::from("CADRE_ENGINE"), OsString::from(&entry))];
+    let overrides = vec![
+        (OsString::from("CADRE_ENGINE"), OsString::from(&entry)),
+        // The engine resolves Node again for the *daemon* it detaches (§4.3). Handing it the one
+        // already gated here makes the two agree by construction, instead of leaving the app and
+        // the daemon it starts free to land on different runtimes.
+        (OsString::from("CADRE_NODE"), node.path.clone().into_os_string()),
+    ];
     let timeout = exec::clamp_timeout(timeout_ms.unwrap_or(exec::DEFAULT_TIMEOUT_MS));
-    exec::run_engine(&node_exe(), &argv, &overrides, timeout)
+    exec::run_engine(&node.path, &argv, &overrides, timeout)
 }
 
 #[tauri::command]
