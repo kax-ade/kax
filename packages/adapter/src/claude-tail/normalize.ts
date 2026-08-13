@@ -61,8 +61,21 @@ export function normalizeClaudeTranscriptLine(
     return unclassified(line, "<unparseable>", opts);
   }
   if (!parsed || typeof parsed !== "object") return unclassified(line, "<non-object>", opts, parsed);
+  return normalizeClaudeTranscriptRecord(parsed as Record<string, any>, line, opts);
+}
 
-  const rec = parsed as Record<string, any>;
+/**
+ * {@link normalizeClaudeTranscriptLine} for a record that has already been
+ * parsed, which is how the adapter avoids parsing every line twice: the thread
+ * reconstruction (`./thread.ts`) has to read `uuid`/`parentUuid` before deciding
+ * whether the record is part of the conversation at all. `line` is only used for
+ * the raw fallback under `rawUnknownLines`.
+ */
+export function normalizeClaudeTranscriptRecord(
+  rec: Record<string, any>,
+  line: string,
+  opts: TranscriptNormalizeOptions = {},
+): NormalizedEvent[] {
   switch (rec.type) {
     case "assistant":
       return assistantRecord(rec, opts);
@@ -76,7 +89,7 @@ export function normalizeClaudeTranscriptLine(
       return normalizeClaude(rec);
     default:
       if (typeof rec.type === "string" && DROPPED_TYPES.has(rec.type)) return [];
-      return unclassified(line, String(rec.type), opts, parsed);
+      return unclassified(line, String(rec.type), opts, rec);
   }
 }
 

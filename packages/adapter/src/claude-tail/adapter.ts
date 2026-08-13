@@ -1,7 +1,20 @@
 import { AsyncEventQueue } from "../internal/queue.js";
-import { normalizeClaudeTranscriptLine, type TranscriptNormalizeOptions } from "./normalize.js";
+import {
+  normalizeClaudeTranscriptLine,
+  normalizeClaudeTranscriptRecord,
+  type TranscriptNormalizeOptions,
+} from "./normalize.js";
+import { ClaudeThread, type ThreadItem } from "./thread.js";
 import { FileTailer, tailerOptionsFromArgs } from "../mirror/tail.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
+
+/**
+ * Ceiling on the records held for one branch decision. Only reached by a catch-up
+ * read of a file that grew by megabytes while unwatched; past it the batch is
+ * resolved as it stands, which costs the precision of a fork that straddles the
+ * boundary, not correctness.
+ */
+const MAX_BATCH_RECORDS = 4096;
 
 export class ReadOnlySessionError extends Error {
   constructor() {
@@ -41,17 +54,46 @@ export class ClaudeTailAdapter implements AgentAdapter {
     };
   }
 
+  /**
+   * Lines in, conversation out.
+   *
+   * A transcript's records form a tree rather than a list, so what reaches the
+   * wire is decided per *batch* rather than per line (`./thread.ts`): everything
+   * the tailer has already produced is resolved together. That makes the backfill
+   * window one batch — a reader attaching to a conversation the human rewound
+   * gets the surviving thread, not both branches interleaved — while a live tail,
+   * which yields a line at a time, still streams a line at a time.
+   */
   private async pump(
     tailer: FileTailer,
     events: AsyncEventQueue<NormalizedEvent>,
     normalizeOpts: TranscriptNormalizeOptions,
   ): Promise<void> {
+    const thread = new ClaudeThread();
+    const resolve = (): void => {
+      for (const item of thread.flush()) {
+        for (const ev of eventsOf(item, normalizeOpts)) events.push(ev);
+      }
+    };
     try {
       for await (const line of tailer.lines) {
-        for (const ev of normalizeClaudeTranscriptLine(line, normalizeOpts)) events.push(ev);
+        thread.push(line);
+        if (tailer.lines.pending === 0 || thread.pending >= MAX_BATCH_RECORDS) resolve();
       }
+      resolve();
     } finally {
       events.close();
     }
   }
+}
+
+function eventsOf(item: ThreadItem, normalizeOpts: TranscriptNormalizeOptions): NormalizedEvent[] {
+  if (item.kind === "marker") {
+    return [{ kind: "status", data: item.detail === undefined ? { phase: item.phase } : { phase: item.phase, detail: item.detail } }];
+  }
+  // A line the reconstruction could not parse falls back to the line-based entry
+  // point, which is the one that tells "<unparseable>" from "<non-object>".
+  return item.record === undefined
+    ? normalizeClaudeTranscriptLine(item.line, normalizeOpts)
+    : normalizeClaudeTranscriptRecord(item.record, item.line, normalizeOpts);
 }
