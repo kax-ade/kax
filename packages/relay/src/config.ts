@@ -1,0 +1,395 @@
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
+
+/**
+ * Relay configuration, resolved from the environment once at startup (issue #4).
+ *
+ * The relay used to read `process.env` inline wherever a value happened to be needed,
+ * with a plausible default behind every read. That is what made misconfiguration
+ * invisible: `WEB_BASE_URL` fell back to `http://localhost:8787`, so a deployed relay
+ * mailed every user a verification link to *their own* machine and handed the device
+ * flow the same dead URL; `EMAIL_TRANSPORT` fell back to `console`, so verification mail
+ * was printed into container logs nobody reads. Both deployments looked healthy.
+ *
+ * So the rule here is: a value the relay cannot invent is **required**, and a value that
+ * only makes sense in one mode is required **in that mode** (`SMTP_URL` when the
+ * transport is smtp, `TURN_SECRET` when a TURN URL is configured). Anything genuinely
+ * optional - Redis, archive storage, the browser bundle - stays optional, and its
+ * absence is a supported deployment rather than a defect.
+ *
+ * Every problem is collected before throwing. Reporting the first one turns fixing a
+ * fresh `.env` into one container restart per typo.
+ */
+
+export interface ArchiveConfig {
+  endpoint?: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  urlTtlSeconds: number;
+  gcIntervalMs: number;
+  unconfirmedTtlMs: number;
+}
+
+export interface IceConfig {
+  stunUrl?: string;
+  turnUrl?: string;
+  turnTlsUrl?: string;
+  turnSecret?: string;
+  turnTtlSeconds?: number;
+}
+
+export interface RelayConfig {
+  port: number;
+  jwtSecret: string;
+  databaseUrl: string;
+  redisUrl?: string;
+  /** Origin the relay tells the outside world to visit. Never has a trailing slash. */
+  webBaseUrl: string;
+  /**
+   * Where the browser bundle is expected. Still only a candidate: a *missing* default
+   * bundle degrades to API-only (see `resolveWebRoot` in app.ts), which is why this is
+   * a path rather than a validated directory. An explicitly set `WEB_ROOT` that is not
+   * a directory is rejected before we get here - that one is a typo, not a deployment.
+   */
+  webRoot: string;
+  requireEmailVerification: boolean;
+  emailTransport: "console" | "smtp";
+  emailFrom: string;
+  smtpUrl?: string;
+  accessTokenTtlSeconds: number;
+  refreshTokenTtlSeconds: number;
+  bootstrapAdminPublicKey?: string;
+  ice: IceConfig;
+  archive?: ArchiveConfig;
+}
+
+export interface RelayConfigOptions {
+  /** Path the built `@cadre/relay-web` bundle lands at when `WEB_ROOT` is unset. */
+  defaultWebRoot: string;
+  /** Test seam for the `WEB_ROOT` check; defaults to a `statSync` directory probe. */
+  isDirectory?: (path: string) => boolean;
+}
+
+export class RelayConfigError extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(formatProblems(problems));
+    this.name = "RelayConfigError";
+    this.problems = problems;
+  }
+}
+
+export function formatProblems(problems: readonly string[]): string {
+  const count = problems.length === 1 ? "1 problem" : `${problems.length} problems`;
+  return [
+    `relay configuration is invalid (${count}); see deploy/.env.example:`,
+    ...problems.map((problem) => `  - ${problem}`),
+  ].join("\n");
+}
+
+const DEFAULT_EMAIL_FROM = "cadre-relay@localhost";
+const DEFAULT_ACCESS_TOKEN_TTL = 3600;
+const DEFAULT_REFRESH_TOKEN_TTL = 2_592_000;
+const DEFAULT_ARCHIVE_URL_TTL = 300;
+const DEFAULT_ARCHIVE_GC_INTERVAL_MS = 3_600_000;
+const DEFAULT_ARCHIVE_UNCONFIRMED_TTL_MS = 86_400_000;
+const DEFAULT_S3_REGION = "us-east-1";
+const DEFAULT_PORT = 8787;
+/** Largest delay `setInterval` can hold; a larger one is clamped to 1ms with a warning. */
+const MAX_TIMER_MS = 2_147_483_647;
+/** 32 bytes of base64 or base64url: what the deploy README's keypair one-liner prints. */
+const BASE64_ED25519_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
+
+/**
+ * Compose expands an unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose
+ * file always defines `FOO`. Treating `""` as "set" would make every unused optional
+ * knob look configured - a relay with `TURN_URL=""` would demand a TURN secret.
+ *
+ * Whitespace decides *emptiness only*; a non-empty value is returned byte for byte.
+ * Trimming it would quietly hand consumers a different string than the one the
+ * environment holds - a `TURN_SECRET` with a trailing space would stop matching the
+ * secret compose passes coturn, and Prisma reads `DATABASE_URL` from `process.env`
+ * itself, so validating a trimmed copy would validate something Prisma never sees.
+ * Values where surrounding space is harmless (numbers, booleans, the transport name)
+ * trim it where they are parsed.
+ */
+function read(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const raw = env[name];
+  if (raw === undefined) return undefined;
+  return raw.trim().length > 0 ? raw : undefined;
+}
+
+function defaultIsDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOptions): RelayConfig {
+  const problems: string[] = [];
+  const isDirectory = options.isDirectory ?? defaultIsDirectory;
+
+  // A value that is set at all has to be valid, even when the feature it belongs to is
+  // switched off. `TURN_TTL_SECONDS=1h` next to an unconfigured TURN is still a line
+  // somebody wrote expecting it to mean something.
+  const integer = (name: string, fallback: number, { max }: { max?: number } = {}): number => {
+    const raw = read(env, name);
+    if (raw === undefined) return fallback;
+    const value = Number(raw.trim());
+    if (!Number.isInteger(value) || value <= 0 || (max !== undefined && value > max)) {
+      problems.push(`${name}="${raw}" is not a positive integer${max !== undefined ? ` <= ${max}` : ""}`);
+      return fallback;
+    }
+    return value;
+  };
+
+  /**
+   * Requires an absolute URL with one of `schemes` and a host. Which part carries the
+   * host depends on the scheme, and both were measured rather than assumed:
+   * `new URL("smtp://mail.example:587").hostname` is "mail.example", while
+   * `new URL("turn:relay.example:3478").hostname` is "" and the host is in `pathname`
+   * (stun:/turn: URIs have no "//" authority). Without this, `SMTP_URL=smtp:mail`
+   * passes a scheme-only check and fails at the first send instead.
+   */
+  const url = (
+    name: string,
+    value: string,
+    schemes: readonly string[],
+    hint: string,
+    hostPart: "authority" | "opaque" = "authority",
+  ): void => {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      problems.push(`${name}="${value}" is not an absolute URL; ${hint}`);
+      return;
+    }
+    if (!schemes.includes(parsed.protocol)) {
+      problems.push(`${name}="${value}" must use ${schemes.join(" or ")}; ${hint}`);
+      return;
+    }
+    const host = hostPart === "authority" ? parsed.hostname : parsed.pathname;
+    if (host.length === 0) problems.push(`${name}="${value}" names no host; ${hint}`);
+  };
+
+  // --- always required -------------------------------------------------------------
+
+  const jwtSecret = read(env, "RELAY_JWT_SECRET");
+  if (jwtSecret === undefined) {
+    problems.push("RELAY_JWT_SECRET is required (>= 32 chars; `openssl rand -hex 32`)");
+  } else if (jwtSecret.length < 32) {
+    problems.push(`RELAY_JWT_SECRET is ${jwtSecret.length} chars; at least 32 are required`);
+  }
+
+  // Prisma reads this from `process.env` itself (`env("DATABASE_URL")` in schema.prisma);
+  // checking it here only moves the failure from the first query to startup, which is
+  // why the value is validated exactly as it is stored rather than normalised first.
+  const databaseUrl = read(env, "DATABASE_URL");
+  if (databaseUrl === undefined) {
+    problems.push("DATABASE_URL is required (postgresql://user:password@host:5432/cadre)");
+  } else {
+    // Prisma accepts both spellings of the postgres scheme.
+    url("DATABASE_URL", databaseUrl, ["postgresql:", "postgres:"], "the Prisma datasource is postgres");
+  }
+
+  // The one variable a relay genuinely cannot guess. Everything the relay hands a human
+  // to click - the verification link and the device-flow page - is built from it.
+  const webBaseUrlRaw = read(env, "WEB_BASE_URL");
+  let webBaseUrl = "";
+  if (webBaseUrlRaw === undefined) {
+    problems.push(
+      "WEB_BASE_URL is required: it is the origin email verification links and the " +
+        "device-flow verificationUrl point at, and the relay cannot guess how it is " +
+        'reached from outside (e.g. "https://relay.example" or "http://localhost:8787")',
+    );
+  } else {
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(webBaseUrlRaw);
+    } catch {
+      problems.push(`WEB_BASE_URL="${webBaseUrlRaw}" is not an absolute URL (include the scheme)`);
+    }
+    if (parsed) {
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        problems.push(`WEB_BASE_URL="${webBaseUrlRaw}" must use http:// or https://`);
+      } else if (parsed.hostname.length === 0) {
+        problems.push(`WEB_BASE_URL="${webBaseUrlRaw}" names no host`);
+      } else if (/[?#]/.test(webBaseUrlRaw)) {
+        // The raw string, not `parsed.search`/`parsed.hash`: a bare trailing "?" or "#"
+        // parses to an empty search/hash while surviving into the value, and
+        // "https://relay.example/?" + "/auth/verify" puts the whole route in a query.
+        problems.push(`WEB_BASE_URL="${webBaseUrlRaw}" must not carry a query string or fragment`);
+      } else {
+        webBaseUrl = webBaseUrlRaw.trim().replace(/\/+$/, "");
+      }
+    }
+  }
+
+  const port = integer("PORT", DEFAULT_PORT, { max: 65535 });
+  const accessTokenTtlSeconds = integer("ACCESS_TOKEN_TTL", DEFAULT_ACCESS_TOKEN_TTL);
+  const refreshTokenTtlSeconds = integer("REFRESH_TOKEN_TTL", DEFAULT_REFRESH_TOKEN_TTL);
+
+  // --- email: mode-conditional -------------------------------------------------------
+
+  const requireVerificationRaw = read(env, "REQUIRE_EMAIL_VERIFICATION");
+  let requireEmailVerification = false;
+  if (requireVerificationRaw !== undefined) {
+    const normalized = requireVerificationRaw.trim().toLowerCase();
+    if (normalized !== "true" && normalized !== "false") {
+      problems.push(`REQUIRE_EMAIL_VERIFICATION="${requireVerificationRaw}" must be "true" or "false"`);
+    }
+    requireEmailVerification = normalized === "true";
+  }
+
+  const transportRaw = read(env, "EMAIL_TRANSPORT")?.trim();
+  let emailTransport: "console" | "smtp" = "console";
+  if (transportRaw !== undefined) {
+    if (transportRaw !== "console" && transportRaw !== "smtp") {
+      problems.push(`EMAIL_TRANSPORT="${transportRaw}" must be "console" or "smtp"`);
+    } else {
+      emailTransport = transportRaw;
+    }
+  } else if (requireEmailVerification) {
+    // Verification mail is only sent in this mode, and this is the mode where defaulting
+    // to `console` means every user waits forever for an email that went to a log file.
+    problems.push(
+      'REQUIRE_EMAIL_VERIFICATION=true requires EMAIL_TRANSPORT to be set: "smtp" to ' +
+        'deliver verification mail, or "console" to accept that it is only printed to the relay log',
+    );
+  }
+
+  const smtpUrl = read(env, "SMTP_URL");
+  const emailFromRaw = read(env, "EMAIL_FROM");
+  if (emailTransport === "smtp") {
+    if (smtpUrl === undefined) {
+      problems.push('SMTP_URL is required when EMAIL_TRANSPORT="smtp" (smtp://user:password@host:587)');
+    } else {
+      url("SMTP_URL", smtpUrl, ["smtp:", "smtps:"], "use smtp:// or smtps://");
+    }
+    if (emailFromRaw === undefined) {
+      problems.push(
+        `EMAIL_FROM is required when EMAIL_TRANSPORT="smtp": the default ${DEFAULT_EMAIL_FROM} is not a deliverable address`,
+      );
+    } else if (!/[^@\s]@[^@\s]/.test(emailFromRaw)) {
+      // Deliberately shallow - "Name <a@b>" and "a@b" both have to pass, and RFC 5322 is
+      // not a thing to reimplement here. It catches the shapes that are certainly wrong.
+      problems.push(`EMAIL_FROM="${emailFromRaw}" is not an email address`);
+    }
+  }
+
+  // --- browser bundle ----------------------------------------------------------------
+
+  // A missing *default* bundle is a supported API-only deployment (PR #23), so it is not
+  // checked here at all - app.ts degrades and logs. An explicitly set WEB_ROOT is an
+  // operator saying "the bundle is here"; if it is not, that is a typo worth refusing.
+  const webRootRaw = read(env, "WEB_ROOT");
+  if (webRootRaw !== undefined && !isDirectory(resolve(webRootRaw))) {
+    problems.push(
+      `WEB_ROOT="${webRootRaw}" is not a directory. Unset it to serve the bundle the ` +
+        "image builds, or to run API-only",
+    );
+  }
+  const webRoot = webRootRaw ?? options.defaultWebRoot;
+
+  // --- optional dependencies ---------------------------------------------------------
+
+  const redisUrl = read(env, "REDIS_URL");
+  if (redisUrl !== undefined) url("REDIS_URL", redisUrl, ["redis:", "rediss:"], "use redis:// or rediss://");
+
+  const stunUrl = read(env, "STUN_URL");
+  const turnUrl = read(env, "TURN_URL");
+  const turnTlsUrl = read(env, "TURN_TLS_URL");
+  const turnSecret = read(env, "TURN_SECRET");
+  const turnTtlSeconds = integer("TURN_TTL_SECONDS", 3600);
+  if (stunUrl !== undefined) url("STUN_URL", stunUrl, ["stun:", "stuns:"], "use stun:host:port", "opaque");
+  if (turnUrl !== undefined) url("TURN_URL", turnUrl, ["turn:", "turns:"], "use turn:host:port", "opaque");
+  if (turnTlsUrl !== undefined) url("TURN_TLS_URL", turnTlsUrl, ["turns:"], "use turns:host:port", "opaque");
+  // GET /ice-servers only issues TURN credentials when both are present, so half a TURN
+  // configuration is a relay quietly serving STUN-only to clients behind symmetric NAT.
+  if (turnUrl !== undefined && turnSecret === undefined) {
+    problems.push("TURN_SECRET is required when TURN_URL is set, or no TURN credentials are issued");
+  }
+  if (turnSecret !== undefined && turnUrl === undefined) {
+    problems.push("TURN_URL is required when TURN_SECRET is set, or the secret is never used");
+  }
+  if (turnTlsUrl !== undefined && turnUrl === undefined) {
+    problems.push("TURN_URL is required when TURN_TLS_URL is set; the TLS URL is offered alongside it");
+  }
+
+  // Applied on first boot only, and only while the users table is empty - so a wrong
+  // value is not a login failure anyone can retry, it is an admin account nobody holds
+  // the key to, occupying the slot the real admin needed. Refusing it also catches
+  // .env.example's placeholder being copied through unedited.
+  const bootstrapAdminPublicKey = read(env, "CADRE_BOOTSTRAP_ADMIN_PUBKEY")?.trim();
+  if (bootstrapAdminPublicKey !== undefined && !BASE64_ED25519_KEY.test(bootstrapAdminPublicKey)) {
+    problems.push(
+      `CADRE_BOOTSTRAP_ADMIN_PUBKEY="${bootstrapAdminPublicKey}" is not a base64 ed25519 public ` +
+        "key (32 bytes). Comment it out to seed no admin; deploy/README.md prints a keypair",
+    );
+  }
+
+  const s3Endpoint = read(env, "S3_ENDPOINT");
+  const s3AccessKey = read(env, "S3_ACCESS_KEY_ID");
+  const s3Secret = read(env, "S3_SECRET_ACCESS_KEY");
+  const s3Bucket = read(env, "S3_BUCKET");
+  const s3Region = read(env, "S3_REGION") ?? DEFAULT_S3_REGION;
+  const archiveUrlTtl = integer("ARCHIVE_URL_TTL", DEFAULT_ARCHIVE_URL_TTL);
+  // The cap is load-bearing: `setInterval` holds its delay in a 32-bit int and clamps a
+  // larger one to 1ms, so an "every 30 days" sweep would instead run continuously.
+  const archiveGcIntervalMs = integer("ARCHIVE_GC_INTERVAL_MS", DEFAULT_ARCHIVE_GC_INTERVAL_MS, { max: MAX_TIMER_MS });
+  const archiveUnconfirmedTtlMs = integer("ARCHIVE_UNCONFIRMED_TTL_MS", DEFAULT_ARCHIVE_UNCONFIRMED_TTL_MS, {
+    max: MAX_TIMER_MS,
+  });
+  if (s3Endpoint !== undefined) url("S3_ENDPOINT", s3Endpoint, ["http:", "https:"], "use http:// or https://");
+  const s3Parts: Array<[string, string | undefined]> = [
+    ["S3_ACCESS_KEY_ID", s3AccessKey],
+    ["S3_SECRET_ACCESS_KEY", s3Secret],
+    ["S3_BUCKET", s3Bucket],
+  ];
+  const s3Missing = s3Parts.filter(([, value]) => value === undefined).map(([name]) => name);
+  const archiveConfigured = s3Missing.length === 0;
+  if (s3Missing.length > 0 && s3Missing.length < s3Parts.length) {
+    // Previously the relay just skipped archive storage, so a one-line typo turned
+    // transcript archival off with no message anywhere.
+    problems.push(
+      `archive storage is partly configured: ${s3Missing.join(", ")} ${s3Missing.length === 1 ? "is" : "are"} missing. ` +
+        "Set all of S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_BUCKET, or none of them",
+    );
+  }
+
+  if (problems.length > 0) throw new RelayConfigError(problems);
+
+  return {
+    port,
+    jwtSecret: jwtSecret as string,
+    databaseUrl: databaseUrl as string,
+    redisUrl,
+    webBaseUrl,
+    webRoot,
+    requireEmailVerification,
+    emailTransport,
+    emailFrom: emailFromRaw ?? DEFAULT_EMAIL_FROM,
+    smtpUrl,
+    accessTokenTtlSeconds,
+    refreshTokenTtlSeconds,
+    bootstrapAdminPublicKey,
+    ice: { stunUrl, turnUrl, turnTlsUrl, turnSecret, turnTtlSeconds },
+    archive: archiveConfigured
+      ? {
+          endpoint: s3Endpoint,
+          region: s3Region,
+          accessKeyId: s3AccessKey as string,
+          secretAccessKey: s3Secret as string,
+          bucket: s3Bucket as string,
+          urlTtlSeconds: archiveUrlTtl,
+          gcIntervalMs: archiveGcIntervalMs,
+          unconfirmedTtlMs: archiveUnconfirmedTtlMs,
+        }
+      : undefined,
+  };
+}
