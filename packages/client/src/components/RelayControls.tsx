@@ -1,47 +1,40 @@
 import { useState } from "react";
-import { generateSigningKeyPair } from "@cadre/crypto";
 import { useController, useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
+import { selectActiveRelayAccount } from "../store/context.js";
 import { RelayOnlySwitch } from "./RelayOnlySwitch.js";
 import { SharePanel } from "./SharePanel.js";
 import { Button } from "./ui/button.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
-/** Relay onboarding + machine roster. fetchImpl is a test seam. */
+/**
+ * Relay-only switch, machine roster and per-machine sharing for the **active** relay account.
+ * `fetchImpl` is a test seam, threaded to `SharePanel`.
+ *
+ * Not a sign-in surface. It used to fall back to a relay-URL / invite-code / display-name join
+ * form that POSTed to `/enroll/user` - a route the relay does not serve, because user invite
+ * codes were retired (`POST /invites` answers 410 for `kind: "user"`). Submitting it could only
+ * ever render `enroll failed (404)`. The form is removed rather than rebuilt on the device flow:
+ * the local-mode UX design already ruled it "superseded by the rail sign-in affordance" (D6 -
+ * exactly one relay entry point), and `LoginPanel` is that entry point, including the recovery-code
+ * provisioning a second implementation would have to duplicate or silently skip.
+ */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const account = useSessionState(selectActiveRelayAccount);
   const machines = useSessionState((s) => s.machines);
-  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
-  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
-  const setActiveScope = useSessionState((s) => s.setActiveScope);
+  // `ConnectionBar` mounts this whenever *any* account exists, while everything below acts on the
+  // *active* one, so "no active account" splits in two: signed in but looking at a workspace this
+  // account does not cover, or not signed in at all. They need different advice - telling a
+  // signed-in user to sign in is the same species of lie as the form that 404ed.
+  //
+  // Three states reach the first message, which is why it says "pick or add" rather than naming a
+  // workspace that may not exist: the active context is local; it is a relay whose account was
+  // signed out from under it (`removeRelayAccount` drops the account and its pins but leaves the
+  // context, and `AppShell`'s login gate covers only the editor pane, so this popover stays
+  // reachable); or an account is persisted with no workspace pinned yet, where the rail offers `+`
+  // and nothing to pick.
+  const hasAnyRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
   const controller = useController();
-  const [relayUrl, setRelayUrl] = useState("");
-  const [code, setCode] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [error, setError] = useState<string>();
   const [sharingMachineId, setSharingMachineId] = useState<string>();
-
-  async function join() {
-    setError(undefined);
-    const doFetch = fetchImpl ?? fetch;
-    const url = relayUrl.replace(/\/$/, "");
-    const keyPair = generateSigningKeyPair();
-    try {
-      const res = await doFetch(`${url}/enroll/user`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, publicKey: keyPair.publicKey, displayName }),
-      });
-      if (!res.ok) throw new Error(`enroll failed (${res.status})`);
-      const { userId } = (await res.json()) as { userId: string };
-      const account: PersistedRelayAccount = { relayUrl: url, userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey, displayName };
-      addRelayAccount(account);
-      ensureContextForAccount(account);
-      setActiveScope({ contextId: account.relayUrl });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
 
   return (
     <Popover>
@@ -98,19 +91,16 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
             </ul>
           </>
         ) : (
-          <form
-            className="flex flex-col gap-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void join();
-            }}
-          >
-            <input className="rounded-md border border-border bg-background px-2 py-1 text-xs" placeholder="relay url" value={relayUrl} onChange={(event) => setRelayUrl(event.target.value)} />
-            <input className="rounded-md border border-border bg-background px-2 py-1 text-xs" placeholder="invite code" value={code} onChange={(event) => setCode(event.target.value)} />
-            <input className="rounded-md border border-border bg-background px-2 py-1 text-xs" placeholder="display name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-            <Button type="submit" size="sm">Join</Button>
-            {error ? <span className="text-xs text-destructive">{error}</span> : null}
-          </form>
+          <div className="flex flex-col gap-1 text-xs">
+            <p className="font-medium">
+              {hasAnyRelayAccount ? "No relay account for this workspace" : "Not signed in to a relay"}
+            </p>
+            <p className="text-muted-foreground">
+              {hasAnyRelayAccount
+                ? "Machines, sharing and relay-only mode belong to a relay workspace. Pick or add one in the sidebar."
+                : "Sign in from the foot of the sidebar to connect this desktop to a relay."}
+            </p>
+          </div>
         )}
       </PopoverContent>
     </Popover>

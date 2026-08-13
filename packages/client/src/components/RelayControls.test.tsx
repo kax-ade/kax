@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { createSessionStore } from "../store/store.js";
@@ -84,20 +84,70 @@ function activateRelayAccount(store: ReturnType<typeof createSessionStore>, acco
 describe("RelayControls", () => {
   beforeEach(() => localStorage.clear());
 
-  it("shows the login form when no relay user is configured and enrolls on submit", async () => {
+  // The join form POSTed to `/enroll/user`, a route the relay does not serve (user invite codes
+  // were retired; `POST /invites` answers 410 for `kind: "user"`). Every submit could only ever
+  // produce `enroll failed (404)`, so the form is gone rather than merely re-pointed: sign-in is
+  // the rail's device flow, the app's single relay entry point (local-mode UX design, D6).
+  it("offers no invite-code join form, and makes no request, with no active relay account", async () => {
     const store = createSessionStore();
-    const enroll = vi.fn(async () => ({ ok: true, json: async () => ({ userId: "u-9" }) }));
-    renderWith(store, {}, { fetchImpl: enroll as unknown as typeof fetch });
-    fireEvent.click(screen.getByText(/relay/i));
-    fireEvent.change(screen.getByPlaceholderText(/relay url/i), { target: { value: "http://relay.test" } });
-    fireEvent.change(screen.getByPlaceholderText(/invite code/i), { target: { value: "AB12CD34EF" } });
-    fireEvent.change(screen.getByPlaceholderText(/display name/i), { target: { value: "Yihao" } });
-    fireEvent.click(screen.getByText(/^join$/i));
-    await waitFor(() => expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u-9"));
-    expect(enroll).toHaveBeenCalledWith(
-      "http://relay.test/enroll/user",
-      expect.objectContaining({ method: "POST" }),
-    );
+    const doFetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    renderWith(store, {}, { fetchImpl: doFetch as unknown as typeof fetch });
+    fireEvent.click(screen.getByRole("button", { name: /relay/i }));
+
+    expect(screen.queryByPlaceholderText(/invite code/i)).toBeNull();
+    expect(screen.queryByPlaceholderText(/relay url/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^join$/i })).toBeNull();
+    // Nothing in this state may reach the relay: the point of the fix is that no doomed
+    // request is issued at all.
+    expect(doFetch).not.toHaveBeenCalled();
+    expect(selectActiveRelayAccount(store.getState())).toBeUndefined();
+  });
+
+  it("points a signed-out user at the rail's sign in", async () => {
+    const store = createSessionStore();
+    renderWith(store);
+    fireEvent.click(screen.getByRole("button", { name: /relay/i }));
+    expect(screen.getByText(/not signed in to a relay/i)).toBeDefined();
+    expect(screen.getByText(/sign in from the foot of the sidebar/i)).toBeDefined();
+  });
+
+  // `RelayControls` is mounted whenever *any* account exists (`ConnectionBar`), but acts on the
+  // *active* one. Viewing the local context is therefore a no-active-account state in which
+  // "sign in" would be wrong advice - the user is already signed in.
+  it("tells a signed-in user on a non-relay workspace to switch workspaces", async () => {
+    const store = createSessionStore();
+    store.getState().addRelayAccount({
+      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y",
+    });
+    renderWith(store);
+    fireEvent.click(screen.getByRole("button", { name: /relay/i }));
+    expect(screen.getByText(/pick or add one in the sidebar/i)).toBeDefined();
+    // They are already signed in; repeating the rail's sign-in advice here would be its own lie.
+    expect(screen.queryByText(/sign in/i)).toBeNull();
+  });
+
+  /**
+   * Signing out of the *active* relay leaves its context behind - `removeRelayAccount` drops the
+   * account and its pins but not `contexts` - so `selectActiveRelayAccount` misses while
+   * `relayAccounts` is still non-empty. `AppShell`'s login gate covers only the editor pane, so
+   * this popover is still on screen and still has to say something true.
+   */
+  it("keeps its advice true when the active relay context outlives its account", async () => {
+    const store = createSessionStore();
+    const kept: PersistedRelayAccount = { relayUrl: "http://kept.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Kept" };
+    const signedOut: PersistedRelayAccount = { relayUrl: "http://gone.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Gone" };
+    store.getState().addRelayAccount(kept);
+    activateRelayAccount(store, signedOut);
+    store.getState().removeRelayAccount(signedOut.relayUrl);
+
+    // Precondition: a relay context is active, its account is gone, another account survives.
+    expect(store.getState().contexts.get(signedOut.relayUrl)?.kind).toBe("relay");
+    expect(selectActiveRelayAccount(store.getState())).toBeUndefined();
+
+    renderWith(store);
+    fireEvent.click(screen.getByRole("button", { name: /relay/i }));
+    expect(screen.getByText(/pick or add one in the sidebar/i)).toBeDefined();
+    expect(screen.queryByPlaceholderText(/invite code/i)).toBeNull();
   });
 
   it("shows the machine roster, capability chips, and connects fanout", async () => {
