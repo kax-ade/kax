@@ -183,3 +183,19 @@ export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string)
   const key = await deriveRecoveryKey(code, wrap.salt);
   return secretboxOpen({ nonce: wrap.nonce, ciphertext: wrap.ciphertext }, key);
 }
+
+/**
+ * Deterministic subkey: sha512(context || 0x00 || secret), truncated to the
+ * secretbox key length. The context tag domain-separates uses of one secret
+ * (the layout roaming key must not be the recovery signing key, spec §5); the
+ * 0x00 separator prevents a context/secret boundary ambiguity.
+ */
+export function deriveSubkey(secretB64: string, context: string): string {
+  const contextBytes = utf8ToBytes(context);
+  const secretBytes = b64decode(secretB64);
+  const material = new Uint8Array(contextBytes.length + 1 + secretBytes.length);
+  material.set(contextBytes, 0);
+  material[contextBytes.length] = 0;
+  material.set(secretBytes, contextBytes.length + 1);
+  return b64(nacl.hash(material).slice(0, nacl.secretbox.keyLength));
+}

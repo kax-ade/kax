@@ -9,6 +9,7 @@ import {
   deriveRecoveryKey,
   sealWithRecoveryCode,
   openWithRecoveryCode,
+  deriveSubkey,
 } from "./index.js";
 
 describe("codecs", () => {
@@ -127,5 +128,26 @@ describe("recovery code KDF", () => {
     expect(wrap.ciphertext).toBeTruthy();
     expect(await openWithRecoveryCode(wrap, code)).toEqual(usk);
     expect(await openWithRecoveryCode(wrap, generateRecoveryCode())).toBeNull();
+  });
+});
+
+describe("deriveSubkey", () => {
+  it("derives a deterministic 32-byte secretbox key from a secret and a context tag", () => {
+    const { secretKey } = generateSigningKeyPair();
+    const a = deriveSubkey(secretKey, "cadre.layout.v1");
+    expect(a).toBe(deriveSubkey(secretKey, "cadre.layout.v1"));
+    // usable as a secretbox key
+    const sealed = secretboxSeal("payload", a);
+    expect(secretboxOpen(sealed, a)).toBe("payload");
+  });
+
+  it("separates contexts and users", () => {
+    const { secretKey } = generateSigningKeyPair();
+    const other = generateSigningKeyPair().secretKey;
+    expect(deriveSubkey(secretKey, "cadre.layout.v1")).not.toBe(deriveSubkey(secretKey, "cadre.other.v1"));
+    expect(deriveSubkey(secretKey, "cadre.layout.v1")).not.toBe(deriveSubkey(other, "cadre.layout.v1"));
+    // cross-user: a key derived from another user's secret cannot open the box
+    const sealed = secretboxSeal("payload", deriveSubkey(secretKey, "cadre.layout.v1"));
+    expect(secretboxOpen(sealed, deriveSubkey(other, "cadre.layout.v1"))).toBeNull();
   });
 });
