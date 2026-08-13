@@ -45,6 +45,17 @@ export async function reloadWorkbenchForRestore(page: Page): Promise<void> {
 }
 
 async function persistWorkbenchState(page: Page): Promise<void> {
+  // `data-scenario-ready` says the scenario mounted, not that `WorkbenchBoot` has published the
+  // handle - the workbench comes up asynchronously behind it, which is why `registry.tsx` polls for
+  // `window.__cadreWorkbench` rather than assuming it. Without this wait the `!` below is a
+  // coin flip on a slow machine, and it lands as
+  //
+  //   TypeError: Cannot read properties of undefined (reading 'flush')
+  //     at persistWorkbenchState (e2e/_ready.ts)
+  //
+  // - a crash inside the helper, blamed on whichever restore test happened to draw the short
+  // straw. Seen on a windows-latest CI runner; never here.
+  await page.waitForFunction(() => window.__cadreWorkbench !== undefined);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await page.evaluate(() => window.__cadreWorkbench!.flush());
 }

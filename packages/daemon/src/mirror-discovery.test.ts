@@ -173,9 +173,16 @@ describe("MirrorDiscovery", () => {
   // The roster's answer to "when was this last worked on". `startedAt` is only when this daemon
   // first saw the file, which for a session a human has been in for hours is off by hours.
   it("dates a mirror from its transcript mtime, and advances it as the file grows", async () => {
+    // Whole seconds, not `Date.now() - n`. `utimes` hands the timestamp to the kernel as a float
+    // number of seconds, and most millisecond values are not exactly representable there: ask for
+    // .100 and ext4 stores 33.099999997, so `stat().mtimeMs` comes back a hair short and
+    // `new Date(mtimeMs)` truncates it to .099. That reds this assertion on Linux while passing on
+    // Windows, whose 100 ns filetimes happen to round the other way. Whole seconds are exact
+    // everywhere, and what this test is about is ordering, not sub-second fidelity.
+    const secondsAgo = (n: number) => new Date(Math.floor(Date.now() / 1000) * 1000 - n * 1000);
     const root = await tmpRoot();
     const path = await writeTranscript(root, "mtime-1", "/x");
-    const anHourAgo = new Date(Date.now() - 1000 * 60 * 60);
+    const anHourAgo = secondsAgo(60 * 60);
     await utimes(path, anHourAgo, anHourAgo);
     const { mgr } = makeManager();
     const disc = new MirrorDiscovery({
@@ -190,7 +197,7 @@ describe("MirrorDiscovery", () => {
     expect(summary()?.startedAt).toBe("T");
     expect(summary()?.modifiedAt).toBe(anHourAgo.toISOString());
 
-    const aMinuteAgo = new Date(Date.now() - 1000 * 60);
+    const aMinuteAgo = secondsAgo(60);
     await appendFile(path, JSON.stringify({ type: "user", cwd: "/x", sessionId: "mtime-1" }) + "\n");
     await utimes(path, aMinuteAgo, aMinuteAgo);
     await disc.scanOnce();
@@ -200,13 +207,13 @@ describe("MirrorDiscovery", () => {
 
     // A rewrite that does not grow the file is still work; and a timestamp that goes backwards
     // (a restore, a clock correction) must not walk the row back.
-    const halfAMinuteAgo = new Date(Date.now() - 1000 * 30);
+    const halfAMinuteAgo = secondsAgo(30);
     await utimes(path, halfAMinuteAgo, halfAMinuteAgo);
     await disc.scanOnce();
     await flush();
     expect(summary()?.modifiedAt).toBe(halfAMinuteAgo.toISOString());
 
-    const longAgo = new Date(Date.now() - 1000 * 60 * 10);
+    const longAgo = secondsAgo(60 * 10);
     await utimes(path, longAgo, longAgo);
     await disc.scanOnce();
     await flush();

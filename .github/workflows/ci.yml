@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Only the newest commit on a ref has a result anyone acts on; older runs are
+# cancelled rather than left to finish against code nobody will merge.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs, not tags: a tag is a movable pointer, so
+# `@v4` silently re-points at whatever the action author pushes next. The
+# trailing comment is the tag that SHA carried when it was pinned - update both
+# together.
+jobs:
+  node:
+    name: node (build, typecheck, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # pnpm must be installed *before* setup-node: setup-node's `cache: pnpm`
+      # resolves the store by shelling out to `pnpm store path`, which fails if
+      # the CLI is not on PATH yet.
+      #
+      # No `version:` input on purpose - pnpm/action-setup reads
+      # `packageManager` from package.json, so pnpm 11.5.2 stays pinned in
+      # exactly one place and cannot drift away from what developers run.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      # `engines.node` and CONTRIBUTING.md both declare Node >= 22, so CI
+      # gates on that floor rather than on whatever is newest. See the note on
+      # the test step for what happens on Node 26.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
+      # concurrency bound is load-bearing rather than cosmetic.
+      #
+      # Unbounded, pnpm starts all eight package test scripts at once and each
+      # one spawns a Vitest worker thread per core - 8 x 31 threads on a 32-core
+      # box. Measured on Node 26.2.0, six consecutive unbounded runs of the full
+      # suite produced two hard crashes with every test passing:
+      #
+      #   run 2  @cadre/protocol, after "257 passed":
+      #          FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal
+      #          at cjsPreparseModuleExports (esm/translators); exit 134
+      #   run 6  @cadre/transport, during collection: access violation.
+      #          pnpm reported `Exit status 3221225477` (0xC0000005); the
+      #          calling shell rendered the same death as SIGSEGV / 139
+      #
+      # Both aborts are inside Node's own ESM/CJS translation path during module
+      # loading, not inside a test - which is why the run dies with a green
+      # summary and no failing case to point at. Six consecutive bounded runs
+      # were clean. Serialising the packages costs ~15s locally (58s vs 43s) and
+      # buys back a deterministic suite for developers as well as for CI, so the
+      # bound lives in the root script instead of being a CI-only flag.
+      - name: Test
+        run: pnpm test
+
+  rust:
+    name: rust (tauri shell)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/client/src-tauri
+    env:
+      # Debug info is the bulk of a Rust target dir and nothing here reads a
+      # backtrace symbol; dropping it shrinks the cache and the compile. Both
+      # profiles are needed: `cargo test` builds the test targets with the
+      # `test` profile but its dependencies - which are nearly all of the
+      # bytes - with `dev`. Verified by diffing `cargo test --no-run -v`: with
+      # only `TEST` set, serde_json still compiles with full debug info.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      # Incremental artifacts are worthless across runs and only bloat the cache.
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      # rust-cache rather than a hand-rolled actions/cache over `~/.cargo` and
+      # `target`. Two reasons, both about the cache staying useful:
+      #   - it prunes `target` down to dependency artifacts, so the entry stays
+      #     in the hundreds of MB instead of shipping a multi-GB Tauri build
+      #     tree into a 10 GB repo-wide quota on every lockfile bump;
+      #   - its key includes the rustc version and the profile-shaping env
+      #     above, not just Cargo.lock. A plain lockfile key would report an
+      #     exact hit after a toolchain bump, and actions/cache never *saves*
+      #     on an exact hit - so the rebuild would silently repeat every run.
+      # `workspaces` is relative to the workspace root; `defaults.run` does not
+      # apply to `uses:` steps.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: packages/client/src-tauri
+
+      # Windows rather than Linux, deliberately. Three of the 26 tests are
+      # `#[cfg(windows)]` and they are the security-relevant ones -
+      # `reveal.rs` rejecting 8.3 short names, UNC/device paths and verbatim
+      # prefixes that escape the state dir. On ubuntu they would silently not
+      # run, and a green tick would mean less than it appears to. Windows also
+      # needs no webkit2gtk apt incantation, so the job stays honest.
+      #
+      # No `pnpm build` first: `frontendDist` points at `../dist`, but
+      # tauri-build only requires it for a real bundle, so `cargo test` is
+      # independent of the JS side (verified by running it with dist removed
+      # and the build script forced to re-run).
+      - name: Test
+        run: cargo test --locked
+
+  # Windows, not ubuntu, and this is a finding rather than a preference.
+  #
+  # The first run of this workflow put the suite on ubuntu-latest: 115 passed,
+  # 88 failed, and every one of the 88 died the same way -
+  #
+  #   [cadre] the scenario page could not start the workbench
+  #   Error: path must be absolute: C:/work/cadre
+  #
+  # - thrown by `toUriPath` in src/workbench/fsProvider.ts. That function picks
+  # posix or Windows path rules from `detectWindows()`, which reads
+  # `navigator.platform`: the OS running the *UI*. The paths it converts come
+  # from the daemon, i.e. the OS running the *session*. Under Chromium on Linux
+  # the scenario fixtures' `C:/work/cadre` takes the posix branch, has no
+  # leading "/", and throws, so the workbench never boots and everything
+  # downstream times out.
+  #
+  # That is a real product defect, not a fixture quirk - a Linux or macOS
+  # client attached to a Windows machine hits it for every session - and it is
+  # tracked in #33. It cannot be fixed here: the protocol has no field for a
+  # machine's path flavour, so there is nothing yet to thread through. Nothing
+  # is skipped or retried to get this green; the full 205 tests run, on the
+  # platform whose semantics the fixtures encode. Move this back to
+  # ubuntu-latest when #33 lands.
+  e2e:
+    name: client e2e (playwright)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Pin where Playwright unpacks Chromium so the cache path is one literal
+      # instead of `~/.cache/ms-playwright` on Linux and `%LOCALAPPDATA%` here.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # A separate job from `node`, not a step in it: the browser download and
+      # the 2.5-minute suite would otherwise sit in front of the fast
+      # build/typecheck/test signal, and its cache key has nothing in common
+      # with the pnpm store. Same workflow, though - it gates a PR exactly like
+      # the unit suite does, and splitting it into its own file would hide that.
+      #
+      # The full build is required, not just the workspace dependencies: the
+      # scenarios server is vite in dev mode, but `app-boot`, `csp`,
+      # `shell-terminal` and `terminal-entry` serve `packages/client/dist`
+      # through `e2e/_dist-server.ts`.
+      - name: Build
+        run: pnpm build
+
+      # Keyed on the Playwright version, not on a hash of pnpm-lock.yaml: the
+      # browser bundle is several hundred MB and its contents depend on
+      # Playwright alone, so a lockfile hash would mint a fresh copy every
+      # time any unrelated dependency moved.
+      - name: Resolve Playwright version
+        id: playwright
+        shell: bash
+        run: echo "version=$(pnpm --filter @cadre/client exec playwright --version | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .playwright-browsers
+          key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
+
+      # No `--with-deps`: that flag exists to apt-install shared libraries on
+      # Linux and does nothing for a Windows runner. A cache hit makes this a
+      # no-op; a miss downloads Chromium into the pinned path above.
+      - name: Install Chromium
+        run: pnpm --filter @cadre/client exec playwright install chromium
+
+      # `reuseExistingServer` is off under CI (playwright.config.ts), so
+      # Playwright starts its own vite on port 3100 and the worktree port
+      # collision that makes this unreliable locally cannot happen here.
+      - name: Test
+        run: pnpm --filter @cadre/client test:e2e
+
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-report
+          path: |
+            packages/client/playwright-report
+            packages/client/test-results
+          retention-days: 7

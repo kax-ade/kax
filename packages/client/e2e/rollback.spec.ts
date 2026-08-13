@@ -221,10 +221,17 @@ test("a session payload from an unknown version is dropped, and the rest restore
 
   await gotoScenario(page, "workbench-shell");
 
-  const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
+  // `allInnerTexts()` is a **one-shot** read: it does not auto-wait, so a snapshot taken the moment
+  // the scenario reports ready can catch the strip before the editor part has restored into it and
+  // come back `[]`. That is how this failed on a CI runner - `file tab missing from ` with nothing
+  // after the "from". Waiting for the tab that must be there fixes the read without softening the
+  // check: an empty strip still fails, and `toBeVisible` additionally requires the tab to be shown
+  // rather than merely present in the DOM.
+  const tabStrip = page.locator(".tabs-container .tab");
   // The file tab is the proof that the restore ran at all rather than being
   // abandoned - "no tabs" would pass a weaker assertion for the wrong reason.
-  expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
+  await expect(tabStrip.filter({ hasText: "sample.ts" })).toBeVisible();
+  const tabs = await tabStrip.allInnerTexts();
   // And the unreadable session is gone rather than resurrected as an unknown
   // editor. `session-editor` is back only because `AppShell` opens the active
   // session on boot, which is a live open and not a restore.
@@ -233,9 +240,10 @@ test("a session payload from an unknown version is dropped, and the rest restore
   // Upgrade again: this run rewrote the memento with payloads it understands, so
   // the next one restores cleanly.
   await reloadWorkbench(page);
-  const after = await page.locator(".tabs-container .tab").allInnerTexts();
-  expect(after.some((text) => text.includes("sample.ts")), `file tab missing from ${after}`).toBe(true);
-  expect(after.some((text) => text.includes("session-editor")), `session tab missing from ${after}`).toBe(true);
+  // This is the read that actually came back empty on CI; both tabs are now waited for directly,
+  // which says the same thing the two `some(...)` assertions did and survives a slow restore.
+  await expect(tabStrip.filter({ hasText: "sample.ts" })).toBeVisible();
+  await expect(tabStrip.filter({ hasText: "session-editor" })).toBeVisible();
   const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
   expect(active?.typeId === SESSION_TYPE_ID || active?.resource?.includes("sample.ts")).toBe(true);
 });
