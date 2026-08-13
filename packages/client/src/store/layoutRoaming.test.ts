@@ -31,7 +31,7 @@ function roamingHarness(routes: Record<string, { status: number; body?: unknown 
   });
   const roaming = createLayoutRoaming({
     relayUrl: "https://relay",
-    token: "jwt",
+    getToken: async () => "jwt",
     workspaceId: "ws-1",
     usk,
     fetchFn: fetchFn as unknown as typeof fetch,
@@ -128,7 +128,7 @@ describe("layout roaming", () => {
     });
     const roaming = createLayoutRoaming({
       relayUrl: "https://relay",
-      token: "jwt",
+      getToken: async () => "jwt",
       workspaceId: "ws-1",
       usk,
       fetchFn: fetchFn as unknown as typeof fetch,
@@ -165,7 +165,7 @@ describe("layout roaming", () => {
     });
     const roaming = createLayoutRoaming({
       relayUrl: "https://relay",
-      token: "jwt",
+      getToken: async () => "jwt",
       workspaceId: "ws-1",
       usk,
       fetchFn: fetchFn as unknown as typeof fetch,
@@ -180,6 +180,78 @@ describe("layout roaming", () => {
     roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: "T1" });
     await vi.waitFor(() => {
       expect(methods.filter((m) => m === "PUT")).toHaveLength(1);
+    });
+  });
+
+  it("push refuses a noUpload bucket itself (spec §7 foreign guard)", async () => {
+    const { roaming, calls } = roamingHarness({}); // 404 → gate open
+    await roaming.prefetch(["org:p1"]);
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: "T1", noUpload: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  });
+
+  it("a GET 500 keeps the gate closed — push refused", async () => {
+    const { roaming, calls } = roamingHarness({
+      "GET https://relay/workspaces/ws-1/projects/p1/layout": { status: 500 },
+    });
+    await roaming.prefetch(["org:p1"]);
+    expect(roaming.resolveRemote("org:p1")).toBeUndefined();
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: null });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  });
+
+  it("a PUT failure that is not a 409 warns and leaves the cache unchanged", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { roaming, calls } = roamingHarness({
+        "GET https://relay/workspaces/ws-1/projects/p1/layout": { status: 404 },
+        "PUT https://relay/workspaces/ws-1/projects/p1/layout": { status: 500 },
+      });
+      await roaming.prefetch(["org:p1"]);
+      roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: null });
+      await vi.waitFor(() => {
+        expect(calls.some((c) => c.method === "PUT")).toBe(true);
+      });
+      await vi.waitFor(() => {
+        expect(warn).toHaveBeenCalledWith("[cadre] layout push failed", 500);
+      });
+      expect(roaming.resolveRemote("org:p1")).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("after a 409 whose refetch fails, the gate stays open and a later push retries", async () => {
+    let gets = 0;
+    const methods: string[] = [];
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      methods.push(method);
+      if (method === "GET") {
+        gets += 1;
+        if (gets === 1) return { ok: false, status: 404, json: async () => ({}) } as Response; // prefetch: gate opens
+        throw new Error("network"); // the 409-triggered refetch fails
+      }
+      return { ok: false, status: 409, json: async () => ({ updatedAt: "T9" }) } as Response;
+    });
+    const roaming = createLayoutRoaming({
+      relayUrl: "https://relay",
+      getToken: async () => "jwt",
+      workspaceId: "ws-1",
+      usk,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    await roaming.prefetch(["org:p1"]);
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: "T1" });
+    await vi.waitFor(() => {
+      expect(methods.filter((m) => m === "PUT")).toHaveLength(1);
+    });
+    await new Promise((r) => setTimeout(r, 10)); // let the failed refetch settle
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: "T1" });
+    await vi.waitFor(() => {
+      expect(methods.filter((m) => m === "PUT")).toHaveLength(2);
     });
   });
 
