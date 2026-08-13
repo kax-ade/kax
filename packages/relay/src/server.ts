@@ -81,6 +81,7 @@ const app = await buildApp({
   refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
   webBaseUrl: config.webBaseUrl,
   webRoot: config.webRoot,
+  trustProxy: config.trustProxy,
   online,
   advertisements,
   presence,

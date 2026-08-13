@@ -12,11 +12,21 @@
 name: cadre-dev
 
 services:
+  # The base stack keeps the relay off the host and reaches it through caddy (issue #5).
+  # Dev puts the plaintext port back, bound to the loopback interface: the point of this
+  # override is to talk to a relay you are editing, and a TLS terminator in front of a
+  # process that restarts on every keystroke is only ceremony. `127.0.0.1:` and not a
+  # bare `8787:` - docker publishes to 0.0.0.0 otherwise, which on a laptop means the
+  # dev relay is on the coffee-shop wifi.
   relay:
+    ports: ["127.0.0.1:8787:8787"]
     build:
       context: ..
       dockerfile: deploy/relay.dev.Dockerfile
     environment:
+      # Off, because the line above makes this relay directly reachable: anything that
+      # can talk to :8787 could otherwise set its own X-Forwarded-For and be believed.
+      TRUST_PROXY: "false"
       # No WEB_ROOT override: the default (packages/relay/dist/web) does not exist in a
       # source-only container, and the relay now degrades to API-only and logs that.
       # chokidar (under nodemon) polls instead of relying on inotify, which does
@@ -53,3 +63,15 @@ services:
   # not needed to exercise the relay API from the desktop app.
   coturn:
     profiles: ["turn"]
+
+  # Opt-in, because the loopback port above is what dev normally uses - but this is how
+  # the proxy gets exercised without a public domain, and it is the configuration the
+  # WebSocket evidence in deploy/README.md was measured against:
+  #
+  #   CADRE_RELAY_DOMAIN=localhost docker compose -f docker-compose.yml \
+  #     -f docker-compose.dev.yml --profile proxy up -d
+  #
+  # `localhost` needs no CADDY_TLS_DIRECTIVE: Caddy issues that name from its internal
+  # CA on its own. Expect a certificate warning - the CA is Caddy's, not a public one.
+  caddy:
+    profiles: ["proxy"]

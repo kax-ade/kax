@@ -1,7 +1,47 @@
 services:
+  # TLS terminator, and the only service that publishes a port (issue #5). See
+  # caddy/Caddyfile for the routing and for why Caddy rather than Traefik.
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"      # ACME HTTP-01 challenge + the HTTP->HTTPS redirect
+      - "443:443"
+      - "443:443/udp"  # HTTP/3, which Caddy serves by default
+    environment:
+      CADRE_RELAY_DOMAIN: ${CADRE_RELAY_DOMAIN}
+      CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE}
+      # Caddy's proxy transport is Go's, which reads HTTP_PROXY/HTTPS_PROXY from the
+      # environment - and Docker Desktop injects those into every container when the
+      # host has a system proxy configured. Without this, `relay` (a name that exists
+      # only on this compose network) is dialled through that external proxy and the
+      # site answers 502. Measured on a Windows host; the inherited NO_PROXY covered
+      # localhost and 127.0.0.1, neither of which the upstream is. Only the upstream is
+      # excluded, so ACME still goes out through the proxy on hosts that require it.
+      NO_PROXY: relay
+      no_proxy: relay
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # caddydata holds the issued certificates and the ACME account key, and losing it
+      # is not a slow-burn problem: Caddy re-issues from scratch on the next boot, and
+      # Let's Encrypt allows 5 certificates per name per week. A few `docker compose
+      # down -v` cycles is all it takes to be rate-limited out of your own relay.
+      - "caddydata:/data"
+      - "caddyconfig:/config"
+    # Start order only - deliberately *not* `condition: service_healthy`. That condition
+    # gates *startup*, so it would not stop a running caddy when the relay later went
+    # unhealthy; what it would do is keep caddy from ever starting on a cold start whose
+    # relay is unhealthy, taking the :80 ACME responder with it - so a stack restarted
+    # during an outage could fail to renew a certificate on top of being down. Caddy
+    # answering 502 while the relay boots is the truthful answer and costs nothing.
+    depends_on: [relay]
+    restart: unless-stopped
+
   relay:
     build: { context: .., dockerfile: deploy/relay.Dockerfile }
-    ports: ["8787:8787"]
+    # No `ports:` on purpose. The relay speaks plaintext HTTP and `cadre login` posts a
+    # password to it, so it is reachable only from the compose network - caddy above is
+    # the way in. `expose` publishes nothing; it documents the port for the proxy.
+    expose: ["8787"]
     # Every variable the relay reads is passed here, and every one of them is documented
     # in .env.example. An unset ${VAR} expands to an empty string, which the relay's
     # config loader treats as "not set" - so optional knobs can stay out of .env, while
@@ -14,6 +54,13 @@ services:
       RELAY_JWT_SECRET: ${RELAY_JWT_SECRET}
       CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
       RELAY_LOG_LEVEL: ${RELAY_LOG_LEVEL:-info}
+      # Defaults to `true` here, which is safe *because* of the missing `ports:` above:
+      # the only thing that can reach this container is caddy, so the X-Forwarded-For it
+      # sets is the only client address there is. Without it the rate limiter keys every
+      # request in the deployment on caddy's container IP - one shared 100/minute bucket
+      # for all users - and every request log line reads as coming from the proxy.
+      # Override it only if you put something else in front of caddy.
+      TRUST_PROXY: ${TRUST_PROXY:-true}
       # The public origin of this relay. Verification links and the device-flow page the
       # desktop app opens are built from it, so an unset value is fatal by design.
       WEB_BASE_URL: ${WEB_BASE_URL}
@@ -131,3 +178,5 @@ services:
 volumes:
   pgdata:
   miniodata:
+  caddydata:
+  caddyconfig:

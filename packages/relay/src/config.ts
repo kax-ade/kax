@@ -54,6 +54,21 @@ export interface RelayConfig {
    * a directory is rejected before we get here - that one is a typo, not a deployment.
    */
   webRoot: string;
+  /**
+   * What Fastify should believe about `X-Forwarded-For` (issue #5). `false` - the
+   * default - means the socket's peer address is the client address, which is right for
+   * a directly-reachable relay and wrong for one behind the compose stack's TLS
+   * terminator: there every request would be attributed to the proxy, collapsing the
+   * per-IP rate limit into a single shared bucket and reducing the request log to one
+   * repeated container address.
+   *
+   * `true` trusts the whole chain and is correct exactly when nothing but the proxy can
+   * reach the relay (no published port). A number trusts that many hops from the socket
+   * inward, and a list trusts named addresses or CIDRs; both are for topologies where
+   * the relay is reachable by something other than the proxy, in which case trusting
+   * everything would let any such caller name its own address.
+   */
+  trustProxy: boolean | number | string[];
   requireEmailVerification: boolean;
   emailTransport: "console" | "smtp";
   emailFrom: string;
@@ -101,6 +116,12 @@ const DEFAULT_PORT = 8787;
 const MAX_TIMER_MS = 2_147_483_647;
 /** 32 bytes of base64 or base64url: what the deploy README's keypair one-liner prints. */
 const BASE64_ED25519_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
+/**
+ * Ceiling on `TRUST_PROXY` as a hop count. Real deployments run one or two proxies; the
+ * bound exists so that an absurd number cannot become `Infinity` (see the parse below),
+ * which proxy-addr treats as "trust every hop".
+ */
+const MAX_TRUST_PROXY_HOPS = 10;
 
 /**
  * Compose expands an unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose
@@ -226,6 +247,51 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
         problems.push(`WEB_BASE_URL="${webBaseUrlRaw}" must not carry a query string or fragment`);
       } else {
         webBaseUrl = webBaseUrlRaw.trim().replace(/\/+$/, "");
+      }
+    }
+  }
+
+  // --- proxy awareness ---------------------------------------------------------------
+
+  // Deliberately defaults to `false`, the safe direction in both topologies: a relay
+  // behind a proxy that does not trust it rate-limits everyone as one client, which is
+  // visible and annoying, while a directly-reachable relay that *does* trust it lets any
+  // caller forge its own address and walk around the rate limit silently.
+  const trustProxyRaw = read(env, "TRUST_PROXY")?.trim();
+  let trustProxy: boolean | number | string[] = false;
+  if (trustProxyRaw !== undefined) {
+    const lowered = trustProxyRaw.toLowerCase();
+    if (lowered === "true" || lowered === "false") {
+      trustProxy = lowered === "true";
+    } else if (/^\d+$/.test(trustProxyRaw)) {
+      const hops = Number(trustProxyRaw);
+      // Both bounds are load-bearing, and the upper one is not hypothetical: the regex
+      // admits any number of digits, and `Number("1".repeat(400))` is `Infinity`, which
+      // proxy-addr reads as "trust every hop" - i.e. the widest possible setting arrived
+      // at by typing a number too big to mean anything. 0 is refused from the other end
+      // because it already has a spelling (`false`), and two spellings of the default
+      // means one of them looks configured.
+      if (hops < 1 || hops > MAX_TRUST_PROXY_HOPS) {
+        problems.push(
+          `TRUST_PROXY="${trustProxyRaw}" must be a hop count between 1 and ${MAX_TRUST_PROXY_HOPS}; ` +
+            'use "false" to trust no proxy',
+        );
+      } else {
+        trustProxy = hops;
+      }
+    } else {
+      // A comma-separated list of addresses or CIDRs, handed to Fastify as-is. Only the
+      // obviously-empty entries are rejected here: `proxy-addr` owns the address grammar
+      // (it accepts "loopback", "linklocal" and "uniquelocal" as well as IPs and CIDRs),
+      // and re-implementing that check here would reject values that work.
+      const entries = trustProxyRaw.split(",").map((entry) => entry.trim());
+      if (entries.some((entry) => entry.length === 0)) {
+        problems.push(
+          `TRUST_PROXY="${trustProxyRaw}" has an empty entry; use "true", "false", a hop ` +
+            'count, or a comma-separated list of addresses/CIDRs (e.g. "10.0.0.0/8")',
+        );
+      } else {
+        trustProxy = entries;
       }
     }
   }
@@ -371,6 +437,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     redisUrl,
     webBaseUrl,
     webRoot,
+    trustProxy,
     requireEmailVerification,
     emailTransport,
     emailFrom: emailFromRaw ?? DEFAULT_EMAIL_FROM,

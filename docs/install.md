@@ -410,14 +410,20 @@ cp .env.example .env      # then fill in real values
 docker compose up -d --build
 ```
 
-The relay lands on `:8787`; Postgres is published on `127.0.0.1:15433`; migrations run at
+The stack terminates TLS: `caddy` is the only service with a published port, and the relay
+lands on `https://<CADRE_RELAY_DOMAIN>` rather than a plaintext `:8787`. That needs a DNS
+name resolving to the host and inbound `:80` and `:443` — `:80` included, because it
+carries the ACME challenge. Postgres is published on `127.0.0.1:15433`; migrations run at
 boot. **`[unverified]`** — a relay was already running here, so the stack was not brought
-up from scratch for this guide. `deploy/README.md` is the reference, including generating
-the admin keypair, TURN setup, and `RELAY_LOG_LEVEL` for request logging.
+up from scratch for this guide, and no certificate has been issued by a public CA from
+this configuration. `deploy/README.md` is the reference, including generating the admin
+keypair, testing TLS without a domain, TURN setup, and `RELAY_LOG_LEVEL` for request
+logging.
 
-Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's public URL
-(the device-login page is built from it), and the image must be one that builds
-`@cadre/relay-web`, or `/device` 404s.
+Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's public
+`https://` URL and name the same host as `CADRE_RELAY_DOMAIN` (the device-login page is
+built from it), and the image must be one that builds `@cadre/relay-web`, or `/device`
+404s.
 
 Adding a person is self-serve: they register at the relay's `/register` page (or
 `POST /auth/register`) and sign in with 6a.

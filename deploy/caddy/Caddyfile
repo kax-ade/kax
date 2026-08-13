@@ -1,0 +1,55 @@
+# TLS terminator in front of the relay (issue #5).
+#
+# The relay speaks plaintext HTTP and no longer publishes a host port, so this is the
+# only way in. `cadre login` posts a password to /auth/login and gets a JWT back, and
+# `cadre login --key` posts a workspace auth key to /enroll/machine, so every one of
+# those requests used to cross the network in the clear.
+#
+# Caddy rather than Traefik: automatic HTTPS is the default here rather than a set of
+# labels, WebSocket upgrades need no annotation, and - the deciding one for a change
+# whose whole purpose is to reduce exposure - Caddy discovers nothing, so it needs no
+# bind mount of the Docker socket. Traefik's label-based discovery does, and handing
+# the internet-facing container root-equivalent control of the daemon to save a few
+# lines of routing config is a bad trade.
+
+{$CADRE_RELAY_DOMAIN} {
+	# Empty by default, and that default is the production path: with no `tls` directive
+	# Caddy provisions a publicly-trusted certificate over ACME for the name above.
+	#
+	# Set CADDY_TLS_DIRECTIVE=tls internal to sign with Caddy's own CA instead - the
+	# local-test path, for when there is no public DNS name and no reachable :80/:443
+	# (deploy/README.md, "Testing TLS without a domain"). CADRE_RELAY_DOMAIN=localhost
+	# needs no override: Caddy already routes localhost, *.localhost and bare IPs to the
+	# internal issuer on its own.
+	#
+	# The whole directive is the placeholder, not just its argument, because `tls` with
+	# an empty argument is a parse error ("wrong argument count or unexpected line
+	# ending after 'tls'") - so an unset variable has to erase the line, not blank it.
+	{$CADDY_TLS_DIRECTIVE}
+
+	# One upstream, everything to it: REST, the browser bundle (/, /login, /device) and
+	# socket.io (/socket.io/) are one Fastify server on one port, so splitting the routes
+	# here would only create a way for them to disagree.
+	#
+	# No `header_up` lines and no websocket matcher. Both are load-bearing omissions:
+	#
+	#  - Caddy sets X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host on every
+	#    proxied request already. Re-setting them by hand is how you end up appending to
+	#    the wrong one, or overwriting a client's real address with the proxy's.
+	#  - Caddy v2 hijacks the connection on any 101 response, so `Upgrade`/`Connection`
+	#    pass through untouched and a WebSocket stays open with no per-site config. The
+	#    v1-era `@websockets` matcher + `header_up Connection {>Connection}` recipe still
+	#    all over the internet is for Caddy 1 and is a no-op at best here.
+	#
+	# socket.io's HTTP long-polling transport also works through this: it is ordinary
+	# XHR, and Caddy streams proxied responses rather than buffering them. The relay
+	# offers both transports (`RELAY_SOCKET_OPTIONS` in packages/relay/src/live.ts), and
+	# a client that upgrades to WebSocket starts on polling - so a proxy that broke
+	# polling would break connection setup, not just the fallback.
+	#
+	# No `request_body max_size` either. The relay caps a socket message at 1 MiB
+	# (`MAX_RELAY_SOCKET_MESSAGE_BYTES`), which on the polling transport arrives as a POST
+	# body of about that size; Caddy does not limit request bodies unless told to, so the
+	# relay's own ceiling stays the only one and there is no second limit to drift from it.
+	reverse_proxy relay:8787
+}

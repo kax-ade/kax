@@ -1,23 +1,232 @@
 # CADRE self-host stack
 
-Four services: `relay` (auth + registry + signaling + TURN credentials),
-`postgres`, `redis` (used from Phase 0c), and `coturn` (active in Phase 4).
+Five services: `caddy` (TLS termination), `relay` (auth + registry + signaling + TURN
+credentials), `postgres`, `redis` (used from Phase 0c), and `coturn` (active in Phase 4).
 
 The relay consumes `REDIS_URL` for cross-node presence and room fan-out via the
 socket.io Redis adapter, and degrades to single-node in-memory presence when unset.
 
+**`caddy` is the only service published to a public interface.** The relay speaks
+plaintext HTTP and has no host binding at all; postgres and minio publish to `127.0.0.1`
+for local tooling, and coturn uses host networking because TURN needs the real
+interfaces. See [TLS](#tls) for what that needs from you before the stack will come up
+usefully.
+
+## Prerequisites
+
+Beyond Docker, TLS termination needs two things that are not in this repo:
+
+- **A DNS name that resolves to this host**, set as `CADRE_RELAY_DOMAIN`. Caddy asks a
+  public CA for a certificate for that exact name, and the CA checks the claim by
+  connecting to it.
+- **Inbound `:80` and `:443` reachable from the internet.** `:443` is where the relay is
+  served and `:80` carries the ACME HTTP-01 challenge and the HTTP→HTTPS redirect. Only
+  `:443` is strictly load-bearing for issuance - Caddy falls back to the TLS-ALPN-01
+  challenge on `:443` when HTTP-01 cannot complete - but open both unless you have a
+  reason not to: you lose the redirect otherwise, and TLS-ALPN-01 becomes a single point
+  of failure for renewal.
+
+Neither applies if you are only testing locally; see
+[Testing TLS without a domain](#testing-tls-without-a-domain).
+
 ## Run
 
-1. `cp .env.example .env` and fill in real values. Generate the admin keypair
-   and print its public key:
+1. `cp .env.example .env` and fill in real values - `CADRE_RELAY_DOMAIN` and
+   `WEB_BASE_URL` are the two this section depends on, and they name the same host.
+   Generate the admin keypair and print its public key:
    `node -e "const n=require('tweetnacl');const k=n.sign.keyPair();console.log('pub:',Buffer.from(k.publicKey).toString('base64'));console.log('sec:',Buffer.from(k.secretKey).toString('base64'))"`
    Keep the secret key safe - it is your admin identity.
 2. `docker compose up -d --build`
-3. Relay: `http://<host>:8787`; Postgres bound to `127.0.0.1:15433` for local
+3. Relay: `https://<CADRE_RELAY_DOMAIN>`; Postgres bound to `127.0.0.1:15433` for local
    tooling (5432 is often taken by a native Postgres); coturn serves STUN/TURN
    for Phase 4 signaling.
 
 Migrations run automatically on relay start (`prisma migrate deploy`).
+
+## TLS
+
+`cadre login` posts a password to `/auth/login` and gets a JWT back, and
+`cadre login --key` posts a workspace auth key to `/enroll/machine`. Those are
+credentials on the wire, so the stack terminates TLS in front of the relay and the relay
+itself publishes no host port (issue #5).
+
+**Caddy, not Traefik.** Three reasons, in order of weight:
+
+- Automatic HTTPS is the default rather than a configuration: a hostname and an upstream
+  is the whole file. Traefik needs a static config, a dynamic config, a certresolver and
+  a label on every routed service to reach the same place.
+- **Caddy needs no access to the Docker socket.** Traefik's label-based discovery is
+  driven by a bind mount of `/var/run/docker.sock`, which is root-equivalent control of
+  the host daemon, handed to the one container that is exposed to the internet. On a
+  change whose entire purpose is to reduce exposure, that is the wrong direction.
+- WebSocket upgrades need no per-route configuration, which matters here because the
+  relay is not a plain REST service (below).
+
+Caddy also has a local CA built in, which is what makes the no-domain path below
+possible without a second tool.
+
+### What goes through the proxy
+
+Everything on one upstream: REST, the browser bundle (`/`, `/login`, `/device`) and
+**socket.io** (`/socket.io/`) are one Fastify server on one port.
+
+socket.io is the part worth being careful about - registry, presence and frame
+forwarding all ride it, and the relay offers both of its transports
+(`RELAY_SOCKET_OPTIONS` in `packages/relay/src/live.ts`). A client starts on long-polling and
+upgrades, so a proxy that broke polling would break connection setup rather than just a
+fallback. Caddy v2 hijacks the connection on any `101 Switching Protocols` and streams
+proxied responses instead of buffering them, so both work with no `@websockets` matcher
+and no `header_up Connection` lines - the Caddy **v1** recipe still circulating for this
+is a no-op here. `deploy/caddy/Caddyfile` says the same thing at the line that omits it.
+
+Verified, not assumed - see [What was and was not
+verified](#what-was-and-was-not-verified).
+
+### Testing TLS without a domain
+
+Set `CADRE_RELAY_DOMAIN=localhost` and Caddy signs with its own CA - localhost,
+`*.localhost` and bare IPs are routed to the internal issuer automatically, with no
+ACME round trip and no public DNS. The dev override wires this up:
+
+```
+cd deploy
+CADRE_RELAY_DOMAIN=localhost \
+  docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile proxy up -d
+curl -k https://localhost/health
+```
+
+`-k`, or `--cacert` pointed at Caddy's root, because the certificate is signed by a CA
+nothing trusts yet:
+
+```
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+curl --cacert ./caddy-root.crt https://localhost/health
+```
+
+For a name that is *not* localhost - a LAN hostname such as `cadre.lan` - Caddy would
+try public ACME and fail, so name the issuer explicitly in `.env`:
+
+```
+CADRE_RELAY_DOMAIN=cadre.lan
+CADDY_TLS_DIRECTIVE=tls internal
+```
+
+`CADDY_TLS_DIRECTIVE` holds the whole directive rather than just its argument because
+`tls` with an empty argument is a Caddyfile parse error, so an unset variable has to
+erase the line rather than blank it. Empty - the default - is the production setting.
+
+### Certificates are state
+
+`caddydata` holds the issued certificates *and* the ACME account key. Losing it is not a
+slow-burn problem: Caddy re-issues from scratch on the next boot, and Let's Encrypt
+allows 5 certificates per name per week. A few `docker compose down -v` cycles is enough
+to be rate-limited out of your own relay for a week. Back the volume up, or at minimum
+do not pass `-v` to `down` out of habit.
+
+### The relay behind a proxy
+
+Two things follow from the relay no longer seeing clients directly, and
+`docker-compose.yml` sets `TRUST_PROXY=true` for both:
+
+- **The rate limiter keys on `request.ip`.** Untrusted, that is Caddy's container
+  address for every request in the deployment - so the 100/minute limit becomes a single
+  bucket shared by all users rather than one per client.
+- **So does the request log.** `remoteAddress` in every record would read as the same
+  container address, which is no help to anyone investigating anything.
+
+`TRUST_PROXY` defaults to `false` in the relay itself, and that asymmetry is deliberate:
+believing `X-Forwarded-For` is only safe when the caller cannot have written it. Two
+things make it safe here, and it is worth being precise about which does the work.
+
+**Caddy replaces the header rather than appending to it.** An incoming
+`X-Forwarded-For` from an untrusted peer is discarded and rewritten with that peer's
+address, so a public client that sends `X-Forwarded-For: 1.2.3.4` does not get to choose
+its own rate-limit key. Measured: that request is attributed to the real client address,
+not to `1.2.3.4`. This is what makes `true` - rather than a hop count - correct here.
+
+**`expose` is documentation, not an ACL.** It is worth saying plainly, because the
+tempting version of this paragraph is "nothing but Caddy can reach the relay" and that is
+not true: the relay has no *host* binding, but every container on the compose network can
+open `relay:8787` directly, and one that did could set any `X-Forwarded-For` it liked.
+That is a much weaker threat than the open internet - it needs a container on this
+network already - but the trust boundary is the network, not the proxy.
+
+**Putting something else in front of Caddy takes more than changing this setting.** A CDN
+or an outer load balancer is an untrusted peer as far as Caddy is concerned, so Caddy
+discards the client address it forwarded and writes the CDN's - and once that has
+happened no relay-side setting can recover it, which would make the CDN the rate-limit
+key for all of its users. Configure Caddy's own `trusted_proxies` first, then narrow
+`TRUST_PROXY` to a hop count or an address list to match.
+
+Leave it `false` for a relay that is directly reachable, where trusting the header would
+let any caller choose its own rate-limit key.
+
+### What was and was not verified
+
+Measured against a live stack (`CADRE_RELAY_DOMAIN=localhost`, Caddy's internal CA, the
+production `relay.Dockerfile` image):
+
+- `docker compose config` parses, and `caddy validate` adapts the Caddyfile in both the
+  ACME and `tls internal` modes.
+- **The plaintext port is gone.** `docker compose ps` shows the relay as `8787/tcp` with
+  no host binding, and `curl http://localhost:8787/health` from the host fails to
+  connect while the relay answers on `127.0.0.1:8787` *inside* its own container.
+- `GET /health` returns `200 {"status":"ok",...}` over HTTPS through Caddy, from the
+  host and container-to-container.
+- `POST /auth/register` and `POST /auth/login` return `200` over HTTPS - the credential
+  path this issue is about.
+- **socket.io works on both transports.** An authenticated client connects with
+  `transports: ["polling"]` and with `transports: ["websocket"]` (a real `101` Caddy
+  passed through), and with the default pair it connects on polling and reports
+  `engine.transport.name === "websocket"` afterwards, i.e. the upgrade completed through
+  the proxy. In all three a `room` event round-trips a server-generated `{"ok":false}`
+  ack, so this is data flowing over the open socket rather than a handshake that merely
+  started.
+- **`TRUST_PROXY` does what it claims**, measured both ways against the same request:
+  with it on the relay logs `remoteAddress` `192.168.16.1` (the client), with it off it
+  logs `192.168.16.5` (Caddy's container address). `packages/relay/src/trust-proxy.test.ts`
+  pins the same behaviour as a unit test.
+- **A client-supplied `X-Forwarded-For` does not survive Caddy.** A request carrying
+  `X-Forwarded-For: 1.2.3.4` through the proxy is still logged as `192.168.16.1`, so the
+  header the relay trusts is the one Caddy wrote.
+
+One thing found while measuring, worth knowing before it costs you an afternoon: **if the
+Docker host sets `HTTP_PROXY`/`HTTPS_PROXY`, Caddy will dial the relay through it.** Go's
+transport reads those from the environment, and Docker Desktop injects them into every
+container when a system proxy is configured, so `relay:8787` - a name that only exists on
+the compose network - gets sent to an external proxy and the site answers `502` (or a
+redirect, if the proxy has opinions). `NO_PROXY` covering `localhost,127.0.0.1` does not
+help, because the upstream is neither. Add `relay` to `NO_PROXY` on the caddy service, or
+clear the proxy variables there.
+
+**Not verified, and not claimable from here:**
+
+- **ACME issuance end to end.** There is no public domain and no reachable `:80`/`:443`
+  on this machine, so no certificate has been obtained from a real CA by this
+  configuration. The internal-CA path exercises the same Caddy TLS machinery and the
+  same proxying, but the challenge itself is untested.
+- **HTTP/3.** `443/udp` is published and Caddy serves h3 by default; nothing has
+  connected over it.
+- **TURN over TLS.** Still off - see below.
+
+## TURN over TLS: still deferred
+
+`coturn/turnserver.conf` keeps the stanza commented, and now says why in the file. The
+short version:
+
+- The port that matters is **:443**, because the networks this feature exists for are
+  the ones that block UDP and pass only what looks like HTTPS. Caddy binds :443 to
+  terminate TLS for the relay, and coturn runs on `network_mode: host`, so on a
+  single-host deployment they cannot both have it. Moving TURN-TLS to 5349 puts it back
+  behind the firewalls it was meant to get through.
+- coturn reads `cert`/`pkey` once at startup and does not watch them, so pointing it at
+  Caddy's ACME store works until the first renewal and then serves an expired
+  certificate until someone restarts the container.
+
+Enabling it is a deployment decision - a separate host, a second IP, or a TLS
+multiplexer in front of both - plus a real UDP-blocked network to validate against.
+DESIGN.md §11 lists it as "configured but untested"; that is still accurate, and no test
+in this change touched it.
 
 ## Configuration
 
@@ -40,7 +249,9 @@ down over log verbosity.
   - SMTP_URL is required when EMAIL_TRANSPORT="smtp" (smtp://user:password@host:587)
 ```
 
-Always required: `RELAY_JWT_SECRET` (≥ 32 chars), `DATABASE_URL`, `WEB_BASE_URL`.
+Always required: `RELAY_JWT_SECRET` (≥ 32 chars), `DATABASE_URL`, `WEB_BASE_URL`. Compose
+additionally needs `CADRE_RELAY_DOMAIN`, which is caddy's rather than the relay's, so a
+missing one is a caddy startup error and not one of the messages above.
 
 `WEB_BASE_URL` has no default on purpose. It used to fall back to
 `http://localhost:8787`, so a deployed relay mailed every user a verification link to
@@ -199,6 +410,13 @@ docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml l
 - The browser UI is not built in dev, so the relay runs API-only (it logs
   `no web bundle at ...`) and `/`, `/login` etc. return 404 while the REST + socket
   API work normally. Use the desktop app against this relay.
+- **The dev override puts the plaintext port back**, on `127.0.0.1:8787` - the loopback
+  interface specifically, since a bare `8787:8787` would publish an in-development relay
+  to whatever network the laptop is on. TLS in front of a process that restarts on every
+  keystroke is only ceremony, so `caddy` is behind a `proxy` profile here and does not
+  start unless you ask for it (the "Testing TLS without a domain" recipe above is how).
+  `TRUST_PROXY` is `false` in dev to match: with the port published, anything that can
+  reach it could otherwise set its own `X-Forwarded-For`.
 
 ### Migrations
 
@@ -223,13 +441,17 @@ Open UDP/TCP `3478` and the coturn relay range `49160-49200` on the host. For
 cloud hosts with 1:1 NAT, set `external-ip=<PUBLIC_IP>/<PRIVATE_IP>` in
 `coturn/turnserver.conf`.
 
+`TURN_TLS_URL` is still the odd one out: the relay will hand it to clients if you set it,
+but nothing in this stack serves it. See
+[TURN over TLS: still deferred](#turn-over-tls-still-deferred).
+
 ## Pairing a machine
 
 Machine invites were replaced by workspace auth keys — `POST /invites` now returns
 410. Sign in as a human, make a workspace once, then mint a key per machine:
 
 ```
-cadre login http://<host>:8787              # device flow; writes ~/.cadre/user.json
+cadre login https://<CADRE_RELAY_DOMAIN>    # device flow; writes ~/.cadre/user.json
 cadre workspaces create Dev                 # once per workspace
 cadre invite --name dev-machine             # once per machine
 ```
@@ -240,8 +462,8 @@ Name the key (`--name`) if you want to be able to find it again: revocation is b
 `cadre invite` prints the two lines the machine's owner runs, in this order:
 
 ```
-cadre login http://<host>:8787                                        # sign in as a human
-cadre login http://<host>:8787 --key <authKey> --name <machine-name>  # redeem the key
+cadre login https://<CADRE_RELAY_DOMAIN>                                        # sign in as a human
+cadre login https://<CADRE_RELAY_DOMAIN> --key <authKey> --name <machine-name>  # redeem the key
 ```
 
 The order matters and the CLI enforces it. Redeeming the key is what makes the *person* a
@@ -316,7 +538,8 @@ Four limits worth knowing before you paste one into a chat window.
 - **The key is exposed by the command that redeems it.** `cadre login --key <key>` puts it in the
   recipient's argv and shell history, and it is in the minting terminal's scrollback. Nothing in
   this flow can retract those; a short `--ttl` and a `revoke` are what bound the damage.
-- **It travels in a request body, so it needs TLS.** `POST /enroll/machine` accepts an
-  unauthenticated request by design — the key *is* the credential for the machine half — so on an
-  `http://` relay anyone on the path can read it and redeem it first. The compose stack listens on
-  plain `:8787` for local use; put a TLS terminator in front of any relay you hand keys out for.
+- **It travels in a request body, so it needs TLS.** `POST /enroll/machine` is unauthenticated by
+  design — the key *is* the credential — so on an `http://` relay anyone on the path can read it
+  and redeem it first. The compose stack terminates TLS in front of the relay and publishes no
+  plaintext port (see [TLS](#tls)); the dev override deliberately does publish one, so do not
+  hand out keys against a relay you started with it.

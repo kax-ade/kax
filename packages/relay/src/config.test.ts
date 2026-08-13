@@ -338,4 +338,53 @@ describe("loadRelayConfig", () => {
       expect(problems(baseEnv({ REDIS_URL: "http://redis:6379" })).join("\n")).toContain("REDIS_URL");
     });
   });
+
+  describe("TRUST_PROXY", () => {
+    // The default matters more than the parsing: it decides whether an unconfigured
+    // relay believes a header any caller can write.
+    it("defaults to trusting no proxy", () => {
+      expect(load(baseEnv()).trustProxy).toBe(false);
+    });
+
+    it("reads the booleans, case-insensitively", () => {
+      expect(load(baseEnv({ TRUST_PROXY: "true" })).trustProxy).toBe(true);
+      expect(load(baseEnv({ TRUST_PROXY: "TRUE" })).trustProxy).toBe(true);
+      expect(load(baseEnv({ TRUST_PROXY: "false" })).trustProxy).toBe(false);
+    });
+
+    it("reads a hop count as a number, not the string Fastify would treat as an address", () => {
+      expect(load(baseEnv({ TRUST_PROXY: "1" })).trustProxy).toBe(1);
+      expect(load(baseEnv({ TRUST_PROXY: " 2 " })).trustProxy).toBe(2);
+    });
+
+    it("rejects zero hops rather than accepting a second spelling of the default", () => {
+      expect(problems(baseEnv({ TRUST_PROXY: "0" })).join("\n")).toContain("TRUST_PROXY");
+    });
+
+    /**
+     * `Number("1".repeat(400))` is `Infinity`, and proxy-addr reads that as "trust every
+     * hop" - so without an upper bound the widest possible setting is reachable by
+     * typing a number too large to mean anything.
+     */
+    it("rejects a hop count too large to be a hop count", () => {
+      expect(problems(baseEnv({ TRUST_PROXY: "11" })).join("\n")).toContain("TRUST_PROXY");
+      expect(problems(baseEnv({ TRUST_PROXY: "1".repeat(400) })).join("\n")).toContain("TRUST_PROXY");
+      // ...and does not fall through to `true` on the way out.
+      expect(load(baseEnv({ TRUST_PROXY: "10" })).trustProxy).toBe(10);
+    });
+
+    it("reads a comma-separated list of addresses and CIDRs", () => {
+      expect(load(baseEnv({ TRUST_PROXY: "10.0.0.0/8, 172.18.0.1" })).trustProxy).toEqual([
+        "10.0.0.0/8",
+        "172.18.0.1",
+      ]);
+      // proxy-addr's own names have to survive: rejecting them here would refuse values
+      // that work.
+      expect(load(baseEnv({ TRUST_PROXY: "loopback" })).trustProxy).toEqual(["loopback"]);
+    });
+
+    it("rejects a list with an empty entry, which is usually a trailing comma", () => {
+      expect(problems(baseEnv({ TRUST_PROXY: "10.0.0.0/8," })).join("\n")).toContain("TRUST_PROXY");
+    });
+  });
 });
