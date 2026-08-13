@@ -184,6 +184,12 @@ describe("validateSnapshot", () => {
     expect(validateSnapshot(snapshot({ maximizedGroup: -1 })).kind).toBe("invalid");
   });
 
+  it("rejects a missing/undefined maximizedGroup (the field is number | null, never absent)", () => {
+    // Every writer emits the field (capture literally, `emptySnapshot` as null), so an absent
+    // one is a hand-built or corrupted object - restore strictness says drop it, not guess.
+    expect(validateSnapshot(snapshot({ maximizedGroup: undefined as unknown as null })).kind).toBe("invalid");
+  });
+
   it("rejects non-integer or negative group.active", () => {
     const bad1 = snapshot({ groups: [{ tabs: [{ kind: "file", machineId: "m-1", path: "/a.ts", pinned: false }], active: 0.5 }] });
     expect(validateSnapshot(bad1).kind).toBe("invalid");
@@ -193,14 +199,8 @@ describe("validateSnapshot", () => {
   });
 
   it("rejects mixed sized/unsized siblings (normalizeGeometry returns null)", () => {
-    const mixed = snapshot({
-      geometry: { orientation: "horizontal", nodes: [{ fraction: 0.6 }, { fraction: 0.4 }] },
-    });
-    // Create a snapshot with mixed sized/unsized that would fail validation
     const raw = { orientation: 0, groups: [{ size: 600 }, {}] };
-    // This should be caught by normalizeGeometry returning null, which fails validation
-    const result = normalizeGeometry(raw);
-    expect(result).toBeNull();
+    expect(normalizeGeometry(raw)).toBeNull();
   });
 
   it("rejects negative sizes in normalizeGeometry", () => {

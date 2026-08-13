@@ -181,7 +181,10 @@ export function validateSnapshot(value: unknown): ValidationResult {
   if (!Number.isInteger(s.activeGroup) || typeof s.activeGroup !== "number" || s.activeGroup < 0 || s.activeGroup >= s.groups.length) {
     return { kind: "invalid" };
   }
-  if (s.maximizedGroup !== null && s.maximizedGroup !== undefined) {
+  // `number | null`, never absent: every writer emits the field (capture literally,
+  // `emptySnapshot` as null), so a missing/undefined one marks a hand-built or
+  // corrupted object — restore strictness says drop it, not guess a default.
+  if (s.maximizedGroup !== null) {
     if (!Number.isInteger(s.maximizedGroup) || typeof s.maximizedGroup !== "number" || s.maximizedGroup < 0 || s.maximizedGroup >= s.groups.length) {
       return { kind: "invalid" };
     }

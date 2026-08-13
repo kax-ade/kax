@@ -1,7 +1,10 @@
 # Per-user, per-project workspace layouts, with cross-device roaming
 
 Status: design, revised once — an independent Codex pass returned eight findings, seven
-confirmed; §12 records the triage
+confirmed; §12 records the triage. Amended 2026-08-14 with corrections recorded from the
+implementation (marked inline): maximize-capture mechanics and derived nesting orientation
+(§3), prefetch re-arming (§6.1), two further v1 limits (§6.2), the file-tab degradation row
+split (§7), and no-eviction for local buckets (§8)
 Date: 2026-08-13
 Scope: `packages/client`, `packages/relay` (two REST endpoints + one table), `packages/protocol` (blob route types only)
 Relates to: `2026-08-08-workbench-views-assistant-ui-design.md` (the editor part this serializes),
@@ -59,10 +62,10 @@ wire format that survives library upgrades.
   "savedAt": "2026-08-13T07:12:00.000Z",   // device clock, display/diagnostics only — never compared
   "viewport": { "w": 2560, "h": 1315 },    // editor-part size at capture, diagnostics only
   "geometry": {                             // recursive split tree, leaves are groups
-    "orientation": "horizontal",
+    "orientation": "horizontal",            // root only — nesting alternates implicitly
     "nodes": [
       { "fraction": 0.62 },
-      { "fraction": 0.38, "orientation": "vertical",
+      { "fraction": 0.38,
         "nodes": [ { "fraction": 0.5 }, { "fraction": 0.5 } ] }
     ]
   },
@@ -99,10 +102,20 @@ Decisions embodied in the shape:
   finite and > 0, every sibling set summing to 1 within tolerance — anything else is malformed,
   treated as no snapshot. A 62/38 split is 62/38 on every display; `viewport` never participates
   in the computation.
+- **Only the root stores an orientation.** VS Code's grid alternates orientation at every
+  nesting level by construction, so a nested node's orientation is *derived* — it alternates
+  from the root — and storing it would only create a way for the snapshot to contradict the
+  grid it describes. The reader still accepts an `orientation` field on nested nodes for
+  forward compatibility; the writer no longer emits one. *(Amended 2026-08-14: the original
+  example showed a stored nested orientation.)*
 - **Maximize is state, not geometry.** A maximized group hides its siblings without changing
   the underlying grid sizes, so capture records the underlying fractions plus `maximizedGroup`,
-  and restore applies the geometry first and re-maximizes last. Capture never needs to
-  un-maximize the live part.
+  and restore applies the geometry first and re-maximizes last. Capture **does** toggle the
+  maximize off to read the underlying sizes — `getLayout()` cannot see through a maximized
+  group — and records `maximizedGroup` from what it un-maximized. The momentary toggle is
+  invisible because capture runs immediately before the area is torn down (§6 step 2); only a
+  *failed* capture restores the maximize state it disturbed. *(Amended 2026-08-14: the
+  original claim that capture never needs to un-maximize was wrong about `getLayout()`.)*
 - **Session tabs use the existing serializer contract** (`sessionEditorInput.ts:64-124`): a
   versioned record per tab; an unrecognized record is preserved, not parsed (§7), and never
   fails the snapshot.
@@ -228,7 +241,14 @@ replace a colleague device's rich layout with the empty workspace it restored wh
 
 Roaming blobs for the active workspace are prefetched at context connect and the cache refreshed
 after each acknowledged `PUT`; the switch path never waits on the network beyond step 4's
-bounded first-fetch await.
+bounded first-fetch await. That bound is only short in practice when a prefetch has actually
+been *started* for the key: `awaitFirstFetch` on a key nothing ever fetched pays its **full**
+~2 s budget on every switch, with the gate still closed at the end of it. The wiring therefore
+re-arms prefetch on every relay (re)connect **and** after each org-tree refresh — not once at
+context activation — so a key whose first prefetch failed, or that only came into existence
+with a fresh org tree (a new project, a workspace resolved late), gets a real first fetch
+before the user switches to it. *(Amended 2026-08-14, from implementation: `layoutWiring.ts`
+`refreshRoaming`.)*
 
 ### 6.2 Boot
 
@@ -239,6 +259,22 @@ v1 limit. One documented edge: the memento (IndexedDB) and `cadre.settings` (loc
 in principle be cleared independently; if only one survives, the first capture after boot may
 file the restored tabs under a stale `activeProjectKey`. This is detectable only heuristically,
 is bounded to one bucket, and is accepted for v1.
+
+Two further v1 known limits, recorded from the implementation (2026-08-14):
+
+- **Legacy scope writes bypass the layout wiring.** Two pre-existing paths still call
+  `setActiveScope` directly instead of `controller.switchContext` — `RelayControls`' join
+  button and `LoginPanel.completeLogin` — so they change the active context without rebuilding
+  the per-context layout wiring. Nothing corrupts: the previous context's switcher stays
+  installed and its buckets stay keyed to its own context id; what is missed is roaming for the
+  *new* context, which picks up at the next real context switch (or restart). Routing those two
+  paths through `switchContext` is the eventual fix.
+- **A context switch does not cancel an in-flight project switch.** The old wiring's switcher
+  can complete its current capture/restore milliseconds after the context has moved on,
+  desynchronizing the switcher's live-key ledger from the store key it no longer owns for that
+  moment. The window is millisecond-scale, the writes land in the old context's own buckets,
+  and the next capture in either context heals the ledger; accepted for v1 rather than
+  plumbing cancellation through the queue.
 
 ## 7. Restore degradation — display-time only, never data loss
 
@@ -252,7 +288,8 @@ visibility, never its existence — on any device.
 |---|---|
 | Session tab, session ended | Open normally — the existing read-only replay surface; under the liveness model this is a dead conversation and later awakenable |
 | Session tab, session unknown to this device's roster | Latent; counted in the notice |
-| File tab, machine offline or path gone | Latent; counted in the notice |
+| File tab, machine offline or unreachable (roster says offline, or this client's own dials into it keep failing) | Latent; counted in the notice — answerable from the store, so the tab never even tries to open |
+| File tab, path gone on a **reachable** machine | Opens onto the provider's not-found surface — reachability is only knowable by dialing, and the surface tells the user *what* is missing where silence would not; closing it is the user's deliberate act, so still never silent loss *(amended 2026-08-14: originally folded into the offline row)* |
 | Tab record of unknown `kind` or serializer version | Preserved opaquely in `latent` (it may be a newer build's tab); never parsed, never dropped |
 | Snapshot top-level `v` newer than this client | Restore a clean workspace **and mark the bucket `noUpload` for as long as the foreign blob remains the newest revision** — an old client may look at a newer layout's project, but never overwrite it (§12 F7) |
 | Snapshot malformed (leaf/group mismatch, bad fractions) | Treat as no snapshot |
@@ -278,6 +315,12 @@ driving the *same* remote machine — resolves these URIs unchanged. Re-mapping 
   Removal is safe because the field is optional in `PersistedSettings` and `cadre.settings`
   never leaves the device — there is no cross-version sync to ping-pong with (§12 F7, rejected
   half).
+- **Local buckets are never evicted in v1.** `cadre.layouts` only grows: a bucket for a removed
+  project, a renamed `cwd:` directory or a departed workspace stays until the user clears site
+  data. Snapshots are a few KB and localStorage holds megabytes, so an eviction policy would be
+  complexity spent before the problem exists; if quota pressure ever appears it surfaces as the
+  `saveBucket` failure path the switch flow already contains (the switch aborts coherently).
+  *(Recorded 2026-08-14.)*
 
 ## 9. Testing
 
