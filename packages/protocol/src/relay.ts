@@ -811,6 +811,25 @@ export const OrgEvent = z.object({
 });
 export type OrgEvent = z.infer<typeof OrgEvent>;
 
+// ---- per-user layout blobs (spec 2026-08-13 §4) ----
+/** Per-user encrypted layout blob; the relay stores ciphertext only. */
+export const LayoutBlobInfo = z.object({
+  ciphertext: z.string(),
+  updatedAt: Timestamp,
+});
+export type LayoutBlobInfo = z.infer<typeof LayoutBlobInfo>;
+
+export const LayoutBlobPutRequest = z.object({
+  /** 64 KB backstop (spec §4); a snapshot is a few KB. */
+  ciphertext: z.string().min(1).max(64 * 1024),
+  /** Lineage base for optimistic concurrency; null = creating. */
+  baseUpdatedAt: Timestamp.nullable(),
+});
+export type LayoutBlobPutRequest = z.infer<typeof LayoutBlobPutRequest>;
+
+export const LayoutBlobPutResult = z.object({ updatedAt: Timestamp });
+export type LayoutBlobPutResult = z.infer<typeof LayoutBlobPutResult>;
+
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,
   UplinkHello, UplinkSessionUpsert, UplinkSessionRemoved, UplinkKeyGrant,

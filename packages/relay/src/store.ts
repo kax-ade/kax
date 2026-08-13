@@ -223,6 +223,15 @@ export type WorkspaceProjectMemberRow = {
   role: WorkspaceRole;
 };
 
+/** Per-user encrypted layout blob (spec 2026-08-13 §4); the relay stores ciphertext only. */
+export type LayoutBlobRow = {
+  userId: string;
+  workspaceId: string;
+  projectId: string;
+  ciphertext: string;
+  updatedAt: Date;
+};
+
 export type WorkspaceInviteRow = {
   code: string;
   workspaceId: string;
@@ -445,6 +454,13 @@ export interface RelayStore {
   findProjectMember(projectId: string, userId: string): Promise<WorkspaceProjectMemberRow | null>;
   listProjectMembers(projectId: string): Promise<WorkspaceProjectMemberRow[]>;
   removeProjectMember(projectId: string, userId: string): Promise<boolean>;
+  findLayoutBlob(userId: string, workspaceId: string, projectId: string): Promise<LayoutBlobRow | null>;
+  /** Lineage-checked upsert: "conflict" when baseUpdatedAt does not match the stored revision. */
+  putLayoutBlob(input: {
+    userId: string; workspaceId: string; projectId: string;
+    ciphertext: string; baseUpdatedAt: string | null;
+  }): Promise<LayoutBlobRow | "conflict">;
+  sumLayoutBytes(userId: string, workspaceId: string): Promise<number>;
   createWorkspaceInvite(input: { workspaceId: string; role: WorkspaceRole; createdByUserId: string; expiresAt: number }): Promise<WorkspaceInviteRow>;
   consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null>;
   setMachineWorkspace(machineId: string, workspaceId: string): Promise<MachineRow | null>;
@@ -501,6 +517,10 @@ export class InMemoryRelayStore implements RelayStore {
     return `${projectId}\0${userId}`;
   }
 
+  private static layoutBlobKey(userId: string, workspaceId: string, projectId: string): string {
+    return `${userId}\0${workspaceId}\0${projectId}`;
+  }
+
   private readonly shares = new Map<string, ShareRow>();
 
   async upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow> {
@@ -547,6 +567,7 @@ export class InMemoryRelayStore implements RelayStore {
   private readonly workspaceProjects = new Map<string, WorkspaceProjectRow>();
   private readonly checkouts = new Map<string, WorkspaceProjectCheckoutRow>();
   private readonly projectMembers = new Map<string, WorkspaceProjectMemberRow>();
+  private readonly layoutBlobs = new Map<string, LayoutBlobRow>();
   private readonly workspaceInvites = new Map<string, WorkspaceInviteRow>();
   private readonly authKeys = new Map<string, AuthKeyRow>();
   private readonly deviceAuthRequests = new Map<string, DeviceAuthRequestRow>();
@@ -1285,6 +1306,37 @@ export class InMemoryRelayStore implements RelayStore {
     return [...this.workspaceProjects.values()]
       .filter((row) => row.workspaceId === workspaceId)
       .map((row) => ({ ...row }));
+  }
+
+  async findLayoutBlob(userId: string, workspaceId: string, projectId: string): Promise<LayoutBlobRow | null> {
+    const row = this.layoutBlobs.get(InMemoryRelayStore.layoutBlobKey(userId, workspaceId, projectId));
+    return row ? { ...row } : null;
+  }
+
+  async putLayoutBlob(input: {
+    userId: string; workspaceId: string; projectId: string;
+    ciphertext: string; baseUpdatedAt: string | null;
+  }): Promise<LayoutBlobRow | "conflict"> {
+    const key = InMemoryRelayStore.layoutBlobKey(input.userId, input.workspaceId, input.projectId);
+    const existing = this.layoutBlobs.get(key);
+    if (existing && input.baseUpdatedAt !== existing.updatedAt.toISOString()) return "conflict";
+    if (!existing && input.baseUpdatedAt !== null) return "conflict";
+    // Strictly-later stamp even within one millisecond, so lineage strings never repeat.
+    const now = new Date(Math.max(Date.now(), (existing?.updatedAt.getTime() ?? 0) + 1));
+    const row: LayoutBlobRow = {
+      userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+      ciphertext: input.ciphertext, updatedAt: now,
+    };
+    this.layoutBlobs.set(key, row);
+    return { ...row };
+  }
+
+  async sumLayoutBytes(userId: string, workspaceId: string): Promise<number> {
+    let total = 0;
+    for (const row of this.layoutBlobs.values()) {
+      if (row.userId === userId && row.workspaceId === workspaceId) total += row.ciphertext.length;
+    }
+    return total;
   }
 
   async createCheckout(input: { projectId: string; machineId: string; path: string; daemonProjectId?: string }): Promise<WorkspaceProjectCheckoutRow> {

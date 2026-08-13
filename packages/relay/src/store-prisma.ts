@@ -14,6 +14,7 @@ import type {
   DeviceRow,
   EmailVerificationRow,
   InviteRow,
+  LayoutBlobRow,
   MachineFenceClaim,
   MachineFenceRow,
   MachineRow,
@@ -1673,6 +1674,44 @@ export class PrismaRelayStore implements RelayStore {
       where: { workspaceId },
       orderBy: { createdAt: "asc" },
     })).map(toWorkspaceProject);
+  }
+
+  async findLayoutBlob(userId: string, workspaceId: string, projectId: string): Promise<LayoutBlobRow | null> {
+    return await this.prisma.layoutBlob.findUnique({
+      where: { userId_workspaceId_projectId: { userId, workspaceId, projectId } },
+    });
+  }
+
+  async putLayoutBlob(input: {
+    userId: string; workspaceId: string; projectId: string;
+    ciphertext: string; baseUpdatedAt: string | null;
+  }): Promise<LayoutBlobRow | "conflict"> {
+    const where = {
+      userId_workspaceId_projectId: {
+        userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+      },
+    };
+    return await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.layoutBlob.findUnique({ where });
+      if (existing && input.baseUpdatedAt !== existing.updatedAt.toISOString()) return "conflict" as const;
+      if (!existing && input.baseUpdatedAt !== null) return "conflict" as const;
+      return await tx.layoutBlob.upsert({
+        where,
+        create: {
+          userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+          ciphertext: input.ciphertext,
+        },
+        update: { ciphertext: input.ciphertext },
+      });
+    });
+  }
+
+  async sumLayoutBytes(userId: string, workspaceId: string): Promise<number> {
+    const rows = await this.prisma.layoutBlob.findMany({
+      where: { userId, workspaceId },
+      select: { ciphertext: true },
+    });
+    return rows.reduce((total, row) => total + row.ciphertext.length, 0);
   }
 
   async createCheckout(input: { projectId: string; machineId: string; path: string; daemonProjectId?: string }): Promise<WorkspaceProjectCheckoutRow> {

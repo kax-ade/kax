@@ -987,6 +987,49 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.recordMachineFenceConflict("missing", 500)).toBeNull();
     });
   });
+
+  describe("layout blobs", () => {
+    it("put creates, get round-trips, per (user, workspace, project)", async () => {
+      const store = await makeStore();
+      const row = await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "blob-a", baseUpdatedAt: null,
+      });
+      expect(row).not.toBe("conflict");
+      const found = await store.findLayoutBlob("u1", "w1", "p1");
+      expect(found?.ciphertext).toBe("blob-a");
+      expect(await store.findLayoutBlob("u2", "w1", "p1")).toBeNull(); // another user: absent
+    });
+
+    it("update requires the current updatedAt as base; a stale base conflicts", async () => {
+      const store = await makeStore();
+      const first = await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v1", baseUpdatedAt: null,
+      });
+      if (first === "conflict") throw new Error("unexpected");
+      const second = await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v2",
+        baseUpdatedAt: first.updatedAt.toISOString(),
+      });
+      expect(second).not.toBe("conflict");
+      // stale base (the first revision) now conflicts
+      expect(await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v3",
+        baseUpdatedAt: first.updatedAt.toISOString(),
+      })).toBe("conflict");
+      // creating over an existing row conflicts too
+      expect(await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v3", baseUpdatedAt: null,
+      })).toBe("conflict");
+    });
+
+    it("sums a user's layout bytes per workspace for the quota", async () => {
+      const store = await makeStore();
+      await store.putLayoutBlob({ userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "aaaa", baseUpdatedAt: null });
+      await store.putLayoutBlob({ userId: "u1", workspaceId: "w1", projectId: "p2", ciphertext: "bb", baseUpdatedAt: null });
+      await store.putLayoutBlob({ userId: "u2", workspaceId: "w1", projectId: "p1", ciphertext: "cccccc", baseUpdatedAt: null });
+      expect(await store.sumLayoutBytes("u1", "w1")).toBe(6);
+    });
+  });
 }
 
 runStoreSuite(async () => new InMemoryRelayStore());
@@ -998,7 +1041,7 @@ const DB_URL = process.env.DATABASE_URL;
   afterAll(async () => { await prisma.$disconnect(); });
   beforeEach(async () => {
     // Truncate the U1/U2 tables to keep cases independent; reuse RESTART IDENTITY for cleanliness.
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "OrgRecoveryShare", "RecoveryShare", "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
+    await prisma.$executeRawUnsafe(`TRUNCATE TABLE "LayoutBlob", "OrgRecoveryShare", "RecoveryShare", "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
 });

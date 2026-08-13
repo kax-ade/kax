@@ -108,6 +108,18 @@ model Share {
   @@index([machineId])
 }
 
+// Per-user encrypted layout blob (spec 2026-08-13 §4); ciphertext only.
+model LayoutBlob {
+  userId      String
+  workspaceId String
+  projectId   String
+  ciphertext  String
+  updatedAt   DateTime @updatedAt
+
+  @@id([userId, workspaceId, projectId])
+  @@index([workspaceId])
+}
+
 model Device {
   id         String   @id @default(cuid())
   userId     String
