@@ -4,6 +4,7 @@ import {
   normalizeGeometry,
   toGroupLayout,
   countLeaves,
+  emptySnapshot,
   validateSnapshot,
   tabIdentity,
   mergeLatent,
@@ -91,6 +92,14 @@ describe("validateSnapshot", () => {
   it("accepts a well-formed v1 snapshot", () => {
     const result = validateSnapshot(snapshot());
     expect(result.kind).toBe("ok");
+  });
+
+  it("accepts emptySnapshot() — the foreign-gate placeholder must stay loadable", () => {
+    // Load-bearing: the switcher stores emptySnapshot() inside a noUpload
+    // bucket when a foreign remote arrives before any local capture. If this
+    // ever drifts invalid, loadLayoutBucket drops the bucket — and the
+    // noUpload flag with it — re-opening the foreign-overwrite path (spec §7).
+    expect(validateSnapshot(emptySnapshot()).kind).toBe("ok");
   });
 
   it("reports a newer version as foreign, not invalid (spec §7: never overwrite what you cannot read)", () => {

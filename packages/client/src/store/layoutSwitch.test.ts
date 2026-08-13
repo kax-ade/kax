@@ -29,9 +29,11 @@ function harness(overrides: Partial<SwitchDeps> = {}) {
   const deps: SwitchDeps = {
     capture: vi.fn(async () => { events.push(`capture:${liveMarker}`); return snap(liveMarker); }),
     restore: vi.fn(async (s: LayoutSnapshot) => {
-      const marker = (s.groups[0]?.tabs[0] as { path?: string })?.path ?? "clean";
-      liveMarker = marker.replace(/[/.]|ts$/g, "");
-      events.push(`restore:${marker}`);
+      // Restoring makes that project's marker what the next capture sees —
+      // mirrors the real workbench, where restore rebuilds the live editor area.
+      const path = (s.groups[0]?.tabs[0] as { path?: string })?.path;
+      liveMarker = path ? path.slice(1, -3) : "clean"; // "/b.ts" -> "b"
+      events.push(`restore:${path ?? "clean"}`);
       return { latent: [], degradedFlat: false };
     }),
     closeAll: vi.fn(async () => { events.push("close"); return true; }),
@@ -78,19 +80,16 @@ describe("layout switcher", () => {
     }));
   });
 
-  it("serializes rapid A->B->C and never captures a half-restored area (spec §6, Codex F1)", async () => {
-    const { deps, events } = harness();
+  it("serializes rapid A->B->C and never captures a half-restored area (spec §6)", async () => {
+    const { events, deps } = harness();
     const switcher = createLayoutSwitcher(deps, "A");
     const b = switcher.switchTo("B");
     const c = switcher.switchTo("C");
     await Promise.all([b, c]);
-    // capture of A happens once, before B's restore; capture for C's switch
-    // happens only after B's flow fully settled — strict alternation, no overlap.
-    const captureIndexes = events.map((e, i) => (e.startsWith("capture") ? i : -1)).filter((i) => i >= 0);
-    const closeIndexes = events.map((e, i) => (e === "close" ? i : -1)).filter((i) => i >= 0);
-    expect(captureIndexes).toHaveLength(2);
-    expect(closeIndexes).toHaveLength(2);
-    expect(captureIndexes[1]!).toBeGreaterThan(closeIndexes[0]!);
+    // Strict alternation, no overlap: B's whole flow settles before C's
+    // capture begins (both targets are clean, so no restore events appear).
+    expect(events).toEqual(["capture:a", "key:B", "close", "capture:a", "key:C", "close"]);
+    expect(deps.restore).not.toHaveBeenCalled();
   });
 
   it("a queued switch is superseded by a newer one (A->B->C with B still pending collapses)", async () => {
@@ -201,7 +200,7 @@ describe("layout switcher", () => {
     await switcher.switchTo("B");
     expect(warnSpy).toHaveBeenCalledWith("[cadre] project switch failed", expect.any(Error));
     // The bucket write sits BEFORE applyActiveKey, so a storage failure aborts
-    // while the old project is still coherently active (T3 review decision).
+    // while the old project is still coherently active.
     expect(deps.applyActiveKey).not.toHaveBeenCalled();
     expect(events).toEqual(["capture:a"]);
     await switcher.switchTo("C");
@@ -218,6 +217,23 @@ describe("layout switcher", () => {
     await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(buckets.get("B")?.snapshot.latent).toEqual(latent);
     expect(deps.notifyRestoreLoss).toHaveBeenCalledWith(1, false);
+  });
+
+  it("waits for the first fetch before resolving the remote, with the 2s budget", async () => {
+    const remote: RemoteLayoutEntry = { snapshot: snap("r"), updatedAt: "T5" };
+    let fetched = false; // resolveRemote has nothing until the first fetch settles
+    const roaming = {
+      resolveRemote: vi.fn(() => (fetched ? remote : undefined)),
+      awaitFirstFetch: vi.fn(async () => { fetched = true; }),
+      push: vi.fn(),
+    };
+    const { deps } = harness({ roaming });
+    await createLayoutSwitcher(deps, "A").switchTo("B");
+    expect(roaming.awaitFirstFetch).toHaveBeenCalledWith("B", 2000);
+    // The restore used the post-fetch remote value, not the pre-fetch undefined.
+    expect(deps.restore).toHaveBeenCalledWith(expect.objectContaining({
+      groups: [expect.objectContaining({ tabs: [expect.objectContaining({ path: "/r.ts" })] })],
+    }));
   });
 
   it("remote resolution: remote wins over a stale base and updates the bucket lineage", async () => {

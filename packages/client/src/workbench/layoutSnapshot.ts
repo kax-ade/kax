@@ -195,6 +195,27 @@ export function validateSnapshot(value: unknown): ValidationResult {
   return { kind: "ok", snapshot: s as LayoutSnapshot };
 }
 
+/**
+ * The canonical "nothing open" snapshot. The switcher stores it as the
+ * placeholder inside a `noUpload` bucket when a foreign remote is seen before
+ * any local capture exists. It lives beside `validateSnapshot` because the two
+ * must evolve together: this snapshot has to stay `ok` under the validator —
+ * a drifted-invalid placeholder makes `loadLayoutBucket` drop the bucket, and
+ * the `noUpload` flag with it, re-opening the foreign-overwrite path (spec §7).
+ */
+export function emptySnapshot(): LayoutSnapshot {
+  return {
+    v: LAYOUT_SNAPSHOT_VERSION,
+    savedAt: new Date().toISOString(),
+    viewport: { w: 0, h: 0 },
+    geometry: { orientation: "horizontal", nodes: [{ fraction: 1 }] },
+    maximizedGroup: null,
+    groups: [{ tabs: [], active: 0 }],
+    activeGroup: 0,
+    latent: [],
+  };
+}
+
 /** Stable identity for latent bookkeeping. `pinned` is presentation, not identity. */
 export function tabIdentity(tab: TabRecord): string {
   if (tab.kind === "file" && "machineId" in tab && "path" in tab) {

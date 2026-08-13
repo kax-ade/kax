@@ -1,11 +1,11 @@
 /**
  * The serialized project-switch flow (spec §6): capture -> close -> restore,
- * one at a time, with capture suppressed while a restore is in flight. All
- * effects are injected; this file owns only ordering, lineage and the gate
- * hand-offs, which is what makes Codex F1's race untestable claims testable.
+ * one at a time, with capture suppressed while a restore is in flight. Every
+ * effect is dependency-injected, so this file owns only ordering, lineage and
+ * the gate hand-offs — and every race interleaving can be driven from tests.
  */
 import {
-  LAYOUT_SNAPSHOT_VERSION,
+  emptySnapshot,
   mergeLatent,
   type LayoutSnapshot,
   type TabRecord,
@@ -41,19 +41,6 @@ export interface SwitchDeps {
 }
 
 const FIRST_FETCH_WAIT_MS = 2_000;
-
-function emptySnapshot(): LayoutSnapshot {
-  return {
-    v: LAYOUT_SNAPSHOT_VERSION,
-    savedAt: new Date().toISOString(),
-    viewport: { w: 0, h: 0 },
-    geometry: { orientation: "horizontal", nodes: [{ fraction: 1 }] },
-    maximizedGroup: null,
-    groups: [{ tabs: [], active: 0 }],
-    activeGroup: 0,
-    latent: [],
-  };
-}
 
 export function createLayoutSwitcher(
   deps: SwitchDeps,
@@ -144,10 +131,7 @@ export function createLayoutSwitcher(
     // 5. Restore.
     const report = await deps.restore(resolved.snapshot);
     if (report.latent.length > 0 || report.degradedFlat) {
-      const withLatent = mergeLatent(
-        { ...resolved.snapshot, latent: [] },
-        [...resolved.snapshot.latent, ...report.latent],
-      );
+      const withLatent = mergeLatent(resolved.snapshot, report.latent);
       deps.saveBucket(nextKey, { snapshot: withLatent, baseUpdatedAt: resolved.baseUpdatedAt });
       deps.notifyRestoreLoss(report.latent.length, report.degradedFlat);
     }

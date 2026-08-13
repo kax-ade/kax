@@ -2170,6 +2170,10 @@ import type { LayoutRoaming } from "./layoutRoaming.js";
 import type { StoreApi } from "./store.js"; // use the store's actual exported types
 
 export function wireLayoutSwitcher(store: StoreApi, contextId: string, roaming: LayoutRoaming | undefined) {
+  // Constructed once per context. `initialKey` seeds the switcher's private
+  // live-key ledger from the store's activeProjectKey at construction time;
+  // the switcher must never be reconstructed mid-flight — a fresh ledger
+  // would forget which project's layout is actually live.
   return createLayoutSwitcher({
     capture: () => captureWorkbenchLayout(),
     restore: (snapshot) =>
@@ -2178,7 +2182,7 @@ export function wireLayoutSwitcher(store: StoreApi, contextId: string, roaming: 
         canShowFile: (machineId) => store.getState().isMachineReachable(machineId),
       }),
     closeAll: () => closeAllWorkbenchEditors(),
-    hasDirty: () => { /* sync facade over the async panes call — see note below */ return false; },
+    hasDirty: () => workbenchHasDirtyEditors(),
     saveAll: () => saveAllWorkbenchEditors(),
     confirmDirty: () => store.getState().requestDirtyConfirm(),
     loadBucket: (key) => loadLayoutBucket(contextId, key),
@@ -2188,13 +2192,13 @@ export function wireLayoutSwitcher(store: StoreApi, contextId: string, roaming: 
       flat ? `Layout restored flat; ${count} tabs could not be restored` : `${count} tabs could not be restored`,
     ),
     applyActiveKey: (key) => store.getState().setActiveProjectKey(key),
-  });
+  }, store.getState().activeProjectKey);
 }
 ```
 
-Resolve during implementation (they are one-line lookups, not design questions): the store's real names for the session map, machine-online lookup, and notice/toast action — find them with `grep -n "sessions\b\|machines\b\|notice" packages/client/src/store/store.ts`. **`hasDirty` must be made honest**: change `SwitchDeps.hasDirty` to `hasDirty(): Promise<boolean>` in Task 7 now that the real check is async (`workbenchHasDirtyEditors()`), update the Task 7 tests (`hasDirty: vi.fn(async () => false)`), and await it in `run()`. Do that as part of this task, not as a divergence.
+Resolve during implementation (they are one-line lookups, not design questions): the store's real names for the session map, machine-online lookup, and notice/toast action — find them with `grep -n "sessions\b\|machines\b\|notice" packages/client/src/store/store.ts`. The "make `hasDirty` async" step originally flagged here was already done in Task 7 (`SwitchDeps.hasDirty(): Promise<boolean>`, awaited in `run()`), so the wiring above passes `workbenchHasDirtyEditors` straight through.
 
-- [ ] **Step 3: Route the UI through it.** In `ProjectSwitcher.tsx:127`, replace `onSelect={() => setActiveProjectKey(entry.key)}` with a call to the wired switcher (exposed via the store/controller — e.g. `switchProject(entry.key)` action that internally calls `switcher.switchTo(entry.key, activeProjectKey)`). In `AppShell.tsx`, render a minimal confirm dialog when `dirtyConfirm` is set (two buttons: Save all / Cancel), using the app's existing dialog component (`grep -rn "Dialog" packages/client/src/components/ | head` and reuse).
+- [ ] **Step 3: Route the UI through it.** In `ProjectSwitcher.tsx:127`, replace `onSelect={() => setActiveProjectKey(entry.key)}` with a call to the wired switcher (exposed via the store/controller — e.g. `switchProject(entry.key)` action that internally calls `switcher.switchTo(entry.key)`). There is **no store sampling for the old key**: the switcher owns the live-key ledger, and a caller-sampled "current key" was the corruptible half (any abort before `applyActiveKey` desynchronizes it). In `AppShell.tsx`, render a minimal confirm dialog when `dirtyConfirm` is set (two buttons: Save all / Cancel), using the app's existing dialog component (`grep -rn "Dialog" packages/client/src/components/ | head` and reuse).
 
 - [ ] **Step 4: Controller wiring.** In `controller.ts`, where a relay context finishes loading the org tree (find with `grep -n "org" packages/client/src/store/controller.ts | head -20`): create `createLayoutRoaming({ relayUrl, token, workspaceId, usk, ... })` **only when the account has a `usk`** (spec: no usk → local-only), call `roaming.prefetch(projectKeys)` with the workspace's `org:<projectId>` keys, and rebuild the wired switcher for the context. For the local context, wire with `roaming: undefined`.
 
