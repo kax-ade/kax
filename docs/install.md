@@ -236,11 +236,10 @@ There are two enrolments, they are independent, and you probably need both:
 | **Machine** | `cadre login <relay-url> --key <auth-key>` | this box, so its daemon can be reached | `~/.cadre/bindings/<id>.json` |
 | **Human** | `cadre login <relay-url>` | you, so you can list and attach to machines | `~/.cadre/user.json` |
 
-> **`cadre login <relay-url> <code>` — the third form still printed in the usage text —
-> does not work.** It POSTs to `/enroll/user`, a route the relay does not have, so it
-> 404s. Tracked as [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22). Ignore it.
->
-> **`cadre pair` is gone.** It prints its own replacement if you try it.
+> Those two are the whole list. **`cadre login <relay-url> <code>` is retired** — user
+> invite codes went with the `/enroll/user` route — and so is **`cadre pair`**. Both verbs
+> are still recognised, and both print the working command instead of dialling a relay
+> that would only refuse them.
 
 ### 6a. Enrol this machine
 
@@ -299,11 +298,8 @@ Until you are signed in as a human, every cross-machine command refuses:
 
 ```sh
 $ cadre ps
-error: not logged in - run `cadre login <relay-url> <code>` first
+error: not logged in - run `cadre login <relay-url>` first
 ```
-
-That hint names the dead form ([#22](https://github.com/AlayaCapybara/gear-cadre/issues/22));
-the command you actually want is `cadre login <relay-url>`.
 
 ### 6c. Work across machines
 
@@ -382,8 +378,6 @@ into the JSON body above.
 | Symptom | Status |
 | --- | --- |
 | No installer; clone-and-build only | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
-| `cadre login <relay> <code>` 404s but is still in the usage text | [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22) |
-| "not logged in" hints point at that dead form | [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22) |
 | Minting a machine auth key is four hand-run curls | [#16](https://github.com/AlayaCapybara/gear-cadre/issues/16) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
 

@@ -206,18 +206,21 @@ observed:
   `http://localhost:<port>/device` and your browser opens *your own* machine.
   **Fix (operator):** set `WEB_BASE_URL` to the relay's public URL.
 
-### `not logged in`, and the hint is wrong
+### `not logged in`
 
 ```
 $ cadre ps
-error: not logged in - run `cadre login <relay-url> <code>` first
+error: not logged in - run `cadre login <relay-url>` first
 ```
 
-The command it names **does not work** — it POSTs to `/enroll/user`, which the relay does
-not implement, so it 404s
-([#22](https://github.com/AlayaCapybara/gear-cadre/issues/22)). The same dead form is
-still printed in `cadre`'s usage text. **Fix:** use the device flow, `cadre login <relay-url>`
-with no code. `cadre pair` is retired too; it prints its own replacement.
+Every cross-machine command needs `~/.cadre/user.json`, which only the device flow writes.
+**Fix:** run `cadre login <relay-url>` with no code and approve the code in the browser it
+opens.
+
+If you were given an invite code, it is no longer worth anything: `cadre login <relay-url>
+<code>` is retired along with the `/enroll/user` route, and `cadre pair` with it. Both
+verbs still answer, with the command to run instead. What a *machine* enrols with is a
+workspace auth key: `cadre login <relay-url> --key <auth-key>`.
 
 ---
 
