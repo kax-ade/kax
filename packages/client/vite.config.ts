@@ -164,7 +164,7 @@ export default defineConfig(({ mode }) => {
       include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
       exclude: ["e2e/**", "dist/**", "node_modules/**"],
       setupFiles: ["./vitest.setup.ts"],
-      environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
+      environmentMatchGlobs: [["**/e2e.test.ts", "node"], ["**/crypto/**/*.test.ts", "node"]],
     },
   };
 });
