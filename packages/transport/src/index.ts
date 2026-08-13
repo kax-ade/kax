@@ -27,10 +27,12 @@ export {
   MAX_DATACHANNEL_MESSAGE_BYTES,
   TRANSPORT_CHUNK,
   chunkBinaryFrame,
-  exceedsDataChannelLimit,
+  exceedsMessageLimit,
+  frameMayExceed,
   isTransportChunk,
   utf8ByteLength,
   type ChunkOptions,
   type ChunkReassemblerLimits,
+  type SealedFrameShape,
 } from "./webrtc/chunking.js";
 export type { PeerFactory, PeerOptions, PeerRole, RtcDataPeer, SignalingChannel } from "./webrtc/types.js";
