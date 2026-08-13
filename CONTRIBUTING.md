@@ -13,11 +13,22 @@ repo. Everything below is the human-facing subset.
 Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`).
 
 ```sh
-pnpm install
+pnpm install      # also generates the Prisma client the relay build needs
 pnpm build        # pnpm -r build
-pnpm test         # pnpm -r test
+pnpm test         # pnpm -r --workspace-concurrency=1 test
 pnpm typecheck
 ```
+
+`pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
+starts all eight suites at once and each spawns a Vitest worker thread per
+core; on Node 26 that reliably crashes Node's own ESM/CJS module loader
+(`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal`, or an access violation)
+part-way through a run whose tests all passed. Serialising costs ~15s and
+makes the result mean something. Full detail is in
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
+
+CI runs the same three commands on every pull request and on pushes to `main`,
+plus `cargo test` for the Tauri shell and the Playwright client suite.
 
 The desktop GUI renders in a Tauri webview, so you cannot eyeball it directly.
 To see a change, run `pnpm --filter @cadre/client screenshots` and open the PNGs
