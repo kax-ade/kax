@@ -2521,8 +2521,9 @@ export const SCENARIOS: Scenario[] = [
      *
      * A relay workspace with its connection down, which is the only state the Connect button is on
      * screen in - and the state in which pressing it used to open a socket to the local daemon and
-     * let the relay pool go (local-mode UX spec §7.2). The bar still labels `daemonUrl`, which is
-     * the *other* half of §7.2 and deliberately left alone here.
+     * let the relay pool go (local-mode UX spec §7.2). It is also where the bar used to *label*
+     * itself `daemonUrl`: the header named a local daemon over a chat list grouped by two remote
+     * machines. Both halves of §7.2 read here.
      */
     id: "relay-disconnected",
     title: "Relay Workspace - disconnected",
@@ -2537,6 +2538,31 @@ export const SCENARIOS: Scenario[] = [
       // seen online, and the chat list still has hosts to group its sessions under. It also keeps
       // a Connect pressed here from dialling machines no scenario can answer for.
       seedMachines(store, [MACHINES[0]!, MACHINES[1]!].map((m) => ({ ...m, online: false })));
+      return renderApp(store, controller);
+    },
+  },
+  {
+    /**
+     * The relay context that outlived its account.
+     *
+     * `removeRelayAccount` drops the account and its pinned workspaces but leaves the context in
+     * place, and `ConnectionBar` sits outside `AppShell`'s login gate - so this is a state a user
+     * can be looking at. The endpoint is still that relay, which is why the bar names it, but the
+     * connection cannot come up until someone signs in again: without the `signed out` marker the
+     * header would read as a relay that is simply down.
+     */
+    id: "relay-signed-out",
+    title: "Relay Workspace - signed out",
+    description: "A relay context whose account was signed out from under it: the endpoint, and why it will not connect.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedOrgSpannedProject(store);
+      store.getState().setConnection("disconnected");
+      store.getState().setTransportMode(undefined);
+      seedMachines(store, [MACHINES[0]!, MACHINES[1]!].map((m) => ({ ...m, online: false })));
+      // Last, and deliberately not followed by a context switch: signing out is exactly what leaves
+      // the active relay context with no account behind it.
+      store.getState().removeRelayAccount(RELAY_USER.relayUrl);
       return renderApp(store, controller);
     },
   },

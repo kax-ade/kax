@@ -142,6 +142,57 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
   };
 }
 
+/** What the active context connects *to*. See {@link selectActiveEndpoint}. */
+export interface ActiveEndpoint {
+  kind: "relay" | "local";
+  /** The address to name: `daemonUrl` locally, the relay url in a relay context. */
+  url: string;
+  /** Relay only: the context has no persisted account, so nothing can dial it until one exists. */
+  signedOut: boolean;
+}
+
+/**
+ * The endpoint the **active** context talks to, which is the only endpoint worth naming on screen.
+ *
+ * `ConnectionBar` labelled itself with `daemonUrl` from every context, so a relay workspace whose
+ * connection had dropped reported the address of a local daemon that had nothing to do with it -
+ * sending a reader to check a process that was not the thing that failed (§7.2 of the local-mode UX
+ * spec). The active context decides, exactly as it decides which dial `connectActive` takes.
+ *
+ * The test is `contexts.get(active.contextId)?.kind === "relay"`, character for character the one
+ * `connectActive` dials on - not a second notion of "active" that could disagree with it. That is
+ * what settles the states which are not simply local-or-relay:
+ *
+ * - **a relay context whose account was signed out.** `removeRelayAccount` drops the account and its
+ *   pins but leaves the context, so a relay context can outlive its sign-in (the case
+ *   `selectRequiresRelayAuth` and `RelayControls` also defend). The endpoint is still that relay -
+ *   the context id *is* the relay url, since `ensureContextForAccount` keys by `relayUrl` - but the
+ *   reason it will not connect is the missing account, so `signedOut` says so rather than letting
+ *   the relay take the blame;
+ * - **an account with no pinned workspace.** The endpoint does not depend on a workspace, so this is
+ *   an ordinary relay endpoint;
+ * - **a context id with no context**, a store condition `projectActive` also tolerates. There is no
+ *   relay context, so `connectActive` opens a socket to `daemonUrl` - and the bar names what the
+ *   press would dial. Inferring "relay" from the shape of the id instead would put the label and the
+ *   button back into disagreement, which is the whole defect §7.2 describes.
+ */
+export function selectActiveEndpoint(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  relayAccounts: PersistedRelayAccount[];
+  daemonUrl: string;
+}): ActiveEndpoint {
+  const contextId = state.active.contextId;
+  if (state.contexts.get(contextId)?.kind !== "relay") {
+    return { kind: "local", url: state.daemonUrl, signedOut: false };
+  }
+  return {
+    kind: "relay",
+    url: contextId,
+    signedOut: !state.relayAccounts.some((account) => account.relayUrl === contextId),
+  };
+}
+
 export function selectActiveRelayAccount(state: {
   active: ActiveScope;
   contexts: Map<ContextId, RelayContext>;

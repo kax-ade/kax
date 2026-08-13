@@ -15,6 +15,17 @@ function bubbleOf(text: Locator): Locator {
   return text.locator("xpath=ancestor-or-self::*[@data-turn][1]");
 }
 
+/**
+ * The connection bar, reached through the one accessible name it carries.
+ *
+ * Scoped rather than asserted page-wide: "the page contains `ws://127.0.0.1:7878` somewhere" is a
+ * different claim from "the header names it", and the daemon url is also drawn by the
+ * daemon-unavailable panel and the settings dialog.
+ */
+function connectionBar(page: Page): Locator {
+  return page.getByRole("status", { name: "daemon connection" }).locator("xpath=..");
+}
+
 async function expandDetails(details: Locator): Promise<void> {
   if ((await details.getAttribute("open")) === null) {
     await details.locator("summary").click();
@@ -480,6 +491,40 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
   await expect(page.getByRole("button", { name: "add workspace" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "accounts" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "sign in" })).toBeVisible();
+
+  // §7.2: local mode's endpoint is the daemon, and the bar keeps naming it.
+  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toBeVisible();
+  await expect(connectionBar(page).getByText("signed out", { exact: true })).toHaveCount(0);
+});
+
+/**
+ * §7.2's label half, in the shell. The bar read `daemonUrl` from every context, so this header
+ * named a local daemon above a chat list grouped by two *remote* machines - the first thing read
+ * when a connection is wrong, pointing at a process that is not the one that failed.
+ */
+test("a relay workspace's bar names the relay, not the local daemon", async ({ page }) => {
+  await gotoScenario(page, "relay-disconnected");
+
+  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Disconnected");
+  await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
+  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
+  // The account is signed in here - the relay was simply never dialled - so nothing says otherwise.
+  await expect(connectionBar(page).getByText("signed out", { exact: true })).toHaveCount(0);
+});
+
+/**
+ * Signing out leaves the relay context behind (`removeRelayAccount` drops the account and its pins,
+ * not the context), and this bar is outside the login gate. Naming the daemon here would be the
+ * original bug; naming the relay alone would read as a relay that is down.
+ */
+test("a relay context with no account names the relay and says signed out", async ({ page }) => {
+  await gotoScenario(page, "relay-signed-out");
+
+  await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
+  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
+  await expect(connectionBar(page).getByText("signed out", { exact: true })).toBeVisible();
+  // The relay popover is gone with the account (D5), so the bar carries the whole diagnosis.
+  await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
 });
 
 test("no daemon reachable shows the url, the cadre up hint and a retry", async ({ page }) => {
