@@ -2517,6 +2517,31 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * Where Connect means something other than "dial `daemonUrl`".
+     *
+     * A relay workspace with its connection down, which is the only state the Connect button is on
+     * screen in - and the state in which pressing it used to open a socket to the local daemon and
+     * let the relay pool go (local-mode UX spec §7.2). The bar still labels `daemonUrl`, which is
+     * the *other* half of §7.2 and deliberately left alone here.
+     */
+    id: "relay-disconnected",
+    title: "Relay Workspace - disconnected",
+    description: "A relay workspace with no connection: the Connect button, in the context it must dial.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedOrgSpannedProject(store);
+      // After the seeding, which activates the relay account and marks it connected.
+      store.getState().setConnection("disconnected");
+      store.getState().setTransportMode(undefined);
+      // The roster stays, but nothing in it is reachable: no connection means no machine can be
+      // seen online, and the chat list still has hosts to group its sessions under. It also keeps
+      // a Connect pressed here from dialling machines no scenario can answer for.
+      seedMachines(store, [MACHINES[0]!, MACHINES[1]!].map((m) => ({ ...m, online: false })));
+      return renderApp(store, controller);
+    },
+  },
+  {
+    /**
      * The failure that used to have no surface at all: `cadred` refuses a spawn with an error
      * stamped with a session id it never registers, so there was no row, no panel and no transcript
      * to carry it - the Spawn dialog closed and nothing happened. The banner sits under the

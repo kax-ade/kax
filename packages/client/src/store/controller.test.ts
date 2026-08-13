@@ -7,14 +7,17 @@ import { LOCAL_MACHINE, createController } from "./controller.js";
 import { selectActiveRelayAccount } from "./context.js";
 import type { Engine } from "../engine/engine.js";
 
-function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; fire: (e: DaemonEventMsg) => void } {
+function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandMsg[]; connectWithCalls: SessionTransport[]; directDials: string[]; fire: (e: DaemonEventMsg) => void } {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
   const sent: ClientCommandMsg[] = [];
   const connectWithCalls: SessionTransport[] = [];
+  /** The direct socket to `daemonUrl` - the dial a relay context must never be given. */
+  const directDials: string[] = [];
   return {
     sent,
     connectWithCalls,
-    async connect() {},
+    directDials,
+    async connect(url) { directDials.push(url); },
     async connectWith(transport) {
       connectWithCalls.push(transport);
       onConnectWith?.();
@@ -102,6 +105,48 @@ describe("controller", () => {
     expect(store.getState().connection).toBe("connected");
     expect(engine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "Yihao" });
     expect(engine.sent).toContainEqual({ type: "session.list" });
+  });
+
+  /**
+   * §7.2 of the local-mode UX spec: the Connect button dialled the *local* daemon from every
+   * context. `connectActive` is what it calls instead - the dial the active context connects with.
+   */
+  it("connectActive dials the relay account's pool while a relay context is active", async () => {
+    const store = createSessionStore();
+    activateRelayAccount(store, {
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "sk",
+      displayName: "Yihao",
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { fetchImpl: fakeRelayFetch({}) });
+
+    await controller.connectActive();
+
+    expect(engine.connectWithCalls).toHaveLength(1);
+    expect(engine.directDials).toEqual([]);
+    expect(store.getState().connection).toBe("connected");
+    controller.dispose?.();
+  });
+
+  it("connectActive dials the daemon url while the local context is active", async () => {
+    const store = createSessionStore();
+    // A relay account that exists but is not the active context: the choice is the *active
+    // context*, not "is there a relay at all".
+    store.getState().addRelayAccount({
+      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao",
+    });
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connectActive();
+
+    expect(engine.directDials).toEqual([store.getState().daemonUrl]);
+    expect(engine.connectWithCalls).toEqual([]);
+    expect(store.getState().connection).toBe("connected");
+    controller.dispose?.();
   });
 
   it("connectRelayFanout reconciles online/offline machines and prunes removed sessions", async () => {
