@@ -357,6 +357,14 @@ export interface SessionState {
 
 const STORAGE_KEY = "cadre.settings";
 
+/**
+ * Every key of {@link PersistedSettings}, required to be **present** (its value may still be
+ * `undefined`). Both pick lists - `loadSettings`'s literal and `currentSettings` - are checked
+ * against this with `satisfies`, so a field added to the shape but forgotten in a pick is a
+ * compile error rather than quiet data loss on the next save.
+ */
+type CompleteSettingsPick = { [K in keyof Required<PersistedSettings>]: PersistedSettings[K] };
+
 interface PersistedSettings {
   daemonUrl: string;
   userId: string;
@@ -439,7 +447,7 @@ function loadSettings(): PersistedSettings {
       // spreading a partial record straight in would leave that section `undefined` (hidden).
       sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(parsed.sidebarSections ?? {}) },
       activeProjectKey: parsed.activeProjectKey,
-    };
+    } satisfies CompleteSettingsPick;
     if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
     }
@@ -473,7 +481,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     keybindings: s.keybindings,
     sidebarSections: s.sidebarSections,
     activeProjectKey: s.activeProjectKey,
-  };
+  } satisfies CompleteSettingsPick;
 }
 
 /** Value equality for {@link TransportInfo}; see `setTransportMode` for why identity will not do. */

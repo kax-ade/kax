@@ -18,7 +18,7 @@ export function DirtySwitchDialog() {
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) answer("cancel"); }}>
-      <DialogContent showCloseButton={false} className="max-w-sm" aria-label="unsaved changes">
+      <DialogContent showCloseButton={false} className="max-w-sm">
         <DialogHeader>
           <DialogTitle className="text-sm">Unsaved changes</DialogTitle>
           <DialogDescription>
