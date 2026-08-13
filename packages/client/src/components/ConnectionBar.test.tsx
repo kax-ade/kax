@@ -133,4 +133,70 @@ describe("ConnectionBar", () => {
     expect(engine.connectWithCalls).toEqual([]);
     controller.dispose?.();
   });
+
+  /**
+   * The label half of §7.2. The bar read `daemonUrl` from every context, so a relay workspace whose
+   * connection had dropped reported the address of a local daemon that had nothing to do with it -
+   * the first thing a teammate reads when something is wrong, naming the wrong endpoint.
+   */
+  it("names the relay, not the daemon url, while a relay workspace is active", () => {
+    const store = createSessionStore();
+    const account = relayAccount();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: account.relayUrl });
+    render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+    expect(screen.getByText(account.relayUrl)).toBeDefined();
+    expect(screen.queryByText("ws://127.0.0.1:7878")).toBeNull();
+  });
+
+  it("keeps naming the daemon url while the local context is active, relay account or not", () => {
+    const store = createSessionStore();
+    store.getState().addRelayAccount(relayAccount());
+    render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+    expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
+    expect(screen.queryByText("https://relay.test")).toBeNull();
+    expect(screen.queryByText("signed out")).toBeNull();
+  });
+
+  /**
+   * Signing out drops the account and its pins but leaves the context (`removeRelayAccount`), and
+   * `ConnectionBar` sits outside `AppShell`'s login gate - so this state is on screen. Naming the
+   * relay is still right; blaming the relay for a connection that fails because nobody is signed in
+   * would be the same misdirect one layer down, so the sign-out is said out loud.
+   */
+  it("names the relay and says signed out once its account is gone", () => {
+    const store = createSessionStore();
+    const account = relayAccount();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: account.relayUrl });
+    store.getState().removeRelayAccount(account.relayUrl);
+    render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+    expect(screen.getByText(account.relayUrl)).toBeDefined();
+    expect(screen.queryByText("ws://127.0.0.1:7878")).toBeNull();
+    expect(screen.getByText("signed out")).toBeDefined();
+  });
+
+  /**
+   * The marker says *why this endpoint cannot be reached*, so it has nothing to say about one that
+   * has been: "Connected ... signed out" is a header contradicting itself, which is the failure this
+   * change exists to remove rather than relocate.
+   */
+  it("does not call a live connection signed out", () => {
+    const store = createSessionStore();
+    const account = relayAccount();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+    store.getState().setActiveScope({ contextId: account.relayUrl });
+    store.getState().setConnection("connected");
+    store.getState().removeRelayAccount(account.relayUrl);
+    render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+    expect(screen.getByText(account.relayUrl)).toBeDefined();
+    expect(screen.queryByText("signed out")).toBeNull();
+  });
 });

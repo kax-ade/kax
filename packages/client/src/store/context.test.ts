@@ -3,6 +3,7 @@ import type { OrgTree, SessionSummary } from "@cadre/protocol";
 import {
   emptyContext,
   projectActive,
+  selectActiveEndpoint,
   selectRequiresRelayAuth,
   type ContextId,
   type PersistedRelayAccount,
@@ -152,5 +153,94 @@ describe("selectRequiresRelayAuth", () => {
 
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: true })).toBe(false);
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: false })).toBe(false);
+  });
+});
+
+const DAEMON_URL = "ws://127.0.0.1:7878";
+
+function endpointState(
+  contexts: RelayContext[],
+  active: { contextId: ContextId; workspaceId?: string },
+  relayAccounts: PersistedRelayAccount[] = [],
+) {
+  return {
+    active,
+    contexts: new Map<ContextId, RelayContext>(contexts.map((ctx) => [ctx.contextId, ctx])),
+    relayAccounts,
+    daemonUrl: DAEMON_URL,
+  };
+}
+
+describe("selectActiveEndpoint", () => {
+  it("names the daemon url for the local context", () => {
+    const state = endpointState([emptyContext("local", "local")], { contextId: "local" });
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+  });
+
+  // The bug: a relay workspace has nothing to do with a local daemon, so naming `daemonUrl` there
+  // sends a reader to check a process that is not the one that failed.
+  it("names the relay, not the daemon url, for an active relay context", () => {
+    const state = endpointState(
+      [emptyContext("local", "local"), emptyContext("relay", relayAccount.relayUrl)],
+      { contextId: relayAccount.relayUrl, workspaceId: "w-1" },
+      [relayAccount],
+    );
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: false });
+  });
+
+  // An account with no workspace pinned yet: the rail offers `+` and nothing to pick, and the
+  // endpoint is that relay all the same - it does not depend on a workspace.
+  it("names the relay for an account with no pinned workspace", () => {
+    const state = endpointState(
+      [emptyContext("relay", relayAccount.relayUrl)],
+      { contextId: relayAccount.relayUrl },
+      [relayAccount],
+    );
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: false });
+  });
+
+  /**
+   * `removeRelayAccount` drops the account and its pins but leaves the context behind, so a relay
+   * context can outlive its sign-in. The endpoint is still that relay - naming the daemon url here
+   * would be the same misdirect - but the reason it cannot connect is the missing account, which
+   * `signedOut` carries rather than leaving the reader to blame the relay.
+   */
+  it("names the relay and reports the sign-out for an orphaned relay context", () => {
+    const state = endpointState(
+      [emptyContext("relay", relayAccount.relayUrl)],
+      { contextId: relayAccount.relayUrl },
+      [],
+    );
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: true });
+  });
+
+  // A relay account exists but the user is looking at the local context: the local endpoint, and no
+  // sign-out claim about an account that is signed in.
+  it("names the daemon url for the local context even when a relay account exists", () => {
+    const state = endpointState([emptyContext("local", "local")], { contextId: "local" }, [relayAccount]);
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+  });
+
+  /**
+   * A context id with no context - a store condition `projectActive` also tolerates. There is no
+   * relay context, so `connectActive` opens a socket to `daemonUrl`, and the bar names the thing the
+   * button would dial. Reading "relay" off the shape of the id instead would leave the label and the
+   * button disagreeing, which is the defect §7.2 is about.
+   */
+  it("names the daemon url for a missing context, whatever its id looks like", () => {
+    const state = endpointState([], { contextId: "https://gone.test" });
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+  });
+
+  it("falls back to the daemon url for a missing local context", () => {
+    const state = endpointState([], { contextId: "local" });
+
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
   });
 });

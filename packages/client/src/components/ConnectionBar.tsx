@@ -1,5 +1,6 @@
 import { Circle } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
+import { selectActiveEndpoint } from "../store/context.js";
 import { RelayControls } from "./RelayControls.js";
 import { cn } from "../lib/utils.js";
 import { Button } from "./ui/button.js";
@@ -32,7 +33,13 @@ export function ConnectionBar() {
   const controller = useController();
   const connection = useSessionState((s) => s.connection);
   const error = useSessionState((s) => s.connectionError);
-  const url = useSessionState((s) => s.daemonUrl);
+  // The endpoint of the *active* context, not `daemonUrl`: this bar is the first thing read when a
+  // connection is wrong, and in a relay workspace `daemonUrl` names a local daemon that has nothing
+  // to do with it (§7.2). Selected one field at a time on purpose - a selector returning the whole
+  // `ActiveEndpoint` object would be a fresh reference on every store update, re-rendering the bar
+  // for every session event.
+  const url = useSessionState((s) => selectActiveEndpoint(s).url);
+  const signedOut = useSessionState((s) => selectActiveEndpoint(s).signedOut);
   // D5: RelayControls can only act on a relay account; with none it degenerates into a bare
   // join form that duplicates the rail's single sign-in entry point (D6). Hide it instead.
   const hasRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
@@ -52,6 +59,18 @@ export function ConnectionBar() {
         </span>
       </span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
+      {/* Signing out leaves the relay context behind (`removeRelayAccount`), and this bar sits
+          outside `AppShell`'s login gate - so the endpoint above would otherwise stand alone next to
+          a connection that can never come up, and read as the relay being at fault.
+
+          Only while that connection is down. This says *why the endpoint cannot be reached*, and a
+          live one has been reached; "Connected ... signed out" would be a header contradicting
+          itself, which is the failure this whole change is about. */}
+      {signedOut && connection !== "connected" ? (
+        <span className="text-xs text-warn" title="No relay account for this endpoint. Sign in from the foot of the sidebar.">
+          signed out
+        </span>
+      ) : null}
       {connection === "connected" && transportMode ? (
         <span aria-label="transport" className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
           <span>{transportLabel}</span>
