@@ -216,22 +216,32 @@ describe("cadre daemon start", () => {
     expect(io.errJson().error.message).toContain(`pid ${process.pid}`);
   });
 
-  it("exits 5 with node-missing when no supported runtime can be found", async () => {
-    tempStateDir();
+  // Driven through `CADRE_NODE` rather than by emptying `PATH`, because emptying `PATH` does not
+  // actually leave the search with nothing to find: `wellKnownNodePaths()` still offers
+  // `/usr/bin/node` and `/usr/local/bin/node` on Linux, and CI has one there. The old shape only
+  // reached `node-missing` on a machine whose Node lives somewhere the well-known list does not
+  // name - true of a Windows nvm4w install, false of every Linux runner - so it asserted the
+  // developer's install layout, not the code, and timed out the first time CI ran it on ubuntu.
+  //
+  // `CADRE_NODE` is the one candidate whose failure is fatal instead of skipped (engine.ts §4.2),
+  // so pointing it at something that cannot answer `--version` reaches the same failure on every
+  // platform. The *search*-exhausted route to the same error is covered portably by
+  // `control.test.ts > surfaces the runtime failure before spawning anything`, which owns the
+  // `wellKnown: []` seam this end-to-end surface has no way to reach.
+  it("exits 5 with node-missing when the configured runtime is not a usable node", async () => {
+    const stateDir = tempStateDir();
     process.env.CADRE_ENGINE = join(FIXTURES, "deaf.mjs");
     const io = capture();
-    const prevPath = process.env.PATH;
     const prevNode = process.env.CADRE_NODE;
-    process.env.PATH = "";
-    delete process.env.CADRE_NODE;
+    process.env.CADRE_NODE = join(stateDir, "not-a-node-executable");
     try {
       await expect(main(["daemon", "start", "--port", String(await allocatePort()), "--json"], io.io)).resolves.toBe(5);
     } finally {
-      process.env.PATH = prevPath;
-      if (prevNode !== undefined) process.env.CADRE_NODE = prevNode;
+      if (prevNode === undefined) delete process.env.CADRE_NODE;
+      else process.env.CADRE_NODE = prevNode;
     }
     expect(io.errJson().error.kind).toBe("node-missing");
-    expect(io.errJson().error.hint).toContain("CADRE_NODE");
+    expect(io.errJson().error.message).toContain("CADRE_NODE");
   });
 
   it("starts a detached daemon and prints daemon.info as JSON", async () => {

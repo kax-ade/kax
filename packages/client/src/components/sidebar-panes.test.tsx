@@ -394,6 +394,13 @@ describe("chat list rows", () => {
       const withChat = vi.getTimerCount();
 
       act(() => { store.getState().setSidebarSection("chat", false); });
+      // React runs an unmount's effect cleanup from a scheduled task, not inline with the state
+      // change, so `getTimerCount()` read straight after the `act` above can still see the interval
+      // this test is asserting is gone. Whether it does is environment-dependent - it does not on
+      // Windows and does on Linux, where this failed the first time CI ran the suite there. Draining
+      // the zero-delay tasks settles the unmount; it cannot mask a real leak, because the clock is a
+      // 30 s interval that advancing by 0 would not retire.
+      act(() => { vi.advanceTimersByTime(0); });
 
       expect(screen.queryByLabelText("chats")).toBeNull();
       expect(vi.getTimerCount()).toBe(withChat - 1);
