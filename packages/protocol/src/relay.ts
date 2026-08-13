@@ -819,9 +819,11 @@ export const LayoutBlobInfo = z.object({
 });
 export type LayoutBlobInfo = z.infer<typeof LayoutBlobInfo>;
 
+/** 64 KB ciphertext backstop (spec §4); a snapshot is a few KB. */
+export const LAYOUT_BLOB_MAX_BYTES = 64 * 1024;
+
 export const LayoutBlobPutRequest = z.object({
-  /** 64 KB backstop (spec §4); a snapshot is a few KB. */
-  ciphertext: z.string().min(1).max(64 * 1024),
+  ciphertext: z.string().min(1).max(LAYOUT_BLOB_MAX_BYTES),
   /** Lineage base for optimistic concurrency; null = creating. */
   baseUpdatedAt: Timestamp.nullable(),
 });
@@ -829,6 +831,10 @@ export type LayoutBlobPutRequest = z.infer<typeof LayoutBlobPutRequest>;
 
 export const LayoutBlobPutResult = z.object({ updatedAt: Timestamp });
 export type LayoutBlobPutResult = z.infer<typeof LayoutBlobPutResult>;
+
+/** 409 body: the revision the write lost to (null if the row vanished meanwhile). */
+export const LayoutBlobPutConflict = z.object({ updatedAt: Timestamp.nullable() });
+export type LayoutBlobPutConflict = z.infer<typeof LayoutBlobPutConflict>;
 
 export const UplinkMessage = z.discriminatedUnion("type", [
   UplinkPresence,

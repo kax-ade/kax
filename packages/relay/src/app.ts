@@ -14,6 +14,7 @@ import {
   EnrollMachineWithKeyRequest,
   InviteCreateRequest,
   KeyGrant,
+  LAYOUT_BLOB_MAX_BYTES,
   LayoutBlobPutRequest,
   LoginRequest,
   LogoutRequest,
@@ -32,6 +33,9 @@ import {
   type IceServer,
   type IceServersResponse,
   type AuthKeyInfo,
+  type LayoutBlobInfo,
+  type LayoutBlobPutConflict,
+  type LayoutBlobPutResult,
   type MachineShareInfo,
   type OrgEvent,
   type OrgProjectInfo,
@@ -951,44 +955,44 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   async function layoutRouteContext(
     request: FastifyRequest,
     reply: FastifyReply,
-  ): Promise<{ principal: Principal; wid: string; pid: string } | null> {
+  ): Promise<{ principal: Principal; workspaceId: string; projectId: string } | null> {
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
       sendUnauthorized(reply);
       return null;
     }
 
-    const { wid, pid } = request.params as { wid: string; pid: string };
-    const role = await effectiveRole(deps.store, principal.id, { workspaceId: wid });
+    const { id, projectId } = request.params as { id: string; projectId: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: id });
     if (role === null) {
       sendUnauthorized(reply);
       return null;
     }
 
-    const project = await deps.store.findWorkspaceProject(pid);
-    if (project === null || project.workspaceId !== wid) {
+    const project = await deps.store.findWorkspaceProject(projectId);
+    if (project === null || project.workspaceId !== id) {
       reply.code(404).send(NOT_FOUND);
       return null;
     }
 
-    return { principal, wid, pid };
+    return { principal, workspaceId: id, projectId };
   }
 
-  app.get("/workspaces/:wid/projects/:pid/layout", async (request, reply) => {
+  app.get("/workspaces/:id/projects/:projectId/layout", async (request, reply) => {
     const ctx = await layoutRouteContext(request, reply);
     if (ctx === null) {
       return reply;
     }
 
-    const blob = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
+    const blob = await deps.store.findLayoutBlob(ctx.principal.id, ctx.workspaceId, ctx.projectId);
     if (blob === null) {
       return reply.code(404).send(NOT_FOUND);
     }
 
-    return { ciphertext: blob.ciphertext, updatedAt: blob.updatedAt.toISOString() };
+    return { ciphertext: blob.ciphertext, updatedAt: blob.updatedAt.toISOString() } satisfies LayoutBlobInfo;
   });
 
-  app.put("/workspaces/:wid/projects/:pid/layout", async (request, reply) => {
+  app.put("/workspaces/:id/projects/:projectId/layout", async (request, reply) => {
     const ctx = await layoutRouteContext(request, reply);
     if (ctx === null) {
       return reply;
@@ -997,27 +1001,29 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const parsed = LayoutBlobPutRequest.safeParse(request.body);
     if (!parsed.success) {
       const body = request.body as { ciphertext?: unknown } | null;
-      const oversize = typeof body?.ciphertext === "string" && body.ciphertext.length > 64 * 1024;
+      const oversize = typeof body?.ciphertext === "string" && body.ciphertext.length > LAYOUT_BLOB_MAX_BYTES;
       return reply.code(oversize ? 413 : 400).send(oversize ? LAYOUT_TOO_LARGE : BAD_REQUEST);
     }
 
-    const existing = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
-    const already = await deps.store.sumLayoutBytes(ctx.principal.id, ctx.wid);
+    const existing = await deps.store.findLayoutBlob(ctx.principal.id, ctx.workspaceId, ctx.projectId);
+    const already = await deps.store.sumLayoutBytes(ctx.principal.id, ctx.workspaceId);
     const delta = parsed.data.ciphertext.length - (existing?.ciphertext.length ?? 0);
     if (already + delta > LAYOUT_QUOTA_BYTES) {
       return reply.code(413).send(LAYOUT_QUOTA_EXCEEDED);
     }
 
     const row = await deps.store.putLayoutBlob({
-      userId: ctx.principal.id, workspaceId: ctx.wid, projectId: ctx.pid,
+      userId: ctx.principal.id, workspaceId: ctx.workspaceId, projectId: ctx.projectId,
       ciphertext: parsed.data.ciphertext, baseUpdatedAt: parsed.data.baseUpdatedAt,
     });
     if (row === "conflict") {
-      const current = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
-      return reply.code(409).send({ updatedAt: current?.updatedAt.toISOString() ?? null });
+      const current = await deps.store.findLayoutBlob(ctx.principal.id, ctx.workspaceId, ctx.projectId);
+      return reply
+        .code(409)
+        .send({ updatedAt: current?.updatedAt.toISOString() ?? null } satisfies LayoutBlobPutConflict);
     }
 
-    return { updatedAt: row.updatedAt.toISOString() };
+    return { updatedAt: row.updatedAt.toISOString() } satisfies LayoutBlobPutResult;
   });
 
   app.get("/projects/:id", async (request, reply) => {

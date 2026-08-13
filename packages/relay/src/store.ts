@@ -455,7 +455,13 @@ export interface RelayStore {
   listProjectMembers(projectId: string): Promise<WorkspaceProjectMemberRow[]>;
   removeProjectMember(projectId: string, userId: string): Promise<boolean>;
   findLayoutBlob(userId: string, workspaceId: string, projectId: string): Promise<LayoutBlobRow | null>;
-  /** Lineage-checked upsert: "conflict" when baseUpdatedAt does not match the stored revision. */
+  /**
+   * Lineage-checked upsert: "conflict" when baseUpdatedAt does not match the
+   * stored revision. Contract every impl must keep: the conflict decision is
+   * atomic against the stored revision, and stamps are strictly monotonic per
+   * key — the client's lineage rule is ISO-string equality, so a repeated
+   * stamp would resurrect a stale base (ABA).
+   */
   putLayoutBlob(input: {
     userId: string; workspaceId: string; projectId: string;
     ciphertext: string; baseUpdatedAt: string | null;
@@ -1313,12 +1319,6 @@ export class InMemoryRelayStore implements RelayStore {
     return row ? { ...row } : null;
   }
 
-  /**
-   * Shared contract with PrismaRelayStore.putLayoutBlob: the conflict
-   * decision is atomic against the stored revision, and stamps are strictly
-   * monotonic per key — the client's lineage rule is ISO-string equality, so
-   * a repeated stamp would resurrect a stale base (ABA).
-   */
   async putLayoutBlob(input: {
     userId: string; workspaceId: string; projectId: string;
     ciphertext: string; baseUpdatedAt: string | null;

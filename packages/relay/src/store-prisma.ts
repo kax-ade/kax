@@ -1682,12 +1682,6 @@ export class PrismaRelayStore implements RelayStore {
     });
   }
 
-  /**
-   * Shared contract with InMemoryRelayStore.putLayoutBlob: the conflict
-   * decision is atomic against the stored revision, and stamps are strictly
-   * monotonic per key — the client's lineage rule is ISO-string equality, so
-   * a repeated stamp would resurrect a stale base (ABA).
-   */
   async putLayoutBlob(input: {
     userId: string; workspaceId: string; projectId: string;
     ciphertext: string; baseUpdatedAt: string | null;
