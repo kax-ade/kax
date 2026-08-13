@@ -1,6 +1,8 @@
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { createHash, randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import type { EventEmitter } from "node:events";
 import {
   AuthKeyCreateRequest,
@@ -87,7 +89,31 @@ export interface AppDeps {
     turnTtlSeconds?: number;
   };
   archive?: ArchiveStorage;
+  /**
+   * Directory holding the built browser bundle (`@cadre/relay-web`). Ignored unless it
+   * exists and is a directory - see {@link resolveWebRoot}.
+   */
   webRoot?: string;
+}
+
+/**
+ * The browser bundle is optional: an image can ship API-only, and `WEB_ROOT` has a
+ * non-empty default, so a truthiness check is not enough to tell "no UI configured"
+ * from "UI configured but absent". @fastify/static throws outright when its root is a
+ * file or a relative path, and only warns - into a logger this app disables - when the
+ * root is missing, which left the relay silently answering 404 for `/` and `/device`.
+ *
+ * Returns an absolute path, and only when it is a directory we can actually serve, so
+ * the caller can skip registering the static routes and say so.
+ */
+export function resolveWebRoot(webRoot: string | undefined): string | undefined {
+  if (!webRoot) return undefined;
+  const absolute = resolve(webRoot); // @fastify/static rejects a relative root outright
+  try {
+    return statSync(absolute).isDirectory() ? absolute : undefined;
+  } catch {
+    return undefined; // missing, unreadable - either way there is nothing to serve
+  }
 }
 
 const BAD_REQUEST = { error: "bad request" } as const;
@@ -1503,9 +1529,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return await computeMachineShares(deps.store, id);
   });
 
-  if (deps.webRoot) {
+  const webRoot = resolveWebRoot(deps.webRoot);
+  if (webRoot) {
     await app.register(fastifyStatic, {
-      root: deps.webRoot,
+      root: webRoot,
       prefix: "/",
       index: ["index.html"],
     });

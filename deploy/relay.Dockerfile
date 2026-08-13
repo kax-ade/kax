@@ -5,14 +5,22 @@ COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/crypto/package.json packages/crypto/
 COPY packages/relay/package.json packages/relay/
-RUN pnpm install --frozen-lockfile --filter cadre-relay...
+# packages/relay/web is a separate workspace package, not a dependency of cadre-relay:
+# its bundle is an artifact the relay serves, not something it imports. It therefore has
+# to be named in the filters explicitly, or the browser UI (/login, /register, /verify and
+# the `cadre login` device page at /device) is missing from the image. It is also a
+# lockfile importer, so --frozen-lockfile needs its manifest.
+COPY packages/relay/web/package.json packages/relay/web/
+RUN pnpm install --frozen-lockfile --filter cadre-relay... --filter @cadre/relay-web
 COPY packages/protocol packages/protocol
 COPY packages/crypto packages/crypto
 COPY packages/relay packages/relay
 # prisma generate before the relay tsc build (relay imports @prisma/client types);
 # `-r ... build` builds the whole relay closure (crypto, protocol, relay) in topo order.
+# @cadre/relay-web's vite build writes packages/relay/dist/web, which is where WEB_ROOT
+# defaults to; it only empties that subdirectory, so it cannot race the relay's tsc output.
 RUN pnpm --filter cadre-relay exec prisma generate \
- && pnpm -r --filter cadre-relay... build
+ && pnpm -r --filter cadre-relay... --filter @cadre/relay-web build
 
 FROM node:22-alpine
 RUN corepack enable

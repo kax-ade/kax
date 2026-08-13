@@ -19,6 +19,24 @@ socket.io Redis adapter, and degrades to single-node in-memory presence when uns
 
 Migrations run automatically on relay start (`prisma migrate deploy`).
 
+### The browser UI
+
+`relay.Dockerfile` builds `@cadre/relay-web` into `packages/relay/dist/web`, which is
+where `WEB_ROOT` defaults to, so the image serves `/`, `/login`, `/register`, `/verify`
+and the `cadre login` device page at `/device`.
+
+`@cadre/relay-web` is not a dependency of `cadre-relay` — the bundle is an artifact the
+relay serves, not something it imports — so it has to be named explicitly in the image's
+`pnpm --filter` arguments. Drop it from those filters (or point `WEB_ROOT` at a directory
+that does not exist) and the relay logs
+
+```
+[relay] no web bundle at <path>; serving API only (/, /login, /device will 404)
+```
+
+and keeps serving the REST + socket API. That degradation is deliberate: an API-only
+deployment is legitimate, and a missing bundle must never keep the relay from booting.
+
 ## Development
 
 ### Dev stack: source-mounted, self-reloading relay
@@ -47,9 +65,9 @@ docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml l
 - The project is pinned to `name: cadre-dev`. Without it the project name defaults
   to the directory name (`deploy`) and collides with any other stack living in a
   `deploy/` directory — compose will recreate that stack's containers as its own.
-- The browser UI is not built in dev: `WEB_ROOT` points at an empty directory, so
-  `/`, `/login` etc. return 404 while the REST + socket API work normally. Use the
-  desktop app against this relay.
+- The browser UI is not built in dev, so the relay runs API-only (it logs
+  `no web bundle at ...`) and `/`, `/login` etc. return 404 while the REST + socket
+  API work normally. Use the desktop app against this relay.
 
 ### Migrations
 

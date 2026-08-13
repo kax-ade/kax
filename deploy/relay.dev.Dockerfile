@@ -36,10 +36,9 @@ RUN pnpm install --frozen-lockfile --filter cadre-relay...
 COPY packages/relay/prisma packages/relay/prisma
 RUN pnpm --filter cadre-relay exec prisma generate
 
-# @fastify/static throws when its root does not exist, and WEB_ROOT defaults to
-# packages/relay/dist/web - absent in a source-only dev container. Serve an empty
-# dir instead: the browser UI is not built in dev, the REST/socket API is unaffected.
-RUN mkdir -p /repo/relay-web-empty
+# No empty-directory workaround for WEB_ROOT any more: buildApp skips the static routes
+# unless the bundle directory actually exists, so the source-only dev container simply
+# runs API-only and says so in its log.
 
 WORKDIR /repo/packages/relay
 EXPOSE 8787

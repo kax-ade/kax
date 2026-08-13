@@ -1,8 +1,9 @@
 import nacl from "tweetnacl";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { MachineAdvertisements } from "./advertisements.js";
@@ -422,6 +423,75 @@ describe("relay app", () => {
       expect(api.statusCode).toBe(400);
     } finally {
       await staticApp.close();
+    }
+  });
+
+  it("serves API-only when webRoot does not exist, without registering SPA routes", async () => {
+    // WEB_ROOT has a non-empty default pointing inside the image, so the old truthiness
+    // guard always registered @fastify/static. With no bundle present that advertised
+    // /login, /device etc. as routes that could only ever 404.
+    const missingWebRoot = join(tmpdir(), `cadre-relay-web-absent-${randomUUID()}`);
+    expect(existsSync(missingWebRoot)).toBe(false);
+
+    const apiOnlyApp = await buildApp({
+      store, auth, online, advertisements, presence, shareEvents, inviteTtlMs: 900_000,
+      webRoot: missingWebRoot,
+    });
+    try {
+      await apiOnlyApp.ready();
+      const api = await apiOnlyApp.inject({ method: "POST", url: "/auth/login" });
+      expect(api.statusCode).toBe(400);
+
+      for (const path of ["/login", "/register", "/verify", "/device"]) {
+        expect(apiOnlyApp.hasRoute({ method: "GET", url: path })).toBe(false);
+      }
+      expect((await apiOnlyApp.inject({ method: "GET", url: "/" })).statusCode).toBe(404);
+    } finally {
+      await apiOnlyApp.close();
+    }
+  });
+
+  it("serves API-only when webRoot is a file rather than a directory", async () => {
+    // @fastify/static throws '"root" option must point to a directory' here, which
+    // would abort buildApp and take the whole relay down at boot.
+    const dir = mkdtempSync(join(tmpdir(), "cadre-relay-web-file-"));
+    const notADirectory = join(dir, "web");
+    writeFileSync(notADirectory, "not a bundle");
+
+    const apiOnlyApp = await buildApp({
+      store, auth, online, advertisements, presence, shareEvents, inviteTtlMs: 900_000,
+      webRoot: notADirectory,
+    });
+    try {
+      await apiOnlyApp.ready();
+      expect((await apiOnlyApp.inject({ method: "POST", url: "/auth/login" })).statusCode).toBe(400);
+      expect(apiOnlyApp.hasRoute({ method: "GET", url: "/device" })).toBe(false);
+    } finally {
+      await apiOnlyApp.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a relative webRoot", async () => {
+    // WEB_ROOT is operator-supplied and @fastify/static throws '"root" option must be
+    // an absolute path' - another way a configured bundle could take the relay down.
+    const dir = mkdtempSync(join(tmpdir(), "cadre-relay-web-rel-"));
+    const marker = "cadre-relative-web-root";
+    writeFileSync(join(dir, "index.html"), `<main>${marker}</main>`);
+    const relativeWebRoot = relative(process.cwd(), dir);
+    expect(isAbsolute(relativeWebRoot)).toBe(false);
+
+    const staticApp = await buildApp({
+      store, auth, online, advertisements, presence, shareEvents, inviteTtlMs: 900_000,
+      webRoot: relativeWebRoot,
+    });
+    try {
+      const root = await staticApp.inject({ method: "GET", url: "/" });
+      expect(root.statusCode).toBe(200);
+      expect(root.body).toContain(marker);
+    } finally {
+      await staticApp.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
