@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { VcsProvider } from "./provider.js";
@@ -44,12 +44,18 @@ export function runProviderConformance(
       it("adds, lists, and removes a worktree", async () => {
         await withFixture(makeProvider, makeFixture, async ({ provider, projectPath }) => {
           const ref = `conf/add-${randomUUID()}`;
+          // A sibling of the project, so it is *outside* everything the fixture's `cleanup` owns.
+          // The provider's own `removeWorktree` is the only thing that deletes it on the happy
+          // path, so any assertion that throws first strands a whole checkout in the machine's
+          // temp directory - permanently, since nothing ever sweeps it. Hence the second cleanup.
           const dest = join(dirname(projectPath), `wt-${randomUUID()}`);
-          const worktree = await provider.addWorktree({ projectPath, ref, base: "main", dest });
-          expect(worktree.ref).toContain(ref);
-          expect((await provider.listWorktrees(projectPath)).some((entry) => normalize(entry.path) === normalize(dest))).toBe(true);
-          await provider.removeWorktree({ projectPath, worktreePath: dest, ref, deleteRef: true });
-          expect((await provider.listWorktrees(projectPath)).some((entry) => normalize(entry.path) === normalize(dest))).toBe(false);
+          await runThenClean(async () => {
+            const worktree = await provider.addWorktree({ projectPath, ref, base: "main", dest });
+            expect(worktree.ref).toContain(ref);
+            expect((await provider.listWorktrees(projectPath)).some((entry) => normalize(entry.path) === normalize(dest))).toBe(true);
+            await provider.removeWorktree({ projectPath, worktreePath: dest, ref, deleteRef: true });
+            expect((await provider.listWorktrees(projectPath)).some((entry) => normalize(entry.path) === normalize(dest))).toBe(false);
+          }, () => rm(dest, { recursive: true, force: true }));
         });
       });
     } else {
@@ -87,9 +93,39 @@ async function withFixture(
   run: (fixture: ProviderConformanceFixture) => Promise<void>,
 ): Promise<void> {
   const fixture = await makeFixture(makeProvider());
+  await runThenClean(() => run(fixture), () => fixture.cleanup());
+}
+
+/**
+ * Runs `body`, always runs `clean`, and reports **the body's** failure in preference to the
+ * cleanup's.
+ *
+ * `try { body() } finally { clean() }` looks equivalent and is not: when both throw, `finally`
+ * discards the body's error and the case is reported as whatever the teardown happened to say -
+ * an `EBUSY` from a scanner holding a handle, an `ENOTEMPTY`, an `EBADF`. The assertion that
+ * actually failed is gone, and what survives names a syscall nobody can connect to the code under
+ * test. That is precisely what teaches people to re-run until green instead of reading the output,
+ * which is the whole cost of a flake. So the body's error wins, and a teardown error is raised
+ * only when the body had nothing to say - a teardown that fails on its own is still a failure.
+ */
+async function runThenClean(body: () => Promise<void>, clean: () => Promise<void>): Promise<void> {
+  let failed = false;
+  let failure: unknown;
   try {
-    await run(fixture);
-  } finally {
-    await fixture.cleanup();
+    await body();
+  } catch (error) {
+    failed = true;
+    failure = error;
   }
+
+  try {
+    await clean();
+  } catch (error) {
+    if (!failed) {
+      failed = true;
+      failure = error;
+    }
+  }
+
+  if (failed) throw failure;
 }
