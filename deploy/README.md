@@ -239,3 +239,7 @@ Four limits worth knowing before you paste one into a chat window.
   design — the key *is* the credential — so on an `http://` relay anyone on the path can read it
   and redeem it first. The compose stack listens on plain `:8787` for local use; put a TLS
   terminator in front of any relay you hand keys out for.
+- **It does not make the teammate a workspace member.** The machine joins the workspace; the human
+  does not, so they sign in and see nothing until an owner runs
+  `POST /workspaces/<id>/members`. See
+  [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51).

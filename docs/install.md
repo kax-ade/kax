@@ -382,6 +382,11 @@ command; and `cadre login --key` puts the key in the recipient's shell history. 
 `--ttl` is what bounds all three. `deploy/README.md` has the longer version, including why
 a relay you hand keys out for needs TLS.
 
+One more step you will need, until [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51)
+lands: enrolling someone's machine does **not** make them a member of the workspace, so they
+sign in and see nothing. An owner has to add them —
+`POST /workspaces/<id>/members {"userId":"…","role":"member"}`.
+
 The four `curl`s this replaces are gone from the docs; `POST /workspaces/<id>/auth-keys` is
 still there for scripts, and `cadre invite --json` prints that route's `{ authKey, info }`
 plus an `enrollCommand` string.
@@ -391,7 +396,7 @@ plus an `enrollCommand` string.
 | Symptom | Status |
 | --- | --- |
 | No installer; clone-and-build only | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
-| A teammate whose machine you enrol is not made a member of the workspace, so they cannot see it until an owner adds them (`POST /workspaces/<id>/members`) | open |
+| A teammate whose machine you enrol is not made a member of the workspace, so they cannot see it until an owner adds them (`POST /workspaces/<id>/members`) | [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md).
