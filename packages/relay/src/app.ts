@@ -14,6 +14,7 @@ import {
   EnrollMachineWithKeyRequest,
   InviteCreateRequest,
   KeyGrant,
+  LayoutBlobPutRequest,
   LoginRequest,
   LogoutRequest,
   OrgProjectCreateRequest,
@@ -39,7 +40,7 @@ import {
   type WorkspaceInviteResponse,
   type WorkspaceMemberInfo,
 } from "@cadre/protocol";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Principal, RelayAuth } from "./auth.js";
 import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
 import { readBearerPrincipal, readUserPrincipal, sendUnauthorized } from "./app-helpers.js";
@@ -106,6 +107,10 @@ const USER_INVITES_REPLACED = { error: "user invites have been replaced by open 
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const MACHINE_NOT_IN_WORKSPACE = { error: "machine not in this workspace" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
+const LAYOUT_TOO_LARGE = { error: "layout too large" } as const;
+const LAYOUT_QUOTA_EXCEEDED = { error: "layout quota exceeded" } as const;
+/** Per user per workspace (spec 2026-08-13 §4) — a backstop, ~16 full blobs. */
+const LAYOUT_QUOTA_BYTES = 1024 * 1024;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEVICE_AUTH_TTL_MS = 600_000;
 const DEVICE_AUTH_INTERVAL_SECONDS = 5;
@@ -936,6 +941,83 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const project = await deps.store.createWorkspaceProject({ workspaceId: id, name: parsed.data.name });
     emitOrg(deps, { type: "org", change: "project.created", workspaceId: id, projectId: project.id }, await workspaceMemberUserIds(deps.store, id));
     return toOrgProjectInfo(project);
+  });
+
+  /**
+   * Per-user encrypted layout blobs (spec 2026-08-13 §4). Any member role may
+   * read/write its own; rows are keyed strictly by the JWT principal, so a
+   * client can neither name another user nor mint rows for foreign projects.
+   */
+  async function layoutRouteContext(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ principal: Principal; wid: string; pid: string } | null> {
+    const principal = await readUserPrincipal(request, deps.auth);
+    if (principal === null) {
+      sendUnauthorized(reply);
+      return null;
+    }
+
+    const { wid, pid } = request.params as { wid: string; pid: string };
+    const role = await effectiveRole(deps.store, principal.id, { workspaceId: wid });
+    if (role === null) {
+      sendUnauthorized(reply);
+      return null;
+    }
+
+    const project = await deps.store.findWorkspaceProject(pid);
+    if (project === null || project.workspaceId !== wid) {
+      reply.code(404).send(NOT_FOUND);
+      return null;
+    }
+
+    return { principal, wid, pid };
+  }
+
+  app.get("/workspaces/:wid/projects/:pid/layout", async (request, reply) => {
+    const ctx = await layoutRouteContext(request, reply);
+    if (ctx === null) {
+      return reply;
+    }
+
+    const blob = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
+    if (blob === null) {
+      return reply.code(404).send(NOT_FOUND);
+    }
+
+    return { ciphertext: blob.ciphertext, updatedAt: blob.updatedAt.toISOString() };
+  });
+
+  app.put("/workspaces/:wid/projects/:pid/layout", async (request, reply) => {
+    const ctx = await layoutRouteContext(request, reply);
+    if (ctx === null) {
+      return reply;
+    }
+
+    const parsed = LayoutBlobPutRequest.safeParse(request.body);
+    if (!parsed.success) {
+      const body = request.body as { ciphertext?: unknown } | null;
+      const oversize = typeof body?.ciphertext === "string" && body.ciphertext.length > 64 * 1024;
+      return reply.code(oversize ? 413 : 400).send(oversize ? LAYOUT_TOO_LARGE : BAD_REQUEST);
+    }
+
+    const existing = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
+    const already = await deps.store.sumLayoutBytes(ctx.principal.id, ctx.wid);
+    const delta = parsed.data.ciphertext.length - (existing?.ciphertext.length ?? 0);
+    if (already + delta > LAYOUT_QUOTA_BYTES) {
+      return reply.code(413).send(LAYOUT_QUOTA_EXCEEDED);
+    }
+
+    const row = await deps.store.putLayoutBlob({
+      userId: ctx.principal.id, workspaceId: ctx.wid, projectId: ctx.pid,
+      ciphertext: parsed.data.ciphertext, baseUpdatedAt: parsed.data.baseUpdatedAt,
+    });
+    if (row === "conflict") {
+      const current = await deps.store.findLayoutBlob(ctx.principal.id, ctx.wid, ctx.pid);
+      return reply.code(409).send({ updatedAt: current?.updatedAt.toISOString() ?? null });
+    }
+
+    return { updatedAt: row.updatedAt.toISOString() };
   });
 
   app.get("/projects/:id", async (request, reply) => {
