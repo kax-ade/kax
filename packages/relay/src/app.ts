@@ -50,6 +50,7 @@ import type { ArchiveStorage } from "./archive/s3.js";
 import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canRead, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
+import { createHealthReporter, type HealthProbes } from "./health.js";
 import { buildLoggerOptions, generateRequestId, LOG_LEVEL_ENV, resolveLogLevel, type LogLevel } from "./logging.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
@@ -102,6 +103,13 @@ export interface AppDeps {
   logLevel?: LogLevel;
   /** Test seam: where log records go. Defaults to stdout. */
   logStream?: NodeJS.WritableStream;
+  /**
+   * Dependency probes behind `GET /health`. Omitted probes report `disabled` rather than
+   * `up`: a relay with no Redis configured is a supported deployment, and claiming a
+   * dependency is healthy when nothing was asked is the one answer a health route must
+   * never give. See {@link HealthProbes} for the liveness-vs-readiness argument.
+   */
+  health?: HealthProbes;
 }
 
 /**
@@ -290,6 +298,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   if (deps.bootstrapAdminPublicKey) {
     await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
   }
+
+  /**
+   * Unauthenticated on purpose - a container healthcheck has no token to present - and
+   * always 200 while this process can reply at all. `health.ts` carries the reasoning for
+   * liveness over readiness and for the body being an allowlist of statuses.
+   *
+   * `rateLimit: false` because the global limiter above would otherwise answer 429 once a
+   * key crosses 100 requests a minute, and a 429 is not "this relay is alive" - a monitor
+   * or an orchestrator reading only the status code would declare a perfectly healthy
+   * process dead, which is the exact failure this route exists to prevent. The cost of
+   * exempting it is that the endpoint is unmetered, which is why the probes behind it are
+   * cached and single-flighted (see DEFAULT_CACHE_TTL_MS): the work an anonymous flood
+   * can induce is one round trip per dependency per second, not one per request.
+   *
+   * `logLevel: "warn"` silences the per-request lines: a 10s healthcheck interval is
+   * ~17k log records a day, which would bury the request log PR #28 added under the one
+   * caller nobody is ever debugging. Errors and warnings still come through.
+   */
+  const reportHealth = createHealthReporter(deps.health);
+  app.get("/health", { logLevel: "warn", config: { rateLimit: false } }, async () => await reportHealth());
 
   app.post("/auth/register", async (request, reply) => {
     const parsed = RegisterRequest.safeParse(request.body);

@@ -1,0 +1,212 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildApp, type AppDeps } from "./app.js";
+import { RelayAuth } from "./auth.js";
+import { DEFAULT_PROBE_TIMEOUT_MS } from "./health.js";
+import { InMemoryPresenceTracker } from "./presence.js";
+import { InMemoryRelayStore } from "./store.js";
+
+const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
+
+let app: FastifyInstance | undefined;
+
+async function build(health?: AppDeps["health"]): Promise<FastifyInstance> {
+  app = await buildApp({
+    store: new InMemoryRelayStore(),
+    auth: new RelayAuth(SECRET),
+    online: new Set(),
+    advertisements: new Map(),
+    presence: new InMemoryPresenceTracker(),
+    inviteTtlMs: 900_000,
+    ...(health ? { health } : {}),
+  });
+  return app;
+}
+
+const up = async (): Promise<void> => undefined;
+const down = (message: string) => async (): Promise<void> => {
+  throw new Error(message);
+};
+
+afterEach(async () => {
+  await app?.close();
+  app = undefined;
+});
+
+describe("GET /health", () => {
+  it("answers 200 without a token when every dependency is reachable", async () => {
+    const server = await build({ postgres: up, redis: up });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "ok", checks: { postgres: "up", redis: "up" } });
+  });
+
+  /**
+   * The load-bearing assertion of the whole route: liveness, not readiness. Postgres
+   * blipping does not mean this process needs killing - Prisma reconnects, and a restart
+   * drops every live uplink and viewer for a fault it cannot fix. So the code stays 200
+   * and the body carries the bad news.
+   */
+  it("stays 200 but reports degraded when postgres is unreachable", async () => {
+    const server = await build({ postgres: down("connect ECONNREFUSED"), redis: up });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "down", redis: "up" } });
+  });
+
+  it("stays 200 but reports degraded when redis is unreachable", async () => {
+    const server = await build({ postgres: up, redis: down("connect ECONNREFUSED") });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "up", redis: "down" } });
+  });
+
+  /**
+   * ioredis queues commands while it is offline and Prisma's connect has a timeout of
+   * its own, so an unbounded probe would hang the reply - and a healthcheck that times
+   * out reads as "this process is dead", which is exactly the wrong answer.
+   *
+   * The elapsed bound is deliberately well below DEFAULT_PROBE_TIMEOUT_MS: at 2s this
+   * passed just as happily against an implementation that ignored `timeoutMs` and always
+   * used the 1s default, so it proved only that *some* timeout existed.
+   */
+  it("bounds a dependency that never answers instead of hanging the reply", async () => {
+    const server = await build({
+      postgres: () => new Promise<void>(() => {}),
+      redis: up,
+      timeoutMs: 25,
+    });
+
+    const started = Date.now();
+    const res = await server.inject({ method: "GET", url: "/health" });
+    const elapsed = Date.now() - started;
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "down", redis: "up" } });
+    expect(elapsed).toBeLessThan(DEFAULT_PROBE_TIMEOUT_MS / 2);
+  });
+
+  /**
+   * The loser of `Promise.race` still settles. If its rejection were not observed, a
+   * dependency that fails just after the timeout would crash the process under Node's
+   * default unhandled-rejection policy - vitest fails the run on one, which is the
+   * assertion here.
+   */
+  it("survives a probe that rejects after the timeout has already fired", async () => {
+    const server = await build({
+      postgres: () => new Promise<void>((_resolve, reject) => {
+        setTimeout(() => reject(new Error("late failure")), 40);
+      }),
+      redis: up,
+      timeoutMs: 5,
+    });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+    expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "down", redis: "up" } });
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  });
+
+  it("reports a dependency this deployment does not run as disabled", async () => {
+    const server = await build({ postgres: up });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ status: "ok", checks: { postgres: "up", redis: "disabled" } });
+  });
+
+  /**
+   * The redaction fence of PR #28 applied to a route with no auth at all. A driver error
+   * quotes the connection string it failed to dial, so "just include the error" would
+   * publish the database password to anyone who can reach the port. The body is an
+   * allowlist - a future field has to be added here before it can ship.
+   */
+  it("publishes status only: no error text, connection strings or credentials", async () => {
+    const server = await build({
+      postgres: down("connect ECONNREFUSED postgresql://cadre:hunter2@postgres:5432/cadre"),
+      redis: down("connect ECONNREFUSED redis://redis:6379"),
+    });
+
+    const res = await server.inject({ method: "GET", url: "/health" });
+
+    expect(Object.keys(res.json() as object).sort()).toEqual(["checks", "status"]);
+    expect(Object.keys((res.json() as { checks: object }).checks).sort()).toEqual(["postgres", "redis"]);
+    for (const secret of ["hunter2", "ECONNREFUSED", "postgres:5432", "redis:6379", "postgresql://"]) {
+      expect(res.body).not.toContain(secret);
+    }
+  });
+
+  /**
+   * The app registers @fastify/rate-limit globally at 100/minute. A 429 is not an answer
+   * to "is this process alive": a monitor or orchestrator reading the status code would
+   * kill a relay that is serving perfectly, so the route opts out of the limiter.
+   */
+  it("does not rate-limit itself out of answering", async () => {
+    const server = await build({ postgres: up, redis: up });
+
+    const codes = new Set<number>();
+    for (let i = 0; i < 150; i += 1) {
+      codes.add((await server.inject({ method: "GET", url: "/health" })).statusCode);
+    }
+
+    expect([...codes]).toEqual([200]);
+  });
+
+  /**
+   * The other half of that bargain: unmetered *and* uncached would let an anonymous
+   * caller turn each request into a database round trip. A timeout stops this code
+   * waiting but cannot cancel work already handed to a driver, so while a dependency is
+   * down the queued commands would be the amplification.
+   */
+  it("reuses one probe result rather than dialling per request", async () => {
+    let calls = 0;
+    const counted = async (): Promise<void> => {
+      calls += 1;
+    };
+    const server = await build({ postgres: counted, redis: up });
+
+    for (let i = 0; i < 20; i += 1) {
+      expect((await server.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
+    }
+
+    expect(calls).toBe(1);
+  });
+
+  it("collapses concurrent requests onto a single in-flight probe", async () => {
+    let calls = 0;
+    const slow = async (): Promise<void> => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    };
+    const server = await build({ postgres: slow, redis: up });
+
+    const replies = await Promise.all(
+      Array.from({ length: 10 }, async () => await server.inject({ method: "GET", url: "/health" })),
+    );
+
+    expect(replies.every((r) => r.statusCode === 200)).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  /** The cache is a TTL, not a memo: a recovered dependency has to be visible again. */
+  it("probes again once the cached result has expired", async () => {
+    let calls = 0;
+    const counted = async (): Promise<void> => {
+      calls += 1;
+    };
+    const server = await build({ postgres: counted, redis: up, cacheTtlMs: 0 });
+
+    for (let i = 0; i < 3; i += 1) {
+      await server.inject({ method: "GET", url: "/health" });
+    }
+
+    expect(calls).toBe(3);
+  });
+});
