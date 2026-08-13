@@ -4,7 +4,7 @@ import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
 import { Redis } from "ioredis";
 import { type MachineAdvertisements } from "./advertisements.js";
-import { buildApp } from "./app.js";
+import { buildApp, resolveWebRoot } from "./app.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
 import { RelayAuth } from "./auth.js";
@@ -27,6 +27,14 @@ const EMAIL_TRANSPORT = process.env.EMAIL_TRANSPORT ?? "console";
 const EMAIL_FROM = process.env.EMAIL_FROM ?? "cadre-relay@localhost";
 const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
 const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url).pathname;
+// The bundle is optional (an image may ship API-only) and WEB_ROOT always has a value,
+// so say which of the two happened - otherwise a missing bundle looks like a working
+// relay until someone opens /login or the `cadre login` device page at /device.
+if (resolveWebRoot(WEB_ROOT) === undefined) {
+  console.warn(`[relay] no web bundle at ${WEB_ROOT}; serving API only (/, /login, /device will 404)`);
+} else {
+  console.log(`[relay] serving web bundle from ${WEB_ROOT}`);
+}
 
 const store = new PrismaRelayStore(new PrismaClient());
 let archive: S3ArchiveStorage | undefined;

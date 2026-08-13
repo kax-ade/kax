@@ -17,9 +17,8 @@ services:
       context: ..
       dockerfile: deploy/relay.dev.Dockerfile
     environment:
-      # WEB_ROOT defaults to packages/relay/dist/web, which does not exist in a
-      # source-only container; @fastify/static throws on a missing root.
-      WEB_ROOT: /repo/relay-web-empty
+      # No WEB_ROOT override: the default (packages/relay/dist/web) does not exist in a
+      # source-only container, and the relay now degrades to API-only and logs that.
       # chokidar (under nodemon) polls instead of relying on inotify, which does
       # not propagate across a Windows bind mount.
       CHOKIDAR_USEPOLLING: "1"
