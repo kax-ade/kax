@@ -4,7 +4,8 @@ import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
 import { Redis } from "ioredis";
 import { type MachineAdvertisements } from "./advertisements.js";
-import { buildApp, resolveWebRoot } from "./app.js";
+import { buildApp } from "./app.js";
+import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
 import { RelayAuth } from "./auth.js";
@@ -27,14 +28,10 @@ const EMAIL_TRANSPORT = process.env.EMAIL_TRANSPORT ?? "console";
 const EMAIL_FROM = process.env.EMAIL_FROM ?? "cadre-relay@localhost";
 const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
 const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url).pathname;
-// The bundle is optional (an image may ship API-only) and WEB_ROOT always has a value,
-// so say which of the two happened - otherwise a missing bundle looks like a working
-// relay until someone opens /login or the `cadre login` device page at /device.
-if (resolveWebRoot(WEB_ROOT) === undefined) {
-  console.warn(`[relay] no web bundle at ${WEB_ROOT}; serving API only (/, /login, /device will 404)`);
-} else {
-  console.log(`[relay] serving web bundle from ${WEB_ROOT}`);
-}
+// buildApp reports which of "bundle served" / "API only" happened, through the app
+// logger, so the message lands in the same stream as everything else. It also reads
+// RELAY_LOG_LEVEL itself: resolving it here and passing the result would strip the
+// "that is not a level" complaint before anything could log it.
 
 const store = new PrismaRelayStore(new PrismaClient());
 let archive: S3ArchiveStorage | undefined;
@@ -119,10 +116,10 @@ if (archive !== undefined) {
       const chunks = await sweepUnconfirmedChunks(store, archive, { unconfirmedTtlMs });
       const archives = await sweepExpiredArchives(store, archive);
       if (chunks > 0 || archives > 0) {
-        console.log(`[relay] archive gc: ${chunks} unconfirmed chunk(s), ${archives} expired archive(s)`);
+        app.log.info(`archive gc: ${chunks} unconfirmed chunk(s), ${archives} expired archive(s)`);
       }
     } catch (err) {
-      console.error("[relay] archive gc failed:", err);
+      app.log.error({ err }, "archive gc failed");
     }
   };
   const timer = setInterval(() => { void sweep(); }, gcIntervalMs);
@@ -131,4 +128,4 @@ if (archive !== undefined) {
 }
 
 await app.listen({ host: "0.0.0.0", port: PORT });
-console.log(`[relay] listening on :${PORT}`);
+app.log.info(`listening on :${PORT} (log level ${app.log.level}, set ${LOG_LEVEL_ENV} to change)`);

@@ -30,12 +30,53 @@ relay serves, not something it imports — so it has to be named explicitly in t
 `pnpm --filter` arguments. Drop it from those filters (or point `WEB_ROOT` at a directory
 that does not exist) and the relay logs
 
-```
-[relay] no web bundle at <path>; serving API only (/, /login, /device will 404)
+```json
+{"level":40,"msg":"no web bundle at <path>; serving API only (/, /login, /device will 404)"}
 ```
 
 and keeps serving the REST + socket API. That degradation is deliberate: an API-only
 deployment is legitimate, and a missing bundle must never keep the relay from booting.
+
+## Logs
+
+The relay logs one JSON record per line to **stdout**. It keeps no log files of its own -
+the daemon does that (`cadre daemon logs --follow`), but the relay runs under a supervisor
+that already captures stdout, so a second copy on the container filesystem would only be a
+disk-fill risk:
+
+```
+docker compose logs -f relay
+# --no-log-prefix, or the "relay  | " prefix makes every line invalid JSON
+docker compose logs --no-log-prefix relay | jq 'select(.reqId=="<id from the user>")'
+```
+
+Two records per request, `incoming request` and `request completed`:
+
+```json
+{"level":30,"time":1786632205582,"reqId":"9c5f006a-9378-4634-880a-3dfd62d8f653","req":{"method":"GET","url":"/auth/verify?token=[redacted]","host":"relay.example","remoteAddress":"10.0.0.7"},"msg":"incoming request"}
+{"level":30,"time":1786632205587,"reqId":"9c5f006a-9378-4634-880a-3dfd62d8f653","res":{"statusCode":400},"responseTime":3.5,"msg":"request completed"}
+```
+
+- **`RELAY_LOG_LEVEL`** sets the level: `fatal`, `error`, `warn`, `info` (default),
+  `debug`, `trace`, or `silent`. An unrecognised value is reported at startup and `info`
+  is used. Request lines are `info`; drop to `warn` to keep only problems.
+- **Request id.** Every reply carries an `x-request-id` header holding the same value as
+  the `reqId` field on that request's records, so a bug report can quote one string that
+  finds the request. An inbound `x-request-id` is reused when it is a short opaque token
+  (`[A-Za-z0-9_.:-]{8,64}`), which lets a client correlate its own logs with the relay's;
+  anything else is replaced with a fresh uuid rather than trusted into a log line.
+- **Secrets are never logged.** Bodies and headers are not serialised at all, query
+  parameter values are redacted unless explicitly allowlisted (`/auth/verify?token=...`
+  is the reason), and pino `redact` paths censor password/token/auth-key/ciphertext field
+  names as a second fence. `packages/relay/src/logging.test.ts` drives real requests
+  carrying a password, an access and refresh token, an auth key, a verification token and
+  two kinds of E2E ciphertext, then fails if any of them appears anywhere in the output.
+  Add a secret-bearing field or query parameter to `packages/relay/src/logging.ts` when
+  you add one to the API.
+- **The one thing redaction cannot cover** is free text an exception has already built:
+  `err.message` and `err.stack` are logged verbatim, so relay code must never interpolate
+  a credential or a ciphertext into an `Error` message. Structured error properties are
+  redacted like any other field.
 
 ## Development
 
