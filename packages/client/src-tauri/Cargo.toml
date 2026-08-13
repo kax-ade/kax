@@ -1,6 +1,8 @@
 [package]
 name = "cadre-desktop"
-version = "0.0.0"
+# Kept equal to `tauri.conf.json`'s `version` (the bundler prefers that one, and `getVersion()` in
+# the webview reports it). `packages/cli/src/version.test.ts` fails if the two ever drift.
+version = "0.1.0"
 edition = "2021"
 
 [build-dependencies]

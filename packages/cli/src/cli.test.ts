@@ -1,9 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { parseCliArgs, main, USAGE, type CliIo } from "./cli.js";
+import { CADRE_VERSION } from "./version.js";
 import { AsyncEventQueue } from "@cadre/adapter";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import { appendBinding, bindingIdFor, readBindings } from "./pair.js";
 
 const prevConfigDir = process.env.CADRE_CONFIG_DIR;
@@ -175,6 +177,20 @@ describe("parseCliArgs", () => {
     });
   });
 
+  it("parses every spelling of the version request in the subcommand slot", () => {
+    expect(parseCliArgs(["--version"])).toEqual({ cmd: "version" });
+    expect(parseCliArgs(["-v"])).toEqual({ cmd: "version" });
+    expect(parseCliArgs(["version"])).toEqual({ cmd: "version" });
+  });
+
+  it("leaves a wrapped CLI's own --version alone", () => {
+    // `cadre run claude -- --version` asks *claude* for its version. Matching the flag anywhere in
+    // argv instead of in the subcommand slot would answer for CADRE and never launch anything.
+    expect(parseCliArgs(["run", "claude", "--", "--version"])).toMatchObject({
+      cmd: "run", vendor: "claude", cliArgs: ["--version"],
+    });
+  });
+
   it("keeps the retired `pair` verb out of the usage block", () => {
     // The help text is read top to bottom by people enrolling their first machine; a dead command
     // in it costs them a failed relay call before they reach the one that works.
@@ -202,6 +218,37 @@ describe("main", () => {
       userId: "u", name: "cli", waitForShutdown: () => Promise.resolve(),
     };
     const code = await main(["nope"], io);
+    expect(code).toBe(2);
+    expect(errs.join("\n")).toMatch(/usage/i);
+  });
+
+  it("prints one quotable version line without a relay or a state dir", async () => {
+    // A version command that needs a config directory or a daemon is useless on exactly the install
+    // whose version someone is being asked to report, so the absence of both is the assertion: the
+    // state dir is pointed at a path that does not exist and must still not exist afterwards.
+    const stateDir = join(tmpdir(), `cadre-version-${Math.random().toString(36).slice(2)}`);
+    process.env.CADRE_CONFIG_DIR = stateDir;
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const outs: string[] = [];
+    try {
+      const code = await main(["--version"], testIo(outs));
+      expect(code).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(existsSync(stateDir)).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(outs).toHaveLength(1);
+    expect(outs[0]).toBe(`cadre ${CADRE_VERSION} (protocol ${PROTOCOL_VERSION}, node ${process.version})`);
+    // The number itself, not just the shape: a placeholder that reached a release is the bug.
+    expect(outs[0]).not.toMatch(/cadre 0\.0\.0/);
+  });
+
+  it("refuses arguments it cannot mean anything by", async () => {
+    // `cadre --version --json` is a request for something that does not exist. Ignoring the extra
+    // and printing anyway would teach the caller a flag that silently does nothing.
+    const errs: string[] = [];
+    const code = await main(["--version", "--json"], testIo([], errs));
     expect(code).toBe(2);
     expect(errs.join("\n")).toMatch(/usage/i);
   });
