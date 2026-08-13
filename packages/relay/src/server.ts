@@ -5,6 +5,7 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { Redis } from "ioredis";
 import { type MachineAdvertisements } from "./advertisements.js";
 import { buildApp } from "./app.js";
+import { loadRelayConfig, RelayConfigError, type RelayConfig } from "./config.js";
 import type { HealthProbe } from "./health.js";
 import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
@@ -16,59 +17,51 @@ import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
 import { sweepExpiredArchives, sweepUnconfirmedChunks } from "./archive/gc.js";
 
-const PORT = Number(process.env.PORT ?? 8787);
-const JWT_SECRET = process.env.RELAY_JWT_SECRET;
-if (!JWT_SECRET || JWT_SECRET.length < 32) {
-  console.error("[relay] RELAY_JWT_SECRET (>=32 chars) is required");
+// One env read for the whole process (issue #4): every variable is validated here, and
+// a relay whose configured mode is missing a value it needs refuses to start instead of
+// booting into a silently broken onboarding flow. See config.ts for the rules.
+// RELAY_LOG_LEVEL is deliberately not among them - buildApp reads it itself, so its
+// "that is not a level" complaint reaches the log rather than being resolved away here.
+let config: RelayConfig;
+try {
+  config = loadRelayConfig(process.env, {
+    defaultWebRoot: new URL("../dist/web", import.meta.url).pathname,
+  });
+} catch (err) {
+  console.error(`[relay] ${err instanceof RelayConfigError ? err.message : String(err)}`);
   process.exit(1);
 }
-const REQUIRE_EMAIL_VERIFICATION = process.env.REQUIRE_EMAIL_VERIFICATION === "true";
-const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL ?? 3600);
-const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL ?? 2_592_000);
-const EMAIL_TRANSPORT = process.env.EMAIL_TRANSPORT ?? "console";
-const EMAIL_FROM = process.env.EMAIL_FROM ?? "cadre-relay@localhost";
-const WEB_BASE_URL = process.env.WEB_BASE_URL ?? `http://localhost:${PORT}`;
-const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url).pathname;
-// buildApp reports which of "bundle served" / "API only" happened, through the app
-// logger, so the message lands in the same stream as everything else. It also reads
-// RELAY_LOG_LEVEL itself: resolving it here and passing the result would strip the
-// "that is not a level" complaint before anything could log it.
 
+const PORT = config.port;
 const prisma = new PrismaClient();
 const store = new PrismaRelayStore(prisma);
 let archive: S3ArchiveStorage | undefined;
-const s3Endpoint = process.env.S3_ENDPOINT;
-const s3AccessKey = process.env.S3_ACCESS_KEY_ID;
-const s3Secret = process.env.S3_SECRET_ACCESS_KEY;
-const s3Bucket = process.env.S3_BUCKET;
-const s3Region = process.env.S3_REGION ?? "us-east-1";
-const archiveTtl = Number(process.env.ARCHIVE_URL_TTL ?? 300);
-if (s3AccessKey && s3Secret && s3Bucket) {
+if (config.archive) {
   archive = new S3ArchiveStorage({
-    endpoint: s3Endpoint,
-    region: s3Region,
-    accessKeyId: s3AccessKey,
-    secretAccessKey: s3Secret,
-    bucket: s3Bucket,
-    urlTtlSeconds: archiveTtl,
+    endpoint: config.archive.endpoint,
+    region: config.archive.region,
+    accessKeyId: config.archive.accessKeyId,
+    secretAccessKey: config.archive.secretAccessKey,
+    bucket: config.archive.bucket,
+    urlTtlSeconds: config.archive.urlTtlSeconds,
   });
   try {
     await archive.validate();
-    console.log(`[relay] archive storage ready (bucket=${s3Bucket})`);
+    console.log(`[relay] archive storage ready (bucket=${config.archive.bucket})`);
   } catch (err) {
     console.error("[relay] archive storage validation failed:", err);
     archive = undefined;
   }
 }
-const auth = new RelayAuth(new TextEncoder().encode(JWT_SECRET), ACCESS_TOKEN_TTL_SECONDS);
-const email: EmailTransport = EMAIL_TRANSPORT === "smtp"
-  ? new SmtpEmailTransport({ url: process.env.SMTP_URL, from: EMAIL_FROM })
+const auth = new RelayAuth(new TextEncoder().encode(config.jwtSecret), config.accessTokenTtlSeconds);
+const email: EmailTransport = config.emailTransport === "smtp"
+  ? new SmtpEmailTransport({ url: config.smtpUrl, from: config.emailFrom })
   : new ConsoleEmailTransport();
 const online = new Set<string>();
 const advertisements: MachineAdvertisements = new Map();
 const shareEvents = new EventEmitter();
 const orgEvents = new EventEmitter();
-const redisUrl = process.env.REDIS_URL;
+const redisUrl = config.redisUrl;
 let presence: PresenceTracker = new InMemoryPresenceTracker();
 let adapterClients: [Redis, Redis] | undefined;
 let redisProbe: HealthProbe | undefined;
@@ -83,18 +76,18 @@ const app = await buildApp({
   store,
   auth,
   email,
-  requireEmailVerification: REQUIRE_EMAIL_VERIFICATION,
-  accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
-  refreshTokenTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
-  webBaseUrl: WEB_BASE_URL,
-  webRoot: WEB_ROOT,
+  requireEmailVerification: config.requireEmailVerification,
+  accessTokenTtlSeconds: config.accessTokenTtlSeconds,
+  refreshTokenTtlSeconds: config.refreshTokenTtlSeconds,
+  webBaseUrl: config.webBaseUrl,
+  webRoot: config.webRoot,
   online,
   advertisements,
   presence,
   shareEvents,
   orgEvents,
   archive,
-  bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
+  bootstrapAdminPublicKey: config.bootstrapAdminPublicKey,
   inviteTtlMs: 15 * 60 * 1000,
   health: {
     // The cheapest statement that proves the pool can still reach the server; Prisma's
@@ -105,13 +98,7 @@ const app = await buildApp({
     // and `GET /health` says `disabled` rather than inventing an `up`.
     redis: redisProbe,
   },
-  iceConfig: {
-    stunUrl: process.env.STUN_URL,
-    turnUrl: process.env.TURN_URL,
-    turnTlsUrl: process.env.TURN_TLS_URL,
-    turnSecret: process.env.TURN_SECRET,
-    turnTtlSeconds: process.env.TURN_TTL_SECONDS ? Number(process.env.TURN_TTL_SECONDS) : undefined,
-  },
+  iceConfig: config.ice,
 });
 
 await app.ready();
@@ -121,9 +108,10 @@ attachLive(io, { store, auth, online, advertisements, presence, shareEvents, org
 
 // Archive GC. Neither sweep had a caller, so unconfirmed chunks accumulated forever
 // and archiveRetentionDays was inert however it was configured.
-if (archive !== undefined) {
-  const gcIntervalMs = Number(process.env.ARCHIVE_GC_INTERVAL_MS ?? 3_600_000);
-  const unconfirmedTtlMs = Number(process.env.ARCHIVE_UNCONFIRMED_TTL_MS ?? 86_400_000);
+// (`config.archive` is retested only to narrow the type: `archive` exists exactly when
+// it does, but the compiler cannot see that through the validate() failure path above.)
+if (archive !== undefined && config.archive !== undefined) {
+  const { gcIntervalMs, unconfirmedTtlMs } = config.archive;
   const sweep = async (): Promise<void> => {
     try {
       const chunks = await sweepUnconfirmedChunks(store, archive, { unconfirmedTtlMs });
