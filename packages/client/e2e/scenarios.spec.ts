@@ -311,6 +311,32 @@ test("relay picker shows machine capability chips", async ({ page }) => {
   await expect(page.getByText("codex").first()).toBeVisible();
 });
 
+// #40: with no *active* relay account this popover used to render a relay-URL / invite-code /
+// display-name join form that POSTed to `/enroll/user` - a route the relay does not serve, so the
+// only reachable outcome was `enroll failed (404)`. Asserted in a real browser because the form's
+// absence is the fix, and the state is reachable in the shipping app: `ConnectionBar` mounts
+// `RelayControls` whenever any account exists, so a signed-in user viewing the local context sees
+// exactly this.
+test("relay controls name the working path instead of offering a dead join form", async ({ page }) => {
+  await gotoScenario(page, "relay-controls-no-workspace");
+
+  await expect(page.getByText("No relay account for this workspace")).toBeVisible();
+  await expect(page.getByText(/pick or add one in the sidebar/i)).toBeVisible();
+  // Signed in already - repeating the rail's sign-in advice here would be its own lie. Matched
+  // case-insensitively so a lowercase rewording cannot slip past the assertion.
+  await expect(page.getByText(/sign in/i)).toHaveCount(0);
+
+  await expect(page.getByPlaceholder("invite code")).toHaveCount(0);
+  await expect(page.getByPlaceholder("relay url")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Join" })).toHaveCount(0);
+});
+
+test("relay controls name the rail sign-in when no account exists", async ({ page }) => {
+  await gotoScenario(page, "relay-controls-signed-out");
+  await expect(page.getByText(/sign in from the foot of the sidebar/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Join" })).toHaveCount(0);
+});
+
 test("workspace rail switches between pinned relay workspaces", async ({ page }) => {
   await gotoScenario(page, "workspace-rail");
   await expect(page.getByRole("button", { name: "local workspace" })).toBeVisible();

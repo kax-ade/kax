@@ -3252,6 +3252,47 @@ export const SCENARIOS: Scenario[] = [
       );
     },
   },
+  /*
+    The same popover with no *active* relay account - the state that used to render a
+    relay-URL / invite-code / display-name join form POSTing to `/enroll/user`, a route the relay
+    does not serve, so it could only ever answer `enroll failed (404)` (#40). Two scenarios because
+    the state has two causes needing different advice, and the wrong one would be a fresh lie:
+    `relay-controls-no-workspace` is the reachable one in the shipping app - `ConnectionBar` mounts
+    `RelayControls` whenever any account exists, so a signed-in user viewing the local context
+    lands here and must be told to switch workspaces, not to sign in.
+  */
+  {
+    id: "relay-controls-no-workspace",
+    title: "Relay Controls — no relay workspace",
+    description: "Popover for a signed-in user whose active workspace is local: points at the sidebar, no join form.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // Account persisted but never made active: the active context stays "local".
+      store.getState().addRelayAccount(RELAY_USER);
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full p-4">
+          <OpenRelayControls />
+        </div>,
+      );
+    },
+  },
+  {
+    id: "relay-controls-signed-out",
+    title: "Relay Controls — signed out",
+    description: "Popover with no relay account at all: names the rail sign-in, no join form.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(
+        store,
+        controller,
+        <div className="h-full p-4">
+          <OpenRelayControls />
+        </div>,
+      );
+    },
+  },
   {
     id: "multi-human-presence",
     title: "Multi-Human Presence",
