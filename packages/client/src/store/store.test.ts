@@ -494,11 +494,6 @@ describe("theme slice", () => {
     expect(createSessionStore().getState().fonts.body).toBe("Figtree");
   });
 
-  it("persists dockLayout across store instances", () => {
-    const layout = { grid: { root: "x" }, panels: {} };
-    createSessionStore().getState().setDockLayout(layout);
-    expect(createSessionStore().getState().dockLayout).toEqual(layout);
-  });
 });
 
 describe("project switch state", () => {

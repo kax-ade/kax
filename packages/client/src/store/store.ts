@@ -226,7 +226,6 @@ export interface SessionState {
   themeMode: ThemeMode;
   fonts: FontSelection;
   availableThemes: Theme[];
-  dockLayout?: unknown;
   keybindings: KeyBindings;
   org: OrgTree | undefined;
   /**
@@ -328,7 +327,6 @@ export interface SessionState {
   setThemeMode(mode: ThemeMode): void;
   setFonts(fonts: FontSelection): void;
   setAvailableThemes(themes: Theme[]): void;
-  setDockLayout(layout: unknown): void;
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
@@ -369,7 +367,6 @@ interface PersistedSettings {
   themeId: string;
   themeMode: ThemeMode;
   fonts: FontSelection;
-  dockLayout?: unknown;
   keybindings: KeyBindings;
   sidebarSections: SidebarSections;
   activeProjectKey?: string;
@@ -408,8 +405,6 @@ function loadSettings(): PersistedSettings {
       pinnedWorkspaces?: unknown;
       relayAccounts?: unknown;
       relayUser?: unknown;
-      workspaces?: unknown;
-      legacyMigratedAt?: unknown;
     };
     const relayAccounts = Array.isArray(parsed.relayAccounts)
       ? parsed.relayAccounts as PersistedRelayAccount[]
@@ -426,22 +421,24 @@ function loadSettings(): PersistedSettings {
     const pinnedWorkspaces = Array.isArray(parsed.pinnedWorkspaces)
       ? parsed.pinnedWorkspaces as PinnedWorkspace[]
       : [];
-    const {
-      pinnedWorkspaces: _parsedPinnedWorkspaces,
-      relayAccounts: _parsedRelayAccounts,
-      relayUser: _parsedRelayUser,
-      workspaces: _parsedWorkspaces,
-      legacyMigratedAt: _parsedLegacyMigratedAt,
-      ...persistedFields
-    } = parsed;
-    const settings = {
-      ...fallback,
-      ...persistedFields,
+    // **Picked, never spread.** Settings blobs outlive builds, so a stored blob can carry keys a
+    // retired feature wrote (`relayUser`, `workspaces`, the dockview layout, ...). Naming what is
+    // read is what makes every stale key inert: it is dropped here and gone at the next save.
+    const settings: PersistedSettings = {
+      daemonUrl: parsed.daemonUrl ?? fallback.daemonUrl,
+      userId: parsed.userId ?? fallback.userId,
+      name: parsed.name ?? fallback.name,
+      lastContextId: parsed.lastContextId,
       relayAccounts,
       pinnedWorkspaces,
+      themeId: parsed.themeId ?? fallback.themeId,
+      themeMode: parsed.themeMode ?? fallback.themeMode,
+      fonts: parsed.fonts ?? fallback.fonts,
+      keybindings: parsed.keybindings ?? fallback.keybindings,
       // Merged, not replaced: settings written before a section existed carry no flag for it, and
       // spreading a partial record straight in would leave that section `undefined` (hidden).
-      sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(persistedFields.sidebarSections ?? {}) },
+      sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(parsed.sidebarSections ?? {}) },
+      activeProjectKey: parsed.activeProjectKey,
     };
     if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
@@ -473,7 +470,6 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     themeId: s.themeId,
     themeMode: s.themeMode,
     fonts: s.fonts,
-    dockLayout: s.dockLayout,
     keybindings: s.keybindings,
     sidebarSections: s.sidebarSections,
     activeProjectKey: s.activeProjectKey,
@@ -593,7 +589,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     themeId: initial.themeId,
     themeMode: initial.themeMode,
     fonts: initial.fonts,
-    dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
     sidebarSections: initial.sidebarSections,
     activeProjectKey: initial.activeProjectKey,
@@ -889,7 +884,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
     setFonts: (fonts) => { set({ fonts }); saveSettings(currentSettings(get)); },
     setAvailableThemes: (themes) => set({ availableThemes: themes }),
-    setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
     setSidebarSection: (id, visible) => {

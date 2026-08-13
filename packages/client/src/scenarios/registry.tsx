@@ -458,7 +458,6 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setConnection(options.connection ?? "connected");
   state.setActiveSession(undefined);
   state.setActiveScope({ contextId: "local" });
-  state.setDockLayout(undefined);
   state.setKeybindings(DEFAULT_KEYBINDINGS);
   // Sidebar layout and project scope are persisted to the same origin every scenario shares, so a
   // scenario that hides a section would otherwise leak into the next one navigated to in the same
