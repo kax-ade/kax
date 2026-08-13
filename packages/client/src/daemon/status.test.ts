@@ -95,6 +95,36 @@ describe("daemon status helpers", () => {
     });
 
     /**
+     * The runtime gate lives in Rust (`src-tauri/src/node.rs`), because nothing else runs before it:
+     * on a machine with no supported Node the engine cannot report that it could not be started.
+     * That failure therefore arrives as a rejected `cadre_exec`, and Tauri rejects a
+     * `Result<_, String>` with the **bare string** — not an `Error` — so the two cases above are
+     * both half of this one. These payloads are byte-for-byte what `NodeError::to_json()` emits;
+     * `node.rs`'s `both_failures_reach_the_gui_as_the_error_shape_the_panel_renders` holds the other
+     * end. Before the gate existed the app spawned bare `node` and this surfaced as
+     * `could not run the engine (node): …(os error 2)` under kind `unknown` — visible, but naming
+     * neither Node, nor a version, nor anything to do about it.
+     */
+    it("unwraps the Rust runtime gate's refusal, which arrives as a bare string", () => {
+      const missing = daemonStatusFromError(
+        '{"error":{"hint":"Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.","kind":"node-missing","message":"CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\\\Program Files\\\\nodejs\\\\node.exe"}}',
+        URL,
+      );
+      expect(missing.state).toBe("failed");
+      expect(missing.error?.kind).toBe("node-missing");
+      expect(missing.error?.message).toContain("Node.js 22 or newer");
+      expect(missing.error?.hint).toContain("CADRE_NODE");
+
+      const tooOld = daemonStatusFromError(
+        '{"error":{"hint":"Upgrade to Node.js 22 or newer, or set CADRE_NODE to a newer node executable.","kind":"node-too-old","message":"Found Node v18.20.4 at C:\\\\Program Files\\\\nodejs\\\\node.exe — CADRE needs Node.js 22 or newer."}}',
+        URL,
+      );
+      expect(tooOld.error?.kind).toBe("node-too-old");
+      expect(tooOld.error?.message).toContain("v18.20.4");
+      expect(tooOld.error?.hint).toContain("Upgrade to Node.js 22");
+    });
+
+    /**
      * JSON that parses but is not the contract - which is the shape a *different* failure takes,
      * not a hypothetical: anything that prints an `{ error }` object of its own reaches here.
      *

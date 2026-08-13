@@ -39,7 +39,7 @@ pub fn state_dir() -> Result<PathBuf, String> {
     state_dir_from(std::env::var("CADRE_CONFIG_DIR").ok(), home_dir())
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     // `USERPROFILE` on Windows, `HOME` elsewhere — the same pair Node's `os.homedir()` consults
     // first, so the two implementations agree on a machine where both are set.
     let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };

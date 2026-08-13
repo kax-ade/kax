@@ -4251,7 +4251,7 @@ export const SCENARIOS: Scenario[] = [
         start: async () => {
           throw daemonFailure({
             kind: "node-missing",
-            message: "CADRE needs Node.js 22 or newer to run the local engine, and couldn't find it. Tried: node (not on PATH), C:\\Program Files\\nodejs\\node.exe, C:\\Users\\dev\\AppData\\Local\\nvs\\node.exe.",
+            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\dev\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
             hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
           });
         },
@@ -4259,6 +4259,23 @@ export const SCENARIOS: Scenario[] = [
       return (
         <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
       );
+    },
+  },
+  {
+    id: "daemon-error-node-too-old",
+    title: "Daemon Error - Node too old",
+    description:
+      "First launch on a machine whose only Node is below the gate. Nothing was clicked: the app's own probe refuses before it spawns anything, which is what stops an unsupported runtime from failing as an interpreter error nobody can act on.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      // A *probe* failure, not a start failure: the app resolves Node before every engine call, so
+      // this is what the window shows on open rather than something the user has to press for.
+      const daemon = scenarioDaemon(daemonFailure({
+        kind: "node-too-old",
+        message: "Found Node v18.20.4 at C:\\Program Files\\nodejs\\node.exe — CADRE needs Node.js 22 or newer.",
+        hint: "Upgrade to Node.js 22 or newer, or set CADRE_NODE to a newer node executable.",
+      }));
+      return renderApp(store, controller, daemon);
     },
   },
   {
