@@ -623,14 +623,36 @@ design.
    transcript format is the real dependency.
 6. **Transcript formats are internal** — T2 depends on shapes the vendors do not document
    as stable.
-7. **The tail does not reconstruct the DAG — a live defect, independent of this design.**
-   `claude-tail` reuses `normalizeClaude` and contains no `uuid` / `parentUuid` handling at
-   all, so it emits entries in *file* order. On a branched transcript that interleaves two
-   branches into one apparent conversation. This is not hypothetical: branch points were
-   measured in a real transcript (§3.3). Real entries also carry `isSidechain`, and
-   `SessionKey.subpath` exists for subagent transcripts, so subagent turns are likely folded
-   into the main thread the same way. The tail must walk `parentUuid` and select a leaf
-   rather than trusting line order.
+7. **The tail did not reconstruct the DAG — fixed (issue #18), independently of this design.**
+   `claude-tail` reused `normalizeClaude` and contained no `uuid` / `parentUuid` handling at
+   all, so it emitted entries in *file* order and a branched transcript interleaved its
+   branches into one apparent conversation.
+
+   `adapter/src/claude-tail/thread.ts` now reconstructs the thread. Measuring the graph
+   across the 418 main transcripts in `~/.claude/projects` (108k+ records) corrected two
+   assumptions this note made:
+
+   - **"Walk `parentUuid` and select a leaf" is wrong**, and would have lost content. An
+     assistant message with N `tool_use` blocks is written as N chained `assistant` records
+     sharing one `message.id`, and each `tool_result` attaches to the record holding *its*
+     call — so a linear turn forks (54 of 60 sampled files), and the leaf-to-root path
+     through one drops whole tool calls. What is pruned is therefore not "every branch but
+     the leaf's" but only a *fork of the conversation*: two or more `user`/`assistant`
+     records sharing a parent that are neither one API message nor a tool result. Over the
+     corpus that prunes 81 of 75,076 records (0.11%), every one an edited-and-re-sent human
+     turn or an abandoned interrupted turn.
+   - **Subagent turns are not inline.** Claude Code 2.1.x writes them to
+     `<session>/subagents/agent-*.jsonl`; 0 of 418 main transcripts contain an
+     `isSidechain: true` record. They are nonetheless kept in their own lane, which never
+     competes with the main thread, and bracketed with `subagent_start` / `subagent_end`
+     status markers — the legacy inline form is marked, never silently folded in.
+
+   Order is resolved per *batch* rather than per line: everything the tailer has already
+   produced is resolved together, so the backfill window is one batch and a reader attaching
+   to a rewound conversation sees the surviving thread. A rewind that happens live cannot be
+   unsent, so it is announced with a `rewound` status marker. State is bounded (4,096
+   records); beyond it, and across a resume, an unknown parent reads as an orphan and is
+   always emitted rather than dropped.
 
 ## 9. Testing
 
