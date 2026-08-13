@@ -5,6 +5,7 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { Redis } from "ioredis";
 import { type MachineAdvertisements } from "./advertisements.js";
 import { buildApp } from "./app.js";
+import type { HealthProbe } from "./health.js";
 import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
@@ -33,7 +34,8 @@ const WEB_ROOT = process.env.WEB_ROOT ?? new URL("../dist/web", import.meta.url)
 // RELAY_LOG_LEVEL itself: resolving it here and passing the result would strip the
 // "that is not a level" complaint before anything could log it.
 
-const store = new PrismaRelayStore(new PrismaClient());
+const prisma = new PrismaClient();
+const store = new PrismaRelayStore(prisma);
 let archive: S3ArchiveStorage | undefined;
 const s3Endpoint = process.env.S3_ENDPOINT;
 const s3AccessKey = process.env.S3_ACCESS_KEY_ID;
@@ -69,10 +71,12 @@ const orgEvents = new EventEmitter();
 const redisUrl = process.env.REDIS_URL;
 let presence: PresenceTracker = new InMemoryPresenceTracker();
 let adapterClients: [Redis, Redis] | undefined;
+let redisProbe: HealthProbe | undefined;
 if (redisUrl) {
   const pub = new Redis(redisUrl);
   presence = new RedisPresenceTracker(pub);
   adapterClients = [pub, pub.duplicate()];
+  redisProbe = () => pub.ping();
 }
 
 const app = await buildApp({
@@ -92,6 +96,15 @@ const app = await buildApp({
   archive,
   bootstrapAdminPublicKey: process.env.CADRE_BOOTSTRAP_ADMIN_PUBKEY,
   inviteTtlMs: 15 * 60 * 1000,
+  health: {
+    // The cheapest statement that proves the pool can still reach the server; Prisma's
+    // `$queryRaw` goes through the same connection every other route uses, so a probe
+    // answering means the routes would too.
+    postgres: () => prisma.$queryRaw`SELECT 1`,
+    // Absent when REDIS_URL is unset - a single-node relay runs on in-memory presence,
+    // and `GET /health` says `disabled` rather than inventing an `up`.
+    redis: redisProbe,
+  },
   iceConfig: {
     stunUrl: process.env.STUN_URL,
     turnUrl: process.env.TURN_URL,

@@ -20,10 +20,21 @@ services:
       S3_BUCKET: ${S3_BUCKET:-cadre-archives}
       ARCHIVE_URL_TTL: ${ARCHIVE_URL_TTL:-300}
     depends_on:
-      - postgres
-      - redis
-      - minio
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
     restart: unless-stopped
+    # `node -e` rather than curl: node:22-alpine ships neither curl nor wget, and adding a
+    # package to the runtime image to ask one question of localhost is the wrong trade.
+    # GET /health is liveness (see packages/relay/src/health.ts), so this goes red only
+    # when the process cannot answer at all - not when Postgres blips.
+    # start_period covers `prisma migrate deploy`, which runs before the server listens.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   postgres:
     image: postgres:17-alpine
@@ -34,10 +45,30 @@ services:
     ports: ["127.0.0.1:15433:5432"]  # 5432 is taken by a native Windows postgres; relay still uses postgres:5432 internally
     volumes: ["pgdata:/var/lib/postgresql/data"]
     restart: unless-stopped
+    # -h is load-bearing, not decoration. On a first boot the image's entrypoint runs a
+    # temporary server with `listen_addresses=''` (verified in docker-entrypoint.sh) to
+    # apply initdb: it answers on the unix socket, so a socket-mode pg_isready reports
+    # ready while TCP - the only thing the relay can reach - is still refused. Checking
+    # 127.0.0.1 waits for the real server. -U/-d because the default is the root user.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cadre -d cadre"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    # The reply is checked, not just the exit code: `redis-cli ping` exits 0 on an error
+    # reply, so a server answering "NOAUTH Authentication required" reads as healthy
+    # (measured against redis:7-alpine). grep -q PONG is what makes the check mean it.
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   coturn:
     image: coturn/coturn:4
