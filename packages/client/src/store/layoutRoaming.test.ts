@@ -122,6 +122,67 @@ describe("layout roaming", () => {
     expect(Date.now() - start).toBeGreaterThanOrEqual(25);
   });
 
+  it("a failed fetch (network error, not 404) keeps the gate closed — push refused", async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    const roaming = createLayoutRoaming({
+      relayUrl: "https://relay",
+      token: "jwt",
+      workspaceId: "ws-1",
+      usk,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    await roaming.prefetch(["org:p1"]);
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: null });
+    await new Promise((r) => setTimeout(r, 20));
+    const puts = fetchFn.mock.calls.filter(
+      (args) => ((args as unknown[])[1] as RequestInit | undefined)?.method === "PUT",
+    );
+    expect(puts).toHaveLength(0);
+  });
+
+  it("a stale prefetch failure does not close a gate re-armed by a newer prefetch", async () => {
+    let getCalls = 0;
+    const methods: string[] = [];
+    let failFirst!: (err: Error) => void;
+    const firstFailure = new Promise<Response>((_, reject) => {
+      failFirst = reject;
+    });
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      methods.push(method);
+      if (method === "GET") {
+        getCalls += 1;
+        if (getCalls === 1) return firstFailure; // first attempt: fails, slowly
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ciphertext: sealLayout(snap, usk), updatedAt: "T1" }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ updatedAt: "T2" }) } as Response;
+    });
+    const roaming = createLayoutRoaming({
+      relayUrl: "https://relay",
+      token: "jwt",
+      workspaceId: "ws-1",
+      usk,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    const first = roaming.prefetch(["org:p1"]); // still in flight when...
+    await roaming.prefetch(["org:p1"]); // ...a re-prefetch succeeds and re-arms the gate
+    failFirst(new Error("network"));
+    await first;
+    // The authoritative answer is cached AND the gate stays open: the stale
+    // failure must not delete the newer attempt's fetched entry.
+    expect(roaming.resolveRemote("org:p1")).toMatchObject({ updatedAt: "T1" });
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: "T1" });
+    await vi.waitFor(() => {
+      expect(methods.filter((m) => m === "PUT")).toHaveLength(1);
+    });
+  });
+
   it("non-org keys are ignored (cwd: projects do not roam, spec §4)", async () => {
     const { roaming, calls } = roamingHarness({});
     await roaming.prefetch(["cwd:/repo"]);

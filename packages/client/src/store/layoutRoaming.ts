@@ -36,7 +36,16 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
   const layoutUrl = (projectId: string): string =>
     `${config.relayUrl}/workspaces/${config.workspaceId}/projects/${projectId}/layout`;
 
-  async function fetchOne(projectId: string): Promise<void> {
+  /**
+   * `currentAttempt` identifies the gate entry this call registered (returns
+   * the promise `prefetch` stored in `fetched`). On failure only the attempt
+   * that still owns the entry may delete it: a slow, stale attempt must not
+   * wipe a gate that a newer prefetch has since re-armed — the authoritative
+   * answer would sit in the cache while every switch stalls the full
+   * awaitFirstFetch timeout and pushes stay refused. Callers with no gate
+   * entry of their own (the 409 refetch) omit it and delete unconditionally.
+   */
+  async function fetchOne(projectId: string, currentAttempt?: () => Promise<void>): Promise<void> {
     try {
       const response = await fetchFn(layoutUrl(projectId), { headers });
       if (response.status === 404) {
@@ -50,7 +59,11 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
       // something is there that this client must not overwrite. Fail closed.
       cache.set(projectId, { snapshot: opened === null ? "foreign" : opened, updatedAt: body.updatedAt });
     } catch (error) {
-      fetched.delete(projectId); // a failed fetch is not authoritative — the gate stays closed
+      // A failed fetch is not authoritative — the gate stays closed, but only
+      // this attempt's own entry may be removed (see docblock).
+      if (currentAttempt === undefined || fetched.get(projectId) === currentAttempt()) {
+        fetched.delete(projectId);
+      }
       throw error;
     }
   }
@@ -62,7 +75,9 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
           .map(projectIdOf)
           .filter((id): id is string => id !== undefined)
           .map((id) => {
-            const attempt = fetchOne(id).catch(() => {});
+            // `attempt` is assigned before fetchOne's async catch can run, so
+            // the closure always observes the registered gate entry.
+            const attempt: Promise<void> = fetchOne(id, () => attempt).catch(() => {});
             fetched.set(id, attempt);
             return attempt;
           }),
