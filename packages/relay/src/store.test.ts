@@ -1022,6 +1022,26 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       })).toBe("conflict");
     });
 
+    it("stamps strictly increase across an immediate overwrite, so lineage strings never repeat", async () => {
+      const store = await makeStore();
+      const first = await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v1", baseUpdatedAt: null,
+      });
+      if (first === "conflict") throw new Error("unexpected");
+      const second = await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v2",
+        baseUpdatedAt: first.updatedAt.toISOString(),
+      });
+      if (second === "conflict") throw new Error("unexpected");
+      // Even within one millisecond the stamp must move, or the client's
+      // string-equality lineage rule would accept the first stamp as current.
+      expect(second.updatedAt.getTime()).toBeGreaterThan(first.updatedAt.getTime());
+      expect(await store.putLayoutBlob({
+        userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "v3",
+        baseUpdatedAt: first.updatedAt.toISOString(),
+      })).toBe("conflict");
+    });
+
     it("sums a user's layout bytes per workspace for the quota", async () => {
       const store = await makeStore();
       await store.putLayoutBlob({ userId: "u1", workspaceId: "w1", projectId: "p1", ciphertext: "aaaa", baseUpdatedAt: null });

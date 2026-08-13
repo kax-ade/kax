@@ -1682,28 +1682,54 @@ export class PrismaRelayStore implements RelayStore {
     });
   }
 
+  /**
+   * Shared contract with InMemoryRelayStore.putLayoutBlob: the conflict
+   * decision is atomic against the stored revision, and stamps are strictly
+   * monotonic per key — the client's lineage rule is ISO-string equality, so
+   * a repeated stamp would resurrect a stale base (ABA).
+   */
   async putLayoutBlob(input: {
     userId: string; workspaceId: string; projectId: string;
     ciphertext: string; baseUpdatedAt: string | null;
   }): Promise<LayoutBlobRow | "conflict"> {
-    const where = {
-      userId_workspaceId_projectId: {
+    if (input.baseUpdatedAt === null) {
+      // Create path: the primary key is the atomic existence check — a
+      // find-then-create window would let a null-base write land over a row
+      // created in between.
+      try {
+        return await this.prisma.layoutBlob.create({
+          data: {
+            userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+            ciphertext: input.ciphertext,
+          },
+        });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          return "conflict";
+        }
+        throw error;
+      }
+    }
+
+    // Update path: one conditional write; the row lock re-evaluates the
+    // updatedAt predicate after a concurrent writer commits, so exactly one
+    // of two same-base writers can ever match. The stamp is explicit (Prisma
+    // lets it override @updatedAt) and strictly later than the base even
+    // within one millisecond of TIMESTAMP(3) resolution.
+    const base = new Date(input.baseUpdatedAt);
+    const updatedAt = new Date(Math.max(Date.now(), base.getTime() + 1));
+    const result = await this.prisma.layoutBlob.updateMany({
+      where: {
         userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+        updatedAt: base,
       },
-    };
-    return await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.layoutBlob.findUnique({ where });
-      if (existing && input.baseUpdatedAt !== existing.updatedAt.toISOString()) return "conflict" as const;
-      if (!existing && input.baseUpdatedAt !== null) return "conflict" as const;
-      return await tx.layoutBlob.upsert({
-        where,
-        create: {
-          userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
-          ciphertext: input.ciphertext,
-        },
-        update: { ciphertext: input.ciphertext },
-      });
+      data: { ciphertext: input.ciphertext, updatedAt },
     });
+    if (result.count === 0) return "conflict";
+    return {
+      userId: input.userId, workspaceId: input.workspaceId, projectId: input.projectId,
+      ciphertext: input.ciphertext, updatedAt,
+    };
   }
 
   async sumLayoutBytes(userId: string, workspaceId: string): Promise<number> {
