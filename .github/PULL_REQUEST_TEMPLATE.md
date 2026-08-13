@@ -1,0 +1,34 @@
+<!--
+  Title must follow Conventional Commits, e.g.  fix(relay): stamp sender on every frame
+  Scopes: protocol cadred adapter transport crypto relay cli desktop security docs infra
+-->
+
+## What and why
+
+<!-- The why, not a restatement of the diff. Reference DESIGN.md §N if this
+     implements or changes a documented decision. -->
+
+Closes #
+
+## Verification
+
+<!-- Paste the command and its actual output. Evidence before assertions —
+     "tests pass" without output is not verification. -->
+
+```
+$
+```
+
+- [ ] `pnpm build`, `pnpm test`, and `pnpm typecheck` pass locally
+- [ ] New or changed behaviour is covered by a test that **fails without this change**
+- [ ] GUI changes: screenshot attached (`pnpm --filter @cadre/client screenshots`)
+
+## Review
+
+- [ ] Self-reviewed the diff
+- [ ] Independent review pass done, findings triaged (confirmed / rejected with reason)
+
+## Notes for the reviewer
+
+<!-- Anything deliberately out of scope, known gaps, or decisions you want
+     challenged. Deferred work belongs in DESIGN.md §11 tracked follow-ups. -->
