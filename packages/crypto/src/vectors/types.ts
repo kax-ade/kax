@@ -149,6 +149,14 @@ export interface ShamirVectors {
   set3of5: ShamirShareSet;
 }
 
+export interface DeriveSubkeyVectors {
+  /** 64-byte ed25519 secret key (tweetnacl form: seed ‖ publicKey). */
+  secretKeyB64: string;
+  context: string;
+  /** Exact 32-byte sha512-based subkey. */
+  keyB64: string;
+}
+
 export interface ArchiveChunkFixture {
   index: number;
   /** The transcript delta this chunk carries. */
@@ -206,6 +214,7 @@ export interface GoldenVectors {
   box: BoxVectors;
   argon2id: Argon2idVectors;
   recoveryCode: RecoveryCodeVectors;
+  deriveSubkey: DeriveSubkeyVectors;
   shamir: ShamirVectors;
   archive: ArchiveFixture;
 }

@@ -31,6 +31,7 @@ import {
   convertPublicKey,
   convertSecretKey,
   deriveRecoveryKey,
+  deriveSubkey,
   generateRecoveryCode,
   generateSigningKeyPair,
   generateSymmetricKey,
@@ -469,6 +470,26 @@ describe("golden vectors: Shamir share sets", () => {
       }
       if (recovered !== null) expect(recovered).not.toBe(v.secretB64);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §4.3.1 (5b) deriveSubkey — domain-separated subkey for layout roaming
+// ---------------------------------------------------------------------------
+describe("golden vectors: deriveSubkey for layout encryption", () => {
+  const v = V.deriveSubkey;
+
+  it("pins the exact 32-byte subkey derived from a fixed secret and context", () => {
+    const key = deriveSubkey(v.secretKeyB64, v.context);
+    expect(key).toBe(v.keyB64);
+    expect(b64decode(key).length).toBe(32);
+  });
+
+  it("is stable across derivations (deterministic, no randomness)", () => {
+    // Essential for relay-persisted ciphertext: every device must derive the same key
+    expect(deriveSubkey(v.secretKeyB64, v.context)).toBe(
+      deriveSubkey(v.secretKeyB64, v.context),
+    );
   });
 });
 

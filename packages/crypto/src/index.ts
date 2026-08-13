@@ -189,10 +189,18 @@ export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string)
  * secretbox key length. The context tag domain-separates uses of one secret
  * (the layout roaming key must not be the recovery signing key, spec §5); the
  * 0x00 separator prevents a context/secret boundary ambiguity.
+ *
+ * For a 64-byte ed25519 usk the last 32 bytes are the PUBLIC key, so secrecy
+ * rests entirely on the 32-byte seed (256 bits, sufficient). Plain sha512
+ * rather than HMAC/HKDF is deliberate — full-entropy input needs no extract
+ * step and tweetnacl ships no HMAC.
  */
 export function deriveSubkey(secretB64: string, context: string): string {
-  const contextBytes = utf8ToBytes(context);
   const secretBytes = b64decode(secretB64);
+  if (secretBytes.length < 32) throw new Error("deriveSubkey: secret too short");
+  if (context.includes("\0")) throw new Error("deriveSubkey: context must not contain NUL");
+
+  const contextBytes = utf8ToBytes(context);
   const material = new Uint8Array(contextBytes.length + 1 + secretBytes.length);
   material.set(contextBytes, 0);
   material[contextBytes.length] = 0;

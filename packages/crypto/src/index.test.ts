@@ -150,4 +150,17 @@ describe("deriveSubkey", () => {
     const sealed = secretboxSeal("payload", deriveSubkey(secretKey, "cadre.layout.v1"));
     expect(secretboxOpen(sealed, deriveSubkey(other, "cadre.layout.v1"))).toBeNull();
   });
+
+  it("rejects secrets shorter than 32 bytes", () => {
+    expect(() => deriveSubkey(b64(new Uint8Array(0)), "ctx")).toThrow("secret too short");
+    expect(() => deriveSubkey(b64(new Uint8Array(16)), "ctx")).toThrow("secret too short");
+    // 32-byte and 64-byte secrets succeed
+    expect(() => deriveSubkey(b64(new Uint8Array(32)), "ctx")).not.toThrow();
+    expect(() => deriveSubkey(b64(new Uint8Array(64)), "ctx")).not.toThrow();
+  });
+
+  it("rejects contexts containing NUL bytes", () => {
+    const { secretKey } = generateSigningKeyPair();
+    expect(() => deriveSubkey(secretKey, "cadre\0layout")).toThrow("context must not contain NUL");
+  });
 });

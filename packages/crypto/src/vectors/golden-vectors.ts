@@ -241,6 +241,11 @@ export const GOLDEN_VECTORS: GoldenVectors = {
       ]
     }
   },
+  "deriveSubkey": {
+    "secretKeyB64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyB5tVYuj+ZU+UB4sRLoqYunkB+FOuaVvtfg45ELrQSWZA==",
+    "context": "cadre.layout.v1",
+    "keyB64": "mUtb5CJgrrb0ftdouc587rmllV6d/OxT1zlRJvgYCd0="
+  },
   "archive": {
     "note": "One session archive across two key epochs, laid out as the daemon writes it: chunk objects hold secretbox(b64(delta)) under the epoch's session key, and each epoch's ArchiveKeyWrap holds box(sessionKey -> owner UPK) from an ephemeral daemon key.",
     "owner": {

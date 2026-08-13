@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair, b64decode, b64 } from "@cadre/crypto";
 import { sealLayout, openLayout } from "./layoutSeal.js";
 import { LAYOUT_SNAPSHOT_VERSION, type LayoutSnapshot } from "../workbench/layoutSnapshot.js";
 
@@ -39,5 +39,24 @@ describe("layout sealing", () => {
     const future = { ...snap, v: LAYOUT_SNAPSHOT_VERSION + 1 };
     // seal bypasses validation on purpose: a future build wrote this legitimately
     expect(openLayout(sealLayout(future as LayoutSnapshot, usk), usk)).toBe("foreign");
+  });
+
+  it("fails closed when ciphertext is corrupted (bit-flip)", () => {
+    const blob = sealLayout(snap, usk);
+    const parsed = JSON.parse(blob) as { nonce: string; ciphertext: string };
+    const cipherBytes = b64decode(parsed.ciphertext);
+    cipherBytes[0] = (cipherBytes[0] as number) ^ 0x01;
+    const corrupted = JSON.stringify({ nonce: parsed.nonce, ciphertext: b64(cipherBytes) });
+    expect(openLayout(corrupted, usk)).toBeNull();
+  });
+
+  it("fails closed when Sealed fields are malformed", () => {
+    expect(openLayout(JSON.stringify({ nonce: 5, ciphertext: [] }), usk)).toBeNull();
+    expect(openLayout(JSON.stringify({ nonce: "valid", ciphertext: null }), usk)).toBeNull();
+  });
+
+  it("fails closed for a malformed usk (non-base64)", () => {
+    const blob = sealLayout(snap, usk);
+    expect(openLayout(blob, "%%%not-base64%%%")).toBeNull();
   });
 });

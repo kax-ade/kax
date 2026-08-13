@@ -26,8 +26,14 @@ export function openLayout(blob: string, uskB64: string): LayoutSnapshot | "fore
     return null;
   }
   if (typeof sealed?.nonce !== "string" || typeof sealed?.ciphertext !== "string") return null;
-  const key = deriveSubkey(uskB64, LAYOUT_KEY_CONTEXT);
-  const plaintext = secretboxOpen(sealed, key);
+  let key: string;
+  let plaintext: string | null;
+  try {
+    key = deriveSubkey(uskB64, LAYOUT_KEY_CONTEXT);
+    plaintext = secretboxOpen(sealed, key);
+  } catch {
+    return null;
+  }
   if (plaintext === null) return null;
   let parsed: unknown;
   try {
