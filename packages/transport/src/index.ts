@@ -20,4 +20,17 @@ export {
   type MultiMachineTransportOptions,
 } from "./multi-machine.js";
 export { WebRTCDataPath, type ActiveDataPath, type WebRTCDataPathOptions } from "./webrtc/data-path.js";
+export {
+  BinaryChunkReassembler,
+  CHUNK_PAYLOAD_BYTES,
+  MAX_CHUNK_SEQ,
+  MAX_DATACHANNEL_MESSAGE_BYTES,
+  TRANSPORT_CHUNK,
+  chunkBinaryFrame,
+  exceedsDataChannelLimit,
+  isTransportChunk,
+  utf8ByteLength,
+  type ChunkOptions,
+  type ChunkReassemblerLimits,
+} from "./webrtc/chunking.js";
 export type { PeerFactory, PeerOptions, PeerRole, RtcDataPeer, SignalingChannel } from "./webrtc/types.js";

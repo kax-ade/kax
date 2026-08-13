@@ -12,7 +12,10 @@ import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
-import { WebRTCDataPath, fromBinaryEnvelope, toBinaryEnvelope } from "@cadre/transport";
+import {
+  BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, exceedsDataChannelLimit,
+  fromBinaryEnvelope, isTransportChunk, toBinaryEnvelope,
+} from "@cadre/transport";
 import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
 import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
@@ -133,6 +136,13 @@ export class RelayForwarder {
   private readonly refusedSenders = new Set<string>();
   /** 4b: one answerer path per relay-verified user; a new offer replaces the old path. */
   private readonly dataPaths = new Map<string, WebRTCDataPath>();
+  /**
+   * §7.11: one chunk reassembler per sender, because a chunk group id is only unique within the
+   * peer that minted it. Keyed the way `identities` is — by the relay-verified sender, with the
+   * empty string standing for the unstamped legacy uplink — and dropped when that sender's channel
+   * is replaced or the forwarder stops, so a client that vanished mid-transfer leaves nothing.
+   */
+  private readonly reassemblers = new Map<string, BinaryChunkReassembler>();
   private readonly signalBuses = new Map<string, SignalBus>();
   private restToken = "";
   private readonly ownedSessionIds = new Set<string>();
@@ -328,6 +338,7 @@ export class RelayForwarder {
     for (const path of this.dataPaths.values()) path.close();
     this.dataPaths.clear();
     this.signalBuses.clear();
+    this.reassemblers.clear(); // half-assembled transfers must not outlive the uplink
     this.socket?.disconnect();
   }
 
@@ -479,13 +490,39 @@ export class RelayForwarder {
     if (targetUserId) {
       const path = this.dataPaths.get(targetUserId);
       if (path?.isOpen) {
-        try {
-          path.send(JSON.stringify(frame));
+        const wire = JSON.stringify(frame);
+        if (!exceedsDataChannelLimit(wire)) {
+          try {
+            path.send(wire);
+            return;
+          } catch { /* raced send: fall through to the floor */ }
+        } else if (this.sendChunked(event, targetUserId)) {
           return;
-        } catch { /* oversized/raced send: fall through to the floor */ }
+        }
       }
     }
     socket.emit("frame", frame);
+  }
+
+  /**
+   * §7.11: a reply too large for one SCTP message, split into `transport.chunk` frames.
+   *
+   * This is the direction that matters for the filesystem — `FsManager` streams a file back in
+   * 1 MiB frames, four times the whole data-channel message ceiling, so before this every one of
+   * them fell to the relay socket and the P2P path carried none of the bulk it exists for.
+   *
+   * Only a binary frame splits, and only once: a chunk is a `binary.frame` too, so re-entering
+   * here would recurse. Each piece goes back through `sendEvent`, which keeps the socket-floor
+   * fallback per chunk; the receiver reassembles by group id whichever path a chunk arrived on.
+   */
+  private sendChunked(event: DaemonEventMsg, targetUserId: string): boolean {
+    if (event.type !== "binary.frame" || isTransportChunk(event.header)) return false;
+    const payload = base64Decode(event.payloadB64);
+    if (!payload) return false;
+    const chunks = chunkBinaryFrame(event.header, payload);
+    if (!chunks) return false;
+    for (const chunk of chunks) this.sendEvent(chunk, targetUserId);
+    return true;
   }
 
   private async fetchIceServers(): Promise<IceServer[]> {
@@ -521,6 +558,8 @@ export class RelayForwarder {
     // Fresh peer per attempt: a new offer replaces the user's existing path (4b spec section 4).
     this.dataPaths.get(sender)?.close();
     this.dataPaths.delete(sender);
+    // Whatever that channel was half way through is unfinishable: the new one renumbers from zero.
+    this.reassemblers.delete(sender);
     const bus = makeSignalBus();
     this.signalBuses.set(sender, bus);
     bus.push(msg); // the offer itself is delivered once the path subscribes
@@ -608,10 +647,35 @@ export class RelayForwarder {
     const ctx = this.replyContextFor(sender);
     if (command.type === "binary.frame") {
       const binary = fromBinaryEnvelope(command);
-      if (binary) this.options.handleBinary?.(binary, ctx);
+      if (!binary) return;
+      // §7.11: a chunk is held, under a memory cap, until its group is whole and then dispatched as
+      // the frame the client sent. An unsplit frame passes straight through, and mints no
+      // reassembler when this sender has never chunked — but is still fed to one that exists, so
+      // ordinary traffic keeps sweeping a group its sender abandoned.
+      const existing = this.reassemblers.get(sender ?? "");
+      if (!existing && !isTransportChunk(binary.header)) {
+        this.options.handleBinary?.(binary, ctx);
+        return;
+      }
+      const complete = (existing ?? this.reassemblerFor(sender)).accept(binary);
+      if (complete) this.options.handleBinary?.(complete, ctx);
       return;
     }
     this.options.handle(command, ctx);
+  }
+
+  /** The chunk reassembler for one sender, created on first use. */
+  private reassemblerFor(sender: string | undefined): BinaryChunkReassembler {
+    const id = sender ?? "";
+    let reassembler = this.reassemblers.get(id);
+    if (!reassembler) {
+      const log = this.options.log ?? ((line: string) => console.error(line));
+      reassembler = new BinaryChunkReassembler({
+        onDrop: (reason) => log(`[cadred:relay] chunk dropped from ${id || "unstamped sender"}: ${reason}`),
+      });
+      this.reassemblers.set(id, reassembler);
+    }
+    return reassembler;
   }
 
   /** The manager's handle for one relay sender. Must match {@link replyContextFor} exactly, or a

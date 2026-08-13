@@ -7,7 +7,11 @@ import {
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, MachineCapability, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
-import type { PeerFactory, ReplyContext } from "@cadre/transport";
+import type { BinaryFrameMessage, PeerFactory, ReplyContext } from "@cadre/transport";
+import {
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
+  fromBinaryEnvelope, toBinaryEnvelope,
+} from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { revokeWriterLease, writerLeaseFor } from "./archive/fence.js";
 import { AdapterRegistry } from "./registry.js";
@@ -84,6 +88,7 @@ function makeHarness(extra: {
   listSessions?: () => SessionSummary[];
   onEvent?: (cb: (event: DaemonEventMsg) => void) => () => void;
   handle?: (command: ClientCommandMsg, ctx: ReplyContext) => void;
+  handleBinary?: (frame: BinaryFrameMessage, ctx: ReplyContext) => void;
   peerFactory?: PeerFactory;
   relayOnly?: boolean;
   log?: (line: string) => void;
@@ -125,6 +130,7 @@ function makeHarness(extra: {
   const socket = makeFakeSocket();
   const lifecycle = new EventEmitter();
   const handled: { command: ClientCommandMsg; ctx: ReplyContext }[] = [];
+  const binaries: { frame: BinaryFrameMessage; ctx: ReplyContext }[] = [];
   const injected: unknown[] = [];
   const released: { connectionId: string; sessionId: string }[] = [];
   const sessionKeyStore = new SessionKeyStore();
@@ -134,6 +140,7 @@ function makeHarness(extra: {
     listSessions: extra.listSessions ?? (() => [SUMMARY]),
     onEvent: extra.onEvent ?? ((cb) => { lifecycle.on("event", cb); return () => lifecycle.off("event", cb); }),
     handle: extra.handle ?? ((command, ctx) => handled.push({ command, ctx })),
+    handleBinary: extra.handleBinary ?? ((frame, ctx) => binaries.push({ frame, ctx })),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
     capabilities: extra.capabilities,
     adapters: extra.adapters,
@@ -159,7 +166,7 @@ function makeHarness(extra: {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, released, shareeKp, harnessShares, roleCalls, sessionKeyStore };
+  return { forwarder, socket, lifecycle, handled, binaries, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, released, shareeKp, harnessShares, roleCalls, sessionKeyStore };
 }
 
 function openAdapter(): AgentAdapter {
@@ -822,6 +829,105 @@ describe("RelayForwarder", () => {
     expect(peers[0]!.sent).toHaveLength(1); // channel closed: not used
     const socketReply = h.frames().at(-1)! as { targetUserId?: string };
     expect(socketReply.targetUserId).toBe("u-owner"); // floor reply, 3R-targeted
+  });
+
+  /**
+   * §7.11. `FsManager` streams a file back in 1 MiB frames and SCTP will not carry a message over
+   * 256 KiB, so before this every byte of a P2P file read fell back to the relay hop the data
+   * channel exists to avoid.
+   */
+  describe("oversized bulk payloads on the data channel", () => {
+    const BIG = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 13 + (i >> 9)) % 256);
+    const BIG_HEADER = { type: "fs.readFile.chunk", requestId: "r-big", seq: 2, final: true } as const;
+
+    /** A started forwarder with one open answerer channel for `u-owner`. */
+    async function withChannel() {
+      const peers: ReturnType<typeof makeFakePeer>[] = [];
+      const h = makeHarness({ peerFactory: () => { const p = makeFakePeer(); peers.push(p); return p as never; } });
+      await h.forwarder.start();
+      const offer = async (peerId: string) => {
+        h.socket.emit("signal", {
+          type: "relay.signal", machineId: "m-relay", peerId, senderUserId: "u-owner",
+          body: { kind: "offer", sdp: "v=0" },
+        });
+        await settle(); await settle();
+        peers.at(-1)!.fireOpen();
+      };
+      await offer("p-1");
+      const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+      /** Deliver a client command over the channel, sealed as the real client seals it. */
+      const inbound = (command: unknown) => {
+        const sealed = secretboxSeal(JSON.stringify(command), machineKey);
+        peers.at(-1)!.fireMessage(JSON.stringify({
+          type: "relay.frame", scope: "machine", machineId: "m-relay",
+          nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+        }));
+      };
+      return { h, peers, machineKey, offer, inbound };
+    }
+
+    it("splits an oversized reply into chunks rather than dropping to the relay hop", async () => {
+      const { h, peers, machineKey, inbound } = await withChannel();
+      inbound({ type: "session.list" });
+      await settle();
+      const socketFramesBefore = h.frames().length;
+
+      h.handled.at(-1)!.ctx.replyBinary!(BIG_HEADER, BIG);
+
+      expect(peers[0]!.sent.length).toBeGreaterThan(1);
+      expect(h.frames()).toHaveLength(socketFramesBefore); // none of it took the relay hop
+
+      const reassembler = new BinaryChunkReassembler();
+      const restored = peers[0]!.sent.map((wire) => {
+        expect(exceedsDataChannelLimit(wire)).toBe(false);
+        const frame = JSON.parse(wire) as { nonce: string; ciphertext: string };
+        const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+          { header: { type: string } };
+        expect(envelope.header.type).toBe(TRANSPORT_CHUNK);
+        return reassembler.accept(fromBinaryEnvelope(envelope as never)!);
+      }).filter((frame) => frame !== null);
+
+      expect(restored).toHaveLength(1);
+      expect(restored[0]!.header).toEqual(BIG_HEADER);
+      expect(Buffer.from(restored[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+    });
+
+    it("hands handleBinary the frame the client sent, not the chunks it arrived in", async () => {
+      const { h, inbound } = await withChannel();
+      for (const chunk of chunkBinaryFrame({ ...BIG_HEADER, type: "fs.writeFile.chunk" }, BIG)!) inbound(chunk);
+      await settle();
+
+      expect(h.binaries).toHaveLength(1);
+      expect(h.binaries[0]!.frame.header.type).toBe("fs.writeFile.chunk");
+      expect(Buffer.from(h.binaries[0]!.frame.payload).equals(Buffer.from(BIG))).toBe(true);
+      expect(h.binaries[0]!.ctx.connectionId).toBe("relay:m-relay:u-owner");
+    });
+
+    it("still delivers an unchunked binary frame untouched", async () => {
+      const { h, inbound } = await withChannel();
+      const small = Uint8Array.from({ length: 512 }, (_, i) => i % 256);
+      inbound(toBinaryEnvelope({ type: "fs.writeFile.chunk", requestId: "r-s", seq: 0, final: true }, small));
+      await settle();
+
+      expect(h.binaries).toHaveLength(1);
+      expect(Buffer.from(h.binaries[0]!.frame.payload).equals(Buffer.from(small))).toBe(true);
+    });
+
+    it("drops a half-assembled transfer when that sender's channel is replaced", async () => {
+      const { h, offer, inbound } = await withChannel();
+      const chunks = chunkBinaryFrame({ ...BIG_HEADER, type: "fs.writeFile.chunk" }, BIG)!;
+      for (const chunk of chunks.slice(0, -1)) inbound(chunk);
+      await settle();
+      expect(h.binaries).toHaveLength(0);
+
+      await offer("p-2"); // the client redialled; the old channel's group can never complete
+      for (const chunk of chunks) inbound(chunk); // a full retry over the new channel
+      await settle();
+
+      // Exactly one frame, assembled from the retry — the abandoned prefix contributed nothing.
+      expect(h.binaries).toHaveLength(1);
+      expect(Buffer.from(h.binaries[0]!.frame.payload).equals(Buffer.from(BIG))).toBe(true);
+    });
   });
 
   describe("writer lease (F1)", () => {

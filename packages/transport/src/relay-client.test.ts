@@ -5,9 +5,13 @@ import {
   b64, boxSeal, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal,
 } from "@cadre/crypto";
-import type { ClientCommandMsg, KeyGrant } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, KeyGrant } from "@cadre/protocol";
 import { type Socket as ClientSocketIo } from "socket.io-client";
+import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayTransportClient } from "./relay-client.js";
+import {
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
+} from "./webrtc/chunking.js";
 import type { RtcDataPeer } from "./webrtc/types.js";
 
 const MACHINE_ID = "m-1";
@@ -548,6 +552,143 @@ describe("RelayTransportClient", () => {
 
     it("refuses to send with no socket", () => {
       expect(client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-7" }, PAYLOAD)).toBe(false);
+    });
+
+    /**
+     * §7.11. A 1 MiB payload — `FsManager`'s default read frame — is four times what SCTP will
+     * carry in one message, so before this it could only ever take the relay hop.
+     */
+    describe("oversized payloads on the data channel", () => {
+      const BIG = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 31 + (i >> 7)) % 256);
+      const BIG_HEADER = { type: "fs.readFile.chunk", requestId: "r-big", seq: 4, final: true } as const;
+
+      function peerClient(peer: ControllablePeer): RelayTransportClient {
+        return new RelayTransportClient({
+          relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+          identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+          peerFactory: () => peer as unknown as RtcDataPeer,
+        });
+      }
+
+      const unsealEnvelope = (wire: string) => {
+        const frame = JSON.parse(wire) as { nonce: string; ciphertext: string };
+        return JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+          { type: string; header: BinaryFrameHeaderMsg; payloadB64: string };
+      };
+
+      it("splits it into chunks that each fit, instead of falling to the relay hop", async () => {
+        const peer = makeControllablePeer();
+        client = peerClient(peer);
+        await client.connect();
+        peer.fireOpen();
+
+        expect(client.sendBinary(BIG_HEADER, BIG)).toBe(true);
+        await vi.waitFor(() => expect(peer.sent.length).toBeGreaterThan(1));
+        expect(uplink.frames).toHaveLength(0); // none of it took the relay hop
+
+        const envelopes = peer.sent.map((wire) => {
+          expect(exceedsDataChannelLimit(wire)).toBe(false);
+          return unsealEnvelope(wire);
+        });
+        envelopes.forEach((envelope, i) => {
+          expect(envelope.header.type).toBe(TRANSPORT_CHUNK);
+          expect(envelope.header.seq).toBe(i);
+          expect(envelope.header.final).toBe(i === envelopes.length - 1);
+        });
+        // One group, and its id is the transport's own — the payload's `requestId`/`seq`/`final`
+        // belong to `fs.readFile.chunk` and are still intact inside.
+        expect(new Set(envelopes.map((e) => e.header.requestId)).size).toBe(1);
+        expect(envelopes[0]!.header.requestId).not.toBe(BIG_HEADER.requestId);
+
+        const reassembler = new BinaryChunkReassembler();
+        const restored = envelopes
+          .map((envelope) => reassembler.accept(fromBinaryEnvelope(envelope as never)!))
+          .filter((frame) => frame !== null);
+        expect(restored).toHaveLength(1);
+        expect(restored[0]!.header).toEqual(BIG_HEADER);
+        expect(Buffer.from(restored[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+      });
+
+      it("copies the routing scope onto each chunk so a session frame still seals and routes", async () => {
+        const peer = makeControllablePeer();
+        client = peerClient(peer);
+        await client.connect();
+        peer.fireOpen();
+
+        client.sendBinary({ ...BIG_HEADER, sessionId: "s-1" }, BIG);
+        await vi.waitFor(() => expect(peer.sent.length).toBeGreaterThan(1));
+        for (const wire of peer.sent) {
+          const frame = JSON.parse(wire) as { scope: string; sessionId?: string; nonce: string; ciphertext: string };
+          expect(frame.scope).toBe("session");
+          expect(frame.sessionId).toBe("s-1");
+          // Sealed under the session key the routing scope selects, not the machine key.
+          expect(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)).toBeNull();
+          expect(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, sessionKey)).not.toBeNull();
+        }
+      });
+
+      it("hands onBinary the frame the peer sent, not the chunks it was split into", async () => {
+        const peer = makeControllablePeer();
+        client = peerClient(peer);
+        await client.connect();
+        peer.fireOpen();
+        const frames: { header: BinaryFrameHeaderMsg; payload: Uint8Array }[] = [];
+        client.onBinary((frame) => frames.push(frame));
+
+        for (const chunk of chunkBinaryFrame(BIG_HEADER, BIG)!) {
+          const sealed = secretboxSeal(JSON.stringify(chunk), machineKey);
+          peer.fireMessage(JSON.stringify({
+            type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+            nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+          }));
+        }
+
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        expect(frames[0]!.header).toEqual(BIG_HEADER);
+        expect(Buffer.from(frames[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+      });
+
+      it("reassembles a transfer that starts on the channel and finishes on the socket floor", async () => {
+        const peer = makeControllablePeer();
+        client = peerClient(peer);
+        await client.connect();
+        peer.fireOpen();
+        const frames: { header: BinaryFrameHeaderMsg; payload: Uint8Array }[] = [];
+        client.onBinary((frame) => frames.push(frame));
+
+        const chunks = chunkBinaryFrame(BIG_HEADER, BIG)!;
+        const send = (chunk: unknown, viaChannel: boolean) => {
+          const sealed = secretboxSeal(JSON.stringify(chunk), machineKey);
+          const frame = {
+            type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+            nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+          };
+          if (viaChannel) peer.fireMessage(JSON.stringify(frame));
+          else serverSockets[0]!.emit("frame", frame);
+        };
+        chunks.slice(0, 2).forEach((chunk) => send(chunk, true));
+        peer.fireClose();
+        chunks.slice(2).forEach((chunk) => send(chunk, false));
+
+        await vi.waitFor(() => expect(frames).toHaveLength(1), { timeout: 5000 });
+        expect(Buffer.from(frames[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+      });
+
+      it("still uses the relay floor for an oversized frame it cannot split", async () => {
+        const peer = makeControllablePeer();
+        client = peerClient(peer);
+        await client.connect();
+        peer.fireOpen();
+
+        // A chunk is never chunked again: were it, one hostile frame could unfold without bound.
+        // 300 KiB rather than 1 MiB only because socket.io's own default packet ceiling is 1 MB,
+        // and this asserts the *routing* decision, not what the floor can carry.
+        const overSctp = Uint8Array.from({ length: 300 * 1024 }, (_, i) => i % 256);
+        client.sendBinary({ type: TRANSPORT_CHUNK, requestId: "chk-x", seq: 0, final: true }, overSctp);
+        await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+        expect(peer.sent).toHaveLength(0);
+      });
     });
   });
 
