@@ -339,46 +339,64 @@ Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's
 Adding a person is self-serve: they register at the relay's `/register` page (or
 `POST /auth/register`) and sign in with 6b.
 
-Adding a *machine* is not. It needs a workspace auth key, and minting one is still four
-requests by hand — [#16](https://github.com/AlayaCapybara/gear-cadre/issues/16) will
-replace this with one command. Verified end to end against the relay here (`jq` is not
-installed on this machine, so a two-line Node reader stands in for it — use `jq -r .token`
-if you have it):
+Adding a *machine* needs a workspace auth key, and you mint one with `cadre invite`. Sign
+in as a human first (6b) — that is what gives the CLI the identity it mints with — then,
+once per workspace, make one:
 
 ```sh
-HOST=https://relay.example.com
-jqf() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)['$1']))"; }
-
-curl -sS -X POST $HOST/auth/register -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"<pw>","displayName":"You"}'
-
-TOKEN=$(curl -sS -X POST $HOST/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"<pw>"}' | jqf token)
-
-WSID=$(curl -sS -X POST $HOST/workspaces -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"name":"Dev"}' | jqf workspaceId)
-
-curl -sS -X POST "$HOST/workspaces/$WSID/auth-keys" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"dev-machine","role":"admin","maxUses":0,"ttlSeconds":86400}'
+$ cadre workspaces create Dev
+created workspace Dev (c70617e5-8236-4e8a-babc-834f643c5575); you are its owner
+mint an enrollment key for it with: cadre invite --workspace c70617e5-8236-4e8a-babc-834f643c5575
 ```
 
-The last call returns `{"authKey":"…","info":{…}}`. Hand the `authKey` to the teammate
-for step 6a. `maxUses: 0` means unlimited; prefer a small number and a short `ttlSeconds`
-— it is a bearer secret and it travels over chat.
+Then, once per machine:
 
-**Read each response before running the next line.** `curl -sS` does not fail on a 4xx, and
-`jqf` prints `undefined` rather than erroring, so a wrong password gives you
-`TOKEN=undefined` and two confusing failures downstream rather than one clear one. Also
-pick a password without quotes or backslashes, or escape it: it is interpolated straight
-into the JSON body above.
+```sh
+$ cadre invite --name bob-laptop
+minted an enrollment key for workspace Dev (c70617e5-8236-4e8a-babc-834f643c5575)
+  role member   single use   expires 2026-08-13T22:33:59.018Z
+run this on the machine being enrolled - the key is shown once and is not stored anywhere else:
+  cadre login http://127.0.0.1:8799 --key cZqAoU3JlsPt0qC2kOqs90z5UoatWvxGvThQW8enDnk --name <machine-name>
+treat it like a password. If it reaches the wrong person: cadre invite revoke 36bcc125-5a16-4fc6-ac0f-c7bf16c54ded
+```
+
+Hand the last-but-one line to the teammate; it is step 6a with the key already in it. If
+you manage more than one workspace, name which with `--workspace <id|name>` — `cadre invite`
+refuses to guess, because the workspace is the credential's scope.
+
+**What that credential is, and is not.** It is a bearer secret: whoever holds it can enrol
+a machine into that workspace, at that role, until it is used or expires. So:
+
+| | |
+| --- | --- |
+| **Single-use by default** | `--uses <n>` raises it. The CLI refuses `--uses 0` — the relay's spelling of *unlimited* — because a credential with no use bound is a standing secret, and this one travels over chat. |
+| **Expires by default in an hour** | `--ttl 30m`, `2h`, `7d`, or seconds. The relay refuses anything over **30 days** whatever the caller asks for, and clamps its own configured default to the same bound. |
+| **Scoped** | To one workspace and one role (`--role admin\|member\|viewer`, default `member`). `owner` is refused **by the relay**, not just by the CLI. |
+| **Revocable** | `cadre invite revoke <keyId>` stops any further enrolment at once, including with a key already handed out. `cadre invite list` shows every key in the workspace, its state (live / spent / expired / revoked), who minted it and when. |
+| **Not recoverable** | The relay stores only the key's SHA-256 and the minting CLI writes it to no file. Lose it between here and the recipient and you mint another. |
+
+Three things it is **not**, all worth knowing before you paste one into chat: revoking a key
+that was already redeemed does not un-enrol the machine (and the relay has no way to remove a
+machine); the machine is attributed to whoever *minted* the key, not to whoever ran the
+command; and `cadre login --key` puts the key in the recipient's shell history. A short
+`--ttl` is what bounds all three. `deploy/README.md` has the longer version, including why
+a relay you hand keys out for needs TLS.
+
+One more step you will need, until [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51)
+lands: enrolling someone's machine does **not** make them a member of the workspace, so they
+sign in and see nothing. An owner has to add them —
+`POST /workspaces/<id>/members {"userId":"…","role":"member"}`.
+
+The four `curl`s this replaces are gone from the docs; `POST /workspaces/<id>/auth-keys` is
+still there for scripts, and `cadre invite --json` prints that route's `{ authKey, info }`
+plus an `enrollCommand` string.
 
 ## Known rough edges
 
 | Symptom | Status |
 | --- | --- |
 | No installer; clone-and-build only | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
-| Minting a machine auth key is four hand-run curls | [#16](https://github.com/AlayaCapybara/gear-cadre/issues/16) |
+| A teammate whose machine you enrol is not made a member of the workspace, so they cannot see it until an owner adds them (`POST /workspaces/<id>/members`) | [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md).

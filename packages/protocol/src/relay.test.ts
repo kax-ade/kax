@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTH_KEY_MAX_TTL_SECONDS,
   AuthKeyCreateRequest,
   AuthKeyCreateResponse,
   AuthKeyInfo,
@@ -266,6 +267,38 @@ describe("U3 auth-key schemas", () => {
       maxUses: 1,
     });
     expect(AuthKeyCreateRequest.safeParse({ name: "", ttlSeconds: 0 }).success).toBe(false);
+  });
+
+  it("refuses an auth-key lifetime longer than the cap", () => {
+    // An enrollment credential is a bearer secret that travels over chat, so "expiring" has to be
+    // a property of the schema rather than of the caller's good manners: without the bound, one
+    // request mints a standing secret that outlives the teammate it was issued for.
+    //
+    // The literals are deliberate. Writing `AUTH_KEY_MAX_TTL_SECONDS + 1` would pass against a
+    // build where the constant does not exist at all: `undefined + 1` is `NaN`, and `z.number()`
+    // rejects `NaN` — so the assertion would be green without any cap in the schema.
+    expect(AUTH_KEY_MAX_TTL_SECONDS).toBe(30 * 24 * 60 * 60);
+    expect(AuthKeyCreateRequest.safeParse({ name: "At the cap", ttlSeconds: 2_592_000 }).success).toBe(true);
+    expect(AuthKeyCreateRequest.safeParse({ name: "One second over", ttlSeconds: 2_592_001 }).success).toBe(false);
+    expect(AuthKeyCreateRequest.safeParse({ name: "A year", ttlSeconds: 31_536_000 }).success).toBe(false);
+  });
+
+  it("refuses an auth key that would claim workspace ownership", () => {
+    // The role an auth key carries is the role a machine enrols at, and a workspace has one owner.
+    // Refusing it in the schema is what makes the CLI's refusal a boundary rather than a nicety:
+    // `POST /workspaces/:id/auth-keys` is reachable with any admin's bearer token.
+    expect(AuthKeyCreateRequest.safeParse({ name: "Escalate", role: "owner" }).success).toBe(false);
+    for (const role of ["admin", "member", "viewer"]) {
+      expect(AuthKeyCreateRequest.safeParse({ name: "Fine", role }).success).toBe(true);
+    }
+  });
+
+  it("refuses a use count Postgres cannot store", () => {
+    // `AuthKey.maxUses` is an `Int`. Without the bound, `maxUses: 1e21` passes `z.number().int()`
+    // and turns into a 500 from the insert instead of a 400 from validation.
+    expect(AuthKeyCreateRequest.safeParse({ name: "Huge", maxUses: 2_147_483_647 }).success).toBe(true);
+    expect(AuthKeyCreateRequest.safeParse({ name: "Huger", maxUses: 2_147_483_648 }).success).toBe(false);
+    expect(AuthKeyCreateRequest.safeParse({ name: "Absurd", maxUses: 1e21 }).success).toBe(false);
   });
 
   it("validates enroll-with-key requests and responses", () => {

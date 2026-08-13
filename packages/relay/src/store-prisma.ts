@@ -1924,22 +1924,38 @@ export class PrismaRelayStore implements RelayStore {
     return row ? toAuthKey(row) : null;
   }
 
+  /**
+   * Spend one use of an auth key, or refuse.
+   *
+   * The claim has to be a *single conditional UPDATE*, not a read followed by a write. Postgres
+   * runs a Prisma interactive transaction at READ COMMITTED, so the previous read-then-update
+   * shape let two concurrent enrollments both observe `uses = 0` and both write `uses = 1`: a
+   * `maxUses: 1` credential enrolled two machines, and "single-use" held only for callers who
+   * arrived one at a time. An `updateMany` whose `where` carries the guard compiles to
+   * `UPDATE ... WHERE ...`, so the second transaction blocks on the row lock and then re-checks
+   * its qualification against the committed row - and matches nothing.
+   *
+   * `maxUses` is immutable once the key is created, so reading it first and folding it into the
+   * guard as a literal is safe; `uses`, `revokedAt` and `expiresAt` are all re-checked inside the
+   * atomic statement rather than trusted from the read.
+   */
   async incrementAuthKeyUses(id: string): Promise<AuthKeyRow | null> {
     return await this.prisma.$transaction(async (tx) => {
       const row = await tx.authKey.findUnique({ where: { id } });
-      if (
-        !row
-        || row.revokedAt !== null
-        || row.expiresAt.getTime() <= Date.now()
-        || (row.maxUses !== 0 && row.uses >= row.maxUses)
-      ) {
-        return null;
-      }
+      if (row === null) return null;
 
-      return toAuthKey(await tx.authKey.update({
-        where: { id },
-        data: { uses: row.uses + 1 },
-      }));
+      const claimed = await tx.authKey.updateMany({
+        where: {
+          id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          ...(row.maxUses === 0 ? {} : { uses: { lt: row.maxUses } }),
+        },
+        data: { uses: { increment: 1 } },
+      });
+      if (claimed.count === 0) return null;
+
+      return toAuthKey(await tx.authKey.findUniqueOrThrow({ where: { id } }));
     });
   }
 

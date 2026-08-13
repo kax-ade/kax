@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { AUTH_KEY_MAX_TTL_SECONDS } from "@cadre/protocol";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp, type AppDeps } from "./app.js";
@@ -133,6 +134,74 @@ describe("auth-key routes", () => {
       payload: { name: "Denied", role: "member", maxUses: 1 },
     });
     expect(denied.statusCode).toBe(401);
+  });
+
+  it("refuses an auth key that would carry workspace ownership", async () => {
+    // The CLI refuses `--role owner` too, but a client-side refusal is not a boundary: this route
+    // is reachable with any workspace admin's bearer token, and the role is what a machine enrols
+    // at. A workspace has one owner, and a bearer token pasted into chat must not be able to claim
+    // it.
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const escalate = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/auth-keys`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { name: "Escalate", role: "owner", maxUses: 1 },
+    });
+    expect(escalate.statusCode).toBe(400);
+
+    const admin = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/auth-keys`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { name: "Admin key", role: "admin", maxUses: 1 },
+    });
+    expect(admin.statusCode).toBe(200);
+  });
+
+  it("refuses an auth key whose requested lifetime exceeds the cap", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const create = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/auth-keys`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      // A literal, not `AUTH_KEY_MAX_TTL_SECONDS + 1`: with no constant exported that arithmetic is
+      // `NaN`, which zod rejects for unrelated reasons and would make this pass without a cap.
+      payload: { name: "Forever", role: "member", maxUses: 1, ttlSeconds: 31_536_000 },
+    });
+    expect(create.statusCode).toBe(400);
+  });
+
+  it("clamps a misconfigured relay-wide invite TTL down to the cap", async () => {
+    // `INVITE_TTL_MS` is operator config, so it is the one path that can hand out a decade-long
+    // bearer secret without any caller asking for one. The cap has to bind the default too.
+    const app = await appFor(makeDeps({ inviteTtlMs: 365 * 24 * 60 * 60 * 1000 }));
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const before = Date.now();
+    const create = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/auth-keys`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { name: "Default ttl" },
+    });
+    const after = Date.now();
+    expect(create.statusCode).toBe(200);
+    // The route reads its own `Date.now()` somewhere between these two samples, so the exact
+    // invariant is `before + cap <= expiresAt <= after + cap`. Asserting against `before` alone made
+    // this fail whenever a millisecond ticked over during the request - which it does, occasionally.
+    const cap = 30 * 24 * 60 * 60 * 1000;
+    const expiresAt = Date.parse(create.json().info.expiresAt);
+    expect(expiresAt).toBeGreaterThanOrEqual(before + cap);
+    expect(expiresAt).toBeLessThanOrEqual(after + cap);
+    expect(AUTH_KEY_MAX_TTL_SECONDS).toBe(30 * 24 * 60 * 60);
   });
 
   it("lists created auth keys without exposing raw tokens", async () => {
