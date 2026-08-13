@@ -198,6 +198,27 @@ describe("parseCliArgs", () => {
     expect(USAGE).toMatch(/cadre login <relay-url> --key <auth-key>/);
   });
 
+  it("lists only the two enrollment forms the relay still answers", () => {
+    // `cadre login <relay-url> <code>` POSTed to /enroll/user, a route the relay no longer has, so
+    // every invocation 404s. Both surviving forms have to stay named: the device flow is the one a
+    // human wants, and `--key` the one a machine wants, and the usage block is where both are found.
+    expect(USAGE).not.toMatch(/cadre login <relay-url> <code>/);
+    expect(USAGE).toMatch(/cadre login <relay-url> \[--name <display-name>\]/);
+    expect(USAGE).toMatch(/cadre login <relay-url> --key <auth-key>/);
+  });
+
+  it("answers the retired login code form with the two that work", () => {
+    const parsed = parseCliArgs(["login", "http://relay.test", "AB12CD34EF"]);
+    expect(parsed.cmd).toBe("error");
+    const { message } = parsed as { message: string };
+    expect(message).toMatch(/login code|invite code/i);
+    expect(message).toMatch(/cadre login <relay-url> --key <auth-key>/);
+    expect(message).toMatch(/cadre login <relay-url>\n|cadre login <relay-url>$/m);
+    // A trailing --name used to be legal on the code form, so the same pointer has to answer it
+    // rather than a bare usage line about argument counts.
+    expect(parseCliArgs(["login", "http://relay.test", "AB12CD34EF", "--name", "Bob"])).toEqual(parsed);
+  });
+
   it("answers the retired `pair` verb with the enrollment command that works", () => {
     const parsed = parseCliArgs(["pair", "http://relay.test", "AB12CD34EF"]);
     expect(parsed.cmd).toBe("error");
@@ -268,6 +289,51 @@ describe("main", () => {
     const printed = errs.join("\n");
     expect(printed).toMatch(/cadre pair is retired/);
     expect(printed).toMatch(/cadre login <relay-url> --key <auth-key>/);
+  });
+
+  it("prints the login-code deprecation without dialling the relay", async () => {
+    // The old form's only effect was a 404 from /enroll/user; the pointer replaces the round trip,
+    // so the absence of the request is half the fix.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const errs: string[] = [];
+    try {
+      const code = await main(["login", "http://relay.test", "AB12CD34EF"], testIo([], errs));
+      expect(code).toBe(2);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const printed = errs.join("\n");
+    expect(printed).toMatch(/cadre login <relay-url> --key <auth-key>/);
+    // The usage block goes out with every parse error, so retiring the form in the parser and
+    // leaving it in the help text would still put it in front of this reader. Usage entries are the
+    // two-space-indented lines, which is what this excludes wherever in the output they appear —
+    // the retirement message names the form too, and has to be allowed to.
+    expect(printed).not.toMatch(/^ {2}cadre login <relay-url> <code>/m);
+  });
+
+  it("points a not-logged-in caller at the device flow, not the dead code form", async () => {
+    // This is the commonest failure on a fresh install, and it named the one enrollment command
+    // that cannot succeed — sending the reader straight into a 404 from the error that was
+    // supposed to rescue them.
+    process.env.CADRE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "cadre-nologin-"));
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      // Every command that reads user.json, including the `--machine` spawn, whose check lives in
+      // its own branch further down `main` and would otherwise be free to keep the old hint.
+      const argvs = [["ps"], ["attach", "s1"], ["users"], ["share", "m1", "u1"], ["spawn", "--vendor", "claude", "--machine", "m1"]];
+      for (const argv of argvs) {
+        const errs: string[] = [];
+        expect(await main(argv, testIo([], errs))).toBe(1);
+        const printed = errs.join("\n");
+        expect(printed).toMatch(/not logged in/);
+        expect(printed).toMatch(/cadre login <relay-url>` first/);
+        expect(printed).not.toMatch(/<code>/);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("refuses `cadre run` where there is no terminal, rather than attaching one it cannot drive", async () => {

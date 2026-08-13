@@ -132,14 +132,12 @@ command (or `cadre` with no arguments) to print it; there is no `--help`.
 | `cadre run claude [-- <claude args>]` | Launch the *real* Claude CLI under a daemon-owned terminal with yours attached, so the session is shared from its first byte. Needs a TTY. Claude only, on purpose. |
 | `cadre users` / `cadre share <machineId> <userId> [--role collaborator\|observer]` | Who else is on the relay, and giving one of them access to this machine. |
 
-Two commands that look available and are not:
+Two retired commands, kept only to print their own replacement:
 
-- **`cadre pair` is retired.** Pairing codes were replaced by workspace auth keys; the verb
-  survives only to print its own replacement.
-- **`cadre login <relay-url> <code>` is dead**, though it is still listed in the usage
-  text. It POSTs to a route the relay does not have, so it 404s —
-  [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22). The two working enrolments
-  are the ones in the table above.
+- **`cadre pair`** — pairing codes were replaced by the workspace auth keys `cadre login
+  --key` takes.
+- **`cadre login <relay-url> <code>`** — user invite codes were replaced by the device
+  flow. The two working enrolments are the ones in the table above.
 
 ## Status & roadmap
 

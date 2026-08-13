@@ -12,7 +12,6 @@ import {
   removeBinding,
   runDeviceLogin,
   runEnrollMachine,
-  runLogin,
 } from "./pair.js";
 
 describe("machine enrollment", () => {
@@ -220,39 +219,20 @@ describe("cadre login", () => {
     expect(readUserConfig(dir)).toEqual(config);
   });
 
-  it("generates a keypair, enrolls the user, and persists user.json", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cadre-login-"));
-    const fetchImpl = vi.fn(async (url: string, init?: { body?: string }) => {
-      expect(url).toBe("http://relay.test/enroll/user");
-      const body = JSON.parse(init!.body!) as { code: string; publicKey: string; displayName: string };
-      expect(body.code).toBe("AB12CD34EF");
-      expect(body.displayName).toBe("Yihao");
-      expect(body.publicKey.length).toBeGreaterThan(20);
-      return { ok: true, json: async () => ({ userId: "u-relay-1" }) };
-    });
-    const result = await runLogin({
-      relayUrl: "http://relay.test", code: "AB12CD34EF", displayName: "Yihao",
-      configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-    expect(result.userId).toBe("u-relay-1");
-    const config = JSON.parse(readFileSync(result.configPath, "utf8"));
-    expect(config).toEqual({
-      relayUrl: "http://relay.test", userId: "u-relay-1", displayName: "Yihao",
-      publicKey: expect.any(String), secretKey: expect.any(String),
-    });
-    expect(readUserConfig(dir)).toEqual(config);
-  });
-
   it("returns null user config when not logged in", () => {
     expect(readUserConfig(mkdtempSync(join(tmpdir(), "cadre-login-")))).toBeNull();
   });
 
-  it("surfaces enrollment failures", async () => {
+  it("surfaces a device login the relay refuses", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cadre-login-"));
-    const fetchImpl = vi.fn(async () => ({ ok: false, status: 400, json: async () => ({ error: "invalid invite" }) }));
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 503, json: async () => ({ error: "device flow unavailable" }) }));
     await expect(
-      runLogin({ relayUrl: "http://relay.test", code: "EXPIRED000", displayName: "x", configDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch }),
-    ).rejects.toThrow(/invalid invite|400/);
+      runDeviceLogin({
+        relayUrl: "http://relay.test", configDir: dir,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        openBrowser: () => {}, delayMs: async () => {},
+      }),
+    ).rejects.toThrow(/device flow unavailable|503/);
   });
 });
 
