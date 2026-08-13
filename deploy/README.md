@@ -19,6 +19,53 @@ socket.io Redis adapter, and degrades to single-node in-memory presence when uns
 
 Migrations run automatically on relay start (`prisma migrate deploy`).
 
+## Configuration
+
+`.env.example` documents every variable the relay reads — purpose, default, and which
+mode makes it required — and `docker-compose.yml` passes all of them through. Compose
+expands an unset `${VAR}` to an empty string, and the relay treats empty as unset, so
+leaving an optional line out of `.env` is safe.
+
+**Misconfiguration stops the relay.** `packages/relay/src/config.ts` validates the
+environment before anything listens, collects *every* problem, and exits with all of
+them at once (one restart per typo is not a debugging loop anyone should have to run).
+`RELAY_LOG_LEVEL` is the one exception: `buildApp` reads it itself and reports an
+unrecognised value at `warn` rather than refusing, so a typo there cannot take a relay
+down over log verbosity.
+
+```
+[relay] relay configuration is invalid (2 problems); see deploy/.env.example:
+  - WEB_BASE_URL is required: it is the origin email verification links and the device-flow
+    verificationUrl point at, and the relay cannot guess how it is reached from outside
+  - SMTP_URL is required when EMAIL_TRANSPORT="smtp" (smtp://user:password@host:587)
+```
+
+Always required: `RELAY_JWT_SECRET` (≥ 32 chars), `DATABASE_URL`, `WEB_BASE_URL`.
+
+`WEB_BASE_URL` has no default on purpose. It used to fall back to
+`http://localhost:8787`, so a deployed relay mailed every user a verification link to
+*their own* machine and handed the device flow — now the only human sign-in path — the
+same dead URL. Both looked like a healthy relay.
+
+The rest are required only in the mode that uses them:
+
+| Variable | Required when |
+| --- | --- |
+| `EMAIL_TRANSPORT` | `REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
+| `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
+| `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
+| `TURN_URL` | `TURN_TLS_URL` is set |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET` | any one of the three is set — a partial set used to disable archiving silently |
+
+Values are checked as well as presence: URLs must carry the scheme they need
+(`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
+be absolute `http(s)` with no query or fragment (a trailing slash is dropped), booleans
+must be `true`/`false`, `CADRE_BOOTSTRAP_ADMIN_PUBKEY` must be a 32-byte base64 key, and
+every duration must be a positive integer — `ACCESS_TOKEN_TTL=1h` used to reach the token
+signer as `NaN`. A value that is set is checked even when the feature it belongs to is
+off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
+the relay signs with has to be byte-identical to the one compose hands coturn.
+
 ### The browser UI
 
 `relay.Dockerfile` builds `@cadre/relay-web` into `packages/relay/dist/web`, which is
@@ -27,8 +74,7 @@ and the `cadre login` device page at `/device`.
 
 `@cadre/relay-web` is not a dependency of `cadre-relay` — the bundle is an artifact the
 relay serves, not something it imports — so it has to be named explicitly in the image's
-`pnpm --filter` arguments. Drop it from those filters (or point `WEB_ROOT` at a directory
-that does not exist) and the relay logs
+`pnpm --filter` arguments. Drop it from those filters and the relay logs
 
 ```json
 {"level":40,"msg":"no web bundle at <path>; serving API only (/, /login, /device will 404)"}
@@ -36,6 +82,12 @@ that does not exist) and the relay logs
 
 and keeps serving the REST + socket API. That degradation is deliberate: an API-only
 deployment is legitimate, and a missing bundle must never keep the relay from booting.
+
+Setting `WEB_ROOT` yourself is the one case that does *not* degrade. An unset `WEB_ROOT`
+means "wherever the image put it", so a missing directory there is the API-only
+deployment above; an explicit `WEB_ROOT` is a statement that the bundle is at that path,
+so if it is not a directory the relay refuses to start rather than 404ing the pages you
+just told it where to find.
 
 ## Health
 

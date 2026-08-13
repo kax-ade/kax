@@ -2,12 +2,28 @@ services:
   relay:
     build: { context: .., dockerfile: deploy/relay.Dockerfile }
     ports: ["8787:8787"]
+    # Every variable the relay reads is passed here, and every one of them is documented
+    # in .env.example. An unset ${VAR} expands to an empty string, which the relay's
+    # config loader treats as "not set" - so optional knobs can stay out of .env, while
+    # a missing *required* one stops the relay with a message instead of booting into a
+    # broken sign-in flow (issue #4). PORT is the one exception: `ports:` and the
+    # healthcheck below both name 8787, so it stays pinned at the default.
     environment:
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       REDIS_URL: redis://redis:6379
       RELAY_JWT_SECRET: ${RELAY_JWT_SECRET}
       CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
       RELAY_LOG_LEVEL: ${RELAY_LOG_LEVEL:-info}
+      # The public origin of this relay. Verification links and the device-flow page the
+      # desktop app opens are built from it, so an unset value is fatal by design.
+      WEB_BASE_URL: ${WEB_BASE_URL}
+      WEB_ROOT: ${WEB_ROOT}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION}
+      EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
+      SMTP_URL: ${SMTP_URL}
+      EMAIL_FROM: ${EMAIL_FROM}
       STUN_URL: ${STUN_URL}
       TURN_URL: ${TURN_URL}
       TURN_TLS_URL: ${TURN_TLS_URL}
@@ -17,8 +33,14 @@ services:
       S3_REGION: us-east-1
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      S3_BUCKET: ${S3_BUCKET:-cadre-archives}
+      # No `:-cadre-archives` default here, unlike the bucket-init service below: a
+      # bucket name with no credentials beside it is a *partial* archive configuration,
+      # which the relay refuses. Defaulting it would make "no archive storage" - a
+      # supported deployment - impossible to express.
+      S3_BUCKET: ${S3_BUCKET}
       ARCHIVE_URL_TTL: ${ARCHIVE_URL_TTL:-300}
+      ARCHIVE_GC_INTERVAL_MS: ${ARCHIVE_GC_INTERVAL_MS}
+      ARCHIVE_UNCONFIRMED_TTL_MS: ${ARCHIVE_UNCONFIRMED_TTL_MS}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
