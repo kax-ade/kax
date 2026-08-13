@@ -6,10 +6,13 @@ import {
   KeyGrant, OrgEvent, Presence, RelayFrame, SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
-import { fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
+import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
+import {
+  BinaryChunkReassembler, chunkBinaryFrame, exceedsDataChannelLimit, isTransportChunk,
+} from "./webrtc/chunking.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
 
@@ -87,6 +90,17 @@ export class RelayTransportClient implements SessionTransport {
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
   private dataPathClosed = false; // set by close(): no further attempts
+  /**
+   * One reassembler for *both* inbound paths, not one per path (§7.11).
+   *
+   * A transfer that starts on the data channel and finishes on the socket floor — which is exactly
+   * what a channel dying mid-message produces — must still reassemble, and it only can if the same
+   * instance sees every chunk. Its memory is capped rather than trusted; see
+   * {@link BinaryChunkReassembler}.
+   */
+  private readonly reassembler = new BinaryChunkReassembler({
+    onDrop: (reason) => (this.options.log ?? ((line: string) => console.error(line)))(`[cadre:relay] chunk dropped: ${reason}`),
+  });
 
   constructor(private readonly options: RelayTransportClientOptions) {}
 
@@ -238,6 +252,7 @@ export class RelayTransportClient implements SessionTransport {
     this.dataPathTimer = undefined;
     this.dataPath?.close();
     this.dataPath = undefined;
+    this.reassembler.reset(); // half-assembled transfers must not outlive the transport
     this.socket?.disconnect();
     this.socket = undefined;
   }
@@ -277,13 +292,42 @@ export class RelayTransportClient implements SessionTransport {
       ...(scope === "session" ? { sessionId } : {}),
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     };
-    if (this.dataPath?.isOpen) {
-      try {
-        this.dataPath.send(JSON.stringify(frame));
+    const dataPath = this.dataPath;
+    if (dataPath?.isOpen) {
+      const wire = JSON.stringify(frame);
+      if (!exceedsDataChannelLimit(wire)) {
+        try {
+          dataPath.send(wire);
+          return;
+        } catch { /* raced send: fall through to the floor */ }
+      } else if (this.sendChunked(command)) {
         return;
-      } catch { /* oversized/raced send: fall through to the floor */ }
+      }
     }
     socket.emit("frame", frame);
+  }
+
+  /**
+   * A bulk payload too large for one SCTP message, split into `transport.chunk` frames (§7.11).
+   *
+   * Only a binary frame can be split — a text command has no reassembly defined for it — and only
+   * once: a chunk is itself a `binary.frame`, so re-entering here would recurse. `emitFrame` per
+   * chunk rather than a direct `dataPath.send` so each piece keeps the *whole* send policy,
+   * including the fall-through to the socket floor if the channel dies halfway. The receiver
+   * reassembles by group id whichever path each chunk took, so a split transfer is not spoiled by
+   * finishing on the floor.
+   *
+   * False means nothing was sent and the caller must use the floor, which is what happens today
+   * for an oversized frame and remains the behaviour for anything unsplittable.
+   */
+  private sendChunked(command: ClientCommandMsg): boolean {
+    if (command.type !== "binary.frame" || isTransportChunk(command.header)) return false;
+    const payload = base64Decode(command.payloadB64);
+    if (!payload) return false;
+    const chunks = chunkBinaryFrame(command.header, payload);
+    if (!chunks) return false;
+    for (const chunk of chunks) this.emitFrame(chunk);
+    return true;
   }
 
   /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
@@ -377,7 +421,11 @@ export class RelayTransportClient implements SessionTransport {
     if (!event) return;
     if (event.type === "binary.frame") {
       const binary = fromBinaryEnvelope(event);
-      if (binary) for (const handler of this.binaryHandlers) handler(binary);
+      if (!binary) return;
+      // A frame that was never split passes straight through; a chunk is held until its group is
+      // whole, then dispatched as the frame it was before the transport divided it (§7.11).
+      const complete = this.reassembler.accept(binary);
+      if (complete) for (const handler of this.binaryHandlers) handler(complete);
       return;
     }
     for (const handler of this.handlers) handler(event);

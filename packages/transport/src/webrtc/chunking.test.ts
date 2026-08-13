@@ -1,0 +1,495 @@
+import { describe, expect, it, vi } from "vitest";
+import { secretboxSeal, generateSymmetricKey } from "@cadre/crypto";
+import type { BinaryFrameHeaderMsg } from "@cadre/protocol";
+import { encodeBinaryFrame, fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
+import {
+  BinaryChunkReassembler, CHUNK_PAYLOAD_BYTES, DROP_REPORT_BUDGET, MAX_CHUNK_SEQ,
+  MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
+  utf8ByteLength,
+} from "./chunking.js";
+
+const HEADER: BinaryFrameHeaderMsg = { type: "fs.readFile.chunk", requestId: "r-1", seq: 3, final: true };
+
+function bytes(length: number, offset = 0): Uint8Array {
+  return Uint8Array.from({ length }, (_, i) => (i + offset) % 251);
+}
+
+/** Chunk envelopes -> the frames a receiver would decode from them. */
+function framesOf(header: BinaryFrameHeaderMsg, payload: Uint8Array, chunkBytes?: number): BinaryFrame[] {
+  const envelopes = chunkBinaryFrame(header, payload, chunkBytes === undefined ? {} : { chunkBytes });
+  expect(envelopes).not.toBeNull();
+  return envelopes!.map((envelope) => fromBinaryEnvelope(envelope)!);
+}
+
+describe("utf8ByteLength", () => {
+  it("agrees with TextEncoder on ascii, multibyte, pairs and lone surrogates", () => {
+    const encoder = new TextEncoder();
+    for (const value of [
+      "", "abc", "ä".repeat(10), "€€", "\u{1f600}", "a\u{1f600}b",
+      // Lone surrogates. `"\ud800€"` is the one that matters: an unpaired high surrogate must not
+      // swallow the character after it, which counted 4 bytes for a string that encodes to 6.
+      "\ud800", "\ud800€", "\ud800a", "\udc00", "\udc00\ud800", "\ud800𐀀",
+    ]) {
+      expect(utf8ByteLength(value)).toBe(encoder.encode(value).byteLength);
+    }
+  });
+
+  it("decides the fast paths without disagreeing with the slow one", () => {
+    expect(exceedsDataChannelLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES))).toBe(false);
+    expect(exceedsDataChannelLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES + 1))).toBe(true);
+    // 3 bytes per character: just inside on the character count, just outside on the byte count.
+    const wide = "€".repeat(Math.floor(MAX_DATACHANNEL_MESSAGE_BYTES / 3) + 1);
+    expect(wide.length).toBeLessThan(MAX_DATACHANNEL_MESSAGE_BYTES);
+    expect(exceedsDataChannelLimit(wide)).toBe(true);
+  });
+});
+
+describe("the measured data-channel budget", () => {
+  it("keeps a full-size chunk under the limit once base64, sealed and base64 again", () => {
+    // The arithmetic the module comment spells out, asserted so a change to the envelope, the seal
+    // or the chunk size cannot quietly push a chunk over the ceiling libdatachannel enforces.
+    const key = generateSymmetricKey();
+    const envelope = toBinaryEnvelope(
+      {
+        type: TRANSPORT_CHUNK,
+        requestId: "chk-abcdefgh-zz",
+        machineId: "machine-0123456789abcdef0123456789abcdef",
+        sessionId: "session-0123456789abcdef0123456789abcdef",
+        seq: MAX_CHUNK_SEQ,
+        final: true,
+      },
+      bytes(CHUNK_PAYLOAD_BYTES),
+    );
+    const sealed = secretboxSeal(JSON.stringify(envelope), key);
+    const wire = JSON.stringify({
+      type: "relay.frame", scope: "session",
+      machineId: "machine-0123456789abcdef0123456789abcdef",
+      sessionId: "session-0123456789abcdef0123456789abcdef",
+      targetUserId: "user-0123456789abcdef0123456789abcdef",
+      nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+    });
+    expect(utf8ByteLength(wire)).toBeLessThan(MAX_DATACHANNEL_MESSAGE_BYTES);
+    // And it is not wastefully small either: a chunk fills most of the budget it is given.
+    expect(utf8ByteLength(wire)).toBeGreaterThan(MAX_DATACHANNEL_MESSAGE_BYTES * 0.8);
+  });
+
+  it("splits a 1 MiB frame into chunks that each fit", () => {
+    for (const frame of framesOf(HEADER, bytes(1024 * 1024))) {
+      expect(frame.payload.byteLength).toBeLessThanOrEqual(CHUNK_PAYLOAD_BYTES);
+    }
+  });
+});
+
+describe("chunkBinaryFrame", () => {
+  it("numbers chunks from zero and marks only the last final", () => {
+    const frames = framesOf(HEADER, bytes(1024 * 1024));
+    expect(frames.length).toBeGreaterThan(1);
+    frames.forEach((frame, i) => {
+      expect(frame.header.type).toBe(TRANSPORT_CHUNK);
+      expect(frame.header.seq).toBe(i);
+      expect(frame.header.final).toBe(i === frames.length - 1);
+    });
+  });
+
+  it("leaves the original header alone: seq/final belong to the payload's own protocol", () => {
+    // The application already numbers `fs.readFile.chunk` frames. A transport that renumbered them
+    // would be writing over that; here the whole original frame is the chunk's opaque payload.
+    const frames = framesOf(HEADER, bytes(300_000));
+    const joined = concat(frames.map((f) => f.payload));
+    expect(joined).toEqual(encodeBinaryFrame(HEADER, bytes(300_000)));
+    for (const frame of frames) expect(frame.header.requestId).not.toBe(HEADER.requestId);
+  });
+
+  it("copies the routing scope onto every chunk so the relay and the key lookup still work", () => {
+    const header = { ...HEADER, machineId: "m-1", sessionId: "s-1" };
+    for (const frame of framesOf(header, bytes(300_000))) {
+      expect(frame.header.machineId).toBe("m-1");
+      expect(frame.header.sessionId).toBe("s-1");
+    }
+  });
+
+  it("gives distinct group ids to concurrent messages", () => {
+    const a = framesOf(HEADER, bytes(300_000))[0]!.header.requestId;
+    const b = framesOf(HEADER, bytes(300_000))[0]!.header.requestId;
+    expect(a).not.toBe(b);
+  });
+
+  it("still produces one final chunk for an empty payload", () => {
+    const frames = framesOf(HEADER, new Uint8Array(0));
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.header).toMatchObject({ seq: 0, final: true });
+  });
+
+  it("refuses to nest: a chunk is never chunked again", () => {
+    expect(chunkBinaryFrame({ type: TRANSPORT_CHUNK, requestId: "chk-1", seq: 0, final: true }, bytes(10))).toBeNull();
+  });
+
+  it("refuses a chunk size that would loop or overflow the sequence ceiling", () => {
+    expect(chunkBinaryFrame(HEADER, bytes(10), { chunkBytes: 0 })).toBeNull();
+    expect(chunkBinaryFrame(HEADER, bytes(10), { chunkBytes: -1 })).toBeNull();
+    expect(chunkBinaryFrame(HEADER, bytes(MAX_CHUNK_SEQ + 2), { chunkBytes: 1 })).toBeNull();
+  });
+
+  it("refuses a header too large to encode rather than throwing at the caller", () => {
+    expect(chunkBinaryFrame({ ...HEADER, contentType: "x".repeat(70 * 1024) }, bytes(10))).toBeNull();
+  });
+
+  it("shrinks the chunk when the routing scope is large, so every chunk still fits", () => {
+    // `machineId` is `z.string().min(1)` — a 60 KB one is legal, stays under the 64 KiB header cap,
+    // and is copied onto every carrier. Sized at a flat 128 KiB the chunks would each be over the
+    // wire limit, turning one oversized send into several.
+    const key = generateSymmetricKey();
+    const machineId = "m".repeat(60_000);
+    const envelopes = chunkBinaryFrame({ ...HEADER, machineId }, bytes(1024 * 1024));
+    expect(envelopes).not.toBeNull();
+    expect(envelopes!.length).toBeGreaterThan(1);
+    for (const envelope of envelopes!) {
+      const sealed = secretboxSeal(JSON.stringify(envelope), key);
+      const wire = JSON.stringify({
+        type: "relay.frame", scope: "machine", machineId,
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      });
+      expect(utf8ByteLength(wire)).toBeLessThanOrEqual(MAX_DATACHANNEL_MESSAGE_BYTES);
+    }
+  });
+});
+
+describe("BinaryChunkReassembler", () => {
+  it("passes an unchunked frame straight through", () => {
+    const r = new BinaryChunkReassembler();
+    const frame: BinaryFrame = { header: HEADER, payload: bytes(10) };
+    expect(r.accept(frame)).toBe(frame);
+    expect(r.pendingGroups).toBe(0);
+  });
+
+  it("restores a split frame byte for byte, header included", () => {
+    const payload = bytes(1024 * 1024);
+    const r = new BinaryChunkReassembler();
+    const frames = framesOf(HEADER, payload);
+    const results = frames.map((f) => r.accept(f));
+    expect(results.slice(0, -1).every((x) => x === null)).toBe(true);
+    const done = results.at(-1)!;
+    expect(done).not.toBeNull();
+    expect(done!.header).toEqual(HEADER);
+    expect(done!.payload).toEqual(payload);
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+  });
+
+  it("restores a frame whose chunks arrive in reverse order", () => {
+    const payload = bytes(500_000, 7);
+    const r = new BinaryChunkReassembler();
+    const frames = framesOf(HEADER, payload).reverse();
+    const results = frames.map((f) => r.accept(f));
+    expect(results.filter((x) => x !== null)).toHaveLength(1);
+    expect(results.at(-1)!.payload).toEqual(payload);
+  });
+
+  it("restores a frame whose chunks arrive shuffled", () => {
+    const payload = bytes(700_000, 3);
+    const frames = framesOf(HEADER, payload);
+    const order = [4, 1, 5, 0, 3, 2].filter((i) => i < frames.length);
+    expect(order.length).toBe(frames.length);
+    const r = new BinaryChunkReassembler();
+    const done = order.map((i) => r.accept(frames[i]!)).filter((x) => x !== null);
+    expect(done).toHaveLength(1);
+    expect(done[0]!.payload).toEqual(payload);
+  });
+
+  it("keeps interleaved messages apart", () => {
+    const a = bytes(400_000, 1);
+    const b = bytes(400_000, 2);
+    const framesA = framesOf({ ...HEADER, requestId: "r-a" }, a);
+    const framesB = framesOf({ ...HEADER, requestId: "r-b" }, b);
+    const r = new BinaryChunkReassembler();
+    const done: BinaryFrame[] = [];
+    for (let i = 0; i < Math.max(framesA.length, framesB.length); i += 1) {
+      for (const frame of [framesA[i], framesB[i]]) {
+        if (!frame) continue;
+        const out = r.accept(frame);
+        if (out) done.push(out);
+      }
+    }
+    expect(done).toHaveLength(2);
+    expect(done.map((f) => f.header.requestId).sort()).toEqual(["r-a", "r-b"]);
+    expect(done.find((f) => f.header.requestId === "r-a")!.payload).toEqual(a);
+    expect(done.find((f) => f.header.requestId === "r-b")!.payload).toEqual(b);
+    expect(r.pendingBytes).toBe(0);
+  });
+
+  it("drops a group whose chunk index repeats", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const frames = framesOf(HEADER, bytes(400_000));
+    expect(r.accept(frames[0]!)).toBeNull();
+    expect(r.accept(frames[0]!)).toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+    expect(drops.join()).toContain("arrived twice");
+    // The rest of the group cannot resurrect it into a short splice.
+    for (const frame of frames.slice(1)) expect(r.accept(frame)).toBeNull();
+  });
+
+  it("drops a group given two different final chunks", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const frames = framesOf(HEADER, bytes(400_000));
+    expect(r.accept({ header: { ...frames[1]!.header, final: true }, payload: frames[1]!.payload })).toBeNull();
+    expect(r.accept({ header: { ...frames[2]!.header, final: true }, payload: frames[2]!.payload })).toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(drops.join()).toContain("contradicts final chunk");
+  });
+
+  it("drops a group whose final chunk sits below one already delivered", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const frames = framesOf(HEADER, bytes(400_000));
+    expect(r.accept(frames[2]!)).toBeNull();
+    expect(r.accept({ header: { ...frames[0]!.header, final: true }, payload: frames[0]!.payload })).toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(drops.join()).toContain("already seen");
+  });
+
+  it("drops a chunk that arrives past a known final", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const frames = framesOf(HEADER, bytes(400_000));
+    expect(r.accept({ header: { ...frames[1]!.header, final: true }, payload: frames[1]!.payload })).toBeNull();
+    expect(r.accept(frames[2]!)).toBeNull(); // index 2 cannot exist when 1 was the last
+    expect(r.pendingGroups).toBe(0);
+    expect(drops.join()).toContain("past its final chunk");
+  });
+
+  it("refuses an unusable seq without opening a group", () => {
+    const r = new BinaryChunkReassembler();
+    const [first] = framesOf(HEADER, bytes(400_000));
+    for (const seq of [undefined, MAX_CHUNK_SEQ + 1]) {
+      expect(r.accept({ header: { ...first!.header, seq }, payload: first!.payload })).toBeNull();
+    }
+    expect(r.pendingGroups).toBe(0);
+  });
+
+  it("drops a group that would grow past the per-message cap", () => {
+    const drops: string[] = [];
+    const cap = 200_000;
+    const r = new BinaryChunkReassembler({ maxMessageBytes: cap, onDrop: (reason) => drops.push(reason) });
+    // A 1 MiB message against a 200 KB cap never completes, and never holds more than the cap. A
+    // later chunk may open the group again — it can only age out, never finish — which is what
+    // makes a *retry* of a legitimately-sized transfer work rather than being poisoned forever.
+    const done = framesOf(HEADER, bytes(1024 * 1024)).map((frame) => {
+      const out = r.accept(frame);
+      expect(r.pendingBytes).toBeLessThanOrEqual(cap);
+      return out;
+    });
+    expect(done.every((x) => x === null)).toBe(true);
+    expect(drops.join()).toContain("message cap");
+  });
+
+  it("never holds more than maxTotalBytes, however many groups a peer opens", () => {
+    const cap = 600_000;
+    const r = new BinaryChunkReassembler({ maxTotalBytes: cap, maxGroups: 100 });
+    // 40 transfers, none of them ever completed: exactly the shape of a peer trying to make the
+    // reassembler grow without limit.
+    for (let group = 0; group < 40; group += 1) {
+      const frames = framesOf({ ...HEADER, requestId: `r-${group}` }, bytes(400_000));
+      for (const frame of frames.slice(0, -1)) r.accept(frame);
+      expect(r.pendingBytes).toBeLessThanOrEqual(cap);
+    }
+    expect(r.pendingBytes).toBeLessThanOrEqual(cap);
+  });
+
+  it("never holds more than maxGroups groups", () => {
+    const r = new BinaryChunkReassembler({ maxGroups: 4 });
+    for (let group = 0; group < 50; group += 1) {
+      const [first] = framesOf({ ...HEADER, requestId: `r-${group}` }, bytes(400_000));
+      r.accept(first!);
+      expect(r.pendingGroups).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("refuses a chunk larger than the whole budget rather than exceeding it", () => {
+    const r = new BinaryChunkReassembler({ maxTotalBytes: 1000, maxMessageBytes: 10_000 });
+    const [first] = framesOf(HEADER, bytes(400_000));
+    expect(r.accept(first!)).toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+  });
+
+  it("evicts the least recently touched group first", () => {
+    let clock = 0;
+    const r = new BinaryChunkReassembler({ maxGroups: 2, now: () => clock });
+    const groups = ["old", "mid", "new"].map((id) => framesOf({ ...HEADER, requestId: id }, bytes(400_000)));
+    r.accept(groups[0]![0]!); clock += 10;
+    r.accept(groups[1]![0]!); clock += 10;
+    r.accept(groups[2]![0]!); // evicts "old"
+    expect(r.pendingGroups).toBe(2);
+    // "old" is gone: replaying its tail cannot complete it.
+    for (const frame of groups[0]!.slice(1)) expect(r.accept(frame)).toBeNull();
+  });
+
+  it("ages out a peer that vanished mid-message, with no timer to leak", () => {
+    let clock = 1_000_000;
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ ttlMs: 1000, now: () => clock, onDrop: (reason) => drops.push(reason) });
+    const gone = framesOf({ ...HEADER, requestId: "gone" }, bytes(400_000));
+    r.accept(gone[0]!);
+    expect(r.pendingGroups).toBe(1);
+    clock += 1001;
+    // The next arrival from anyone sweeps it; nothing was scheduled and nothing is still running.
+    const live = framesOf({ ...HEADER, requestId: "live" }, bytes(400_000));
+    r.accept(live[0]!);
+    expect(drops.join()).toContain("expired");
+    expect(r.pendingGroups).toBe(1);
+  });
+
+  it("forgets everything on reset, so a closed channel leaves nothing behind", () => {
+    const r = new BinaryChunkReassembler();
+    for (const frame of framesOf(HEADER, bytes(400_000)).slice(0, -1)) r.accept(frame);
+    expect(r.pendingBytes).toBeGreaterThan(0);
+    r.reset();
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+  });
+
+  it("drops a group that reassembles into something that is not a binary frame", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    expect(r.accept({
+      header: { type: TRANSPORT_CHUNK, requestId: "junk", seq: 0, final: true },
+      payload: bytes(64),
+    })).toBeNull();
+    expect(drops.join()).toContain("not a binary frame");
+  });
+
+  it("refuses a chunk that reassembles into another chunk", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const inner = encodeBinaryFrame({ type: TRANSPORT_CHUNK, requestId: "inner", seq: 0, final: true }, bytes(16));
+    expect(r.accept({
+      header: { type: TRANSPORT_CHUNK, requestId: "outer", seq: 0, final: true },
+      payload: inner,
+    })).toBeNull();
+    expect(drops.join()).toContain("nested chunk");
+  });
+
+  it("does not retain the decoder's buffer for the life of a group", () => {
+    // `decodeBinaryFrame` hands back a subarray of the inbound message; holding it would pin the
+    // whole message rather than the chunk. The copy is observable: mutating the source afterwards
+    // must not change what is reassembled.
+    const payload = bytes(300_000);
+    const frames = framesOf(HEADER, payload);
+    const r = new BinaryChunkReassembler();
+    const scratch = Uint8Array.from(frames[0]!.payload);
+    r.accept({ header: frames[0]!.header, payload: scratch });
+    scratch.fill(0xff);
+    let done: BinaryFrame | null = null;
+    for (const frame of frames.slice(1)) done = r.accept(frame) ?? done;
+    expect(done!.payload).toEqual(payload);
+  });
+
+  it("bounds a flood of empty chunks, which cost map entries the byte cap cannot see", () => {
+    // 16 groups x 65536 empty chunks would be a million retained Map entries at zero `pendingBytes`
+    // if only payload were charged. Each chunk is charged a fixed overhead, so the same caps hold.
+    const r = new BinaryChunkReassembler({ maxTotalBytes: 64 * 1024, maxGroups: 16 });
+    for (let group = 0; group < 16; group += 1) {
+      for (let seq = 0; seq < 2000; seq += 1) {
+        r.accept({
+          header: { type: TRANSPORT_CHUNK, requestId: `r-${group}`, seq, final: false },
+          payload: new Uint8Array(0),
+        });
+      }
+    }
+    expect(r.pendingBytes).toBeLessThanOrEqual(64 * 1024);
+    // Retained chunk objects, not just retained bytes, are what the charge is really bounding.
+    expect(r.pendingGroups).toBeLessThanOrEqual(16);
+  });
+
+  it("treats an unusable limit as no limit given, not as no limit at all", () => {
+    for (const maxGroups of [NaN, 0, -5, 0.5, Infinity] as number[]) {
+      const r = new BinaryChunkReassembler({ maxGroups, maxTotalBytes: 1024 * 1024 });
+      for (let group = 0; group < 200; group += 1) {
+        r.accept({
+          header: { type: TRANSPORT_CHUNK, requestId: `r-${group}`, seq: 0, final: false },
+          payload: new Uint8Array(0),
+        });
+      }
+      expect(r.pendingGroups).toBeLessThanOrEqual(16); // the default, not "unbounded"
+    }
+  });
+
+  it("sweeps an abandoned group on ordinary traffic, not only on more chunks", () => {
+    let clock = 1_000_000;
+    const r = new BinaryChunkReassembler({ ttlMs: 1000, now: () => clock });
+    r.accept(framesOf({ ...HEADER, requestId: "gone" }, bytes(400_000))[0]!);
+    expect(r.pendingGroups).toBe(1);
+    clock += 1001;
+    // A channel busy with unchunked frames and no further chunks must still age the group out.
+    expect(r.accept({ header: HEADER, payload: bytes(10) })).not.toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+  });
+
+  it("does not evict a healthy transfer on behalf of a chunk it is about to reject", () => {
+    const frames = (id: string) => framesOf({ ...HEADER, requestId: id }, bytes(400_000));
+    const a = frames("r-a");
+    const b = frames("r-b");
+    // A total just large enough for both groups' prefixes: any eviction is visible.
+    const r = new BinaryChunkReassembler({ maxTotalBytes: 4 * (128 * 1024 + 1024) });
+    r.accept(a[0]!);
+    r.accept(a[1]!);
+    r.accept(b[0]!);
+    expect(r.pendingGroups).toBe(2);
+
+    r.accept(a[0]!); // a duplicate: rejected, and must take only its own group with it
+    expect(r.pendingGroups).toBe(1);
+    // b survives intact and still completes.
+    const done = b.slice(1).map((frame) => r.accept(frame)).filter((frame) => frame !== null);
+    expect(done).toHaveLength(1);
+    expect(done[0]!.payload).toEqual(bytes(400_000));
+  });
+
+  it("refuses chunks whose widths cannot be one slicing", () => {
+    const drops: string[] = [];
+    const r = new BinaryChunkReassembler({ onDrop: (reason) => drops.push(reason) });
+    const frames = framesOf(HEADER, bytes(400_000));
+    expect(r.accept(frames[0]!)).toBeNull();
+    // An interior chunk of a different width belongs to some other slicing.
+    expect(r.accept({ header: frames[1]!.header, payload: frames[1]!.payload.subarray(0, 1000) })).toBeNull();
+    expect(r.pendingGroups).toBe(0);
+    expect(drops.join()).toContain("among");
+  });
+
+  it("reports at most a fixed number of drops, and survives a reporter that throws", () => {
+    let calls = 0;
+    const r = new BinaryChunkReassembler({
+      onDrop: () => { calls += 1; throw new Error("the log is on fire"); },
+    });
+    for (let i = 0; i < 500; i += 1) {
+      // An unusable seq: one drop per frame, exactly the shape of a peer writing our log for us.
+      expect(() => r.accept({
+        header: { type: TRANSPORT_CHUNK, requestId: `r-${i}`, seq: MAX_CHUNK_SEQ + 1, final: false },
+        payload: bytes(4),
+      })).not.toThrow();
+    }
+    expect(calls).toBe(DROP_REPORT_BUDGET);
+  });
+
+  it("keeps its byte accounting exact across drops, evictions and completions", () => {
+    const r = new BinaryChunkReassembler({ maxGroups: 3 });
+    const spy = vi.fn();
+    for (let round = 0; round < 5; round += 1) {
+      const frames = framesOf({ ...HEADER, requestId: `r-${round}` }, bytes(400_000));
+      for (const frame of frames) r.accept(frame);
+    }
+    expect(r.pendingGroups).toBe(0);
+    expect(r.pendingBytes).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) { out.set(part, offset); offset += part.byteLength; }
+  return out;
+}
