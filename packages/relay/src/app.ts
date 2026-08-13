@@ -50,6 +50,7 @@ import type { ArchiveStorage } from "./archive/s3.js";
 import { generateAuthKey, hashAuthKey } from "./auth-key-token.js";
 import type { EmailTransport } from "./email.js";
 import { canManage, canRead, canWrite, computeMachineShares, effectiveRole, toDaemonShareRole } from "./effective-role.js";
+import { buildLoggerOptions, generateRequestId, LOG_LEVEL_ENV, resolveLogLevel, type LogLevel } from "./logging.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
 import { registerRecoveryShareRoutes } from "./recovery.routes.js";
@@ -94,6 +95,13 @@ export interface AppDeps {
    * exists and is a directory - see {@link resolveWebRoot}.
    */
   webRoot?: string;
+  /**
+   * Pino level for request logging. Defaults to `RELAY_LOG_LEVEL`, then `info` - the
+   * relay is a server, and a server that logs nothing cannot be debugged in the field.
+   */
+  logLevel?: LogLevel;
+  /** Test seam: where log records go. Defaults to stdout. */
+  logStream?: NodeJS.WritableStream;
 }
 
 /**
@@ -253,7 +261,25 @@ function emitOrg(deps: AppDeps, event: OrgEvent, userIds: string[]): void {
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false });
+  const resolved = resolveLogLevel(deps.logLevel ?? process.env[LOG_LEVEL_ENV]);
+  const app = Fastify({
+    logger: buildLoggerOptions({ level: resolved.level, stream: deps.logStream }),
+    // Fastify's `requestIdHeader` adopts the inbound header without validating it.
+    // `generateRequestId` does the same job with a length/charset check, so ids are
+    // always safe to put in a log line and in the `x-request-id` response header.
+    requestIdHeader: false,
+    genReqId: generateRequestId,
+  });
+  if (resolved.rejected !== undefined) {
+    app.log.warn(`${LOG_LEVEL_ENV}="${resolved.rejected}" is not a pino level; using "${resolved.level}"`);
+  }
+
+  // Echoed on every reply - errors, 404s and static files included - so a user hitting a
+  // problem can quote one string that pins down their request in the relay's log.
+  app.addHook("onRequest", async (request, reply) => {
+    void reply.header("x-request-id", request.id);
+  });
+
   const email: EmailTransport = deps.email ?? { send: async () => undefined };
   const requireEmailVerification = deps.requireEmailVerification ?? false;
   const refreshTokenTtlSeconds = deps.refreshTokenTtlSeconds ?? DEFAULT_REFRESH_TOKEN_TTL_SECONDS;
@@ -1539,6 +1565,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     for (const path of ["/login", "/register", "/verify", "/device"]) {
       app.get(path, async (_request, reply) => reply.sendFile("index.html"));
     }
+    app.log.info(`serving web bundle from ${webRoot}`);
+  } else if (deps.webRoot !== undefined) {
+    // The bundle is optional (an image may ship API-only) and WEB_ROOT always has a
+    // value, so say which of the two happened - otherwise a missing bundle looks like a
+    // working relay until someone opens /login or the `cadre login` device page.
+    app.log.warn(`no web bundle at ${deps.webRoot}; serving API only (/, /login, /device will 404)`);
   }
 
   return app;
