@@ -229,6 +229,25 @@ export interface SessionState {
   dockLayout?: unknown;
   keybindings: KeyBindings;
   org: OrgTree | undefined;
+  /**
+   * Set while a project switch waits on the dirty prompt; `AppShell` renders the dialog and answers
+   * through {@link SessionState.answerDirtyConfirm}. The `resolve` is the switcher's own continuation
+   * (`layoutSwitch.ts` step 1), so answering it is what lets the queued switch proceed or stand down.
+   */
+  dirtyConfirm?: { resolve: (choice: "save" | "cancel") => void };
+  /**
+   * One line about what the last layout restore could not bring back - latent tabs, flattened
+   * geometry (spec §7). Dismissable and not self-clearing, for the reason `spawnFailure` is not:
+   * a message that vanishes on its own is one a user who looked away never sees.
+   */
+  layoutNotice?: string;
+  /**
+   * The layout switcher wired for the active context (`layoutWiring.ts`, installed per context
+   * activation by the controller). {@link SessionState.switchProject} routes through it; absent -
+   * tests, scenarios, a context that was never wired - the raw key write is the fallback, which is
+   * exactly the pre-layout behaviour.
+   */
+  projectSwitcher?: { switchTo(nextKey: string): Promise<void> };
 
   setConnection(state: ConnectionState, error?: string, contextId?: ContextId): void;
   setTransportMode(info?: TransportInfo, contextId?: ContextId): void;
@@ -315,6 +334,25 @@ export interface SessionState {
   setKeybindings(bindings: KeyBindings): void;
   setSidebarSection(id: SidebarSectionId, visible: boolean): void;
   setActiveProjectKey(key: string | undefined): void;
+  /**
+   * Put the dirty prompt up and wait for the user's answer. Resolved by
+   * {@link SessionState.answerDirtyConfirm}; a prompt already up is answered "cancel" first - its
+   * switch was superseded, and leaving it pending would strand that switcher run forever.
+   */
+  requestDirtyConfirm(): Promise<"save" | "cancel">;
+  /** The dialog's two buttons land here. A no-op when no prompt is up. */
+  answerDirtyConfirm(choice: "save" | "cancel"): void;
+  /** Record (or, with no message, dismiss) what the last restore could not bring back. */
+  setLayoutNotice(message?: string): void;
+  /** Install (or clear) the wired switcher. Called once per context activation. */
+  setProjectSwitcher(switcher?: { switchTo(nextKey: string): Promise<void> }): void;
+  /**
+   * Change the window's project scope **through the layout switcher**, which captures the outgoing
+   * project's editor layout and restores the incoming one (spec §6). Deliberately fire-and-forget
+   * and with **no sampling of the old key**: the switcher owns the live-key ledger, and a
+   * caller-sampled "current key" desynchronizes on any abort before `applyActiveKey`.
+   */
+  switchProject(key: string): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
@@ -859,6 +897,31 @@ export function createSessionStore(): StoreApi<SessionState> {
       saveSettings(currentSettings(get));
     },
     setActiveProjectKey: (key) => { set({ activeProjectKey: key }); saveSettings(currentSettings(get)); },
+    requestDirtyConfirm: () => new Promise((resolvePromise) => {
+      // A prompt already up belongs to a switch this one supersedes: answer it "cancel" so its
+      // run ends as a clean no-op rather than hanging on a promise nothing will ever resolve.
+      get().dirtyConfirm?.resolve("cancel");
+      set({
+        dirtyConfirm: {
+          // Clearing lives inside the resolve so resolution and teardown cannot come apart -
+          // whichever path answers (the dialog, a superseding request), the prompt goes down with it.
+          resolve: (choice) => {
+            set({ dirtyConfirm: undefined });
+            resolvePromise(choice);
+          },
+        },
+      });
+    }),
+    answerDirtyConfirm: (choice) => { get().dirtyConfirm?.resolve(choice); },
+    setLayoutNotice: (message) => set((s) => (s.layoutNotice === message ? s : { layoutNotice: message })),
+    setProjectSwitcher: (switcher) => set({ projectSwitcher: switcher }),
+    switchProject: (key) => {
+      const switcher = get().projectSwitcher;
+      // Fire-and-forget: the switcher serializes and contains its own failures, and a menu click
+      // must not await a restore. No wiring (tests, scenarios) falls back to the raw write.
+      if (switcher) void switcher.switchTo(key);
+      else get().setActiveProjectKey(key);
+    },
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.org = org;

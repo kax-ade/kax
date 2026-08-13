@@ -38,7 +38,10 @@ import type { ProjectEntry } from "./session-list.js";
  */
 export function ProjectSwitcher() {
   const { entries, active } = useChatListModel();
-  const setActiveProjectKey = useSessionState((s) => s.setActiveProjectKey);
+  // Through the layout switcher, never the raw key write: switching projects captures the
+  // outgoing editor layout and restores the incoming one (spec §6). The switcher owns which
+  // project's layout is live, so no "current key" is sampled here.
+  const switchProject = useSessionState((s) => s.switchProject);
   // The subtitle under the trigger is the one line that reports "there is nothing here", so it has
   // to know whether anything could have arrived yet: with no socket open, "Nothing running yet" is
   // a statement about the daemon that this client is in no position to make.
@@ -124,7 +127,7 @@ export function ProjectSwitcher() {
                 key={entry.key}
                 aria-label={`select project ${entry.name}`}
                 className="items-start gap-2"
-                onSelect={() => setActiveProjectKey(entry.key)}
+                onSelect={() => switchProject(entry.key)}
               >
                 <Check className={cn("mt-0.5 h-3.5 w-3.5 shrink-0", entry.key !== active?.key && "opacity-0")} aria-hidden />
                 <span className="min-w-0 flex-1">

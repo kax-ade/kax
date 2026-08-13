@@ -22,6 +22,7 @@ import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import type { SendFailure, SessionState } from "./store.js";
 import { selectActiveRelayAccount, type ActiveScope } from "./context.js";
+import { wireContextLayout, type ContextLayoutWiring } from "./layoutWiring.js";
 import {
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
@@ -235,6 +236,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingSpawnRequests.add(requestId);
     return requestId;
   };
+  /**
+   * The layout wiring for the context that is currently active (`layoutWiring.ts`).
+   *
+   * Built by `switchContext` - the one door every activation walks through, boot included
+   * (`boot.ts`) - and **once per activation**: the switcher inside it owns the live-key ledger,
+   * and rebuilding it mid-context would forget which project's layout is on screen. Held here so
+   * the connect paths and the org refresh can re-arm its roaming prefetch (see `refreshRoaming`).
+   */
+  let contextLayout: ContextLayoutWiring | undefined;
   let fanoutTransport: MultiMachineTransport | undefined;
   let fanoutUnsubscribe: (() => void) | undefined;
   /** Released with {@link fanoutUnsubscribe}: see {@link scheduleFanoutRetry}. */
@@ -610,6 +620,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     try {
       const tree = await fetchOrgTree(account, fetchImpl);
       store.getState().setOrgTree(tree, account.relayUrl);
+      // Re-arm the layout prefetch on every org refresh, not only at connect: the tree names the
+      // workspace's projects, and a key whose first prefetch failed (or never ran) keeps its
+      // upload gate closed and stalls every switch to it on the awaitFirstFetch bound.
+      contextLayout?.refreshRoaming();
     } catch {
       store.getState().setOrgTree(undefined, account.relayUrl);
     }
@@ -1055,6 +1069,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       engine.send({ type: "client.hello", userId: account.userId, name: account.displayName });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
+      // Re-arm the layout prefetch on every (re)connect, before the org refresh: a reconnect whose
+      // org fetch then fails must still re-open the upload gates for the keys the last tree named.
+      contextLayout?.refreshRoaming();
       void refreshOrgTree();
     } catch (err) {
       if (!isCurrent()) return;
@@ -1093,6 +1110,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (failure) scheduleFanoutRetry(failure.retryAfter);
       });
       reconcileFanout();
+      // Same re-arm as connectRelayMachine: every (re)connect must re-open stale upload gates
+      // even when the org refresh below fails (the previous tree's keys are still the right set).
+      contextLayout?.refreshRoaming();
       void refreshOrgTree();
     } catch (err) {
       if (!isCurrent()) return;
@@ -1205,6 +1225,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setActiveScope(scope);
     const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
     if (account) store.getState().ensureContextForAccount(account);
+    // One layout wiring per context activation, built after the context exists (the wiring reads
+    // the context's kind and the account's usk) and before the connect (switching projects must
+    // work offline - the local buckets need no socket). Installs itself as the store's
+    // `projectSwitcher`; roaming is armed by the connect paths via `refreshRoaming`.
+    contextLayout = wireContextLayout(store, scope.contextId, { fetchImpl });
     const context = store.getState().contexts.get(scope.contextId);
     if (context?.kind === "relay") await connectRelayFanoutActive();
     else await connectLocal();
@@ -1502,6 +1527,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       disposed = true;
       connectionExpected = false;
       cancelReconnect();
+      // The switcher belongs to this controller's wiring; a disposed controller must not leave
+      // the store routing project selections into machinery nobody owns any more.
+      if (contextLayout !== undefined) {
+        contextLayout = undefined;
+        store.getState().setProjectSwitcher(undefined);
+      }
       unsubscribeStatus?.();
       lastConnect = undefined;
       pendingResume.clear();

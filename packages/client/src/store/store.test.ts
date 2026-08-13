@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveRelayAccount } from "./context.js";
 import { createSessionStore } from "./store.js";
@@ -498,6 +498,59 @@ describe("theme slice", () => {
     const layout = { grid: { root: "x" }, panels: {} };
     createSessionStore().getState().setDockLayout(layout);
     expect(createSessionStore().getState().dockLayout).toEqual(layout);
+  });
+});
+
+describe("project switch state", () => {
+  it("requestDirtyConfirm raises the prompt and answerDirtyConfirm resolves + clears it", async () => {
+    const store = createSessionStore();
+    expect(store.getState().dirtyConfirm).toBeUndefined();
+
+    const pending = store.getState().requestDirtyConfirm();
+    expect(store.getState().dirtyConfirm).toBeDefined();
+
+    store.getState().answerDirtyConfirm("save");
+    await expect(pending).resolves.toBe("save");
+    expect(store.getState().dirtyConfirm).toBeUndefined();
+
+    // Answering with nothing up is a no-op, not a crash.
+    store.getState().answerDirtyConfirm("cancel");
+  });
+
+  it("a superseding request cancels the prompt already up rather than stranding it", async () => {
+    const store = createSessionStore();
+    const first = store.getState().requestDirtyConfirm();
+    const second = store.getState().requestDirtyConfirm();
+
+    await expect(first).resolves.toBe("cancel");
+    store.getState().answerDirtyConfirm("save");
+    await expect(second).resolves.toBe("save");
+    expect(store.getState().dirtyConfirm).toBeUndefined();
+  });
+
+  it("switchProject routes through the wired switcher and never writes the key itself", () => {
+    const store = createSessionStore();
+    const switchTo = vi.fn(async () => {});
+    store.getState().setProjectSwitcher({ switchTo });
+
+    store.getState().switchProject("p-1");
+    expect(switchTo).toHaveBeenCalledWith("p-1");
+    // The key moves only when the switcher's applyActiveKey says so, not here.
+    expect(store.getState().activeProjectKey).toBeUndefined();
+  });
+
+  it("switchProject falls back to the raw key write when nothing is wired", () => {
+    const store = createSessionStore();
+    store.getState().switchProject("p-1");
+    expect(store.getState().activeProjectKey).toBe("p-1");
+  });
+
+  it("setLayoutNotice records, replaces and dismisses the restore report", () => {
+    const store = createSessionStore();
+    store.getState().setLayoutNotice("2 tabs could not be reopened");
+    expect(store.getState().layoutNotice).toBe("2 tabs could not be reopened");
+    store.getState().setLayoutNotice(undefined);
+    expect(store.getState().layoutNotice).toBeUndefined();
   });
 });
 

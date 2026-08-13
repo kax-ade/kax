@@ -74,6 +74,27 @@ async function openAddProject(user: ReturnType<typeof userEvent.setup>) {
 // `activeProjectKey` is persisted, so one test's selection would be the next test's start state.
 beforeEach(() => localStorage.clear());
 
+describe("ProjectSwitcher selection", () => {
+  // Spec §6: selecting a project goes through the layout switcher (capture -> close -> restore),
+  // never the raw key write - the switcher owns which project's layout is live, so the menu must
+  // not sample or set the key itself.
+  it("routes the select through switchProject, not setActiveProjectKey", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    const switchProject = vi.fn();
+    store.setState({ switchProject });
+    mount(store);
+
+    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByRole("menuitem", { name: "select project cadre" }));
+
+    expect(switchProject).toHaveBeenCalledWith("p-1");
+    // The raw key is untouched: it moves only when the switcher's applyActiveKey says so.
+    expect(store.getState().activeProjectKey).toBeUndefined();
+  });
+});
+
 describe("ProjectSwitcher add project", () => {
   // Behaviour, not DOM composition: the item must sit after the project entries and be reachable
   // from the keyboard. Asserting the exact menuitem array instead breaks on any harmless addition

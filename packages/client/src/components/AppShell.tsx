@@ -6,6 +6,8 @@ import { SettingsModal } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { LoginPanel } from "./LoginPanel.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
+import { DirtySwitchDialog } from "./DirtySwitchDialog.js";
+import { LayoutRestoreNotice } from "./LayoutRestoreNotice.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { ShellPanelStrip } from "./shell/ShellPanelStrip.js";
 import { DaemonActions } from "./DaemonControls.js";
@@ -241,6 +243,9 @@ export function AppShell() {
         <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
           <ProjectSwitcher />
           <SpawnFailureNotice />
+          {/* Under the switcher for the reason SpawnFailureNotice is: the report appears where
+              the switch that produced it was asked for. */}
+          <LayoutRestoreNotice />
           <div className="relative min-h-0 flex-1">
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
             {everySectionHidden ? (
@@ -285,6 +290,9 @@ export function AppShell() {
       */}
       <ShellPanelStrip {...(shellProjectId === undefined ? {} : { defaultProjectId: shellProjectId })} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {/* The dirty gate of a project switch (spec §6.1): renders whenever a switch is suspended
+          on `dirtyConfirm`, wherever the switch was started from. */}
+      <DirtySwitchDialog />
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is
         the one that leaves both parts empty, so a message rendered into either of them would be
