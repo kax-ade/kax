@@ -14,6 +14,11 @@ const ORIGIN = `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: "e2e",
+  // The packaged smoke test has its own config: it needs an installed application, launches it
+  // itself and attaches over CDP, so it must not be swept up by a bare `playwright test` here — that
+  // would fail on a clean checkout for a reason that has nothing to do with the change under test.
+  // See `playwright.packaged.config.ts`.
+  testIgnore: /packaged\.spec\.ts/,
   outputDir: "test-results",
   projects: [
     {

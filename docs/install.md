@@ -14,9 +14,18 @@ you need are quoted here.
 
 ## 0. What "installing" means today
 
-**There is no installer.** No release has been published and no CI job builds one, so
-the only way to get CADRE is to clone the repo and build it. Packaged installers are
-[#8](https://github.com/AlayaCapybara/gear-cadre/issues/8).
+**There is no published release, so cloning and building is still the route.** What has
+changed: the build now *produces* an installer, and CI builds one on every push to `main`
+and attaches it to the run as an artifact (`gear-cadre-windows-unsigned`). See
+[§5a](#5a-building-an-installer) for building one yourself, and the sizes it comes out at.
+
+Three limits worth knowing before you go looking for it:
+
+- **Windows only so far.** `.dmg`, `.deb` and `.AppImage` are configured
+  (`bundle.targets: "all"`) and have never been built or verified by anyone here.
+- **Unsigned.** No code signing, no notarization — deliberately, for Preview. Windows
+  SmartScreen will warn; you click through it.
+- **No auto-update.**
 
 That has a consequence worth knowing before you start: **the desktop app runs the same
 engine the CLI does.** They are separate packages that build separately, but the app does
@@ -32,7 +41,7 @@ breaks both in the same way. See
 | Node.js | **≥ 22** | Verified on 26.2.0. `engines.node` enforces the floor. |
 | pnpm | **11.5.2** | Pinned by `packageManager` in `package.json`. |
 | Git | any | |
-| Tauri's prerequisites | per platform | **Only** for the native desktop window — a Rust toolchain plus whatever else your OS needs (on Windows, the MSVC build tools and WebView2). See <https://tauri.app/start/prerequisites/>. The CLI, the daemon and the browser-served GUI need none of it. `cargo 1.96.0` is present here; the native window was not built, so this row is **`[unverified]`**. |
+| Tauri's prerequisites | per platform | **Only** for the native desktop window — a Rust toolchain plus whatever else your OS needs (on Windows, the MSVC build tools and WebView2). See <https://tauri.app/start/prerequisites/>. The CLI, the daemon and the browser-served GUI need none of it. Verified: `cargo 1.96.0` here built the release window and both Windows installers ([§5a](#5a-building-an-installer)). |
 
 A note on pnpm: older docs say Corepack provisions it. **Node 26 on this machine has no
 `corepack` on PATH** (`corepack: command not found`), so do not count on that route.
@@ -209,8 +218,9 @@ Verified: Vite serves `http://localhost:3000/` with HTTP 200.
 pnpm --filter @cadre/client tauri dev
 ```
 
-**`[unverified]`** — `cargo` is present here but the native window was not launched for
-this guide.
+**`[unverified]`** for `tauri dev` specifically — nobody has run the dev window from this
+guide. The *release* window was built, installed and launched here, though, so the Rust
+toolchain row above is no longer a guess: see [§5a](#5a-building-an-installer).
 
 Point it at your daemon under **Settings → Connection → Daemon URL** (default
 `ws://127.0.0.1:7878`). **Settings → About** shows the app version.
@@ -223,6 +233,51 @@ nothing and you manage the daemon from a terminal instead.
 The bar across the top shows the connection state, the daemon URL, and — once connected —
 a transport chip reading **Direct**, **Relay** or **P2P**. That chip is the only place
 CADRE tells you which data path you are on; the CLI does not report it.
+
+## 5a. Building an installer
+
+Only if you want the packaged app rather than a checkout. Needs the Rust toolchain row
+from §1.
+
+```sh
+pnpm --filter @cadre/client tauri build
+```
+
+That builds the web bundle, packs the engine (`packages/cli/dist-engine`) and produces both
+Windows targets under `packages/client/src-tauri/target/release/bundle/`:
+
+| artifact | size |
+| --- | --- |
+| `nsis/Gear Cadre_0.1.0_x64-setup.exe` | 11.02 MiB |
+| `msi/Gear Cadre_0.1.0_x64_en-US.msi` | 13.81 MiB |
+| installed, at `%LOCALAPPDATA%\Gear Cadre` | 33.62 MiB |
+
+Verified on this machine (Windows 11, Rust 1.96.0). `pnpm --filter @cadre/client bundle:size`
+re-prints the breakdown; the full one, and what it revised about CADRE's distribution
+choices, is in
+[the distribution spec §7.2](./superpowers/specs/2026-08-08-runtime-transport-distribution-decisions.md).
+
+Two things that will bite:
+
+- **The first build downloads the WiX and NSIS toolchains from `github.com`** and caches
+  them in `%LOCALAPPDATA%\tauri`. On a network that cannot reach `github.com` this fails
+  with a bare `failed to bundle project: timeout: global`, several minutes after the Rust
+  build succeeded.
+- **Node is not bundled** — by design ([spec §4.1](./superpowers/specs/2026-08-08-runtime-transport-distribution-decisions.md)).
+  The installed app resolves a Node ≥ 22 on the machine and refuses, with a named reason,
+  if it cannot find one. So §1's Node row applies to the installed app too.
+
+Install the NSIS build silently with `/S` (it installs per-user, no elevation), then run
+`Gear Cadre` from the Start menu. To check a packaged build yourself:
+
+```sh
+pnpm --filter @cadre/client test:packaged
+```
+
+That launches the *installed* app, attaches to its webview, and asserts the things that
+break only once packaged: the engine resolving and running from `engine/cadre.js`, a session
+opening against a daemon, the Content-Security-Policy Tauri serves as a header, and
+codicons, webfonts, web workers and `onig.wasm` all loading over `tauri://`. Windows only.
 
 ## 6. Joining a relay
 
@@ -395,7 +450,7 @@ plus an `enrollCommand` string.
 
 | Symptom | Status |
 | --- | --- |
-| No installer; clone-and-build only | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
+| Installers build ([§5a](#5a-building-an-installer)) but none is published, none is signed, and only Windows has ever been built | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
 | A teammate whose machine you enrol is not made a member of the workspace, so they cannot see it until an owner adds them (`POST /workspaces/<id>/members`) | [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
 

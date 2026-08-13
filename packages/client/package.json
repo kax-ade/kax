@@ -15,8 +15,10 @@
     "typecheck": "tsc --noEmit",
     "screenshots": "playwright test e2e/screenshots.spec.ts",
     "test:e2e": "playwright test e2e/scenarios.spec.ts e2e/interactions.spec.ts e2e/dialog-focus.spec.ts e2e/session-panel-a11y.spec.ts e2e/terminal.spec.ts e2e/terminal-entry.spec.ts e2e/shell-terminal.spec.ts e2e/workbench.spec.ts e2e/workbench-feedback.spec.ts e2e/rollback.spec.ts e2e/csp.spec.ts e2e/app-boot.spec.ts",
+    "test:packaged": "playwright test --config playwright.packaged.config.ts",
     "scenarios": "vite --port 3100 --strictPort",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "bundle:size": "node scripts/installer-size.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.8",

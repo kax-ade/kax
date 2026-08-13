@@ -32,6 +32,39 @@ roster shows both machines, etc. This is the deterministic, font-stable gate.
 
 The existing jsdom unit tests are unchanged and still run via `pnpm --filter @cadre/client test`.
 
+### 3. Test the *packaged* app (Windows only, needs an installer)
+
+```bash
+pnpm --filter @cadre/client test:packaged
+```
+
+Everything above runs the bundle in Chromium behind an HTTP server, which cannot see the
+packaging layer at all: assets embedded in the executable and served over `tauri://`, the
+Content-Security-Policy arriving as a response header with Tauri's own nonces, and the engine
+living beside the binary as a `bundle.resources` payload. Those break independently, and
+have — the first run of this spec found that the installed app could not execute its engine
+at all.
+
+It needs an installed artifact, so it is **not** part of `test:e2e`:
+
+```bash
+pnpm --filter @cadre/client tauri build
+"packages/client/src-tauri/target/release/bundle/nsis/Gear Cadre_0.1.0_x64-setup.exe" /S
+pnpm --filter @cadre/client test:packaged
+```
+
+It launches the installed app with WebView2 remote debugging on, attaches Playwright over
+CDP, and points the window at a stub daemon (in an isolated `CADRE_CONFIG_DIR` and
+`WEBVIEW2_USER_DATA_FOLDER`, so it touches neither your `~/.cadre` nor your app profile).
+`CADRE_PACKAGED_APP` overrides where it looks for the exe.
+
+**Run it locally; CI cannot.** `.github/workflows/installer.yml` builds, installs and
+verifies the packaged engine on pushes to `main`, but it does not drive the window: the
+hosted runner's WebView2 drops `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, so the debugging
+endpoint never opens there. Measured, including ruling out a runtime-version difference —
+the reasoning is in the workflow comment. macOS and Linux have no equivalent at all; their
+webviews expose no CDP endpoint.
+
 ## One-time setup
 
 Playwright needs a browser binary:

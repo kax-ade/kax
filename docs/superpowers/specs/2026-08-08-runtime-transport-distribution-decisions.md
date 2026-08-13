@@ -148,7 +148,11 @@ Supporting measurements: `node.exe` 94.4 MB → **34.9 MB gzip -9**; our daemon 
 
 `claude.exe` (271.8 MB) appears in no column: Claude Code is user-installed, which it must be, since CADRE exists to control it. See §6.3.
 
-**Never measured:** a packaged Tauri installer. Every number above is a component, not an artifact.
+~~**Never measured:** a packaged Tauri installer. Every number above is a component, not an artifact.~~
+**Measured 2026-08-14 — see §7.2.** An installer exists: **11.02 MiB** compressed, **33.62 MiB**
+installed, on Windows. Both of this table's stated conclusions, and one of §5's reasons for deferring
+the Rust port, come out differently against the artifact. The corrections are in §7.2 rather than
+here, so the estimate and the measurement can be read against each other.
 
 ### 4.1 Re-opened and re-closed: bundling Node with the desktop app (issue #9)
 
@@ -248,14 +252,17 @@ Recorded because each was stated confidently and was wrong.
 Ranked. Everything here is TypeScript; none of it needs Rust.
 
 1. **Fix the bundled engine's Claude resolution** (§6.3). It is broken today *and* the fix avoids ever shipping 271.8 MB: resolve the user's installed `claude`, pass it as `pathToClaudeCodeExecutable`, and fail with a message naming the fix. Days. **In flight.**
-2. **Build and measure a packaged Tauri installer.** Never done. It is the missing number under every distribution decision. Hours.
+2. ~~**Build and measure a packaged Tauri installer.**~~ **Done** — §7.2 below. It cost hours as
+   estimated, revised two of §4's conclusions, and found a defect that made the installed app unable
+   to run its own engine.
 3. **Retire `@openai/codex-sdk`** — days, removes the second Node-only vendor SDK, and its adapter mode is not the default.
 4. ~~**Decide what protocol-version skew *does*.**~~ **Done** (§3.1): `client.hello.protocolVersion` + a handshake gate on both transports, 0.x minor = incompatible, unversioned clients grandfathered.
 5. ~~**Binary frames for bulk payloads**~~ **Done** (§3.1–3.2), re-measured at 2.47× on the direct path. Not yet *used*: no filesystem traffic is rewired. Note §3.2's 883 ms relay-envelope figure before assuming this helps remotely.
 6. **Fold stat into `fs.listDir`** so the Explorer does not issue N+1 round trips (§2.2).
 7. **Add root-scoped filesystem operations to the protocol** with daemon-side authorization per D2, then point the local seam at the daemon and **narrow the Tauri capability** from `$HOME/**`.
 8. ~~**Write down an additive-only protocol change policy.**~~ **Done** — §8.
-9. **A packaged-Tauri smoke test** for CSP, codicons, fonts and workers. The dev-server CSP specs do not cover the custom protocol, and the workbench raised the stakes.
+9. ~~**A packaged-Tauri smoke test** for CSP, codicons, fonts and workers.~~ **Done** — §7.2. Windows
+   only; macOS and Linux still have no way to drive a packaged window.
 10. **Revisit the client bundle.** At 14.6 MB it is the largest payload after Node, 9.65 MB of it the VS Code graph. Lazy-loading or splitting is the lever if the installer needs to shrink before any Rust exists.
 
 Raised by the §3 work, not previously listed:
@@ -263,6 +270,161 @@ Raised by the §3 work, not previously listed:
 11. ~~**Chunk bulk payloads.**~~ **Done** — see §7.11 below.
 12. **Make the relay seal affordable, or bypass it for bytes.** 883 ms per 10 MiB (§3.2), almost all of it pure-JS tweetnacl. Either a native/WebCrypto AEAD, or a `RelayFrame` variant whose ciphertext is bytes — which also removes the base64 inflation. Both touch `packages/crypto` and `packages/relay`.
 13. **Raise or chunk against socket.io's own 1 MB packet ceiling.** Found while building §7.11 and *not* fixed by it: `maxHttpBufferSize` is set nowhere in this repo, so both relay sockets run socket.io's 1 MB default. A 1 MiB `fs.readFile` frame is ~1.8 MB once base64'd, sealed and base64'd again, so the floor refuses it too — the relay path for bulk file reads is not slow, it is broken, and socket.io answers an oversized packet by disconnecting rather than dropping. Either configure the ceiling on both ends or chunk the floor as well; chunking there is the same sender, applied unconditionally rather than only when the channel is open.
+
+### 7.2 The packaged installer, measured and smoke-tested (2026-08-14)
+
+`pnpm --filter @cadre/client tauri build`, `bundle.targets: "all"`, on Windows 11 (26200) with Rust
+1.96.0 and Node 26.2.0, target `x86_64-pc-windows-msvc`, version 0.1.0. **Windows only** — see
+"platform limits" below. Reproduce the breakdown with
+`pnpm --filter @cadre/client bundle:size`.
+
+**The artifacts.**
+
+| artifact | bytes | MiB |
+|---|---:|---:|
+| NSIS `Gear Cadre_0.1.0_x64-setup.exe` | 11,559,695 | **11.02** |
+| MSI `Gear Cadre_0.1.0_x64_en-US.msi` (WiX 3.14.1) | 14,477,875 | 13.81 |
+| installed, `%LOCALAPPDATA%\Gear Cadre` | 35,103,513 | **33.48** |
+
+**Where the 33.62 MiB goes.** Every line measured, not apportioned.
+
+| part | bytes | MiB | |
+|---|---:|---:|---|
+| `cadre-desktop.exe`, as installed | 15,256,064 | 14.55 | Rust + Tauri + the embedded web assets |
+| `engine/` (`bundle.resources`) | 19,912,325 | 18.99 | |
+| — `node_modules/node-datachannel` | 7,470,379 | **7.12** | WebRTC addon |
+| — `cadre.js.map` | 5,495,450 | **5.24** | nothing reads it at runtime |
+| — `node_modules/node-pty` | 4,005,786 | 3.82 | terminal addon, this platform's prebuild only |
+| — `cadre.js` | 2,930,173 | 2.79 | the engine itself |
+| `uninstall.exe` | 80,492 | 0.08 | NSIS |
+
+**Splitting the executable** needs a control build rather than an apportionment, and the two numbers
+have to come from the same command or they are not comparable. Both from `cargo build --release
+--features tauri/custom-protocol`, same commit, same flags, differing only in `frontendDist`:
+
+| | bytes | MiB |
+|---|---:|---:|
+| with `dist/` | 15,222,784 | 14.52 |
+| with a directory holding one 54-byte `index.html` | 10,213,888 | 9.74 |
+| **difference — the embedded web assets** | **5,008,896** | **4.78** |
+
+16.19 MiB of `dist/` on disk becomes 4.78 MiB in the executable: **3.39×**. The control still embeds
+its own stub page and the icons, so 4.78 MiB *understates* the assets by well under a kilobyte.
+
+The installed binary is 15,256,064 rather than 15,222,784 because `tauri build` then patches it —
+"Patching … with bundle type information" — which is worth 35,328 bytes and belongs to neither half.
+
+**Four claims, checked against the artifact — three from §4, one from §5.**
+
+1. **"~115 MB installed / ~50 MB compressed" for Tauri + Node is wrong by ~3× on disk and ~4× over
+   the wire.** That row
+   assumed a bundled `node.exe`; §4.1 decided against one. The shipped install is **33.62 MiB** and
+   the shipped download is **11.02 MiB**.
+2. **The size argument for the Rust daemon port (§5) is already satisfied.** §4 estimated Tauri + Rust
+   at ~30–48 MB installed and ~12–18 MB compressed. The measured Tauri + *system* Node installer is
+   **33.62 MiB installed and 11.02 MiB compressed** — inside the first range and *below* the second.
+   Not bundling a runtime bought the whole of the footprint benefit a rewrite was projected to buy.
+   Everything else in §5's revisit condition still stands (the Node prerequisite, startup time,
+   §6.4), but "the packaged installer still offends" is no longer one of the reasons to reopen it.
+3. **"Tauri's advantage over Electron is ~1.7×, not 10×" no longer follows from its own premise.**
+   That number was arrived at *because* "we ship Node anyway"; we do not. Against §4's own Electron
+   column it would now be ~5–6×. Stated as a correction to the reasoning rather than as a new
+   number, because **the Electron column was never measured either** — it is an estimate, and this
+   exercise replaced exactly one of the two figures in that ratio.
+4. **"After Node, our own JavaScript is the largest thing we ship" — false as shipped.** It was
+   measured on disk, and the bundler compresses: 16.19 MiB of `dist/` becomes 4.78 MiB in the
+   executable. The largest term in the install is now the **two native addons at 10.94 MiB
+   combined**, then **5.24 MiB of source maps**, then the web bundle. §7.10's "revisit the client
+   bundle" is therefore the *third* lever on install size, not the first.
+
+**What is newly worth doing, in the order the numbers put it.**
+
+- **Stop shipping `cadre.js.map`.** 5.24 MiB — 16% of the install, 28% of the engine payload, and
+  1.88× `cadre.js` itself — for a file no runtime opens. It is one line in
+  `packages/cli/tsup.bundle.config.ts`. Deliberately *not* changed here: a map in the shipped engine
+  may be intentional for reading a user's stack trace, and that is a call for whoever wants it, made
+  with this number in hand rather than without it.
+- **`node-pty` ships 3.82 MiB for a feature not every install uses.** `pack-engine.mjs` already
+  strips its 28 MB of `.pdb` symbols; what remains is the prebuild plus its JS. Lazy download, or
+  omit it where PTY mode is off, if the install needs to shrink further.
+- **The `editor-file` surface throws four uncaught `TypeError`s, and always has.**
+  `Cannot destructure property 'applyStateStackDiff' of '(intermediate value)' as it is undefined`,
+  from VS Code's TextMate tokenization path. Found while writing the packaged smoke test and then
+  **measured to be unrelated to packaging**: the identical four appear when the same `dist/` is
+  served over plain HTTP into headless Chromium, with no Tauri, no custom protocol and no CSP.
+  Tokenization still produces its full palette, which is why nothing noticed — no e2e spec listens
+  for `pageerror` on `scenarios.html`. Named explicitly in `packaged.spec.ts` so that suite still
+  fails on any *new* exception; it belongs to the workbench, not the installer.
+
+**The smoke test — `packages/client/e2e/packaged.spec.ts`, run by
+`pnpm --filter @cadre/client test:packaged`.** It launches the *installed* app (not
+`target/release`) with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…`, attaches
+Playwright over CDP, and points the window at a stub `TransportServer` through its own
+`localStorage`. Four tests, and every one of them asserts something no harness in this repo could
+assert before:
+
+- **The engine resolves and runs.** `cadre_paths` reports `isDev: false` and an `engine/cadre.js`
+  that exists, and `cadre_exec(["daemon","status","--json"])` returns a parseable body. That last
+  clause is the whole chain: `bundle.resources` → the installer → `resource_dir()` → `node.rs`'s
+  gate → the packaged bundle actually evaluating.
+- **A session opens.** The daemon's roster reaches the CHATS pane, clicking a row opens the session
+  pane, and the transcript line is on screen — over `tauri://`, from assets embedded in the
+  executable.
+- **CSP, as served.** Tauri delivers `app.security.csp` as a *response header* and adds nonce and
+  hash sources to `script-src` for its own bootstrap, so the test asserts containment per directive
+  and that everything Tauri added matches `'nonce-…'` or `'sha256-…'`. A bare host appearing there
+  would mean the shipped policy is weaker than the reviewed one. Zero violations on every document
+  the suite loads, and zero uncaught exceptions across the run.
+- **Codicons, webfonts, workers, wasm.** The `codicon` `FontFace` reaches `loaded` and a `.codicon`
+  element renders in it; `@fontsource` faces load; no font or wasm asset is served empty; two web
+  workers run from `tauri.localhost` (`worker-src 'self' blob:`); `onig.wasm` is fetched and the
+  editor paints **13 distinct token colours**, which is the only proof that
+  `script-src 'wasm-unsafe-eval'` works over the custom protocol — without it every line is one
+  colour.
+
+**The defect it found, which is the point of having done it.** The first run of the installed app
+could not execute its engine at all. `resource_dir()` canonicalises, so on Windows it returned
+`\\?\C:\Users\…\Gear Cadre`; Node parses `\\?\C:` as a UNC host and share, and every `cadre_exec`
+died with `EISDIR: illegal operation on a directory, lstat 'C:'` from `resolveMainPath` before the
+bundle was evaluated. The same engine, the same Node, the same arguments, given the path without the
+prefix, printed `cadre 0.1.0 (protocol 0.1.0, node v26.2.0)`. Nothing else could have caught it: a
+dev build resolves `packages/cli/dist/bin.js` by walking up from `target/` and never calls
+`resource_dir()`. Fixed by `paths::without_verbatim_prefix`, unit-tested in `paths.rs`, and held by
+the first smoke test above. **Two consecutive PRs (#24, #8) have now found the installed app broken
+in a way every green check missed** — which is the argument for a build that produces the artifact
+living in CI at all.
+
+**Where the smoke test runs, and where it does not.** Locally, before packaging changes land. **Not
+on the hosted runner**, and that is measured rather than assumed. It attaches through WebView2's
+remote-debugging endpoint, asked for with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`; this machine's
+runtime appends that to the arguments wry already sets and the endpoint comes up, while
+`windows-latest` drops it — six `msedgewebview2.exe` processes on our own user-data-dir, wry's
+defaults present, `--remote-debugging-port` in none of them. Not a version difference either:
+updating the runner from 150.0.4078.105 to 151.0.4129.78, byte-identical to the working local
+runtime, changed nothing. Getting the window driven on a hosted runner needs `tauri-driver` and
+msedgedriver, which is its own piece of work.
+
+What CI does gate, and it is not nothing: the installer builds, installs (with its exit code
+checked), the install contains `engine/cadre.js` where `paths.rs` looks for it — #24's regression,
+against the *installed* layout — and that engine runs under the runner's Node and answers `--json`.
+The rewrite the verbatim-path bug needed is covered separately by `paths.rs`'s unit tests, which run
+on every PR.
+
+**Platform limits, stated plainly.** Only Windows was built, installed, measured or run. No macOS or
+Linux installer was produced and none of the numbers above generalise: `.dmg`/`.deb`/`.AppImage`
+carry different compressors, a different webview and a different native-addon prebuild.
+`.github/workflows/installer.yml` is Windows-only for the same reason, and because the smoke test
+depends on WebView2's CDP endpoint — WKWebView and WebKitGTK expose no equivalent at all.
+
+**Out of scope for Preview, unchanged:** code signing and notarization (teammates click through
+SmartScreen and Gatekeeper), and auto-update. Both installers are unsigned.
+
+**Two build-time notes, recorded because each cost time.** `tauri build` downloads the WiX 3.14.1 and
+NSIS 3.11 toolchains from `github.com` on first use and caches them under `%LOCALAPPDATA%\tauri`;
+a network that cannot reach `github.com` fails with a bare `failed to bundle project: timeout:
+global`. And `cargo build --release` on its own does **not** embed the web assets — the Tauri CLI
+passes `--features tauri/custom-protocol`, worth 4.78 MiB of executable. Measuring the binary
+straight from cargo understates it by exactly the frontend.
 
 ### 7.11 Chunking bulk payloads — built (2026-08-13)
 
