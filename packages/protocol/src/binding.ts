@@ -66,6 +66,26 @@ export type MachineCapability = z.infer<typeof MachineCapability>;
  */
 export const MachineCapabilitiesField = z.array(MachineCapability).optional();
 
+/**
+ * A vendor CADRE supports here but cannot launch, and why.
+ *
+ * The other half of `capabilities`. That field lists what a machine *can run*, so a vendor whose CLI
+ * is missing must not appear in it — but dropping it silently answers "why is codex not offered?"
+ * with nothing at all, and that question is asked by someone who has just had a spawn fail. So the
+ * absence is stated, once, with the resolver's own message: it names the executable that was looked
+ * for, and the two fixes (install it, or point `CADRE_CLAUDE_PATH`/`CADRE_CODEX_PATH` at it).
+ *
+ * Carried on `daemon.info.result` only. A local daemon is talking to someone who can act on the
+ * answer; a relay client picking a remote machine only needs that machine's `capabilities` to have
+ * stopped claiming the vendor, which it now has.
+ */
+export const VendorUnavailable = z.object({
+  vendor: Vendor,
+  /** Human-readable, actionable, and the same sentence the spawn would have failed with. */
+  reason: z.string().min(1),
+});
+export type VendorUnavailable = z.infer<typeof VendorUnavailable>;
+
 /** Does this advertisement say the machine can run `vendor` in `mode`? Absent = unknown, so `false`. */
 export function advertisesMode(
   adapters: MachineCapability[] | undefined,
