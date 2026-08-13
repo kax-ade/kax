@@ -11,6 +11,11 @@ COPY packages/relay/package.json packages/relay/
 # the `cadre login` device page at /device) is missing from the image. It is also a
 # lockfile importer, so --frozen-lockfile needs its manifest.
 COPY packages/relay/web/package.json packages/relay/web/
+# cadre-relay's postinstall is `prisma generate`, so the schema has to be in place before
+# install runs or the build stage dies with "prisma/schema.prisma: file not found" (the
+# postinstall arrived in #26, after this stage was written). Copying the directory rather
+# than the whole package keeps the install layer keyed to the lockfile plus the schema.
+COPY packages/relay/prisma packages/relay/prisma
 RUN pnpm install --frozen-lockfile --filter cadre-relay... --filter @cadre/relay-web
 COPY packages/protocol packages/protocol
 COPY packages/crypto packages/crypto
