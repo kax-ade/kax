@@ -66,6 +66,95 @@ const DEV_ENGINE_ENTRY: [&str; 4] = ["packages", "cli", "dist", "bin.js"];
 /// The packaged bundle, when a contributor has also run `pnpm --filter cadre build:engine`.
 const DEV_BUNDLED_ENTRY: [&str; 4] = ["packages", "cli", "dist-engine", "cadre.js"];
 
+/// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one `Command` can hand to Node.
+///
+/// This is not tidying. `AppHandle::path().resource_dir()` canonicalises, and on Windows a
+/// canonicalised path comes back verbatim — `\\?\C:\Users\…\Gear Cadre`. Node cannot run a script
+/// named that way: it parses `\\?\C:` as a UNC *host and share*, so
+/// `node \\?\C:\…\engine\cadre.js` dies before it evaluates a byte, with
+/// `EISDIR: illegal operation on a directory, lstat 'C:'` from `resolveMainPath`. Measured against
+/// the installed 0.1.0 app: the same engine, the same Node, the same arguments, succeeds
+/// (`cadre 0.1.0 …`) the moment the prefix is gone.
+///
+/// It is a **packaging-only** failure, which is why nothing caught it. A dev build resolves the
+/// repository's own `dist/bin.js` by walking up from `target/`, never touches `resource_dir()` and
+/// so never sees a verbatim path; only an installed app does, and until this file was exercised
+/// through one, no test ran the engine the installer ships.
+///
+/// Only the two prefixes that *have* a plain equivalent are rewritten — `\\?\C:\…` → `C:\…` and
+/// `\\?\UNC\server\share\…` → `\\server\share\…`. `\\?\Volume{…}` and device paths are returned
+/// unchanged rather than mangled into something that names a different file, and so is `\\?\C:rel`,
+/// which `Path` reports as an opaque `Prefix::Verbatim` rather than a disk.
+///
+/// **The two namespaces are not merely different spellings**, which is why `unrepresentable_in_win32`
+/// exists. Win32 normalises a path before it reaches the filesystem — it trims trailing dots and
+/// spaces from each component and maps reserved DOS device names (`CON`, `NUL`, `COM1`…) onto
+/// devices — where the verbatim namespace passes the bytes through untouched. So a directory
+/// genuinely named `install.` is `\\?\C:\install.` and *also* `C:\install`, two different places. A
+/// path with such a component is therefore returned as it came: the app then reports no engine
+/// found, which is a legible failure, rather than opening whatever `C:\install\engine\cadre.js`
+/// happens to be — which would be an execution primitive for anyone able to create that sibling.
+///
+/// Trailing and repeated separators *are* dropped, because `components()` normalises them and
+/// `C:\dir\` and `C:\dir` name the same directory in both namespaces.
+///
+/// The prefix exists to lift the 260-character `MAX_PATH` limit, so removing it costs that lift for
+/// an install path long enough to need it. Accepted: a path Node cannot open at all is worth less
+/// than a long one it can, and `%LOCALAPPDATA%\<product>` is nowhere near the limit.
+///
+/// Parsed through `Path::components()` rather than by string surgery, so a path that is not valid
+/// UTF-16-to-UTF-8 round-trippable survives untouched instead of being rebuilt lossily.
+pub fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_path_buf();
+    };
+    // What follows the prefix, with the root separator dropped: it is reintroduced by the roots
+    // built below, and `PathBuf::push`ing an absolute component would otherwise replace them.
+    let rest: Vec<Component> = components
+        .filter(|component| !matches!(component, Component::RootDir))
+        .collect();
+    if rest.iter().any(unrepresentable_in_win32) {
+        return path.to_path_buf();
+    }
+    let mut plain = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:\\", drive as char)),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut root = PathBuf::from(r"\\");
+            root.push(server);
+            root.push(share);
+            root
+        }
+        _ => return path.to_path_buf(),
+    };
+    plain.extend(rest);
+    plain
+}
+
+/// A path component the Win32 namespace would not deliver verbatim to the filesystem.
+///
+/// Two rules, both from Windows' own path normalisation: a trailing `.` or space is trimmed, and a
+/// reserved DOS device name (with or without an extension, case-insensitively) is reinterpreted as
+/// the device. Either makes `\\?\…\<component>` and `…\<component>` name different things, so
+/// `without_verbatim_prefix` refuses to rewrite a path containing one.
+fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let Some(name) = component.as_os_str().to_str() else {
+        // Not representable as UTF-8, so these rules cannot be evaluated. Refuse rather than guess.
+        return true;
+    };
+    if name.ends_with('.') || name.ends_with(' ') {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    RESERVED.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
 /// §13.3: pure over `(exe_dir, is_dev, resource_dir, exists)`, so the dev-vs-bundled decision is
 /// testable with no filesystem and no app.
 ///
@@ -91,13 +180,15 @@ pub fn resolve_engine_entry(
         }
         return None;
     }
-    let candidate = resource_dir?.join(BUNDLED_ENGINE_ENTRY);
+    // Normalised here rather than at the call site, because this is the one branch whose input is a
+    // canonicalised path and the returned entry is what `cadre_exec` hands to Node as argv[1].
+    let candidate = without_verbatim_prefix(resource_dir?).join(BUNDLED_ENGINE_ENTRY);
     exists(&candidate).then_some(candidate)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_engine_entry, state_dir_from, BUNDLED_ENGINE_ENTRY};
+    use super::{resolve_engine_entry, state_dir_from, without_verbatim_prefix, BUNDLED_ENGINE_ENTRY};
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -168,6 +259,119 @@ mod tests {
         assert_eq!(
             resolve_engine_entry(exe_dir, false, Some(&resource), &exists),
             Some(resource.join(BUNDLED_ENGINE_ENTRY)),
+        );
+    }
+
+    /// The path an installed app actually gets from `resource_dir()`, and the one Node refuses.
+    ///
+    /// `\\?\` is only *parsed* as a prefix on Windows — everywhere else `Path` sees one opaque
+    /// component — so these are `cfg(windows)`. CI runs `cargo test` on windows-latest precisely so
+    /// that the Windows-only half of this file is not silently skipped.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_drive_path_loses_the_prefix() {
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\C:\Users\me\AppData\Local\Gear Cadre")),
+            PathBuf::from(r"C:\Users\me\AppData\Local\Gear Cadre"),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_unc_path_becomes_an_ordinary_unc_path() {
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Gear Cadre")),
+            PathBuf::from(r"\\server\share\Gear Cadre"),
+        );
+    }
+
+    /// A GUID volume path has no drive-letter form, so rewriting it would name a different file (or
+    /// nothing). Left alone deliberately.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_volume_path_is_left_alone() {
+        let guid = r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Gear Cadre";
+        assert_eq!(without_verbatim_prefix(Path::new(guid)), PathBuf::from(guid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_ordinary_path_is_returned_unchanged() {
+        for path in [r"C:\Program Files\Gear Cadre", r"\\server\share\Gear Cadre", r"relative\dir"] {
+            assert_eq!(without_verbatim_prefix(Path::new(path)), PathBuf::from(path));
+        }
+    }
+
+    /// `\\?\C:rel` is drive-*relative*, and `Path` reports it as an opaque `Prefix::Verbatim` rather
+    /// than a `VerbatimDisk` — so it takes the catch-all arm. Asserted because the alternative would
+    /// be to invent a root it never had and turn a relative path into an absolute one.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_verbatim_path_is_not_rooted() {
+        let relative = r"\\?\C:relative";
+        assert_eq!(without_verbatim_prefix(Path::new(relative)), PathBuf::from(relative));
+    }
+
+    /// The namespaces disagree about these, so rewriting would name a different file. `install.` is
+    /// the realistic one: Win32 trims the trailing dot, the verbatim namespace does not, so a
+    /// rewrite would silently redirect the engine to `C:\install\engine\cadre.js` — a file anyone
+    /// able to create that sibling directory controls.
+    #[cfg(windows)]
+    #[test]
+    fn a_component_win32_would_reinterpret_blocks_the_rewrite() {
+        for path in [
+            r"\\?\C:\install.\engine",
+            r"\\?\C:\install \engine",
+            r"\\?\C:\CON\engine",
+            r"\\?\C:\nul.txt\engine",
+            r"\\?\UNC\server\share\aux\engine",
+        ] {
+            assert_eq!(
+                without_verbatim_prefix(Path::new(path)),
+                PathBuf::from(path),
+                "{path} must not be rewritten: Win32 and verbatim disagree about what it names",
+            );
+        }
+    }
+
+    /// The guard must not be so eager that it refuses ordinary directories. `Context.` is caught
+    /// (trailing dot), but `console`, `common` and a file called `connect.js` are not devices.
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_does_not_refuse_names_that_merely_look_reserved() {
+        let path = r"\\?\C:\Users\me\console\common\connect.js";
+        assert_eq!(
+            without_verbatim_prefix(Path::new(path)),
+            PathBuf::from(r"C:\Users\me\console\common\connect.js"),
+        );
+    }
+
+    /// `components()` normalises trailing and doubled separators, and that is fine: both namespaces
+    /// resolve `C:\dir\` and `C:\dir` to the same directory.
+    #[cfg(windows)]
+    #[test]
+    fn redundant_separators_are_normalised_away() {
+        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\C:\dir\")), PathBuf::from(r"C:\dir"));
+        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\C:\")), PathBuf::from(r"C:\"));
+        assert_eq!(
+            without_verbatim_prefix(Path::new(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\server\share"),
+        );
+    }
+
+    /// The whole point, stated where the engine entry is produced: what `cadre_exec` passes to Node
+    /// must never carry the prefix, because Node cannot open a script named that way.
+    #[cfg(windows)]
+    #[test]
+    fn the_bundled_entry_is_a_path_node_can_run() {
+        let resource = PathBuf::from(r"\\?\C:\Users\me\AppData\Local\Gear Cadre");
+        let plain = PathBuf::from(r"C:\Users\me\AppData\Local\Gear Cadre").join(BUNDLED_ENGINE_ENTRY);
+        let exists = only(&[&plain.to_string_lossy()]);
+        let entry = resolve_engine_entry(Path::new(r"C:\x"), false, Some(&resource), &exists);
+        assert_eq!(entry, Some(plain));
+        assert!(
+            !entry.unwrap().to_string_lossy().starts_with(r"\\?\"),
+            "a verbatim entry reaches Node as argv[1] and fails with EISDIR before the engine runs",
         );
     }
 
