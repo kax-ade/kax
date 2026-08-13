@@ -54,7 +54,9 @@ export function loadLayoutBucket(contextId: string, projectKey: string): LayoutB
 
 export function saveLayoutBucket(contextId: string, projectKey: string, bucket: LayoutBucket): void {
   const all = read();
-  (all.contexts[contextId] ??= {})[projectKey] = bucket;
+  const ctx = all.contexts[contextId];
+  const target = ctx !== null && typeof ctx === "object" && !Array.isArray(ctx) ? ctx : (all.contexts[contextId] = {});
+  target[projectKey] = bucket;
   localStorage.setItem(LAYOUTS_STORAGE_KEY, JSON.stringify(all));
 }
 

@@ -50,6 +50,21 @@ describe("layout buckets", () => {
     localStorage.setItem(LAYOUTS_STORAGE_KEY, JSON.stringify(raw));
     expect(loadLayoutBucket("local", "k")).toBeUndefined();
   });
+
+  it("heals corrupted context values (primitive instead of object) on save", () => {
+    // Seed exactly the corrupted shape: context value is a primitive string
+    localStorage.setItem(LAYOUTS_STORAGE_KEY, JSON.stringify({ v: 1, contexts: { local: "garbage" } }));
+    // This should NOT throw; it heals by replacing the corrupt value
+    expect(() => saveLayoutBucket("local", "k", bucket("x", null))).not.toThrow();
+    // Verify the bucket is now loadable
+    expect(loadLayoutBucket("local", "k")).toBeDefined();
+  });
+
+  it("round-trips noUpload flag", () => {
+    saveLayoutBucket("local", "k", bucket("x", null, true)); // noUpload: true
+    const loaded = loadLayoutBucket("local", "k");
+    expect(loaded?.noUpload).toBe(true);
+  });
 });
 
 describe("resolveLayout — lineage, never clocks (spec §4, Codex F5)", () => {
@@ -85,6 +100,11 @@ describe("resolveLayout — lineage, never clocks (spec §4, Codex F5)", () => {
 
   it("a device clock in savedAt never participates (absurd skew changes nothing)", () => {
     const local: LayoutBucket = { snapshot: { ...snap("l"), savedAt: "2099-01-01T00:00:00.000Z" }, baseUpdatedAt: T1 };
+    expect(resolveLayout(local, { snapshot: snap("r"), updatedAt: T2 }).source).toBe("remote");
+  });
+
+  it("backward clock skew: a past savedAt never influences resolution", () => {
+    const local: LayoutBucket = { snapshot: { ...snap("l"), savedAt: "1970-01-01T00:00:00.000Z" }, baseUpdatedAt: T1 };
     expect(resolveLayout(local, { snapshot: snap("r"), updatedAt: T2 }).source).toBe("remote");
   });
 
