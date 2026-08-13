@@ -48,6 +48,7 @@ import { LocalDaemonProvider } from "../daemon/context.js";
 import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
+import { wireContextLayout } from "../store/layoutWiring.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
@@ -199,6 +200,14 @@ interface ScenarioOptions {
   connection?: ConnectionState;
   themeId?: string;
   themeMode?: "light" | "dark" | "system";
+  /**
+   * Which switcher entry the window is scoped to; unset = the model's own
+   * fallback. Seeded **before** the layout wiring below is constructed, because
+   * the wired switcher's live-key ledger reads `activeProjectKey` exactly once,
+   * at construction - a key set afterwards would desynchronize the ledger and
+   * file the first capture under the wrong bucket.
+   */
+  activeProjectKey?: string;
 }
 
 const RELAY_USER: RelayUser = {
@@ -464,10 +473,18 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   // test. Reset to the documented defaults; a scenario that wants otherwise says so after seeding.
   state.setSidebarSection("chat", true);
   state.setSidebarSection("explorer", true);
-  state.setActiveProjectKey(undefined);
+  state.setActiveProjectKey(options.activeProjectKey);
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
   state.setThemeMode(modeOverride() ?? options.themeMode ?? "dark");
+
+  // The layout composition root, wired the way `controller.switchContext` wires it for the
+  // local context (`controller.ts` - roaming stays undefined: no relay account, no usk).
+  // Installed after the resets above so the switcher's ledger seeds from the scenario's own
+  // `activeProjectKey`. This is what gives scenario pages the real capture/clean/restore
+  // switch semantics; without it `switchProject` falls back to the raw key write and the
+  // e2e suite would be pinning a code path the app never runs.
+  wireContextLayout(store, "local");
 
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();
@@ -1312,11 +1329,18 @@ function workbenchScenario(
      * screenshots keep showing an undecorated tree.
      */
     dirtyFiles?: boolean;
-    /** Which switcher entry the window is scoped to; the model's own default when absent. */
-    activeProjectKey?: string;
   },
 ): ReactElement {
-  const { store, controller } = createScenarioContext(options);
+  // The registered project is the explicit default, not left to the chat-list fallback: a real
+  // window carries a persisted selection, and the layout switcher's ledger must name the project
+  // whose layout is actually on screen or the first switch away would capture the boot layout
+  // into the no-project bucket. Display-identical to the fallback (the model picks the same
+  // first entry); the difference is only that the selection is now stated where the layout
+  // wiring can read it.
+  const { store, controller } = createScenarioContext({
+    ...options,
+    activeProjectKey: options.activeProjectKey ?? WORKBENCH_PROJECT.projectId,
+  });
   workspacePinned = false;
   seedMachines(store, [MACHINES[0]]);
   // The project is what the Explorer's roots come from now, so every workbench
@@ -1379,7 +1403,6 @@ function workbenchScenario(
       files: [{ path: "docs/BUDGETS.md", status: "untracked" }],
     });
   }
-  if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
   /**
    * Re-scope the tree when the store changes, the way `src/main.tsx` does.
    *

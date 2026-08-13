@@ -16,8 +16,7 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_ready";
-
-const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
+import { RESTORE_ONLY_SESSION, SAMPLE, openRestoreOnlySession, selectProject } from "./_workbench";
 
 /**
  * Panes are identified by their header title, not by an id.
@@ -37,31 +36,6 @@ const CHAT_PANE = "Chats";
  */
 const FILE_PANE = "Files (Workspace)";
 const PANES = [CHAT_PANE, FILE_PANE];
-
-/**
- * A session tab that **only the persisted layout** can bring back.
- *
- * Every restore assertion aimed at `session-editor` is vacuous, and measurably so:
- * `AppShell` re-opens the *active* session from its own effect on every boot, so
- * that tab is a live open rather than a restore. Replace the editor serializer's
- * `canSerialize()` with `return false` - session tabs then never persist at all -
- * and every such assertion stays green, including the `[data-cadre-session-pane]`
- * count, which the same live open satisfies.
- *
- * This id is nobody's active session and no scenario seeds it, so nothing on the
- * boot path can recreate it. After a reload it is on screen if and only if the
- * serializer wrote it and `deserializeSessionEditor` read it back. It does not
- * exist in the store either, which is deliberate: an unknown session cannot move
- * the file tree, so it can be opened in the middle of a roots assertion without
- * changing what that assertion measures.
- */
-const RESTORE_ONLY_SESSION = "session-restore-only";
-
-/** Open {@link RESTORE_ONLY_SESSION} as an extra tab and wait for its pane. */
-async function openRestoreOnlySession(page: Page): Promise<void> {
-  await page.evaluate((id) => window.__cadreWorkbench!.panes.openSession(id), RESTORE_ONLY_SESSION);
-  await expect(page.locator(`[data-cadre-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
-}
 
 /**
  * The assertion that a session tab came back from storage rather than from the boot.
@@ -404,31 +378,26 @@ test.describe("project roots in the explorer", () => {
   });
 
   /**
-   * The trade this migration was told not to make, re-checked against the one
-   * thing that now edits the folder list on a user gesture.
-   *
-   * Roots are added and removed *inside* a workspace whose identity is a constant
-   * (`WORKSPACE_CONFIG_URI`), so re-scoping cannot touch the storage the editor
-   * part restores tabs from. Change that constant instead and every user's layout
-   * is orphaned silently, in the shape of "the app opened with no tabs" - which is
-   * exactly what this reload would catch.
+   * The 2026-08-13 layout spec **overturns** the old "tabs survive a project
+   * switch" assertion (spec §2 records why the old behaviour was collateral
+   * from a storage decision, not a product decision). The editor area now
+   * belongs to the active project: switching away captures, switching back
+   * restores, and a never-seen project is clean.
    */
-  test("tabs still restore after a project switch", async ({ page }) => {
+  test("switching projects swaps the editor layout, and back restores it", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
     await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
     await selectProject(page, "sidecar");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
+    // Clean workspace: the never-seen project starts with no tabs.
+    await expect(page.locator(".tabs-container .tab")).toHaveCount(0);
 
-    // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here.
-    await openRestoreOnlySession(page);
-
-    await reloadWorkbench(page);
-
-    const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
-    expect(tabs.some((text) => text.includes("sample.ts")), `file tab missing from ${tabs}`).toBe(true);
-    await expectRestoreOnlySession(page);
+    await selectProject(page, "cadre");
+    // Back: the captured layout returns, including the file tab.
+    await expect
+      .poll(async () => (await page.locator(".tabs-container .tab").allInnerTexts()).join(","))
+      .toContain("sample.ts");
   });
 
   /**
@@ -663,25 +632,6 @@ test.describe("project roots in the explorer", () => {
     await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toHaveCount(0);
   });
 });
-
-/**
- * Change the window's project through the switcher, the way a user does.
- *
- * Driven through the real control rather than `setActiveProjectKey`, because the
- * claim under test is that the *user gesture* re-scopes the tree - and the
- * switcher, the chat list and the Explorer reading one selection is the whole
- * design. Radix opens its menu on `pointerdown`, which Playwright's `click`
- * dispatches.
- */
-async function selectProject(page: Page, name: string): Promise<void> {
-  // Only once the previous menu has actually gone. Radix closes on `onSelect` and restores focus
-  // to the trigger asynchronously, and its dismiss layer swallows a `pointerdown` that lands
-  // during that window - so a second switch in one test silently opens nothing and the item wait
-  // times out with the menu closed.
-  await expect(page.locator("[role='menu']")).toHaveCount(0);
-  await page.getByLabel("active project").click();
-  await page.getByLabel(`select project ${name}`).click();
-}
 
 async function paneHeights(page: Page): Promise<Record<string, number>> {
   return page.evaluate((titles) => {
@@ -1376,14 +1326,17 @@ test.describe("markdown view modes", () => {
     await page.locator(".monaco-editor .view-lines").click();
     // At the *end* of the heading line, not the start: typing before the `#` would stop it being a
     // heading at all, and the assertion below would then be about markdown rather than about the
-    // edit reaching the preview.
-    await page.keyboard.press("Control+Home");
-    await page.keyboard.press("End");
+    // edit reaching the preview. Cursor movement and undo run as editor *commands* rather than
+    // `Control+Home` / `Control+Z` chords: the chords are Windows keybindings, so the same test
+    // silently typed into the wrong line on macOS - and which chord triggers `undo` is not what
+    // this test pins.
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cursorTop"));
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cursorLineEnd"));
     await page.keyboard.type(" edited");
     await expect(page.locator(".tab.dirty")).toHaveCount(1);
     // Repainted from the same model, so the edit is visible on both sides at once.
     await expect(pane(page).locator("h1")).toContainText("edited");
-    await page.keyboard.press("Control+Z");
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("undo"));
     await expect(page.locator(".tab.dirty")).toHaveCount(0);
     await expect(pane(page).locator("h1")).toHaveText("Bundle budgets");
   });

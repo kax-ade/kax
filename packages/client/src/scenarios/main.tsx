@@ -1,10 +1,18 @@
 import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost, isWorkbenchStarted } from "../workbench/host.js";
+import { forceWindowsPathSemantics } from "../workbench/hostPlatform.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
+
+// Before anything reads a fixture path (the first `scenario.render()` already routes
+// `C:/work/cadre` through `toUriPath`): the fixtures are Windows paths by design, so the
+// scenario page pins Windows path semantics instead of asking the host. Without this a
+// workbench scenario boots on the Windows dev machine and dies at boot on macOS/Linux -
+// the e2e suite and every screenshot would be a function of the developer's laptop.
+forceWindowsPathSemantics(true);
 
 function ScenarioIndex({ unknownId }: { unknownId?: string }) {
   return (

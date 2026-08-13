@@ -30,7 +30,6 @@ import { gotoScenario, reloadWorkbench } from "./_ready";
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 const SESSION_TYPE_ID = "cadre.sessionEditor";
 const EDITOR_MEMENTO_KEY = "memento/workbench.parts.editor";
-const SETTINGS_KEY = "cadre.settings";
 
 /**
  * A page on the same origin that boots **no workbench**.
@@ -145,44 +144,12 @@ test("pagehide alone makes the editor part write its memento", async ({ page }) 
     .toContain("sample.ts");
 });
 
-/**
- * The half of rollback that is about the *old* build.
- *
- * `dockLayout` is retained in the store for exactly one reason: a downgraded
- * build reads it to rebuild its panels. Nothing in views mode writes it, and
- * this is what fails if something starts to - the value a user last had under
- * dockview must still be there, byte for byte, after a session under the new
- * workbench.
- *
- * Against the **real entry** (`/index.html`), not a scenario:
- * `createScenarioContext` calls `setDockLayout(undefined)` to keep scenarios from
- * leaking into one another, which would make a scenario page prove the opposite
- * of what is claimed here.
- */
-test("the retained dockLayout survives a session in the new workbench", async ({ page }) => {
-  const layout = { grid: { root: { type: "branch", size: 800 } }, panels: { "panel-1": { id: "panel-1" } } };
-  await page.addInitScript(
-    ({ key, value }) => {
-      localStorage.setItem(key, JSON.stringify({ dockLayout: value, name: "rollback-fixture" }));
-    },
-    { key: SETTINGS_KEY, value: layout },
-  );
-
-  await page.goto("/index.html");
-  await expect(page.locator("#root")).not.toBeEmpty({ timeout: 15_000 });
-  // The entry writes settings back on boot (theme bootstrap alone triggers a
-  // save), so by now the round trip has happened at least once.
-  await expect
-    .poll(async () => page.evaluate((key) => localStorage.getItem(key), SETTINGS_KEY))
-    .toContain("dockLayout");
-
-  await page.reload();
-  await expect(page.locator("#root")).not.toBeEmpty({ timeout: 15_000 });
-
-  const persisted = await page.evaluate((key) => localStorage.getItem(key), SETTINGS_KEY);
-  const parsed = JSON.parse(persisted!) as { dockLayout?: unknown };
-  expect(parsed.dockLayout).toEqual(layout);
-});
+// The "retained dockLayout survives a session" test lived here until 2026-08-14.
+// It pinned the one-release rollback insurance for the views-mode cutover: an old
+// build's dockview layout had to survive, byte for byte, a session under the new
+// workbench. That release has shipped and the field itself is now removed from the
+// persisted settings (per-user-project-layouts spec §8), so the retention the test
+// pinned is deliberately gone - the settings writer dropping the key is the feature.
 
 /**
  * Downgrade -> upgrade, in the shape this build can actually be handed: a
