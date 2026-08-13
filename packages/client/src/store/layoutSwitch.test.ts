@@ -219,6 +219,33 @@ describe("layout switcher", () => {
     expect(deps.notifyRestoreLoss).toHaveBeenCalledWith(1, false);
   });
 
+  it("a tab the restore could not materialize survives the next capture cycle", async () => {
+    // The shape the e2e found: the failed tab is still in the incoming
+    // snapshot's *groups* (that is where it was captured), so a capture-style
+    // materialized-dedupe would read it as "on screen", drop it from `latent`,
+    // and the next capture - of a live area it is not in - would erase it from
+    // the bucket. Silent loss, the one thing spec §7 forbids: a tab leaves
+    // latent only by restoring successfully somewhere.
+    const ghost = { kind: "session" as const, sessionId: "s-ghost", view: "chat" };
+    const bSnapshot: LayoutSnapshot = {
+      ...snap("b"),
+      groups: [{ tabs: [...snap("b").groups[0]!.tabs, ghost], active: 0 }],
+    };
+    const { deps, buckets } = harness({
+      restore: vi.fn(async () => ({ latent: [ghost], degradedFlat: false })),
+    });
+    buckets.set("B", { snapshot: bSnapshot, baseUpdatedAt: null });
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
+    // The bucket still owes the ghost to a future restore: kept in its group
+    // (where a device that can show it should reopen it) AND flagged latent.
+    expect(buckets.get("B")!.snapshot.latent).toEqual([ghost]);
+    // The capture cycle (spec §9): switching away captures a live area the
+    // ghost is not in - the merge must carry it forward, not erase it.
+    await switcher.switchTo("A");
+    expect(buckets.get("B")!.snapshot.latent).toEqual([ghost]);
+  });
+
   it("waits for the first fetch before resolving the remote, with the 2s budget", async () => {
     const remote: RemoteLayoutEntry = { snapshot: snap("r"), updatedAt: "T5" };
     let fetched = false; // resolveRemote has nothing until the first fetch settles

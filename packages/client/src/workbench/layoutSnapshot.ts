@@ -230,6 +230,31 @@ export function tabIdentity(tab: TabRecord): string {
 }
 
 /**
+ * Restore-side half of spec §7: record what a restore could not put on screen.
+ *
+ * Deliberately NOT {@link mergeLatent}: that is the capture-side merge, whose
+ * materialized-dedupe reads presence in `groups` as "on screen". A tab that
+ * failed to restore is still in the group it was captured in, so the dedupe
+ * would drop it from `latent` — and the next capture, of a live area the tab
+ * is not in, would then erase it from the bucket entirely. Silent loss, from
+ * exactly the transient unavailability §7 exists to survive. So the failed tab
+ * stays in `groups` (its place, where a device that can show it reopens it)
+ * and is flagged in `latent` besides, which every capture-side merge preserves
+ * until a restore actually materializes it.
+ */
+export function addLatent(snapshot: LayoutSnapshot, failed: TabRecord[]): LayoutSnapshot {
+  const seen = new Set(snapshot.latent.map(tabIdentity));
+  const latent = [...snapshot.latent];
+  for (const tab of failed) {
+    const id = tabIdentity(tab);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    latent.push(tab);
+  }
+  return { ...snapshot, latent };
+}
+
+/**
  * Capture-side half of spec §7: previous latent entries survive every capture
  * unless the capture itself materialized them. Losing a tab requires it to have
  * restored successfully somewhere — transient unavailability never deletes.

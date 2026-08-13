@@ -5,6 +5,7 @@
  * the gate hand-offs — and every race interleaving can be driven from tests.
  */
 import {
+  addLatent,
   emptySnapshot,
   mergeLatent,
   type LayoutSnapshot,
@@ -128,10 +129,12 @@ export function createLayoutSwitcher(
     // leaves a coherent bucket (spec §7, "failure mid-restore").
     deps.saveBucket(nextKey, { snapshot: resolved.snapshot, baseUpdatedAt: resolved.baseUpdatedAt });
 
-    // 5. Restore.
+    // 5. Restore. `addLatent`, not `mergeLatent`: the failed tabs are still in
+    //    the snapshot's groups, and the capture-side dedupe would read that as
+    //    "on screen" and erase them at the next capture (see `addLatent`).
     const report = await deps.restore(resolved.snapshot);
     if (report.latent.length > 0 || report.degradedFlat) {
-      const withLatent = mergeLatent(resolved.snapshot, report.latent);
+      const withLatent = addLatent(resolved.snapshot, report.latent);
       deps.saveBucket(nextKey, { snapshot: withLatent, baseUpdatedAt: resolved.baseUpdatedAt });
       deps.notifyRestoreLoss(report.latent.length, report.degradedFlat);
     }
