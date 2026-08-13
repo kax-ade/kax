@@ -1181,6 +1181,7 @@ function WorkbenchBoot({
   markdownSource = false,
   markdownSideBySide = false,
   markdownScrollLine,
+  pressSplitEditor = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -1196,6 +1197,8 @@ function WorkbenchBoot({
   markdownSideBySide?: boolean;
   /** Scroll the source editor to this 0-based line and let sync carry the preview with it. */
   markdownScrollLine?: number;
+  /** Press VS Code's Split Editor button once everything else has settled. */
+  pressSplitEditor?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1336,6 +1339,35 @@ function WorkbenchBoot({
           return;
         }
         await buddyLayoutSettled();
+        await nextFrame();
+        await nextFrame();
+      }
+      if (pressSplitEditor) {
+        // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
+        // markup, and pressing what the user presses is the whole point of shooting this one.
+        const button = document.querySelector<HTMLElement>(
+          '[aria-label="Editor actions"] a[aria-label^="Split Editor"]',
+        );
+        // Thrown rather than skipped with `?.`, so a selector that stops matching - relabelled
+        // action, changed markup, wrong editor active - leaves a console error and an unfinished
+        // boot instead of quietly shooting a window with no banner in it.
+        //
+        // It does **not** fail the run: `markReady` in `main.tsx` gates on the loading wrapper and
+        // the workbench parts, not on this effect, so the page is marked ready either way and the
+        // rejection is unhandled. That is the harness's contract for every boot step here, not
+        // something this one changes. The gate for the behaviour is the e2e test
+        // ("Split Editor says why instead of flashing a third column"), which asserts the banner
+        // and does fail without it; this scenario is the picture.
+        if (!button) throw new Error("pressSplitEditor: no Split Editor action in the editor title bar");
+        button.click();
+        // The refusal is synchronous; the banner it renders is React's next commit. Waited on
+        // rather than assumed, for the same reason.
+        for (let attempts = 0; attempts < 200 && !document.querySelector("[data-workbench-problem]"); attempts += 1) {
+          await sleep(25);
+        }
+        if (!document.querySelector("[data-workbench-problem]")) {
+          throw new Error("pressSplitEditor: Split Editor was pressed and nothing was reported");
+        }
         await nextFrame();
         await nextFrame();
       }
@@ -1619,6 +1651,8 @@ function workbenchScenario(
     markdownSideBySide?: boolean;
     /** With `markdownSideBySide`, scroll the source to this 0-based line before settling. */
     markdownScrollLine?: number;
+    /** Press VS Code's own Split Editor button after settling, and shoot what it answers. */
+    pressSplitEditor?: boolean;
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -1775,6 +1809,7 @@ function workbenchScenario(
             markdownSource={options.markdownSource}
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
+            pressSplitEditor={options.pressSplitEditor}
           />
           {options.openWorktreeMenu ? <AutoContextMenu rowText="cadre (feat/sidebar)" /> : null}
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
@@ -4503,6 +4538,42 @@ export const SCENARIOS: Scenario[] = [
     description: "The split under the dark tokens, where the panel gaps and the group border have to read.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", openFile: true, secondSession: true });
+    },
+  },
+  {
+    id: "buddy-split-editor-refused",
+    title: "Buddy - Split Editor answers instead of flashing",
+    description:
+      "VS Code's own Split Editor Right pressed while buddy mode is enforcing. The button belongs "
+      + "to the view-common override and carries a `when` we cannot flip, so unlike Open Preview to "
+      + "the Side it stays on screen - what changes is that pressing it now says why a third column "
+      + "cannot exist, where before it added one and had it taken away a frame later.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        secondSession: true,
+        pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-markdown-no-side-by-side",
+    title: "Buddy - markdown offers no side by side",
+    description:
+      "Side by side asked for while buddy mode is enforcing. Buddy mode allows at most two groups "
+      + "and puts every non-session editor in the right one (I2), so a third column for the preview "
+      + "cannot survive - it would flash into existence and vanish. So the pane withholds the "
+      + "control: the switch shows Source and Preview only, and the title bar drops its "
+      + "Open Preview to the Side action.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openMarkdown: true,
+        markdownSideBySide: true,
+      });
     },
   },
   {

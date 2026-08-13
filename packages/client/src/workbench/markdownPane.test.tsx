@@ -3,11 +3,13 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import {
   MARKDOWN_REPAINT_MS,
   MarkdownDocument,
+  canOpenMarkdownToTheSide,
   canPreviewMarkdown,
   createRepaintCoalescer,
   markdownFileName,
   registerMarkdownEditor,
 } from "./markdownPane.js";
+import { resetEditorLayoutPolicy, setEditorLayoutEnforced } from "./layoutPolicy.js";
 
 /**
  * The parts of the `.md` editor that can be tested without a workbench: the routing rule, the tab
@@ -82,6 +84,53 @@ describe("markdown pane body", () => {
     expect(
       container.querySelector("[data-markdown-mode-button=sideBySide]")?.getAttribute("aria-current"),
     ).toBe("true");
+  });
+
+  /**
+   * The control has to go when the column it asks for cannot exist.
+   *
+   * Buddy mode allows at most two editor groups and moves every non-session editor into the right
+   * one, so a preview opened beside its source is dragged straight back and the reader sees a column
+   * flash and vanish. That was the reported glitch. A control that is not offered is honest; one
+   * that visibly fails is not.
+   */
+  it("withholds side by side when the layout has no column to give", () => {
+    const { container } = render(
+      <MarkdownDocument
+        name="a.md"
+        text="x"
+        mode="preview"
+        onSetMode={() => {}}
+        sideBySideAvailable={false}
+      />,
+    );
+    expect(container.querySelector("[data-markdown-mode-button=sideBySide]")).toBeNull();
+    // The other two are unaffected: source and preview each need one group, which buddy mode has.
+    expect(container.querySelector("[data-markdown-mode-button=source]")).not.toBeNull();
+    expect(container.querySelector("[data-markdown-mode-button=preview]")).not.toBeNull();
+  });
+
+  /**
+   * …but never from a pair that is *already* split.
+   *
+   * Switching layout mode while a preview sits beside its source would otherwise strip the only
+   * control marked `aria-current`, leaving a pane whose stated mode has no button - and no way back
+   * to a single view from the half you are looking at.
+   */
+  it("keeps side by side visible while it is the current mode", () => {
+    const { container } = render(
+      <MarkdownDocument
+        name="a.md"
+        text="x"
+        mode="sideBySide"
+        onSetMode={() => {}}
+        sideBySideAvailable={false}
+      />,
+    );
+    expect(
+      container.querySelector("[data-markdown-mode-button=sideBySide]")?.getAttribute("aria-current"),
+    ).toBe("true");
+    expect(container.querySelectorAll("[aria-current=true]")).toHaveLength(1);
   });
 
   /**
@@ -190,5 +239,32 @@ describe("markdown repaint coalescing", () => {
     coalescer.schedule();
     vi.advanceTimersByTime(MARKDOWN_REPAINT_MS);
     expect(repaint).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Who gets to ask for a second column.
+ *
+ * The pane deliberately asks `layoutPolicy` rather than the store: it needs to know whether the
+ * layout is its to arrange, not which mode happens to be on. Anything else that starts arranging
+ * groups itself gets the same answer for free.
+ */
+describe("markdown side-by-side availability", () => {
+  afterEach(() => { resetEditorLayoutPolicy(); });
+
+  it("is available while nobody else is arranging the groups", () => {
+    expect(canOpenMarkdownToTheSide()).toBe(true);
+  });
+
+  it("is withdrawn while a layout mode enforces its own group count", () => {
+    setEditorLayoutEnforced(true);
+    expect(canOpenMarkdownToTheSide()).toBe(false);
+  });
+
+  /** The setting is live, so leaving buddy mode has to hand the column back. */
+  it("comes back when enforcement stops", () => {
+    setEditorLayoutEnforced(true);
+    setEditorLayoutEnforced(false);
+    expect(canOpenMarkdownToTheSide()).toBe(true);
   });
 });

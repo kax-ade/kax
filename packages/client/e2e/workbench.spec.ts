@@ -1249,6 +1249,64 @@ test.describe("markdown view modes", () => {
   });
 
   /**
+   * And what the same three modes look like when the layout is not the pane's to arrange.
+   *
+   * Buddy mode allows **at most two editor groups** and moves every non-session editor into the
+   * right-hand one, so a preview opened into `SIDE_GROUP` is dragged straight back out of the column
+   * it asked for and the surplus group is removed. What a reader saw was a third column flash into
+   * existence and vanish - the reported glitch - after which the pair sat as two stacked tabs while
+   * the pane still called itself `sideBySide`.
+   *
+   * The fix is to stop offering the control rather than to loosen the invariant, so this asserts the
+   * *absence* of both affordances plus the two groups buddy mode promises. It is deliberately not a
+   * screenshot: "the button is gone" is a claim about the DOM, and a shot of a pane that happens to
+   * look right would pass with the action still one click away in the title bar.
+   */
+  test("side by side is not offered while buddy mode owns the layout", async ({ page }) => {
+    await gotoScenario(page, "buddy-markdown-no-side-by-side");
+    await expect(pane(page)).toHaveCount(1);
+
+    // The switch inside the pane keeps the two modes a single group can hold, and drops the third.
+    await expect(page.locator('[data-markdown-mode-button="source"]')).toHaveCount(1);
+    await expect(page.locator('[data-markdown-mode-button="preview"]')).toHaveCount(1);
+    await expect(page.locator('[data-markdown-mode-button="sideBySide"]')).toHaveCount(0);
+
+    // …and so does the title bar, which is the affordance the pane's own switch cannot speak for:
+    // it is offered in Source mode too, where there is no pane at all.
+    const title = page.locator('[aria-label="Editor actions"]');
+    await expect(title.getByLabel("Open Source", { exact: true })).toHaveCount(1);
+    await expect(title.getByLabel(/preview to the side/i)).toHaveCount(0);
+
+    // Two groups, and the markdown tab alone in the right one: no stranded preview, and nothing
+    // flashed. Polled, because buddy mode arranges reactively.
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds)))).toEqual(
+      [["cadre.sessionEditor"], [PREVIEW_TYPE]],
+    );
+  });
+
+  /**
+   * The palette is the one surface that cannot be gated, so it has to explain itself.
+   *
+   * These three entries carry **no `when`** on purpose - `resourceExtname` reads the Explorer's
+   * focus in the global context service, so gating them would hide them in exactly the mode they
+   * are the escape hatch for. That makes "Open Preview to the Side" reachable in buddy mode no
+   * matter what the title bar shows, and a command that silently did nothing would be the same bug
+   * wearing a different hat.
+   */
+  test("the palette route says why side by side is unavailable instead of glitching", async ({ page }) => {
+    await gotoScenario(page, "buddy-markdown-no-side-by-side");
+    await expect(pane(page)).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.markdown.showPreviewToSide"));
+
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+    // Said, not done: still two groups, still one markdown tab, still Preview.
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+  });
+
+  /**
    * Every mode is reachable from every mode, which Source is where it fails.
    *
    * The labelled switch lives *inside the preview pane*, so in Source mode it does not exist -
@@ -1605,6 +1663,147 @@ test.describe("markdown view modes", () => {
  * an open, so "the file is open" is a turn earlier than "the file is where it belongs".
  */
 test.describe("buddy mode", () => {
+  /**
+   * The reported bug, at the control the user actually pressed.
+   *
+   * Split Editor Right is VS Code's own title-bar button, registered by
+   * `@codingame/monaco-vscode-view-common-service-override` with a `when` we do not own - so
+   * unlike Open Preview to the Side it cannot be hidden, and the command is what we take over
+   * instead (`src/workbench/splitGuard.ts`). Left alone it called `addGroup` + `copyEditor`,
+   * enforcement moved the copy back and removed the surplus group, and sampling
+   * `.editor-group-container` every animation frame through the click traced `2 -> 3 -> 2`.
+   *
+   * So the assertion is on mutations, not on before-and-after: the whole bug lived *between* two
+   * observations, and a test that only compared the ends would have passed against the broken
+   * build. It is deliberately not frame sampling either, which was how the bug was first traced -
+   * `requestAnimationFrame` only looks near a paint, so an add and a remove that both landed
+   * inside one frame would read as a steady 2. A `MutationObserver` keeps a record per mutation,
+   * so a group that existed for a microtask is still a record it cannot have missed.
+   */
+  test("Split Editor says why instead of flashing a third column", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(before).toHaveLength(2);
+
+    const split = page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/);
+    await expect(split).toHaveCount(1);
+
+    // Start observing first, then click: the records have to cover the click itself.
+    const peak = page.evaluate(async () => {
+      const SELECTOR = ".editor-group-container";
+      /**
+       * Counted **out of the records**, never by re-querying the DOM.
+       *
+       * The callback is a microtask, so by the time it runs an add and the removal that undid it
+       * have both landed and a live `querySelectorAll` reads the count they started from. The
+       * records still hold both, in order, so replaying them is what makes a group that existed
+       * for a microtask visible at all.
+       */
+      const groupsIn = (nodes: NodeList): number => {
+        let found = 0;
+        for (const node of Array.from(nodes)) {
+          if (!(node instanceof Element)) continue;
+          // The container itself, or an ancestor that arrived with it already inside.
+          found += (node.matches(SELECTOR) ? 1 : 0) + node.querySelectorAll(SELECTOR).length;
+        }
+        return found;
+      };
+
+      let live = document.querySelectorAll(SELECTOR).length;
+      let highest = live;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          live += groupsIn(record.addedNodes);
+          highest = Math.max(highest, live);
+          live -= groupsIn(record.removedNodes);
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      observer.disconnect();
+      return highest;
+    });
+    await split.click();
+    expect(await peak).toBe(2);
+
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(before);
+  });
+
+  /**
+   * …and the keyboard, which a hidden button would never have covered.
+   *
+   * `Ctrl+\` and the palette reach `workbench.action.splitEditor` directly, and the Alt variant on
+   * the same button reaches `workbench.action.splitEditorDown`. Guarding the command rather than
+   * the control is what makes all three answer the same way, so all three are asserted.
+   */
+  test("every split that would add a column is refused, whichever route asks", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    for (const command of [
+      "workbench.action.splitEditor",
+      "workbench.action.splitEditorDown",
+      "workbench.action.splitEditorRight",
+      "workbench.action.splitEditorOrthogonal",
+    ]) {
+      await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toHaveLength(2);
+    }
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(1);
+  });
+
+  /**
+   * The other half of the contract: workbench mode still splits.
+   *
+   * The guard is installed and removed on the same edges as `setEditorLayoutEnforced`, so a leak
+   * would break splitting for users who never asked for buddy mode - a worse bug than the one
+   * being fixed, and an invisible one, since the button would still be there.
+   */
+  test("workbench mode still splits into a real second group", async ({ page }) => {
+    await gotoScenario(page, "workbench-mode-tabs");
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(1);
+
+    await page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/).click();
+
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
+  });
+
+  /**
+   * …and the half a fresh page cannot show: the guard is *given back*, not merely absent.
+   *
+   * The test above loads a document where buddy mode never ran, so a guard that installs correctly
+   * and then never uninstalls would pass it. This one turns buddy mode off in the window it is
+   * running in, through the Settings control a user would use, and then splits. Worth the extra
+   * steps because the disposal is wired to `onStopped`, which fires on **degrade** as well as on
+   * teardown - so a mistake here strands the user with a button that has stopped working and no
+   * mode change to blame it on.
+   */
+  test("switching to workbench mode gives Split Editor back in the same window", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight"));
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+
+    await page.getByRole("button", { name: "open settings" }).click();
+    await page.getByRole("button", { name: "Workbench", exact: true }).click();
+    await page.keyboard.press("Escape");
+
+    // Polled: `AppShell` tears the enforcer down from an effect, and `onStopped` is what hands the
+    // commands back - so the split is refused for as long as that has not run.
+    await expect
+      .poll(() => page.evaluate(async () => {
+        await window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight");
+        return (await window.__cadreWorkbench!.editorLayout()).length;
+      }))
+      .toBeGreaterThan(2);
+  });
+
   test("a file opened while working splits the window, and closing it gives the width back", async ({ page }) => {
     await gotoScenario(page, "buddy-session-only");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());

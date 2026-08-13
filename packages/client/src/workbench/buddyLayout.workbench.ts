@@ -26,7 +26,9 @@ import {
   type BuddyWorkbench,
 } from "./buddyLayout.js";
 import { isWorkbenchStarted } from "./host.js";
+import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { sessionRefFromResource } from "./panes.js";
+import { refuseEditorSplits } from "./splitGuard.js";
 
 interface Disposable {
   dispose(): void;
@@ -91,6 +93,9 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   const { getService, IEditorGroupsService, IEditorService, IFileService, GroupDirection, GroupsOrder } =
     await import("@codingame/monaco-vscode-api");
   const { URI: Uri } = await import("@codingame/monaco-vscode-api/vscode/vs/base/common/uri");
+  const { CommandsRegistry } = await import(
+    "@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"
+  );
   const groupsService = await getService(IEditorGroupsService);
   const editorService = await getService(IEditorService);
   const fileService = await getService(IFileService);
@@ -196,6 +201,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
 
   live?.dispose();
   let undirect: (() => void) | undefined;
+  let unguard: (() => void) | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
@@ -205,10 +211,25 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     onStopped() {
       undirect?.();
       undirect = undefined;
+      unguard?.();
+      unguard = undefined;
+      // The layout is the user's again, so a feature that needs a column of its own may offer
+      // itself again. Here rather than in `AppShell`'s cleanup because **degrading** stops
+      // enforcement too (§5), and a Side by side left hidden by an enforcer that gave up would be
+      // the mirror of the bug the flag exists to fix.
+      setEditorLayoutEnforced(false);
     },
     ...(deps.onSwap ? { onSwap: deps.onSwap } : {}),
   });
   live = handle;
+  // Paired with the `onStopped` above, and set here rather than in `AppShell` for the same reason:
+  // this is the line after which the groups are arranged for the user rather than by them. The
+  // early return at the top of this function never reaches it, so a window with no workbench is
+  // correctly reported as unenforced.
+  setEditorLayoutEnforced(true);
+  // Same edge, and for the same reason - but a command rather than a context key, because VS Code's
+  // own Split Editor button carries a `when` we do not own. See `splitGuard.ts`.
+  unguard = refuseEditorSplits(CommandsRegistry);
 
   const direction: BuddyOpenDirection = {
     /**
