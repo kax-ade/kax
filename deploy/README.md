@@ -37,6 +37,44 @@ that does not exist) and the relay logs
 and keeps serving the REST + socket API. That degradation is deliberate: an API-only
 deployment is legitimate, and a missing bundle must never keep the relay from booting.
 
+## Health
+
+`GET /health` is unauthenticated — a container healthcheck has no token to present — and
+answers with status only:
+
+```json
+{"status":"ok","checks":{"postgres":"up","redis":"disabled"}}
+```
+
+`status` is `ok` when every configured dependency answered and `degraded` when one did
+not. A check is `up`, `down`, or `disabled` — the last meaning this deployment does not
+run that dependency at all (`redis` with no `REDIS_URL`), which is not the same as down.
+Nothing else is in the body: no versions, no hostnames, no error text. A driver error
+quotes the connection string it failed to dial, so including it would publish
+`DATABASE_URL`'s password to anyone who can reach the port.
+
+**The HTTP status is liveness, not readiness.** It stays `200` while the process can
+reply at all, even with Postgres down. Prisma and ioredis reconnect on their own, so a
+database failover is a blip the relay rides out; a supervisor that killed it instead
+would drop every live uplink, attached viewer and signalling exchange for a fault a
+restart cannot fix. Alert on `status: "degraded"` in the body, and let the status code
+answer only "does this process need replacing?". Each probe is bounded at one second, so
+a hung dependency cannot stall the reply past the healthcheck's own timeout.
+
+The route is exempt from the relay's 100/minute rate limit — a `429` would tell a
+supervisor that a healthy process was dead — so the probes behind it are cached for one
+second and share a single in-flight round trip. An anonymous flood therefore costs one
+`SELECT 1` and one `PING` per second, not one per request. Health requests are logged at
+`warn`, so a 10s probe interval does not bury the request log below.
+
+Compose gives `relay`, `postgres` and `redis` healthchecks and makes `relay` wait on
+`condition: service_healthy`, so it no longer races Postgres on boot and no longer
+depends on `restart: unless-stopped` to converge. Two details in those checks are
+load-bearing: `pg_isready` is pointed at `-h 127.0.0.1` because the Postgres image's
+first-boot initdb server listens on the unix socket only, and would otherwise report
+ready while TCP is still refused; and the Redis check greps for `PONG` because
+`redis-cli ping` exits `0` even when the server answers with an error such as `NOAUTH`.
+
 ## Logs
 
 The relay logs one JSON record per line to **stdout**. It keeps no log files of its own -
