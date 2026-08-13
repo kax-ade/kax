@@ -52,6 +52,12 @@ fn home_dir() -> Option<PathBuf> {
 
 /// Where the packaged engine sits inside the resource directory (§6). `bundle.resources` maps
 /// `../../cli/dist-engine` → `engine`, and `resolveEngineEntry()` finds `cadre.js` beside itself.
+///
+/// That mapping is the other half of this constant, and for a while it existed *only* in this
+/// sentence: `tauri.conf.json` carried no `resources` key, so an installer shipped an app whose
+/// engine was nowhere on disk and which therefore did nothing. Nothing failed at build time. The
+/// `bundle_resources_*` tests below now read `tauri.conf.json` and the engine's build config and
+/// fail if the three ever disagree again.
 pub const BUNDLED_ENGINE_ENTRY: &str = "engine/cadre.js";
 
 /// The dev entry, relative to the repository root (§13.1). Built by `pnpm -r build`.
@@ -92,6 +98,8 @@ pub fn resolve_engine_entry(
 #[cfg(test)]
 mod tests {
     use super::{resolve_engine_entry, state_dir_from, BUNDLED_ENGINE_ENTRY};
+    use std::collections::HashMap;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     fn only(present: &[&str]) -> impl Fn(&Path) -> bool {
@@ -174,6 +182,241 @@ mod tests {
             resolve_engine_entry(Path::new("/Applications"), false, None, &only(&[])),
             None,
         );
+    }
+
+    /// The packaged engine is a three-way contract, and until this file's history caught up with
+    /// it only two of the three were written down anywhere a compiler could see:
+    ///
+    /// 1. `packages/cli/tsup.bundle.config.ts` decides *what is built and where* — the `cadre`
+    ///    entry emitted into `dist-engine`.
+    /// 2. `tauri.conf.json`'s `bundle.resources` decides *where the installer puts it*.
+    /// 3. `BUNDLED_ENGINE_ENTRY` decides *where the running app looks for it*.
+    ///
+    /// Every disagreement between them produces the same symptom — an installed app that starts,
+    /// finds no engine and does nothing — and none of them produces a build error. So the three
+    /// are read here and cross-checked, deriving each expectation from its neighbour rather than
+    /// restating it, so that moving any one of them fails a test instead of shipping a dead app.
+    const TAURI_CONF: &str = include_str!("../tauri.conf.json");
+    const ENGINE_BUILD_CONFIG_FILE: &str = "tsup.bundle.config.ts";
+    const ENGINE_BUILD_CONFIG: &str = include_str!("../../../cli/tsup.bundle.config.ts");
+
+    /// The directory `BUNDLED_ENGINE_ENTRY` expects the engine to be unpacked into (`engine`), and
+    /// the file it expects to find there (`cadre.js`).
+    fn bundled_engine_dir_and_file() -> (String, String) {
+        let entry = Path::new(BUNDLED_ENGINE_ENTRY);
+        let dir = entry
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .expect("BUNDLED_ENGINE_ENTRY names a directory to unpack into")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file = entry.file_name().expect("BUNDLED_ENGINE_ENTRY names a file");
+        (dir, file.to_string_lossy().into_owned())
+    }
+
+    /// The directory the one `bundle.resources` entry that unpacks into the engine directory is
+    /// bundled *from*. Panicking here is the drift being caught: no map, or no entry aimed at the
+    /// place `BUNDLED_ENGINE_ENTRY` reads from, means an installed app with no engine.
+    ///
+    /// `resources` must be the **map** form. In the array form Tauri derives each target with
+    /// `resource_relpath`, which rewrites `..` to `_up_`: `["../../cli/dist-engine"]` would unpack
+    /// the engine to `_up_/_up_/cli/dist-engine/cadre.js` and the app would never look there.
+    fn engine_resource_source() -> String {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let (engine_dir, _) = bundled_engine_dir_and_file();
+        let resources = conf["bundle"]["resources"].as_object().unwrap_or_else(|| {
+            panic!(
+                "tauri.conf.json has no `bundle.resources` map, so an installer would ship no \
+                 engine at all and the app would find nothing at `{BUNDLED_ENGINE_ENTRY}` in its \
+                 resource directory. Expected the map form \
+                 {{ \"../../cli/dist-engine\": \"{engine_dir}\" }}."
+            )
+        });
+        let mut carrying_engine = resources
+            .iter()
+            .filter(|(_, target)| target.as_str() == Some(engine_dir.as_str()));
+        let (source, _) = carrying_engine.next().unwrap_or_else(|| {
+            panic!(
+                "no `bundle.resources` entry unpacks into `{engine_dir}`, which is where \
+                 BUNDLED_ENGINE_ENTRY (`{BUNDLED_ENGINE_ENTRY}`) makes the app look. Present \
+                 targets: {:?}",
+                resources.values().collect::<Vec<_>>()
+            )
+        });
+        assert!(
+            carrying_engine.next().is_none(),
+            "two `bundle.resources` entries unpack into `{engine_dir}`; which one supplies \
+             `{BUNDLED_ENGINE_ENTRY}` would depend on iteration order",
+        );
+        source.clone()
+    }
+
+    /// The engine's tsup config from `defineConfig(` onwards. That file's leading doc comment
+    /// discusses the very keys read below, so the settings are looked for in the exported object
+    /// rather than anywhere in the text.
+    fn engine_build_config_body() -> &'static str {
+        ENGINE_BUILD_CONFIG
+            .split_once("defineConfig(")
+            .expect("packages/cli/tsup.bundle.config.ts exports a defineConfig object")
+            .1
+    }
+
+    /// `key: "value"` out of the engine's tsup config, which is TypeScript rather than data.
+    fn engine_build_setting(key: &str) -> String {
+        let after = engine_build_config_body()
+            .split_once(&format!("{key}:"))
+            .unwrap_or_else(|| panic!("packages/cli/tsup.bundle.config.ts no longer sets `{key}`"))
+            .1;
+        let quote = after
+            .chars()
+            .find(|c| *c == '"' || *c == '\'')
+            .unwrap_or_else(|| panic!("`{key}` in packages/cli/tsup.bundle.config.ts is not a string"));
+        after
+            .split(quote)
+            .nth(1)
+            .unwrap_or_else(|| panic!("`{key}` in packages/cli/tsup.bundle.config.ts is unterminated"))
+            .to_string()
+    }
+
+    #[test]
+    fn bundle_resources_unpack_what_build_engine_produces_where_the_app_looks_for_it() {
+        let source = engine_resource_source();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source_dir = manifest.join(&source);
+
+        // Resource sources are resolved against this directory, and only relatively: Tauri's
+        // `normalize()` strips the `C:` from an absolute Windows path, which then resolves against
+        // whatever drive the bundler happens to be run from.
+        assert!(
+            !Path::new(&source).is_absolute() && !source.contains(':'),
+            "`bundle.resources` source `{source}` must be relative to the directory holding \
+             tauri.conf.json",
+        );
+
+        // The engine's own build config, not a second copy of these names.
+        let out_dir = engine_build_setting("outDir");
+        assert_eq!(
+            source_dir.file_name().map(|name| name.to_string_lossy().into_owned()),
+            Some(out_dir.clone()),
+            "`bundle.resources` bundles `{source}`, but `build:engine` writes to `{out_dir}`",
+        );
+
+        // …and it is the CLI package's build config: `dist-engine` is not committed, so the only
+        // thing on disk to anchor against is the package that produces it.
+        let package_json = source_dir
+            .parent()
+            .expect("the engine output directory sits inside a package")
+            .join("package.json");
+        let package: serde_json::Value = fs::read_to_string(&package_json)
+            .map_err(|err| err.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
+            .unwrap_or_else(|err| {
+                panic!(
+                    "`bundle.resources` maps `{source}`, which is not inside a package: {} is \
+                     unreadable ({err})",
+                    package_json.display(),
+                )
+            });
+        let build_engine = package["scripts"]["build:engine"].as_str().unwrap_or_else(|| {
+            panic!(
+                "{} has no `build:engine` script, so nothing fills the directory \
+                 `bundle.resources` ships",
+                package_json.display(),
+            )
+        });
+        assert!(
+            build_engine.contains(ENGINE_BUILD_CONFIG_FILE),
+            "`build:engine` (`{build_engine}`) no longer runs {ENGINE_BUILD_CONFIG_FILE}, which is \
+             the config these assertions read",
+        );
+
+        // Packaging has to *run* that script: `tauri build` fills the resource directory through
+        // `beforeBuildCommand` and nothing else does.
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let before_build = conf["build"]["beforeBuildCommand"].as_str().unwrap_or("");
+        assert!(
+            before_build.contains("build:engine"),
+            "`beforeBuildCommand` (`{before_build}`) does not run `build:engine`, so \
+             `tauri build` would bundle whatever happens to be in `{source}`",
+        );
+
+        // tsup names each output after its entry key, so the entry key is the engine's file stem.
+        let (_, engine_file) = bundled_engine_dir_and_file();
+        let stem = Path::new(&engine_file)
+            .file_stem()
+            .expect("the engine entry has a file name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            engine_build_config_body().contains(&format!("{stem}: \"src/bin.ts\"")),
+            "the app opens `{engine_file}`, but packages/cli/{ENGINE_BUILD_CONFIG_FILE} has no \
+             `{stem}` entry emitting it",
+        );
+    }
+
+    /// The one claim the test above takes on trust: that Tauri's map form, given a *directory*
+    /// source, unpacks that directory's contents under the target rather than beside it or as a
+    /// single file. Proven against Tauri's own resolver rather than restated — with a stand-in tree
+    /// shaped like `dist-engine`, since that directory is a build artifact and may not exist here,
+    /// and with the target taken from `BUNDLED_ENGINE_ENTRY`, which the test above pins to the one
+    /// in `tauri.conf.json`.
+    #[test]
+    fn tauris_resource_mapping_lands_the_engine_entry_at_the_bundled_path() {
+        let (engine_dir, engine_file) = bundled_engine_dir_and_file();
+
+        // Relative, and relative to the directory holding tauri.conf.json: that is how the bundler
+        // resolves resource sources, and `tauri_utils`' own normalisation drops the `C:` from an
+        // absolute Windows path, so an absolute source would not be found here at all. Cargo
+        // already runs tests from the package root; setting it makes that a fact rather than an
+        // assumption, and no other test in this crate reads the working directory. The process id
+        // keeps two concurrent `cargo test` runs out of each other's tree.
+        let scratch = Path::new("target").join(format!("bundle-resource-check-{}", std::process::id()));
+        let stand_in = scratch.join("dist-engine");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        std::env::set_current_dir(manifest).expect("cargo runs tests from the package root");
+        let _ = fs::remove_dir_all(&scratch);
+        let addon = stand_in.join("node_modules/node-datachannel/build/Release");
+        fs::create_dir_all(&addon).expect("create the stand-in engine tree");
+        for file in [stand_in.join(&engine_file), stand_in.join("version.json"), addon.join("x.node")] {
+            fs::write(&file, "").expect("write the stand-in engine file");
+        }
+
+        let map = HashMap::from([(stand_in.to_string_lossy().into_owned(), engine_dir.clone())]);
+        let unpacked: Vec<String> = tauri_utils::resources::ResourcePaths::from_map(&map, true)
+            .iter()
+            .map(|resource| {
+                resource
+                    .expect("the stand-in tree resolves")
+                    .target()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+
+        assert!(
+            unpacked.contains(&BUNDLED_ENGINE_ENTRY.to_string()),
+            "`bundle.resources` unpacks {unpacked:?}, which does not include the \
+             `{BUNDLED_ENGINE_ENTRY}` the app opens",
+        );
+        assert!(
+            unpacked.contains(&format!("{engine_dir}/node_modules/node-datachannel/build/Release/x.node")),
+            "the native addons beside the engine lost their directory structure: {unpacked:?}",
+        );
+        // The app, run against exactly that layout, finds the engine.
+        let resource_dir = PathBuf::from("/Applications/CADRE.app/Contents/Resources");
+        let installed: Vec<String> = unpacked
+            .iter()
+            .map(|target| format!("/Applications/CADRE.app/Contents/Resources/{target}"))
+            .collect();
+        let exists = only(&installed.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(
+            resolve_engine_entry(Path::new("/Applications"), false, Some(&resource_dir), &exists),
+            Some(resource_dir.join(BUNDLED_ENGINE_ENTRY)),
+        );
+
+        let _ = fs::remove_dir_all(&scratch);
     }
 
     #[test]
