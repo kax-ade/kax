@@ -288,7 +288,14 @@ test("a long prompt is clamped, expands in place, and keeps its side", async ({ 
 
 test("archived session renders decrypted transcript", async ({ page }) => {
   await gotoScenario(page, "archived-session");
-  await expect(page.getByText("Archived transcript restored from MinIO.")).toBeVisible();
+  // `exact`, because the `aria-live` announcer carries the same sentence prefixed with the
+  // speaker ("Agent: Archived transcript restored..."). A substring match resolves to both that
+  // sr-only status node and the visible paragraph, and strict mode then fails the assertion -
+  // but only when it lands while the announcement is still posted, which a fast machine usually
+  // misses and a CI runner does not.
+  await expect(
+    page.getByText("Archived transcript restored from MinIO.", { exact: true }),
+  ).toBeVisible();
 });
 
 test("relay picker shows machine capability chips", async ({ page }) => {
