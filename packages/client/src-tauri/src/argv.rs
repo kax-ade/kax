@@ -1,10 +1,12 @@
 //! The argv allowlist for `cadre_exec` (bundled-daemon design §10.2, §12.4).
 //!
-//! **This is a security boundary, not input tidying.** `app.security.csp` is `null`
-//! (`tauri.conf.json`), so a webview compromise reaches whatever this function lets through. The
-//! rule is therefore a *closed* allowlist — one verb, five subcommands, seven flags, integers only —
-//! rather than a denylist of dangerous-looking strings. Shell metacharacters, `..`, absolute paths
-//! and `--` need no special case: nothing in the grammar below can express them.
+//! **This is a security boundary, not input tidying.** A webview compromise reaches whatever this
+//! function lets through, and it must hold on its own: `app.security.csp` now carries a real policy
+//! (it was `null` when this was written, and `e2e/packaged.spec.ts` asserts the installed app serves
+//! it), but a CSP constrains what a *page* may load, not what an already-executing script may
+//! `invoke`. The rule is therefore a *closed* allowlist — one verb, five subcommands, seven flags,
+//! integers only — rather than a denylist of dangerous-looking strings. Shell metacharacters, `..`,
+//! absolute paths and `--` need no special case: nothing in the grammar below can express them.
 //!
 //! No shell string is ever constructed either; the validated vector is handed to
 //! `std::process::Command` as argv. Between the two, an injected argument has nowhere to go.

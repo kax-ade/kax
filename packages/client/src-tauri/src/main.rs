@@ -15,9 +15,10 @@ use tauri::Manager;
 /// The whole boundary between the webview and the engine is these three commands. Deliberately
 /// small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 ///
-/// `app.security.csp` is currently `null`, so a compromised page can call these freely. That is why
-/// `cadre_exec` refuses anything the argv allowlist does not recognise and `reveal_path` refuses
-/// anything outside the state directory — neither trusts its caller.
+/// A compromised page can call these freely — `app.security.csp` restricts what the window may
+/// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
+/// anything the argv allowlist does not recognise and `reveal_path` refuses anything outside the
+/// state directory — neither trusts its caller.
 
 /// Which Node runs the engine (§4.2). This *is* the place the version gate lives: nothing else runs
 /// before it, so a machine with no supported Node has no other way to say so. See `node.rs`.
