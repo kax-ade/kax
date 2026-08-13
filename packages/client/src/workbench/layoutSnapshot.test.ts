@@ -5,6 +5,8 @@ import {
   toGroupLayout,
   countLeaves,
   validateSnapshot,
+  tabIdentity,
+  mergeLatent,
   type LayoutSnapshot,
 } from "./layoutSnapshot.js";
 
@@ -128,5 +130,39 @@ describe("validateSnapshot", () => {
       groups: [{ tabs: [{ kind: "hologram", payload: { x: 1 } }], active: 0 }],
     });
     expect(validateSnapshot(withUnknown).kind).toBe("ok");
+  });
+});
+
+describe("tabIdentity", () => {
+  it("identifies file tabs by machine+path, session tabs by session+view", () => {
+    expect(tabIdentity({ kind: "file", machineId: "m", path: "/a", pinned: true }))
+      .toBe(tabIdentity({ kind: "file", machineId: "m", path: "/a", pinned: false })); // pinned is not identity
+    expect(tabIdentity({ kind: "session", sessionId: "s", view: "chat" }))
+      .not.toBe(tabIdentity({ kind: "session", sessionId: "s", view: "diff" }));
+  });
+
+  it("identifies opaque tabs by their full canonical JSON", () => {
+    expect(tabIdentity({ kind: "x", b: 2, a: 1 })).toBe(tabIdentity({ kind: "x", a: 1, b: 2 }));
+    expect(tabIdentity({ kind: "x", a: 1 })).not.toBe(tabIdentity({ kind: "x", a: 2 }));
+  });
+});
+
+describe("mergeLatent", () => {
+  const file = (path: string) => ({ kind: "file" as const, machineId: "m", path, pinned: false });
+
+  it("carries unmaterialized latent tabs into the captured snapshot", () => {
+    const captured = snapshot({ groups: [{ tabs: [file("/shown.ts")], active: 0 }] });
+    const merged = mergeLatent(captured, [file("/offline.ts")]);
+    expect(merged.latent).toEqual([file("/offline.ts")]);
+  });
+
+  it("drops a latent tab once it is materialized in the capture", () => {
+    const captured = snapshot({ groups: [{ tabs: [file("/back.ts")], active: 0 }] });
+    expect(mergeLatent(captured, [file("/back.ts")]).latent).toEqual([]);
+  });
+
+  it("de-duplicates latent entries", () => {
+    const merged = mergeLatent(snapshot(), [file("/x.ts"), file("/x.ts")]);
+    expect(merged.latent).toEqual([file("/x.ts")]);
   });
 });
