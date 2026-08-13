@@ -71,6 +71,21 @@ no such workaround.
 Implication worth stating plainly: **the prod compose file has almost certainly
 never been run.**
 
+> **Correction (2026-08-13, after PR #23).** The "crashes on boot" claim above is
+> **wrong**. `@fastify/static` 8.3.0 `checkPath()` (`index.js:486`) logs a warning
+> and *returns* on `ENOENT`; only a **relative** root (`:478`) or a root that is a
+> **file** (`:495`) throws. The relay booted and silently 404'd `/`, `/login` and
+> `/device`, with the warning swallowed by `Fastify({ logger: false })` — issue #15.
+>
+> The error came from trusting the comment at `deploy/relay.dev.Dockerfile:38` as
+> evidence. A code comment is a claim, not a measurement. The shipped fix is broader
+> than the issue asked, closing the genuine relative-path crash vector.
+>
+> The "never been run" conclusion still stands, on better evidence: the web bundle
+> was never built into the image, and the pinned MinIO tag looks like a placeholder
+> that blocks relay startup through `depends_on` (issue #25 — unconfirmed, the
+> registry is unreachable from this machine).
+
 *Acceptance:* `docker compose -f deploy/docker-compose.yml up` reaches a
 healthy relay from a clean volume, and either serves the web UI or is explicitly
 configured not to. Existence-check `webRoot` rather than relying on the default.
