@@ -684,6 +684,109 @@ describe("saying why there is no terminal", () => {
     panel(store, noop());
     expect(note()).toBeNull();
   });
+
+  /**
+   * The per-vendor limitation the liveness design §7 says "must be reported, not hidden" — and which
+   * this pane was the surface hiding.
+   *
+   * A `dead` Codex conversation satisfied every gate above (running, collaborator, not occupied,
+   * dead and therefore awakenable), so the switch offered `Terminal` exactly as it does for Claude.
+   * There is no Codex PTY adapter, so the daemon refuses — into the **chat** transcript, which is
+   * the tab the reader has just left. What is on screen is a terminal pane waiting for a terminal
+   * that is never coming, which reads as a bug in CADRE rather than a boundary of it.
+   */
+  it("does not offer a terminal for a vendor CADRE has no terminal adapter for", () => {
+    const store = createSessionStore(); seed(store, "dead", { vendor: "codex", mode: undefined });
+    panel(store, noop());
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
+  });
+
+  it("states the codex limitation as CADRE's, with what the conversation can be instead", () => {
+    const store = createSessionStore(); seed(store, "dead", { vendor: "codex", mode: undefined });
+    panel(store, noop());
+    const text = note()?.textContent ?? "";
+    expect(text).toMatch(/Codex cannot run in a terminal/i);
+    // A limitation of the app, not a fault of this session or this machine - because the reader's
+    // three instincts on reading "no adapter" (retry, another machine, file a bug) all fail.
+    expect(text).toMatch(/known limitation of CADRE/i);
+    expect(text).toMatch(/chat binding/i);
+    // Nothing to press: no take-over produces a Codex terminal, so offering one would be a route
+    // that does not exist.
+    expect(within(note()!).queryByRole("button")).toBeNull();
+  });
+
+  /**
+   * And the ordering, which is a claim rather than a preference: for an `occupied` Codex session
+   * both facts are true and only one of them is about terminals. Answering "why is there no
+   * terminal" with "stop that process" points at a route that does not exist for this vendor.
+   * The take-over is not lost - `occupied` keeps its named button above the composer.
+   */
+  it("leads with the vendor limitation over the take-over, which would not produce a terminal", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", { vendor: "codex", mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+    panel(store, noop());
+    expect(note()?.textContent).toMatch(/known limitation of CADRE/i);
+    expect(note()?.textContent).not.toMatch(/pid 4821/);
+    expect(screen.getByText(/Take over \(stops that process\)/)).toBeDefined();
+  });
+
+  /**
+   * And over the role, for the same reason and a sharper one: "only a collaborator can run this in
+   * a terminal" is **false** for Codex - no collaborator can either - so it sends an observer to
+   * ask for a role that will not help.
+   */
+  it("leads with the vendor limitation over the observer's role, which is not the reason", () => {
+    const store = createSessionStore(); seed(store, "alive", { vendor: "codex", mode: "sdk" });
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
+    });
+    panel(store, noop());
+    expect(note()?.textContent).toMatch(/known limitation of CADRE/i);
+    expect(note()?.textContent).not.toMatch(/collaborator/i);
+  });
+
+  /**
+   * **A machine that has advertised beats the constant**, so a static table cannot make a real
+   * capability unreachable. `adapters` is what the daemon says it can execute; a client-side list of
+   * terminal-capable vendors is only the fallback for a daemon that predates the field, and reading
+   * it as authoritative would hide a PTY adapter somebody has actually registered.
+   */
+  it("believes a daemon that advertises a codex terminal over the client's own table", () => {
+    const store = createSessionStore(); seed(store, "dead", { vendor: "codex", mode: undefined });
+    store.getState().setMachines([{
+      machineId: "local", name: "This machine", online: true, lastSeenAt: "",
+      capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }, { vendor: "codex", mode: "pty" }],
+    }]);
+    panel(store, noop());
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();
+    expect(note()).toBeNull();
+  });
+
+  /**
+   * The other half of the same field, and the case that used to be a daemon refusal arriving after
+   * the click: this machine's `node-pty` failed to load, so *this* daemon has no Claude terminal.
+   * Named by machine, because Claude terminals exist and another machine may well have one.
+   */
+  it("blames the machine, not the vendor, when a claude daemon advertises no pty adapter", () => {
+    const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
+    store.getState().setMachines([{
+      machineId: "local", name: "This machine", online: true, lastSeenAt: "",
+      capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "sdk" }],
+    }]);
+    panel(store, noop());
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
+    expect(note()?.textContent).toMatch(/This machine cannot run Claude in a terminal/i);
+    expect(note()?.textContent).toMatch(/Another machine may still offer one/i);
+    expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
+  });
+
+  it("still offers the terminal for the vendor that has one", () => {
+    const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
+    panel(store, noop());
+    expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();
+    expect(note()).toBeNull();
+  });
 });
 
 /**

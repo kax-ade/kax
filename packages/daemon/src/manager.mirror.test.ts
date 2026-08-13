@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { AgentAdapter, AgentSession, NormalizedEvent } from "@cadre/adapter";
 import { AsyncEventQueue } from "@cadre/adapter";
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionErrorData } from "@cadre/protocol";
 import { AdapterRegistry } from "./registry.js";
 import { mutableProbe, probeReporting } from "./liveness.testing.js";
 import { SessionManager } from "./manager.js";
@@ -357,6 +357,57 @@ describe("SessionManager discovery + derived state", () => {
         e.type === "session.event" && e.event.kind === "error",
     );
     expect(err).toBeUndefined();
+    await mgr.stopAll();
+  });
+
+  /**
+   * A Codex conversation reports what it **cannot** become (design §9, last line; §7).
+   *
+   * Asking for the terminal view of a `dead` discovered conversation is an awakening *into a mode* —
+   * `doRebind` routes it to `awaken({ mode })` rather than refusing, because the user asked for a
+   * terminal and a dead conversation has no binding to rebind. For Codex there is no PTY adapter to
+   * awaken into, and that is a boundary of CADRE rather than of this machine.
+   *
+   * Two things are asserted, and the second is the one that was missing. The refusal must **name the
+   * vendor limitation** — the sentence it replaced said "on this daemon", which sends a reader to
+   * retry somewhere identical — and it must carry a reason a *program* can read, because the client
+   * has to decide whether to offer the terminal at all. Without that, the only statement of the
+   * limitation arrives after the user has opened a terminal pane, in the chat tab they just left.
+   *
+   * And it stays a refusal of the *mode*: nothing is started, so the conversation is still dead and
+   * still awakenable as a chat binding by typing into it.
+   */
+  it("refuses to awaken a codex conversation into a terminal, naming the vendor limitation", async () => {
+    const { adapter, starts } = recordingAdapter("codex-app-server", "codex");
+    const registry = new AdapterRegistry();
+    registry.register(adapter);
+    const mgr = new SessionManager({ registry, newId: () => "gen-1", now: () => "T" });
+    mgr.adopt({
+      sessionId: "codex-found-1", machineId: "local", vendor: "codex", cwd: "/x",
+      agent: readOnlyAgent(), resumeId: "codex-found-1",
+    });
+    await flush();
+    expect(mgr.stateOf("codex-found-1")).toBe("dead");
+
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.rebind", sessionId: "codex-found-1", to: { mode: "pty" }, acceptTier: "T1", interrupt: false },
+      { connectionId: "conn", identity: { userId: "u", name: "U" }, reply: (e) => replies.push(e) },
+    );
+    await flush();
+    await flush();
+
+    const refusal = replies.find(
+      (e): e is Extract<DaemonEventMsg, { type: "session.event" }> =>
+        e.type === "session.event" && e.event.kind === "error",
+    );
+    const data = refusal?.event.data as SessionErrorData | undefined;
+    expect(data?.message).toMatch(/no terminal adapter for codex/i);
+    expect(data?.message).not.toMatch(/on this daemon/);
+    expect(data?.denied).toBe("vendor-has-no-adapter");
+    // Refused the *mode*, not the conversation: nothing was started, and it is still awakenable.
+    expect(starts).toEqual([]);
+    expect(mgr.stateOf("codex-found-1")).toBe("dead");
     await mgr.stopAll();
   });
 });
