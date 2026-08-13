@@ -1,0 +1,390 @@
+# Installing CADRE
+
+This takes you from nothing to a live agent session you can drive, and then onto a
+relay so other people can see it. You do not need to read `deploy/` — the parts of it
+you need are quoted here.
+
+> **Every command below was run on the machine this guide was written on**
+> (Windows 11, Node 26.2.0, pnpm 11.5.2, Git Bash) unless it is explicitly marked
+> **`[unverified]`**. Anything needing a relay you cannot reach from here is marked, so
+> you know which failures are yours and which are the guide's.
+>
+> `<angle brackets>` are placeholders. Substitute a real value before running — in a
+> shell, an unsubstituted `<…>` is a redirection and will error.
+
+## 0. What "installing" means today
+
+**There is no installer.** No release has been published and no CI job builds one, so
+the only way to get CADRE is to clone the repo and build it. Packaged installers are
+[#8](https://github.com/AlayaCapybara/gear-cadre/issues/8).
+
+That has a consequence worth knowing before you start: **the desktop app runs the same
+engine the CLI does.** They are separate packages that build separately, but the app does
+not reimplement the daemon — it spawns the engine built from `packages/cli`, and it loads
+`@cadre/protocol` from that package's built `dist`. So an unbuilt or half-built checkout
+breaks both in the same way. See
+[troubleshooting](./troubleshooting.md#a-stale-build-makes-the-app-behave-like-old-code).
+
+## 1. Prerequisites
+
+| Need | Version | Notes |
+| --- | --- | --- |
+| Node.js | **≥ 22** | Verified on 26.2.0. `engines.node` enforces the floor. |
+| pnpm | **11.5.2** | Pinned by `packageManager` in `package.json`. |
+| Git | any | |
+| Tauri's prerequisites | per platform | **Only** for the native desktop window — a Rust toolchain plus whatever else your OS needs (on Windows, the MSVC build tools and WebView2). See <https://tauri.app/start/prerequisites/>. The CLI, the daemon and the browser-served GUI need none of it. `cargo 1.96.0` is present here; the native window was not built, so this row is **`[unverified]`**. |
+
+A note on pnpm: older docs say Corepack provisions it. **Node 26 on this machine has no
+`corepack` on PATH** (`corepack: command not found`), so do not count on that route.
+Install pnpm however you like — <https://pnpm.io/installation> — as long as
+`pnpm --version` prints `11.5.2`.
+
+You also need a working agent, **signed in**, or there is nothing to drive:
+
+- **Claude Code** — <https://docs.claude.com/en/docs/claude-code/setup>
+- **Codex CLI** — <https://developers.openai.com/codex/cli/>
+
+CADRE does not manage vendor credentials: it drives the agent as *you*, so whatever
+subscription or API key you normally use has to already work in that CLI.
+
+Neither CLI is needed to build or to run CADRE's test suite. For spawning, the two vendors
+differ: **Codex needs a real `codex` executable on PATH**, while **Claude usually works
+without a `claude` on PATH**, because the Claude Agent SDK ships its own binary — installing
+Claude Code is still the reliable route. See
+[troubleshooting](./troubleshooting.md#the-agent-cli-is-missing).
+
+## 2. Clone and build
+
+```sh
+git clone git@github.com:AlayaCapybara/gear-cadre.git   # or the https:// URL
+cd gear-cadre
+pnpm install
+pnpm -r build
+```
+
+`pnpm -r build` is not optional and is not just for contributors: packages consume each
+other's built `dist`, and the desktop app resolves `@cadre/protocol` from `dist` too.
+
+**If the build stops on `cadre-relay` with `Module '"@prisma/client"' has no exported
+member 'PrismaClient'`,** the Prisma client has not been generated for this checkout:
+
+```sh
+pnpm --filter cadre-relay prisma:generate
+pnpm -r build
+```
+
+That happened on a fresh checkout here and the two commands above fixed it. **You need it
+even if you never intend to run a relay**, because `pnpm -r build` builds every package
+including `cadre-relay`, and one package failing stops the recursive build. (CI on Linux
+does not hit it; the relay's Docker image runs `prisma generate` explicitly.)
+
+Optional, to confirm the checkout is sound:
+
+```sh
+pnpm -r --workspace-concurrency=1 test
+```
+
+Serialise it. Unbounded, pnpm starts every package's suite at once and each spawns a
+Vitest worker per core, which can kill Node's module loader *after* printing a green
+summary. Making that the default is [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26);
+until it merges, pass the flag. One flake to expect on Windows:
+`src/vcs/git-provider.conformance.test.ts` occasionally fails with
+`EBADF: bad file descriptor, close` and passes on a re-run.
+
+## 3. Make `cadre` easy to type
+
+The CLI is `packages/cli/dist/bin.js` and **nothing links it into your PATH** — no global
+install step exists. Either type the path every time, or define a wrapper. From inside the
+checkout:
+
+```sh
+$ CADRE_REPO=$(pwd)
+$ cadre() { node "$CADRE_REPO/packages/cli/dist/bin.js" "$@"; }
+$ cadre --version
+cadre 0.1.0 (protocol 0.1.0, node v26.2.0)
+```
+
+That `--version` line is what to quote in a bug report — it is the whole point of the
+command.
+
+The wrapper lasts for this shell only. To keep it, put the two lines in `~/.bashrc` (or
+your shell's equivalent) with the checkout's real absolute path in place of `$CADRE_REPO`,
+then open a new shell or `source` the file.
+
+The rest of this guide writes `cadre`; substitute
+`node packages/cli/dist/bin.js` if you skipped the wrapper.
+
+There is **no `--help`**. Any unrecognised command prints the full usage to stderr, so
+`cadre` on its own is the help screen.
+
+## 4. Your first session, entirely local
+
+No relay, no account, no network. Two terminals.
+
+```sh
+# terminal 1 — the daemon, in the foreground
+$ cadre up
+... a JSON start banner ...
+cadre daemon listening on ws://127.0.0.1:7878
+```
+
+```sh
+# terminal 2
+$ cadre spawn --vendor claude --permissions prompt
+```
+
+Type a message and press Enter; the transcript streams back. `--permissions prompt` asks
+you `approve? [y/N]` for each tool call — `allow` and `deny` answer every prompt for you
+instead.
+
+Verified here against a real Claude session, using `--permissions deny` because the run
+was scripted: the daemon streamed `· user_message`, `· init`, the model's reply, and
+`· result`. Only the policy flag differs from the line above.
+
+Two things about `spawn` that surprise people:
+
+- **It exits when stdin closes.** `echo hi | cadre spawn ...` sends the line and quits
+  before any output arrives. It is an interactive command.
+- **It is not the only way in.** `cadre run claude` launches the *real* Claude CLI under a
+  daemon-owned terminal and attaches yours to it, so the session is shared from its first
+  byte. It needs a TTY and refuses without one:
+  `error: cadre run needs an interactive terminal`. Claude only — `cadre run codex` is
+  refused on purpose, with the reason.
+
+### Running the daemon in the background instead
+
+`cadre up` holds the terminal. The detached lifecycle is `cadre daemon`:
+
+```sh
+$ cadre daemon start
+running  ws://127.0.0.1:7878  pid 91988  port 7878
+  origin     started by the cli
+  versions   cadre 0.1.0  protocol 0.1.0  node v26.2.0
+  state dir  C:\Users\you\.cadre
+  log        C:\Users\you\.cadre\logs\daemon.log
+  vendors    claude, codex
+  bindings   (none)
+
+$ cadre daemon status
+$ cadre daemon logs --lines 50      # add --follow to stream new lines
+$ cadre daemon stop
+```
+
+(The captured run used a scratch `--port`/state dir so it would not disturb a real daemon;
+the port and paths above are shown at their defaults.)
+
+`vendors` lists the adapters this build registered — **not** the agent CLIs you have
+installed. It says `claude, codex` on a machine with neither.
+
+**Nothing supervises a daemon started this way.** If it dies it stays dead. To have it
+come back at login:
+
+```sh
+$ cadre daemon enable
+login auto-start enabled (scheduled task CADRE\cadre-daemon)
+  ...
+  restarts   Task Scheduler starts it at logon and retries a failed start, but nothing
+             restarts it if it dies later — weaker than launchd or systemd
+$ cadre daemon disable
+```
+
+No administrator rights needed. Read the `restarts` line — the promise genuinely differs
+per platform, and `cadre daemon status` reprints it.
+
+State lives in `~/.cadre` (`CADRE_CONFIG_DIR`, or `--state-dir`, moves it).
+
+## 5. The desktop app
+
+Two ways to see the same GUI.
+
+```sh
+# browser — no Rust needed
+pnpm --filter @cadre/client dev      # http://localhost:3000
+```
+
+Verified: Vite serves `http://localhost:3000/` with HTTP 200.
+
+```sh
+# native window — needs the Rust toolchain
+pnpm --filter @cadre/client tauri dev
+```
+
+**`[unverified]`** — `cargo` is present here but the native window was not launched for
+this guide.
+
+Point it at your daemon under **Settings → Connection → Daemon URL** (default
+`ws://127.0.0.1:7878`). **Settings → About** shows the app version.
+
+The two builds are not equivalent in one respect: the **Local daemon** block in
+Settings → Connection — start, stop, restart, log tail — exists **only in the native
+app**. The web build sets its local-daemon platform hook to `null`, so the block renders
+nothing and you manage the daemon from a terminal instead.
+
+The bar across the top shows the connection state, the daemon URL, and — once connected —
+a transport chip reading **Direct**, **Relay** or **P2P**. That chip is the only place
+CADRE tells you which data path you are on; the CLI does not report it.
+
+## 6. Joining a relay
+
+Everything above is one machine talking to itself. A relay is what lets other people see
+your sessions and lets you see theirs.
+
+There are two enrolments, they are independent, and you probably need both:
+
+| | Command | What it enrols | Where it writes |
+| --- | --- | --- | --- |
+| **Machine** | `cadre login <relay-url> --key <auth-key>` | this box, so its daemon can be reached | `~/.cadre/bindings/<id>.json` |
+| **Human** | `cadre login <relay-url>` | you, so you can list and attach to machines | `~/.cadre/user.json` |
+
+> **`cadre login <relay-url> <code>` — the third form still printed in the usage text —
+> does not work.** It POSTs to `/enroll/user`, a route the relay does not have, so it
+> 404s. Tracked as [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22). Ignore it.
+>
+> **`cadre pair` is gone.** It prints its own replacement if you try it.
+
+### 6a. Enrol this machine
+
+Ask whoever runs your relay for a **workspace auth key** (§7 tells them how to mint one).
+Then:
+
+```sh
+$ cadre login https://relay.example.com --key <auth-key> --name my-desktop
+paired as machine cmsromrv60005qz6t38qu4qvz in workspace cmsromksu0001qz6tuzbxo1jw; config written to ...\bindings\7d701e0c975e.json
+```
+
+Verified against a relay on `http://127.0.0.1:8787`. `--name` defaults to your hostname.
+
+Confirm, then restart the daemon so it picks the binding up:
+
+```sh
+$ cadre bindings
+7d701e0c975e  http://127.0.0.1:8787  cmsromksu0001qz6t...  cmsromrv60005qz6t...
+
+$ cadre daemon restart
+running  ws://127.0.0.1:7878  pid 90012  port 7878
+  ...
+  bindings   cmsromrv60005qz6t38qu4qvz@http://127.0.0.1:8787
+```
+
+A `bindings` line naming your relay means the daemon is dialling out to it. It does **not**
+mean the relay answered — see
+[troubleshooting](./troubleshooting.md#the-relay-is-unreachable). `cadre logout --relay <url>`
+removes bindings again.
+
+### 6b. Sign in as a human
+
+**First, have an account on that relay.** Registration is self-serve: the relay's
+`/register` page, or `POST /auth/register` (§7 shows the request). Signing in below
+authorises an existing account; it does not create one.
+
+```sh
+cadre login https://relay.example.com
+```
+
+This opens a browser at the relay's `/device` page, where you approve a short code; the
+CLI polls until you do and writes `~/.cadre/user.json`. The desktop app has the same flow
+under **Sign in to CADRE** (enter the relay URL, press Sign in).
+
+**`[unverified]`** — the relay reachable from here serves the API only, so its `/device`
+page 404s and the flow cannot be completed. What *was* verified is that
+`POST /auth/device/start` answers with a `verificationUrl` pointing at
+`<WEB_BASE_URL>/device?user_code=…`. Two ways that goes wrong, both real:
+
+- **A relay deployed without its browser bundle 404s that page.** The production image
+  builds it; the `deploy/docker-compose.dev.yml` stack deliberately does not.
+- **A relay with `WEB_BASE_URL` unset builds the URL as `http://localhost:<port>`,** so
+  your browser opens *your own* machine instead of the relay. Operators must set it.
+
+Until you are signed in as a human, every cross-machine command refuses:
+
+```sh
+$ cadre ps
+error: not logged in - run `cadre login <relay-url> <code>` first
+```
+
+That hint names the dead form ([#22](https://github.com/AlayaCapybara/gear-cadre/issues/22));
+the command you actually want is `cadre login <relay-url>`.
+
+### 6c. Work across machines
+
+**`[unverified]`** — these need a completed human sign-in, which 6b could not finish here.
+The surface, from the CLI's own usage text:
+
+```sh
+cadre ps                                  # every machine you can reach, and its sessions
+cadre attach <sessionId>                  # join a session already running elsewhere
+cadre spawn --vendor claude --machine <machineId>
+cadre users                               # who else is on this relay
+cadre share <machineId> <userId> [--role collaborator|observer]
+```
+
+`--relay-only` on `spawn`/`attach` keeps frames on the relay instead of opening a
+peer-to-peer channel — slower, but your IP is never offered to the other peer.
+
+## 7. For whoever runs the relay
+
+Self-hosting is `deploy/`, and the commands run **from that directory**:
+
+```sh
+cd deploy
+cp .env.example .env      # then fill in real values
+docker compose up -d --build
+```
+
+The relay lands on `:8787`; Postgres is published on `127.0.0.1:15433`; migrations run at
+boot. **`[unverified]`** — a relay was already running here, so the stack was not brought
+up from scratch for this guide. `deploy/README.md` is the reference, including generating
+the admin keypair, TURN setup, and `RELAY_LOG_LEVEL` for request logging.
+
+Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's public URL
+(the device-login page is built from it), and the image must be one that builds
+`@cadre/relay-web`, or `/device` 404s.
+
+Adding a person is self-serve: they register at the relay's `/register` page (or
+`POST /auth/register`) and sign in with 6b.
+
+Adding a *machine* is not. It needs a workspace auth key, and minting one is still four
+requests by hand — [#16](https://github.com/AlayaCapybara/gear-cadre/issues/16) will
+replace this with one command. Verified end to end against the relay here (`jq` is not
+installed on this machine, so a two-line Node reader stands in for it — use `jq -r .token`
+if you have it):
+
+```sh
+HOST=https://relay.example.com
+jqf() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s)['$1']))"; }
+
+curl -sS -X POST $HOST/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"<pw>","displayName":"You"}'
+
+TOKEN=$(curl -sS -X POST $HOST/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"<pw>"}' | jqf token)
+
+WSID=$(curl -sS -X POST $HOST/workspaces -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"Dev"}' | jqf workspaceId)
+
+curl -sS -X POST "$HOST/workspaces/$WSID/auth-keys" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"dev-machine","role":"admin","maxUses":0,"ttlSeconds":86400}'
+```
+
+The last call returns `{"authKey":"…","info":{…}}`. Hand the `authKey` to the teammate
+for step 6a. `maxUses: 0` means unlimited; prefer a small number and a short `ttlSeconds`
+— it is a bearer secret and it travels over chat.
+
+**Read each response before running the next line.** `curl -sS` does not fail on a 4xx, and
+`jqf` prints `undefined` rather than erroring, so a wrong password gives you
+`TOKEN=undefined` and two confusing failures downstream rather than one clear one. Also
+pick a password without quotes or backslashes, or escape it: it is interpolated straight
+into the JSON body above.
+
+## Known rough edges
+
+| Symptom | Status |
+| --- | --- |
+| No installer; clone-and-build only | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
+| `cadre login <relay> <code>` 404s but is still in the usage text | [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22) |
+| "not logged in" hints point at that dead form | [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22) |
+| Minting a machine auth key is four hand-run curls | [#16](https://github.com/AlayaCapybara/gear-cadre/issues/16) |
+| `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
+
+When something breaks, start at [troubleshooting.md](./troubleshooting.md).
