@@ -4,7 +4,9 @@
 
 Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
 
-> **Status:** Phases 1a (the engine), 1b (the desktop GUI), 2 (read-only mirror + take-over), 0a/0b/0c (the relay: core, E2E forwarding, relay-wide presence), 3R (machine sharing — multi-human over relay), 4 (P2P transport — WebRTC data channels + relay signaling/TURN, socket.io floor retained), and 5 (multi-machine fan-out — one client driving sessions across many machines, `cadre ps`/`attach`) are built and tested end-to-end. The remaining phase — hardening / SaaS prep — is still to come. See [DESIGN.md](./DESIGN.md).
+> **Status: Phases 0 through 5 are built and tested end-to-end** — the relay (0a core, 0b E2E forwarding, 0c relay-wide presence), the engine (1a) and desktop GUI (1b), the read-only mirror + take-over (2), multi-human collaboration, which shipped as 3R machine sharing over the relay (3), the WebRTC P2P transport with the socket floor retained (4), and multi-machine fan-out (5). Phase 6 — hardening / SaaS prep — is the only one left. See [DESIGN.md §11](./DESIGN.md#11-phased-build-plan).
+>
+> This is a **preview**: there is no installer yet ([#8](https://github.com/AlayaCapybara/gear-cadre/issues/8)), so you build from source. Start at **[docs/install.md](./docs/install.md)**, and keep **[docs/troubleshooting.md](./docs/troubleshooting.md)** open.
 
 ## What it does
 
@@ -15,7 +17,7 @@ Think "Claude Desktop for distributed teams": view and steer agent sessions runn
 
 ## Architecture at a glance
 
-Three tiers. The relay handles discovery and signaling; in the interim Phase 0b relay mode it also forwards session data — but only as `relay.frame` ciphertext envelopes it cannot read. The target data path remains peer-to-peer, end-to-end encrypted.
+Three tiers. The relay handles auth, discovery and signaling. Session data prefers a peer-to-peer WebRTC data channel (Phase 4); when NAT or policy blocks one, the relay forwards the same frames as a reliability floor — but only as `relay.frame` ciphertext envelopes it cannot read, on either path.
 
 ```
   Remote Engineers (CLI + desktop clients)
@@ -36,7 +38,7 @@ Three tiers. The relay handles discovery and signaling; in the interim Phase 0b 
 | **cadred** | Per-machine daemon: registers the machine, spawns/supervises agent sessions, mirrors human-started ones, enforces permission prompts. |
 | **Adapter** | Speaks the Claude Agent SDK and Codex app-server protocols natively (no CLI wrapping), normalizing both into one vendor-agnostic event schema. |
 | **cadre-relay** | Deliberately "dumb" control plane: auth, registry, presence, handshake brokering, TURN coordination. Stores only ciphertext + routing metadata. |
-| **cadre** (CLI) | Thin first front-end and permanent control surface — spawn, stream, send, approve. Today: `cadre up` (daemon) and `cadre spawn` (client); `attach`/`ps` planned. |
+| **cadre** (CLI) | Thin first front-end and permanent control surface — daemon lifecycle, relay enrolment, spawn/attach/run, sharing. [Full surface below](#the-cli). |
 | **Desktop client** | React + TypeScript in Tauri 2: machine/session lists, live transcripts, send, approve. |
 | **@cadre/protocol** | Shared TypeScript types — one source of truth across daemon, relay, and client. |
 
@@ -48,7 +50,8 @@ TypeScript-first throughout. Node for the daemon and relay; React + Tauri 2 for 
 
 ## Packages
 
-A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
+A pnpm + TypeScript monorepo (`packages/*`). All eight are built and in use today (none is
+published to a registry — see [install](./docs/install.md)):
 
 | Package | Purpose |
 | --- | --- |
@@ -56,22 +59,33 @@ A pnpm + TypeScript monorepo (`packages/*`). Built so far (Phases 1a + 1b):
 | `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. |
 | `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. |
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
-| `cadre` | The CLI: `cadre up` (daemon), `cadre login` (relay enrollment), `cadre users` / `cadre share` (machine sharing), `cadre spawn` (client, local WebSocket or `--machine` relay mode), and `cadre ps` / `cadre attach` (multi-machine roster + attach, Phase 5). |
+| `cadre` | The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
 | `cadre-relay` | The relay (Phases 0a + 0b + 0c + 3R): keypair challenge/response auth, auth-key machine enrollment, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, and relay-authenticated presence (Redis-backed behind `REDIS_URL`) over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
 | `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the relay, daemon, transport, CLI, and GUI. |
 
-Next up: hardening / SaaS prep (Phase 6). (The read-only mirror landed in Phase 2; relay-wide presence in Phase 0c; machine sharing in Phase 3R; the P2P WebRTC transport in Phase 4; multi-machine fan-out in Phase 5.)
-
 ## Getting started
 
+Full walkthrough — prerequisites, relay enrolment, the desktop app, and what is known
+broken — is in **[docs/install.md](./docs/install.md)**. The short version:
+
 ```bash
-pnpm install          # Corepack provisions pnpm; Node 22+
-pnpm -r build         # build every package first — packages consume each other's built dist
-pnpm -r test          # run the suite (live-vendor/relay tests skipped without env)
+pnpm install                                # Node 22+, pnpm 11.5.2
+pnpm -r build                               # every package: they consume each other's built dist
+pnpm -r --workspace-concurrency=1 test      # serialise it, see below
 ```
 
-> Run `pnpm -r build` before `pnpm -r test`: downstream packages (transport, cli, client) import sibling packages from their built `dist`, so a stale build makes their tests fail against an old schema.
+If the build stops on `cadre-relay` with `'@prisma/client' has no exported member
+'PrismaClient'`, run `pnpm --filter cadre-relay prisma:generate` and build again.
+
+> Run `pnpm -r build` before anything else. Downstream packages — transport, cli, client —
+> import their siblings from `dist`, so a stale build makes the app behave like old code
+> and can make a test pass for the wrong reason.
+
+> Serialise the suite. Run unbounded, pnpm starts every package's tests at once and each
+> spawns a Vitest worker per core, which can kill Node's module loader *after* printing a
+> green summary. Making the bound the default is
+> [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26).
 
 Run the engine locally (two terminals):
 
@@ -86,19 +100,56 @@ node packages/cli/dist/bin.js spawn --vendor claude --permissions prompt
 Or drive the same daemon from the desktop GUI:
 
 ```bash
-pnpm --filter @cadre/client dev     # Vite dev server (browser)
+pnpm --filter @cadre/client dev     # Vite dev server on http://localhost:3000
 pnpm --filter @cadre/client tauri dev   # native window (needs the Rust toolchain)
 ```
 
 Spawning a real session needs the corresponding agent CLI/SDK and credentials installed; the test suite itself runs fully offline.
 
+## The CLI
+
+`cadre` is the whole control surface, and it carries the engine the desktop app spawns.
+This table mirrors the usage text in `packages/cli/src/cli.ts` — run any unrecognised
+command (or `cadre` with no arguments) to print it; there is no `--help`.
+
+| Command | What it does |
+| --- | --- |
+| `cadre --version` | `cadre <v> (protocol <v>, node <v>)` — the line to quote in a bug report. |
+| `cadre up [--port n] [--no-mirror] [--state-dir p]` | The daemon, in the foreground. |
+| `cadre daemon start\|stop\|restart\|status\|logs` | Detached daemon lifecycle. Every verb takes `--json`; `logs` takes `--lines` and `--follow`. **Nothing supervises a daemon started this way.** |
+| `cadre daemon enable\|disable` | Register (or remove) a per-user OS-login entry, no admin rights. What it promises differs per platform, and `status` reprints which you have. |
+| `cadre login <relay-url>` | Sign in as a human: approve the device code in the browser this opens. |
+| `cadre login <relay-url> --key <auth-key>` | Enrol **this machine** into the workspace the auth key was minted for. |
+| `cadre bindings` / `cadre logout --relay <url>` | List / remove this machine's relay bindings. |
+| `cadre ps [--url <relay-url>]` | Every machine you can reach and the sessions on it. |
+| `cadre attach <sessionId>` | Join a session already running, here or on another machine. |
+| `cadre spawn --vendor claude\|codex [--machine <id>] [--relay-only] …` | Start a session — locally, or on another machine via the relay. |
+| `cadre run claude [-- <claude args>]` | Launch the *real* Claude CLI under a daemon-owned terminal with yours attached, so the session is shared from its first byte. Needs a TTY. Claude only, on purpose. |
+| `cadre users` / `cadre share <machineId> <userId> [--role collaborator\|observer]` | Who else is on the relay, and giving one of them access to this machine. |
+
+Two commands that look available and are not:
+
+- **`cadre pair` is retired.** Pairing codes were replaced by workspace auth keys; the verb
+  survives only to print its own replacement.
+- **`cadre login <relay-url> <code>` is dead**, though it is still listed in the usage
+  text. It POSTs to a route the relay does not have, so it 404s —
+  [#22](https://github.com/AlayaCapybara/gear-cadre/issues/22). The two working enrolments
+  are the ones in the table above.
+
 ## Status & roadmap
 
-**Phases 1a, 1b, 2, 0 (0a + 0b + 0c), 3R (machine sharing over relay), 4 (P2P transport), and 5 (multi-machine fan-out) are complete** — see Packages above. The phased build plan (DESIGN.md §11) continues with SaaS hardening (6).
+**Phases 0 through 5 are complete** — the relay (0a/0b/0c), the engine and CLI (1a), the
+desktop GUI (1b), the read-only mirror and take-over (2), multi-human collaboration as 3R
+machine sharing over the relay (3), the WebRTC P2P transport (4), and multi-machine
+fan-out (5). See Packages above, and DESIGN.md §11 for the plan and its deferred items.
+Phase 6 — audit log, role enforcement, multi-tenancy, OIDC, encrypted transcript archival
+— is next.
 
 ## Contributing
 
-Commit conventions are documented in [CLAUDE.md](./CLAUDE.md) (Conventional Commits, with scopes drawn from the components above).
+[CONTRIBUTING.md](./CONTRIBUTING.md) covers setup, the component vocabulary, versioning,
+the project board, and commit conventions (Conventional Commits, scoped with the component
+names above). [CLAUDE.md](./CLAUDE.md) holds the extra conventions for agent-assisted work.
 
 ## License
 

@@ -1,0 +1,429 @@
+# Troubleshooting
+
+The failures that actually happen, with the command that tells you which one you have.
+
+> Every symptom and every command below was reproduced on the machine this page was
+> written on (Windows 11, Node 26.2.0) unless marked **`[unverified]`**. Where the exact
+> wording of a message is quoted, it is copied from a real run.
+>
+> `<angle brackets>` are placeholders — substitute before running.
+
+## The three commands to run first
+
+```sh
+cadre --version                # which build you are on
+cadre daemon status            # what the daemon is doing, and whether it agrees with you
+cadre daemon logs --lines 50   # why, add --follow to watch
+```
+
+`cadre daemon status` answers most of this page on its own. A healthy one:
+
+```
+running  ws://127.0.0.1:7878  pid 91988  port 7878
+  origin     started by the cli
+  versions   cadre 0.1.0  protocol 0.1.0  node v26.2.0
+  state dir  C:\Users\you\.cadre
+  log        C:\Users\you\.cadre\logs\daemon.log
+  vendors    claude, codex
+  bindings   (none)
+  autostart  disabled — `cadre daemon enable` starts the daemon at logon
+```
+
+(Captured on a scratch port and state dir so as not to disturb a real daemon; the port and
+paths are shown at their defaults.)
+
+Read `vendors` carefully: **it lists the adapters this build registered, not the agent
+CLIs you have installed.** A machine with no `codex` binary anywhere still says
+`vendors claude, codex`. See [the agent CLI section](#the-agent-cli-is-missing).
+
+---
+
+## The daemon will not start
+
+Every start failure is classified, and each one prints a `hint:` line and a distinct
+exit code. Run it in the foreground — `cadre up` — to see the failure directly rather
+than through a detached child.
+
+### Something else holds the port
+
+```
+$ cadre up --port 7996
+error: listen EADDRINUSE: address already in use 127.0.0.1:7996
+hint: Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.
+```
+
+Exit code 4. `cadre daemon status` names the offender, which is the more useful command
+of the two:
+
+```
+$ cadre daemon status --port 7996
+error: port 7996 is in use by pid 75976 (node), which is not a CADRE daemon
+```
+
+**Fix:** stop that pid, or move CADRE with `--port`. If the holder *is* a CADRE daemon,
+`status` reports it as `running` instead and there is nothing to fix — you already have
+one. Kill only the pid named; never bulk-kill `node`.
+
+### The engine is not built
+
+```
+error: CADRE's engine files are missing (expected <path>/dist/bin.js)
+hint: Reinstall CADRE, or run `pnpm -r build` in a development checkout.
+```
+
+**Fix:** `pnpm -r build`. Reproduced here by moving `packages/cli/dist/bin.js` aside.
+
+### A config file is corrupt
+
+A damaged `~/.cadre/bindings/*.json` or `~/.cadre/user.json` **stops the daemon** rather
+than being ignored. Both reproduced:
+
+```
+error: bindings/7d701e0c975e.json is invalid: relayUrl: Required
+hint: Fix or remove the offending file, then start the daemon again.
+
+error: user.json is invalid: publicKey: Required; secretKey: Required; displayName: Required
+hint: Fix or remove the offending file, then start the daemon again.
+```
+
+This is deliberate — silently skipping a broken binding used to make the relay stop
+working with no visible cause. **Fix:** repair the named file, or delete it and re-enrol.
+Which enrolment depends on which file: a binding comes back with
+`cadre login <relay-url> --key <auth-key>`, `user.json` with the device flow,
+`cadre login <relay-url>`.
+
+### Node is too old or not found
+
+```
+hint: Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.
+```
+
+The daemon needs Node ≥ 22; `CADRE_NODE` pins a specific executable when your PATH finds
+the wrong one. **`[unverified]`** — quoted from the hint table, not reproduced (this
+machine has only Node 26).
+
+### It says `starting` and never becomes `running`
+
+```
+starting  ws://127.0.0.1:7878  pid <n>
+it has not answered yet; re-run `cadre daemon status`, or `cadre daemon logs` to see why
+```
+
+**`[unverified]`** — wording quoted from `formatDaemonStatus`; this state was not
+provoked here. A detached daemon that dies during boot leaves the reason in the log rather
+than on your terminal. **Fix:** `cadre daemon logs --lines 50` and read what follows the
+last `=== start ===` banner. That banner, and the shutdown line after it, were confirmed
+to appear in the log and to stream under `--follow`.
+
+### It died and nothing brought it back
+
+Expected. A daemon started with `cadre daemon start` is **not supervised** — if it dies it
+stays dead. `cadre daemon enable` registers a per-user OS-login entry (no admin rights
+needed), and its output tells you exactly how much that promises on your platform:
+
+```
+$ cadre daemon enable
+login auto-start enabled (scheduled task CADRE\cadre-daemon)
+  restarts   Task Scheduler starts it at logon and retries a failed start, but nothing
+             restarts it if it dies later — weaker than launchd or systemd
+```
+
+macOS (launchd KeepAlive) and Linux (systemd `Restart=on-failure` with lingering) *do*
+restart a crashed daemon. Windows does not. `cadre daemon disable` removes the entry —
+verified here on Windows, including that the scheduled task is really gone afterwards.
+**`[unverified]`** for the macOS and Linux mechanisms, which are quoted from the same copy
+table the command prints.
+
+---
+
+## The relay is unreachable
+
+### At enrolment
+
+```
+$ cadre login http://127.0.0.1:9/nope --key <key>
+error: fetch failed
+```
+
+`fetch failed` is Node's, not CADRE's: DNS, connection refused, or TLS. **Fix:** check the
+URL, and that you can reach the relay at all:
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' "$RELAY_URL/machines"
+```
+
+- **`401`** — the relay is up and is refusing you for lack of a token. This is the healthy
+  answer, and the one measured here.
+- **`000`, a hang, or a TLS error** — a network problem: DNS, firewall, proxy, or the
+  wrong host.
+- **`404` or an HTML page** — something answered, but it is not a CADRE relay at that path.
+  Usually a wrong base URL, or a reverse proxy routing elsewhere.
+- **`5xx`** — the relay is up and broken; ask its operator for the logs.
+
+Enrolment failures that *did* reach the relay quote its status code instead:
+
+```
+error: enroll failed (400): invalid auth key
+```
+
+— the key is expired, revoked, or out of uses. Ask for a fresh one.
+
+### After enrolment: the machine never appears
+
+This is the quiet one. **A daemon whose relay is down starts normally and looks healthy.**
+`cadre daemon status` still lists the binding, because a binding is a stored intention,
+not a live connection:
+
+```
+  bindings   cmsromrv60005qz6t38qu4qvz@http://127.0.0.1:8799
+```
+
+The failure is only in the log:
+
+```
+$ cadre daemon logs --lines 20
+2026-08-13T15:40:14.703Z ERROR cadred relay forwarder 7d701e0c975e failed: fetch failed
+```
+
+**Fix:** bring the relay back, then `cadre daemon restart`. If the relay moved, remove the
+stale binding with `cadre logout --relay <old-url>` and `cadre login` against the new one.
+
+### The sign-in page 404s
+
+`cadre login <relay-url>` opens `<relay>/device`. Two ways that page is missing, both
+observed:
+
+- **The relay has no browser bundle.** Everything except the browser pages keeps working;
+  `GET /` and `GET /device` return 404 (both reproduced against the dev stack here).
+  Confirm from the relay's boot log, which either says
+  `no web bundle at <path>; serving API only (/, /login, /device will 404)` or — if
+  `WEB_ROOT` points at a directory that exists but is empty, which is what the dev stack
+  does — `serving web bundle from <path>` while the pages 404 anyway.
+  `deploy/docker-compose.dev.yml` is deliberately like this; the production image builds
+  the bundle. **Fix (operator):** deploy the image that builds `@cadre/relay-web`, and
+  leave `WEB_ROOT` at its default.
+- **`WEB_BASE_URL` is unset on the relay,** so the device URL is built as
+  `http://localhost:<port>/device` and your browser opens *your own* machine.
+  **Fix (operator):** set `WEB_BASE_URL` to the relay's public URL.
+
+### `not logged in`, and the hint is wrong
+
+```
+$ cadre ps
+error: not logged in - run `cadre login <relay-url> <code>` first
+```
+
+The command it names **does not work** — it POSTs to `/enroll/user`, which the relay does
+not implement, so it 404s
+([#22](https://github.com/AlayaCapybara/gear-cadre/issues/22)). The same dead form is
+still printed in `cadre`'s usage text. **Fix:** use the device flow, `cadre login <relay-url>`
+with no code. `cadre pair` is retired too; it prints its own replacement.
+
+---
+
+## WebRTC is blocked, and everything is on the relay floor
+
+This is a slowdown, not an outage. CADRE prefers **direct WebRTC → TURN WebRTC →
+socket.io through the relay**, and the floor is a supported mode: sessions keep working,
+frames just take the long way.
+
+**Diagnostic:** the transport chip in the desktop app's top bar, beside the daemon URL. It
+reads **Direct** (a local daemon over loopback), **P2P** (a WebRTC data channel is open),
+or **Relay** (the socket floor). There is **no CLI equivalent** — no `cadre` command
+reports the data path, so this is the one question you cannot answer from a terminal.
+
+If it says `Relay` when you expect `P2P`:
+
+1. **Check you did not ask for it.** The chip adds `relay-only` when the privacy mode is
+   on — the Relay-only switch in the app, `--relay-only` on `cadre spawn`/`cadre attach`,
+   or `CADRE_RELAY_ONLY` set machine-wide. That is a setting, not a fault.
+2. **Check the native WebRTC binding loaded.** The Node side needs `node-datachannel`; if
+   it fails to import, the CLI silently stays on the floor by design. Verify from the CLI
+   package directory:
+   ```sh
+   $ node -e "import('@cadre/transport/webrtc-node').then(m=>console.log('ok',typeof m.createNodePeer)).catch(e=>console.log('FAILED',e.message))"
+   ok function
+   ```
+   `FAILED` means the native build is missing — reinstall with build scripts allowed.
+   (The browser/webview side uses the platform's own `RTCPeerConnection` and cannot fail
+   this way.)
+3. **Check the relay issues TURN credentials.** `GET /ice-servers` on the relay must
+   return STUN and TURN entries; a relay with no `TURN_SECRET` configured cannot help two
+   peers behind symmetric NATs, and both fall back. **`[unverified]`** — needs a relay with
+   TURN configured, which was not available here.
+4. **Check the network.** UDP/3478 and the coturn relay range must be open. TURN over
+   TCP/TLS:443 ships commented out in `deploy/coturn/turnserver.conf` and is documented as
+   configured-but-untested (DESIGN.md §11).
+
+Nothing here is urgent unless throughput matters: the floor carries the same encrypted
+frames, and the relay cannot read them either way.
+
+---
+
+## The agent CLI is missing
+
+**`vendors claude, codex` in `cadre daemon status` does not mean both are installed.**
+That line lists adapters the build registered, which is unconditional. The failure surfaces
+only when you spawn:
+
+```
+$ cadre spawn --vendor codex --permissions deny
+✖ CADRE_CODEX_PATH points at C:/nope/codex.exe, which is not an executable file.
+  Correct it, or unset CADRE_CODEX_PATH to search PATH instead.
+```
+
+With nothing configured and nothing on PATH, the message names the install page instead
+(quoted from `packages/adapter/src/*/executable.ts`; only the override failure above was
+reproduced here):
+
+- `Codex CLI was not found on PATH (looked for codex.exe). Install Codex
+  (https://developers.openai.com/codex/cli/), or set CADRE_CODEX_PATH to the full path of
+  the executable.`
+- `Claude Code was not found on PATH (looked for claude.exe), and <sdk package> has no
+  bundled binary here. Install Claude Code
+  (https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the
+  full path of the executable.`
+
+Note the second clause: **the Claude Agent SDK usually ships its own binary**, so Claude
+sessions often work with no `claude` on PATH at all. Codex has no such fallback — it needs
+a real `codex` executable.
+
+**Windows shims are a distinct failure.** If the only thing on PATH is a `.cmd`/`.bat`
+wrapper, CADRE refuses it rather than pretending (also quoted from the resolver, not
+reproduced):
+
+> `The only Codex CLI on PATH is …\codex.cmd, a shim CADRE cannot launch directly (Node
+> refuses to spawn a .cmd without a shell). Install the native build …, or set
+> CADRE_CODEX_PATH to the executable the shim invokes.`
+
+**Fix:** install the vendor CLI, or point `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` at an
+absolute path to a real executable. **Set it for the daemon's environment, not your
+shell's** — the adapter runs inside the daemon, so a variable exported after the daemon
+started has no effect. Restart the daemon after changing it.
+
+A related boot-time warning, printed once, is not about a missing CLI:
+
+```
+[cadre] terminal (pty) mode is unavailable on this installation: <reason>
+```
+
+That is `node-pty` failing to load. SDK sessions still work; `cadre run` and PTY-mode
+sessions do not.
+
+---
+
+## A stale build makes the app behave like old code
+
+The trap that costs the most time, because nothing reports an error — the app simply acts
+like the code you replaced.
+
+**Why it happens:** the desktop client resolves `@cadre/protocol` (and `cadred`,
+`@cadre/transport`) through their package `exports`, which point at **`dist`**:
+
+```json
+"exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } }
+```
+
+Meanwhile `pnpm dev:daemon` runs the daemon from **`src`** via `tsx` with a tsconfig that
+maps those same packages to their source. So after a `git pull` or a branch switch, the
+daemon can be running new code while the app is running the last build — and vice versa.
+Tests are affected the same way, which is worse: a verification pass can go green against
+code you did not write.
+
+**Symptoms:** a field you just added is missing from an event; a fix works from the CLI but
+not in the app; a client test passes that has no business passing; the app rejects a
+message the daemon just sent.
+
+**Diagnostics:**
+
+```sh
+cadre --version        # the CLI/engine build
+cadre daemon status    # the running daemon's own versions line
+```
+
+`status` prints `versions   cadre <v>  protocol <v>  node <v>` from the daemon itself, and
+adds one extra line when the running daemon's protocol version differs from the build that
+asked — `warning` if the two are still compatible, `refusing` if they are not:
+
+```
+  warning    this daemon speaks protocol <a>; this build expects <b> — restart it to match
+```
+
+**`[unverified]`** — the skew wording is quoted from `formatDaemonStatus`; producing a real
+mismatch needs two builds and was not done here. The `versions` line itself is verified,
+and is the thing to compare against `cadre --version`.
+
+**Fix, and the habit worth forming:**
+
+```sh
+pnpm -r build          # after every pull, branch switch, or protocol change
+cadre daemon restart   # a running daemon keeps the code it started with
+```
+
+Restarting matters as much as rebuilding: rebuilding `dist` under a live daemon changes
+nothing until it re-executes.
+
+---
+
+## The test suite
+
+Run it serialised:
+
+```sh
+pnpm -r --workspace-concurrency=1 test
+```
+
+**Unbounded, it can crash Node's module loader** — pnpm starts every package's suite at
+once and each spawns a Vitest worker per core. The crash lands in Node's ESM/CJS
+translation path, not in a test, so the run dies *after* printing a green summary
+(`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal`, or an access violation reported as
+exit `3221225477`). Making the flag the default is
+[#26](https://github.com/AlayaCapybara/gear-cadre/pull/26).
+
+Two more things that look like regressions and are not:
+
+- **`src/vcs/git-provider.conformance.test.ts` fails with `EBADF: bad file descriptor,
+  close`** and passes when re-run on its own. Observed here; a Windows filesystem flake.
+- **`packages/relay` and `DATABASE_URL`.** With it *unset*, 46 of the relay's 333 tests are
+  **skipped** and the suite is green — that is fine. With it set to the *wrong* password,
+  those same 46 **fail**, which looks like a regression and is not. Measured both ways
+  here. The compose Postgres is `postgresql://cadre:<pw>@127.0.0.1:15433/cadre`; the
+  password lives in `deploy/`.
+
+And **build before you trust a test** — see the stale-build section above.
+
+---
+
+## The relay itself
+
+For an operator with shell access to the relay host. Reference: `deploy/README.md`.
+
+```sh
+docker compose logs -f relay
+# --no-log-prefix, or the "relay  | " prefix makes every line invalid JSON
+docker compose logs --no-log-prefix relay | jq 'select(.reqId=="<id from the user>")'
+```
+
+One JSON record per line, two per request (`incoming request`, `request completed`).
+`RELAY_LOG_LEVEL` sets the level (`fatal`…`trace`, `silent`; default `info` — request
+lines are `info`, so `warn` keeps only problems). Every response carries an
+`x-request-id` header holding the same value as the `reqId` in the log, so a bug report
+can quote one string that finds the request. **`[unverified]`** — the relay reachable from
+here predates that change and sends no such header.
+
+Secrets are never logged: bodies and headers are not serialised, query values are redacted
+unless allowlisted, and `packages/relay/src/logging.test.ts` fails if a password, token,
+auth key or ciphertext appears anywhere in the output. The one gap is free text an
+exception already built — `err.message` and `err.stack` are logged verbatim, so relay code
+must never interpolate a credential into an `Error`.
+
+---
+
+## Still stuck
+
+Open an issue with:
+
+- `cadre --version` output,
+- `cadre daemon status` output,
+- the last 50 lines of `cadre daemon logs`,
+- and the relay's `x-request-id` if a relay request was involved.
