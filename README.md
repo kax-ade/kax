@@ -66,6 +66,11 @@ published to a registry — see [install](./docs/install.md)):
 
 ## Getting started
 
+**Node.js 22 or newer is a requirement, not just a build dependency.** No runtime is bundled: the
+desktop app runs its engine on the Node it finds on your machine (`CADRE_NODE`, then `PATH`, then
+the usual version-manager locations), and refuses with a named version and an override rather than
+starting on anything older. Set `CADRE_NODE` to an absolute path to a `node` executable to pin one.
+
 Full walkthrough — prerequisites, relay enrolment, the desktop app, and what is known
 broken — is in **[docs/install.md](./docs/install.md)**. The short version:
 

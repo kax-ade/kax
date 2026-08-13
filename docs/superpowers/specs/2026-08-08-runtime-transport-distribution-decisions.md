@@ -150,6 +150,65 @@ Supporting measurements: `node.exe` 94.4 MB → **34.9 MB gzip -9**; our daemon 
 
 **Never measured:** a packaged Tauri installer. Every number above is a component, not an artifact.
 
+### 4.1 Re-opened and re-closed: bundling Node with the desktop app (issue #9)
+
+The desktop app used to spawn bare `"node"` and let `PATH` answer, which on a machine with no Node
+produced `could not run the engine (node): …(os error 2)` under the unclassified `unknown` kind, and
+on a machine with an *old* Node produced a successful spawn and whatever that interpreter made of an
+ESM bundle targeting `node22`. Neither names Node, a version, or an action. The question was whether
+to fix that by shipping a runtime.
+
+**Decision: do not bundle. Gate and refuse, in the app, before anything is spawned.** This is
+bundled-daemon design D7 / §4.1(a) unchanged; what follows is the evidence re-measured against the
+runtime actually in use rather than the one the table above was built from.
+
+| | measured, this machine, 2026-08-13 |
+|---|---|
+| `node.exe` v26.2.0 x64 | **99,035,464 B (94.4 MiB)** |
+| the same, `gzip -9` | **37,721,394 B (36.0 MiB)** |
+| against the §4 install / compressed baseline | ~115 MB → **~209 MB**; ~50 MB → **~86 MB** |
+| the whole packaged engine it would be shipped beside | `dist-engine/cadre.js` **2.77 MB** + `node-datachannel` **6.8 MB** |
+
+So a bundled runtime is not a component of the install, it *is* the install — 1.8× on disk, 1.7×
+over the wire, to carry something 34× the size of the code it runs.
+
+Three arguments that might have overridden that, and why none does:
+
+1. **Native-addon ABI is not a reason.** `node-datachannel@0.27.0` declares
+   `binary.napi_versions: [8]` — a Node-API addon, ABI-stable across majors — so a bundled Node 22
+   and a system Node 26 are equally compatible with it. Verified rather than inferred: the packaged
+   `dist-engine` tree loads it under this machine's Node 26.2.0 and constructs a live
+   `PeerConnection`.
+2. **Node SEA does not shrink it.** §4.1(4): SEA ships the same runtime *and* resolves no
+   non-builtin modules at runtime, so `node-datachannel` still has to sit on disk beside the binary.
+   It buys a single file, not a smaller one.
+3. **It would not make the app self-contained anyway.** CADRE exists to drive Claude Code and Codex,
+   which are user-installed by construction (§6.3 — that is also why the 271.8 MB `claude.exe`
+   appears in no column). Bundling Node removes one prerequisite from a list that cannot be emptied,
+   at the largest per-platform cost on it, while §4's own ordering conclusion — *the largest term
+   was never Node* — still holds.
+
+**What the refusal owes in exchange**, and now pays: `packages/client/src-tauri/src/node.rs`
+implements §4.2's resolution order (`CADRE_NODE` → `runtime.json` → `PATH` → platform well-known
+locations), the 3 s per-candidate probe and the `major ≥ 22` gate on the *app* side, because nothing
+runs before it — an engine that cannot be started cannot report why. Failure is emitted as the §7.9
+`{ error: { kind, message, hint } }` body with `kind` of `node-missing` or `node-too-old`, which is
+the contract `daemonStatusFromError` already parses, so it renders as §8.4's copy in the panel the
+window opens on. The resolved path is then passed to the engine as `CADRE_NODE`, so the app and the
+daemon it starts cannot land on different runtimes. The gate constant is held to root
+`engines.node` and to the CLI's `MIN_NODE_MAJOR`, and the hint copy to `errors.ts`, by tests that
+read those files.
+
+One difference from the CLI's copy of §4.2, and it is deliberate: the app resolves on *every*
+`cadre_exec`, which it polls every 10 s, so the last good path is remembered for the process and
+re-probed rather than re-searched — one `node --version` (17–26 ms measured) in the steady state,
+falling back to the full search the moment that path stops answering. `runtime.json` is still
+written by the engine alone; two writers of one cache is how the two halves would come to disagree
+about what it means.
+
+**Revisit when** "the user has no Node" is a real complaint rather than a hypothetical — §4.4's
+fast-follow B, still exactly one function (`resolveEngineCommand`) plus a per-platform build matrix.
+
 ---
 
 ## 5. The Rust daemon (D4)

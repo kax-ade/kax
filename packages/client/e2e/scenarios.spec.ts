@@ -516,6 +516,17 @@ test("a start with no Node reports the engine's reason and hint, and offers no s
   await expect(page.getByLabel("start daemon")).toHaveCount(0);
 });
 
+test("a Node below the gate is refused on open, naming the version found and the one required", async ({ page }) => {
+  await gotoScenario(page, "daemon-error-node-too-old");
+
+  // Nothing is clicked: this is the state the window opens in on a machine whose Node is too old.
+  const failure = page.getByLabel("daemon failure");
+  await expect(failure).toContainText("Found Node v18.20.4");
+  await expect(failure).toContainText("CADRE needs Node.js 22 or newer");
+  await expect(failure).toContainText("Upgrade to Node.js 22 or newer");
+  await expect(page.getByLabel("start daemon")).toHaveCount(0);
+});
+
 test("a port held by a stranger names it and offers a port change, never a start", async ({ page }) => {
   await gotoScenario(page, "daemon-error-port-in-use");
 
