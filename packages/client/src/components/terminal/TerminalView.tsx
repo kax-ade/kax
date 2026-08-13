@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
+import { useShallow } from "zustand/react/shallow";
+import { terminalAvailability } from "../SpawnModeChoice.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { SendFailureNotice } from "../SendFailureNotice.js";
 import { TerminalFocusHint, useTerminalFocusEscape } from "./focusEscape.js";
@@ -71,6 +73,28 @@ export function TerminalView({
   const state = useSessionState((s) => s.sessions.get(sessionId)?.state);
   const occupant = useSessionState((s) => s.sessions.get(sessionId)?.occupant);
   const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
+  /**
+   * Whether a terminal can exist for this session at all - not a state of the session, and the one
+   * reason on this pane that no action of the reader's can change.
+   *
+   * It has to be checked *before* the state, because the sentence the state produces is a promise:
+   * a `dead` conversation was told "Opening a terminal resumes it here, in place", which for Codex
+   * is simply false - there is no PTY adapter to resume it into, so the daemon refuses and this pane
+   * waits for a terminal that is never coming. The liveness design §7 requires the gap to be
+   * reported rather than hidden, and this is the surface a reader is looking at when it bites.
+   *
+   * The same derivation `SessionPanel` and the spawn surface use, so the pane that offers the
+   * terminal and the pane that waits for one cannot disagree - and so a daemon that *does* advertise
+   * a PTY adapter for a vendor this client's constant does not know about is believed.
+   */
+  const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
+  const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
+  const machineAdapters = useSessionState(
+    useShallow((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.adapters)),
+  );
+  const terminal = vendor === undefined
+    ? { supported: true as const }
+    : terminalAvailability(machineAdapters, vendor);
   const themeId = useSessionState((s) => s.themeId);
   const themeMode = useSessionState((s) => s.themeMode);
   const userId = useSessionState(selectViewerUserId);
@@ -490,22 +514,37 @@ export function TerminalView({
           <p aria-label="terminal pending" className="absolute max-w-md text-center text-xs text-muted-foreground">
             {!noTerminal
               ? "Waiting for the terminal…"
+              /*
+                An ended session first, because "has ended" is the whole answer and outranks how it
+                would have run. Then the vendor, above every `state` arm: those describe what it
+                *would take* to get a terminal here ("take it over", "opening a terminal resumes it
+                in place"), and for a vendor with no PTY adapter each of them is a route that does
+                not exist. Modal rather than present tense - "can only be run as" - so the sentence
+                stays true of a conversation that is not running at all.
+              */
               : status !== undefined && status !== "running"
                 ? "This session has ended, so there is no terminal to attach to."
-                : state !== undefined && state !== "alive"
-                  // No binding, therefore no mode - the case that used to print "the agent is in
-                  // mirror mode", which named a mode that was really the absence of one.
-                  ? state === "occupied"
-                    // An occupant CADRE cannot identify must not be described as one it can - but
-                    // both branches say something *was found*, because with `unknown` collapsed
-                    // into `dead`, `occupied` never means "not sure".
-                    ? occupant?.kind === "unnamed"
-                      ? "CADRE found a process holding this conversation but cannot tell which one, so it has not attached a terminal."
-                      : "Something outside CADRE is running this session, so this terminal is not CADRE's to attach to. Take it over to run it here."
-                    : "Nothing is running this conversation. Opening a terminal resumes it here, in place."
-                  : mode === undefined
-                    ? "This daemon does not report how a session is being run, so it has no terminal."
-                    : `Not running in a terminal yet - the agent is in ${mode} mode. This view fills in once it is.`}
+                : !terminal.supported
+                  // Two reasons, and only one of them is worth moving machines over - the same
+                  // split `SessionPanel` and `SpawnModeChoice` draw, said once more here because
+                  // this pane is where a reader ends up when they did not read either.
+                  ? terminal.reason === "machine"
+                    ? `This machine's daemon advertises no ${vendor} terminal adapter - usually because node-pty failed to load there - so it will not attach a terminal. Another machine may still offer one.`
+                    : `CADRE has no terminal adapter for ${vendor}, so this conversation can only be run as a chat binding - here or on any other machine. Nothing will attach a terminal to it.`
+                  : state !== undefined && state !== "alive"
+                    // No binding, therefore no mode - the case that used to print "the agent is in
+                    // mirror mode", which named a mode that was really the absence of one.
+                    ? state === "occupied"
+                      // An occupant CADRE cannot identify must not be described as one it can - but
+                      // both branches say something *was found*, because with `unknown` collapsed
+                      // into `dead`, `occupied` never means "not sure".
+                      ? occupant?.kind === "unnamed"
+                        ? "CADRE found a process holding this conversation but cannot tell which one, so it has not attached a terminal."
+                        : "Something outside CADRE is running this session, so this terminal is not CADRE's to attach to. Take it over to run it here."
+                      : "Nothing is running this conversation. Opening a terminal resumes it here, in place."
+                    : mode === undefined
+                      ? "This daemon does not report how a session is being run, so it has no terminal."
+                      : `Not running in a terminal yet - the agent is in ${mode} mode. This view fills in once it is.`}
           </p>
         ) : null}
         {sinkError !== undefined ? (

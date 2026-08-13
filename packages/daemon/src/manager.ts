@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
 import type { AgentAdapter, AgentSession } from "@cadre/adapter";
-import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionOccupant, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionState, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
-import { endpointEnv, isTerminalReportOnly, mcpNames, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds } from "@cadre/protocol";
+import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, ModeRefusal, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionErrorData, SessionOccupant, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionState, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
+import { endpointEnv, isTerminalReportOnly, mcpNames, modeRefusal, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";
 import { decodePtyInput, PtyBridge } from "./pty/bridge.js";
@@ -2007,8 +2007,30 @@ export class SessionManager {
       sessionId,
       seq: OUT_OF_BAND_SEQ,
       ts: this.now(),
-      event: { kind: "error", data: { message } },
+      event: { kind: "error", data: { message } satisfies SessionErrorData },
       ...(answers === undefined ? {} : { requestId: answers }),
+    });
+  }
+
+  /**
+   * A refusal that carries its reason as data as well as prose (`SessionErrorData.denied`).
+   *
+   * Separate from {@link replyError} because most refusals are *failures* — a git command that
+   * returned non-zero, a session id nobody knows — and inventing a reason code for those would put a
+   * vocabulary on the wire that means nothing. This is for the ones where the daemon knows *which
+   * kind* of no it is saying, and where a client must be able to tell a permanent boundary from a
+   * transient one without matching on English.
+   */
+  private replyRefusal(ctx: ReplyContext, sessionId: string, refusal: { reason: string; message: string }): void {
+    ctx.reply({
+      type: "session.event",
+      sessionId,
+      seq: OUT_OF_BAND_SEQ,
+      ts: this.now(),
+      event: {
+        kind: "error",
+        data: { message: refusal.message, denied: refusal.reason } satisfies SessionErrorData,
+      },
     });
   }
 
@@ -2363,20 +2385,24 @@ export class SessionManager {
       return;
     }
     const mode = opts.mode ?? "sdk";
-    // Codex has no PTY adapter, so a Codex conversation cannot be awakened into a terminal (§7).
-    // Reported rather than hidden, and reported as a per-vendor fact rather than as a generic
-    // refusal, because the session *can* still be awakened into an SDK binding.
+    /**
+     * Codex has no PTY adapter, so a Codex conversation cannot be awakened into a terminal — the
+     * per-vendor gap the liveness design §7 requires to "be reported, not hidden".
+     *
+     * **Reported as a boundary, and reported by the same words the rebind path uses.** The sentence
+     * that stood here was hand-written and said "on this daemon", which is the one thing that is not
+     * true of it: no daemon anywhere has a codex terminal adapter, so a reader who acts on it retries
+     * or moves machines and gets the identical refusal. {@link modeRefusal} carries the distinction,
+     * and `replyRefusal` carries the reason as data so a client can state the limitation up front
+     * instead of discovering it after opening a terminal pane that will never fill in.
+     *
+     * It stays a refusal of *this mode* rather than of the awakening: the conversation can still be
+     * woken into an SDK binding, which is what typing into it does.
+     */
     const adapter = this.registry.resolveForMode(summary.vendor, mode)
       ?? (mode === "sdk" ? this.registry.resolve(summary.vendor) : undefined);
     if (!adapter) {
-      this.replyError(
-        ctx,
-        sessionId,
-        `${summary.vendor} cannot be woken into ${mode} mode on this daemon`
-        + (summary.vendor === "codex" && mode === "pty"
-          ? " — codex has no terminal adapter, so this conversation can only be woken as a chat binding"
-          : ""),
-      );
+      this.replyRefusal(ctx, sessionId, modeRefusal(summary.vendor, mode, this.registry.modesFor(summary.vendor)));
       return;
     }
     const bindingId = bindingIdOf(ctx) ?? this.sessionBindings.get(sessionId);
@@ -2581,7 +2607,7 @@ export class SessionManager {
     // recording them.
     const modeError = this.modeUnavailable(to.mode, live.binding.vendor, live.args);
     if (modeError !== null) {
-      this.replyError(ctx, sessionId, modeError);
+      this.replyRefusal(ctx, sessionId, modeError);
       return;
     }
     // The reserved vendor-flag namespace again, at the other surface that builds a command line.
@@ -2808,12 +2834,19 @@ export class SessionManager {
    * `(vendor, mode)`:
    * resolving by `(vendor, adapterId)` and then checking the mode afterwards answers "no" for a
    * daemon that has a pty adapter, because a conversation bound in `sdk` mode names no adapter at all.
+   *
+   * **The refusal is built in the protocol, not here**, so that this and {@link awaken} — the two
+   * paths one "Terminal" click can take, depending only on whether anything is currently executing
+   * the conversation — cannot answer the same question two different ways. It is also what separates
+   * "no adapter loaded on this machine" from "CADRE has none for this vendor at all", which used to
+   * be one sentence covering both: a Codex conversation was told `mode pty has no adapter on this
+   * daemon`, which reads as a broken install and sends the reader to retry on another machine.
    */
-  private modeUnavailable(mode: SessionMode | undefined, vendor: Vendor, args: Record<string, unknown>): string | null {
+  private modeUnavailable(mode: SessionMode | undefined, vendor: Vendor, args: Record<string, unknown>): ModeRefusal | null {
     if (mode === undefined) return null;
     const adapterId = typeof args.adapterId === "string" ? args.adapterId : undefined;
     if (this.registry.resolveForMode(vendor, mode, adapterId) !== undefined) return null;
-    return `mode ${mode} has no adapter on this daemon`;
+    return modeRefusal(vendor, mode, this.registry.modesFor(vendor));
   }
 
   /**

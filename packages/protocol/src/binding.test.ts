@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   BindingChangedData, MachineCapability, McpServerConfig, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
-  SpawnArgs, advertisesMode, endpointEnv, maxTier, mcpNames, rebindTier, redactEndpoint,
-  reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds,
+  SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
+  rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
+  reservedSpawnArgRefusal, tierExceeds, vendorCanRunMode,
   type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
@@ -336,5 +337,42 @@ describe("session.spawn correlation", () => {
     const withId = ClientCommand.parse({ ...base, requestId: "req-1" });
     expect(withId).toMatchObject({ type: "session.spawn", requestId: "req-1" });
     expect(ClientCommand.parse(base)).not.toHaveProperty("requestId");
+  });
+});
+
+/**
+ * The per-vendor terminal boundary, and the refusal that has to state it.
+ *
+ * §7 of the session-liveness design lists "Codex has no PTY adapter, so a Codex session cannot be
+ * awakened into a terminal" as a real per-vendor difference that "must be reported, not hidden". It
+ * was reported as `mode pty has no adapter on this daemon` - which names the daemon, and so tells a
+ * reader to retry, restart, or try another machine. Every one of those gets the same answer.
+ */
+describe("which vendors can run in a terminal", () => {
+  it("keeps the fact in one place, so no surface can promise what the daemon refuses", () => {
+    expect(vendorCanRunMode("claude", "pty")).toBe(true);
+    expect(vendorCanRunMode("codex", "pty")).toBe(false);
+    expect(TERMINAL_CAPABLE_VENDORS).toEqual(["claude"]);
+    // Both run under an SDK adapter, and neither implements `acp` (design §6).
+    expect(vendorCanRunMode("codex", "sdk")).toBe(true);
+    expect(vendorCanRunMode("claude", "acp")).toBe(false);
+  });
+
+  it("says a codex terminal is CADRE's boundary, and names what it can be instead", () => {
+    const refusal = modeRefusal("codex", "pty", ["sdk"]);
+    expect(refusal.reason).toBe("vendor-has-no-adapter");
+    expect(refusal.message).toMatch(/no terminal adapter for codex/i);
+    expect(refusal.message).toMatch(/chat \(sdk\) binding/);
+    // The one thing it must not say: no daemon anywhere has this adapter.
+    expect(refusal.message).not.toMatch(/on this daemon/);
+  });
+
+  it("says a missing claude pty adapter is this install's, which another machine may not share", () => {
+    // The distinction is the point of the two reasons: one is permanent everywhere, the other is a
+    // `node-pty` that failed to load here.
+    const refusal = modeRefusal("claude", "pty", ["sdk"]);
+    expect(refusal.reason).toBe("not-registered-here");
+    expect(refusal.message).toMatch(/on this daemon/);
+    expect(refusal.message).toMatch(/another machine may offer one/);
   });
 });
