@@ -320,7 +320,8 @@ interface SessionPaneApi {
     snapshot: LayoutSnapshot,
     guards: RestoreGuards,
   ): Promise<{ latent: TabRecord[]; degradedFlat: boolean }>;
-  closeAllEditors(): Promise<void>;
+  /** True when every editor closed — the platform close is vetoable (e.g. a dirty-file prompt). */
+  closeAllEditors(): Promise<boolean>;
   hasDirtyEditors(): boolean;
   /** True when everything saved. */
   saveAllEditors(): Promise<boolean>;
@@ -338,7 +339,7 @@ const INERT: SessionPaneApi = {
   isSessionDirty: () => false,
   captureLayout: async () => undefined,
   restoreLayout: async () => ({ latent: [], degradedFlat: false }),
-  closeAllEditors: async () => {},
+  closeAllEditors: async () => true,
   hasDirtyEditors: () => false,
   saveAllEditors: async () => true,
   dispose: () => {},
@@ -915,9 +916,14 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         return { latent, degradedFlat };
       },
       async closeAllEditors() {
+        // The group-level close returns whether it completed — a veto (dirty-file
+        // prompt answered "cancel") leaves tabs alive. Report the AND so callers
+        // can tell a clean teardown from a survivor instead of assuming success.
+        let allClosed = true;
         for (const group of [...groupsService.groups]) {
-          await group.closeAllEditors();
+          allClosed = (await group.closeAllEditors()) && allClosed;
         }
+        return allClosed;
       },
       hasDirtyEditors() {
         return groupsService.groups.some((group) => group.editors.some((editor) => editor.isDirty()));
@@ -984,7 +990,8 @@ export async function restoreWorkbenchLayout(
   return (await initSessionPanes()).restoreLayout(snapshot, guards);
 }
 
-export async function closeAllWorkbenchEditors(): Promise<void> {
+/** Close every editor in every group. Resolves `true` only if nothing vetoed the close. */
+export async function closeAllWorkbenchEditors(): Promise<boolean> {
   return (await initSessionPanes()).closeAllEditors();
 }
 
