@@ -8,6 +8,8 @@ import {
   tabIdentity,
   mergeLatent,
   type LayoutSnapshot,
+  type GeometryNode,
+  type TabRecord,
 } from "./layoutSnapshot.js";
 
 const snapshot = (overrides: Partial<LayoutSnapshot> = {}): LayoutSnapshot => ({
@@ -130,6 +132,76 @@ describe("validateSnapshot", () => {
       groups: [{ tabs: [{ kind: "hologram", payload: { x: 1 } }], active: 0 }],
     });
     expect(validateSnapshot(withUnknown).kind).toBe("ok");
+  });
+
+  it("rejects nodes:[null] and nested null nodes without throwing", () => {
+    const nullNode = snapshot({ geometry: { orientation: "horizontal", nodes: [null as unknown as GeometryNode] } });
+    expect(validateSnapshot(nullNode).kind).toBe("invalid");
+
+    const nestedNullNode = snapshot({
+      geometry: {
+        orientation: "horizontal",
+        nodes: [{ fraction: 0.5, nodes: [{ fraction: 1 }, null as unknown as GeometryNode] }],
+      },
+    });
+    expect(validateSnapshot(nestedNullNode).kind).toBe("invalid");
+  });
+
+  it("rejects latent entries that are not proper tab objects", () => {
+    expect(validateSnapshot(snapshot({ latent: [null] as unknown as TabRecord[] })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ latent: [42] as unknown as TabRecord[] })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ latent: [{ noKind: "x" }] as unknown as TabRecord[] })).kind).toBe("invalid");
+  });
+
+  it("rejects tabs:[null] in groups", () => {
+    const bad = snapshot({ groups: [{ tabs: [null] as unknown as TabRecord[], active: 0 }] });
+    expect(validateSnapshot(bad).kind).toBe("invalid");
+  });
+
+  it("rejects pathologically deep node trees (depth > 32)", () => {
+    let deep: GeometryNode = { fraction: 1 };
+    for (let i = 0; i < 33; i++) {
+      deep = { fraction: 1, nodes: [deep] };
+    }
+    const deepSnap = snapshot({ geometry: { orientation: "horizontal", nodes: [deep] } });
+    expect(validateSnapshot(deepSnap).kind).toBe("invalid");
+  });
+
+  it("rejects non-integer or negative activeGroup/maximizedGroup", () => {
+    expect(validateSnapshot(snapshot({ activeGroup: 0.5 })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ activeGroup: -1 })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ activeGroup: Number.NaN })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ maximizedGroup: 0.5 })).kind).toBe("invalid");
+    expect(validateSnapshot(snapshot({ maximizedGroup: -1 })).kind).toBe("invalid");
+  });
+
+  it("rejects non-integer or negative group.active", () => {
+    const bad1 = snapshot({ groups: [{ tabs: [{ kind: "file", machineId: "m-1", path: "/a.ts", pinned: false }], active: 0.5 }] });
+    expect(validateSnapshot(bad1).kind).toBe("invalid");
+
+    const bad2 = snapshot({ groups: [{ tabs: [{ kind: "file", machineId: "m-1", path: "/a.ts", pinned: false }], active: -1 }] });
+    expect(validateSnapshot(bad2).kind).toBe("invalid");
+  });
+
+  it("rejects mixed sized/unsized siblings (normalizeGeometry returns null)", () => {
+    const mixed = snapshot({
+      geometry: { orientation: "horizontal", nodes: [{ fraction: 0.6 }, { fraction: 0.4 }] },
+    });
+    // Create a snapshot with mixed sized/unsized that would fail validation
+    const raw = { orientation: 0, groups: [{ size: 600 }, {}] };
+    // This should be caught by normalizeGeometry returning null, which fails validation
+    const result = normalizeGeometry(raw);
+    expect(result).toBeNull();
+  });
+
+  it("rejects negative sizes in normalizeGeometry", () => {
+    const raw = { orientation: 0, groups: [{ size: -100 }, { size: 200 }] };
+    expect(normalizeGeometry(raw)).toBeNull();
+  });
+
+  it("rejects non-finite sizes in normalizeGeometry", () => {
+    expect(normalizeGeometry({ orientation: 0, groups: [{ size: Number.NaN }, { size: 200 }] })).toBeNull();
+    expect(normalizeGeometry({ orientation: 0, groups: [{ size: Number.POSITIVE_INFINITY }, { size: 200 }] })).toBeNull();
   });
 });
 

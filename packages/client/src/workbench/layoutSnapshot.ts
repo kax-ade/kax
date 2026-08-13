@@ -65,8 +65,9 @@ export interface RawLayout {
 
 /**
  * Pixels -> fractions, normalized among **siblings of one parent** (spec §3 —
- * nodes under different parents share no denominator). Missing sizes split the
- * remainder evenly; a zero-total sibling set has no expressible proportions.
+ * nodes under different parents share no denominator). All siblings must be either
+ * sized or all unsized; mixed or negative/non-finite sizes have no expressible
+ * proportions. When all are unsized, they split evenly.
  */
 export function normalizeGeometry(raw: RawLayout): LayoutSnapshot["geometry"] | null {
   const orientation = raw.orientation === 0 ? "horizontal" : "vertical";
@@ -76,7 +77,20 @@ export function normalizeGeometry(raw: RawLayout): LayoutSnapshot["geometry"] | 
 
 function normalizeSiblings(siblings: RawLayoutNode[]): GeometryNode[] | null {
   if (siblings.length === 0) return null;
+
+  // Check for invalid sizes and mixed sizing
   const sized = siblings.filter((s) => typeof s.size === "number");
+  const unsized = siblings.filter((s) => typeof s.size !== "number");
+
+  // Reject if mixed sized/unsized
+  if (sized.length > 0 && unsized.length > 0) return null;
+
+  // Validate all sizes are finite and positive
+  for (const sibling of sized) {
+    const size = sibling.size as number;
+    if (!Number.isFinite(size) || size <= 0) return null;
+  }
+
   const total = sized.reduce((sum, s) => sum + (s.size as number), 0);
   if (sized.length === siblings.length && total <= 0) return null;
 
@@ -115,15 +129,18 @@ export type ValidationResult =
   | { kind: "foreign" }
   | { kind: "invalid" };
 
-function validFractions(nodes: GeometryNode[]): boolean {
+function validFractions(nodes: GeometryNode[], depth: number = 0): boolean {
   if (!Array.isArray(nodes) || nodes.length === 0) return false;
+  if (depth > 32) return false; // Prevent stack overflow from pathologically deep trees
   let sum = 0;
   for (const node of nodes) {
+    // Guard against null/undefined before accessing properties
+    if (typeof node !== "object" || node === null) return false;
     if (typeof node.fraction !== "number" || !Number.isFinite(node.fraction) || node.fraction <= 0) {
       return false;
     }
     sum += node.fraction;
-    if (node.nodes !== undefined && !validFractions(node.nodes)) return false;
+    if (node.nodes !== undefined && !validFractions(node.nodes, depth + 1)) return false;
   }
   return Math.abs(sum - 1) <= SUM_TOLERANCE;
 }
@@ -154,36 +171,41 @@ export function validateSnapshot(value: unknown): ValidationResult {
   if (countLeaves(geometry.nodes as GeometryNode[]) !== s.groups.length) return { kind: "invalid" };
   for (const group of s.groups) {
     if (typeof group !== "object" || group === null || !Array.isArray(group.tabs)) return { kind: "invalid" };
-    if (typeof group.active !== "number") return { kind: "invalid" };
+    if (!Number.isInteger(group.active) || group.active < 0) return { kind: "invalid" };
     for (const tab of group.tabs) {
       if (typeof tab !== "object" || tab === null || typeof (tab as TabRecord).kind !== "string") {
         return { kind: "invalid" };
       }
     }
   }
-  if (typeof s.activeGroup !== "number" || s.activeGroup < 0 || s.activeGroup >= s.groups.length) {
+  if (!Number.isInteger(s.activeGroup) || typeof s.activeGroup !== "number" || s.activeGroup < 0 || s.activeGroup >= s.groups.length) {
     return { kind: "invalid" };
   }
-  if (s.maximizedGroup !== null) {
-    if (typeof s.maximizedGroup !== "number" || s.maximizedGroup < 0 || s.maximizedGroup >= s.groups.length) {
+  if (s.maximizedGroup !== null && s.maximizedGroup !== undefined) {
+    if (!Number.isInteger(s.maximizedGroup) || typeof s.maximizedGroup !== "number" || s.maximizedGroup < 0 || s.maximizedGroup >= s.groups.length) {
       return { kind: "invalid" };
     }
   }
   if (!Array.isArray(s.latent)) return { kind: "invalid" };
+  for (const tab of s.latent) {
+    if (typeof tab !== "object" || tab === null || typeof (tab as TabRecord).kind !== "string") {
+      return { kind: "invalid" };
+    }
+  }
   return { kind: "ok", snapshot: s as LayoutSnapshot };
 }
 
 /** Stable identity for latent bookkeeping. `pinned` is presentation, not identity. */
 export function tabIdentity(tab: TabRecord): string {
   if (tab.kind === "file" && "machineId" in tab && "path" in tab) {
-    return `file \u0000${(tab as FileTabRecord).machineId}\u0000${(tab as FileTabRecord).path}`;
+    return `file\u0000${(tab as FileTabRecord).machineId}\u0000${(tab as FileTabRecord).path}`;
   }
   if (tab.kind === "session" && "sessionId" in tab && "view" in tab) {
-    return `session \u0000${(tab as SessionTabRecord).sessionId}\u0000${(tab as SessionTabRecord).view}`;
+    return `session\u0000${(tab as SessionTabRecord).sessionId}\u0000${(tab as SessionTabRecord).view}`;
   }
-  // Opaque: canonical JSON (sorted keys) so key order never splits one identity in two.
+  // Opaque: canonical JSON (top-level keys sorted) so key order never splits one identity in two.
   const entries = Object.entries(tab).sort(([a], [b]) => (a < b ? -1 : 1));
-  return `opaque \u0000${JSON.stringify(entries)}`;
+  return `opaque\u0000${JSON.stringify(entries)}`;
 }
 
 /**
