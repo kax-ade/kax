@@ -26,6 +26,18 @@ import { classifyStartFailure, describeFailure, EXIT_CODE_FOR_KIND, EXIT_OK } fr
 import { FileLogSink } from "./daemon-control/log-sink.js";
 import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
+import {
+  DEFAULT_INVITE_TTL_SECONDS,
+  createWorkspace,
+  describeAuthKeyState,
+  listAuthKeys,
+  listWorkspaces,
+  mintAuthKey,
+  parseTtlSeconds,
+  revokeAuthKey,
+  selectWorkspace,
+  type RelaySession,
+} from "./invite.js";
 import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine } from "./pair.js";
 import { describeOutcome, runWrapped, type WrapperTerminal } from "./run.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
@@ -42,6 +54,16 @@ async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
 }
 
 export type DaemonVerb = "start" | "stop" | "restart" | "status" | "logs" | "enable" | "disable";
+
+/**
+ * The roles an enrollment key may carry. `owner` is missing on purpose: a workspace has one owner
+ * and the role is not something a bearer token found in a chat log should be able to claim.
+ */
+const INVITE_ROLES = ["admin", "member", "viewer"] as const;
+export type InviteRole = (typeof INVITE_ROLES)[number];
+
+/** `AuthKey.maxUses` is a Postgres `Int`; the protocol schema bounds it and so does this. */
+const MAX_INVITE_USES = 2_147_483_647;
 
 export type ParsedCommand =
   | { cmd: "up"; port: number; mirror: boolean; stateDir?: string }
@@ -69,6 +91,12 @@ export type ParsedCommand =
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
   | { cmd: "users" }
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
+  /** #16: mint / list / revoke the machine enrollment credential, in place of four hand-run curls. */
+  | { cmd: "invite"; verb: "create"; role: InviteRole; uses: number; ttlSeconds: number; name: string; workspace?: string; url?: string; json?: true }
+  | { cmd: "invite"; verb: "list"; workspace?: string; url?: string; json?: true }
+  | { cmd: "invite"; verb: "revoke"; keyId: string; workspace?: string; url?: string }
+  | { cmd: "workspaces"; verb: "list"; url?: string; json?: true }
+  | { cmd: "workspaces"; verb: "create"; name: string; url?: string }
   | { cmd: "version" }
   | { cmd: "error"; message: string };
 
@@ -110,6 +138,15 @@ export const USAGE = [
   "    enrol this machine into the workspace the auth key was minted for.",
   "  cadre bindings",
   "  cadre logout --relay <relay-url> [--workspace <workspace-id>]",
+  "  cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]",
+  "    mint an enrollment key for a teammate's machine and print the `cadre login` line they run.",
+  "    Defaults to single-use and one hour, and the relay refuses any lifetime over 30d: the key",
+  "    is a bearer secret that travels over chat, so it expires whether or not anyone remembers.",
+  "  cadre invite list [--workspace <id|name>] [--url <relay-url>] [--json]",
+  "  cadre invite revoke <keyId> [--workspace <id|name>] [--url <relay-url>]",
+  "    what to run when a key leaks. Revocation is immediate and applies to keys already handed out.",
+  "  cadre workspaces [--url <relay-url>] [--json]",
+  "  cadre workspaces create <name> [--url <relay-url>]",
   "  cadre users",
   "  cadre share <machineId> <userId> [--role collaborator|observer]",
   "  cadre ps [--url <relay-url>]",
@@ -193,6 +230,134 @@ function parseDaemonArgs(argv: string[]): ParsedCommand {
   };
 }
 
+/**
+ * Every string flag on the enrollment commands is declared `multiple`, so a repetition arrives as a
+ * two-element array instead of quietly overwriting. `parseArgs`' default last-one-wins is fine for
+ * `--cwd`; it is not fine for the flags that decide a credential's scope, role and lifetime, where
+ * `--role member --role admin` would mint an admin key while the transcript shows both words.
+ */
+function onlyOnce(values: Record<string, string[] | boolean | undefined>, flag: string): string | undefined {
+  const raw = values[flag];
+  if (raw === undefined || typeof raw === "boolean") return undefined;
+  if (raw.length > 1) throw new Error(`--${flag} was given ${raw.length} times; pass it once (values: ${raw.join(", ")})`);
+  return raw[0];
+}
+
+/** `cadre invite [create|list|revoke]` — default verb is `create`, because that is the common case. */
+function parseInviteArgs(argv: string[]): ParsedCommand {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      workspace: { type: "string", multiple: true },
+      role: { type: "string", multiple: true },
+      uses: { type: "string", multiple: true },
+      ttl: { type: "string", multiple: true },
+      name: { type: "string", multiple: true },
+      url: { type: "string", multiple: true },
+      json: { type: "boolean" },
+    },
+  });
+  let flags: { workspace?: string; role?: string; uses?: string; ttl?: string; name?: string; url?: string };
+  try {
+    flags = {
+      workspace: onlyOnce(values, "workspace"),
+      role: onlyOnce(values, "role"),
+      uses: onlyOnce(values, "uses"),
+      ttl: onlyOnce(values, "ttl"),
+      name: onlyOnce(values, "name"),
+      url: onlyOnce(values, "url"),
+    };
+  } catch (err) {
+    return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+  const scope = {
+    ...(flags.workspace === undefined ? {} : { workspace: flags.workspace }),
+    ...(flags.url === undefined ? {} : { url: flags.url }),
+  };
+  const json = values.json === true ? { json: true as const } : {};
+  const [verb, extra] = positionals;
+  // Flags that mean nothing to the verb are refused rather than dropped. Accepting them silently
+  // would teach a caller that `cadre invite revoke k-1 --ttl 5m` shortens something, which it does
+  // not, and that `--json` on a revoke returns a machine-readable answer, which it does not either.
+  const mintOnly = (["role", "uses", "ttl", "name"] as const).filter((flag) => flags[flag] !== undefined);
+
+  if (verb === "list" || verb === "revoke") {
+    if (mintOnly.length > 0) {
+      return { cmd: "error", message: `--${mintOnly[0]} only applies to minting a key, not to \`cadre invite ${verb}\`` };
+    }
+  }
+  if (verb === "list") {
+    if (extra !== undefined) return { cmd: "error", message: "usage: cadre invite list [--workspace <id|name>] [--url <relay-url>] [--json]" };
+    return { cmd: "invite", verb: "list", ...scope, ...json };
+  }
+  if (verb === "revoke") {
+    if (extra === undefined) return { cmd: "error", message: "usage: cadre invite revoke <keyId> [--workspace <id|name>] [--url <relay-url>]" };
+    if (positionals.length > 2) return { cmd: "error", message: "cadre invite revoke takes one key id" };
+    if (values.json === true) return { cmd: "error", message: "cadre invite revoke has no --json output; it either revokes the key or fails" };
+    return { cmd: "invite", verb: "revoke", keyId: extra, ...scope };
+  }
+  if (verb !== undefined && verb !== "create") {
+    return { cmd: "error", message: `unknown invite verb: ${verb} (expected create, list or revoke)` };
+  }
+  if (extra !== undefined) return { cmd: "error", message: `unexpected argument ${extra}` };
+
+  const role = flags.role ?? "member";
+  if (!(INVITE_ROLES as readonly string[]).includes(role)) {
+    return {
+      cmd: "error",
+      message: role === "owner"
+        ? "--role owner is refused: a workspace has one owner, and an enrollment key handed over in chat must not be able to claim it"
+        : `--role must be ${INVITE_ROLES.join(", ")}`,
+    };
+  }
+  // Digits only, deliberately: `Number("0x10")` is 16 and `Number("1e21")` is an integer big enough
+  // to overflow the relay's `Int` column, so both would mint something other than what was typed.
+  if (flags.uses !== undefined && !/^\d+$/.test(flags.uses)) {
+    return { cmd: "error", message: `--uses must be a whole number (got ${flags.uses})` };
+  }
+  const uses = flags.uses === undefined ? 1 : Number(flags.uses);
+  if (uses < 1 || uses > MAX_INVITE_USES) {
+    // `--uses 0` is the relay's spelling of "unlimited". The route keeps accepting it for a fleet
+    // key minted by a script, but the command an admin reaches for must not be the one that mints
+    // a secret with no use bound - that is the standing secret #16 exists to retire.
+    return {
+      cmd: "error",
+      message: uses < 1
+        ? `--uses must be at least 1 (got ${flags.uses}); an enrollment key with no use limit is a standing secret`
+        : `--uses must not exceed ${MAX_INVITE_USES}`,
+    };
+  }
+  let ttlSeconds: number;
+  try {
+    ttlSeconds = flags.ttl === undefined ? DEFAULT_INVITE_TTL_SECONDS : parseTtlSeconds(flags.ttl);
+  } catch (err) {
+    return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+  return { cmd: "invite", verb: "create", role: role as InviteRole, uses, ttlSeconds, name: flags.name ?? "invite", ...scope, ...json };
+}
+
+function parseWorkspacesArgs(argv: string[]): ParsedCommand {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: { url: { type: "string", multiple: true }, json: { type: "boolean" } },
+  });
+  let urlFlag: string | undefined;
+  try {
+    urlFlag = onlyOnce(values, "url");
+  } catch (err) {
+    return { cmd: "error", message: err instanceof Error ? err.message : String(err) };
+  }
+  const url = urlFlag === undefined ? {} : { url: urlFlag };
+  const [verb, name, extra] = positionals;
+  if (verb === undefined) return { cmd: "workspaces", verb: "list", ...url, ...(values.json === true ? { json: true as const } : {}) };
+  if (verb !== "create") return { cmd: "error", message: `unknown workspaces verb: ${verb} (expected create)` };
+  if (name === undefined || extra !== undefined) return { cmd: "error", message: "usage: cadre workspaces create <name> [--url <relay-url>]" };
+  if (values.json === true) return { cmd: "error", message: "cadre workspaces create has no --json output; use `cadre workspaces --json` to read the result" };
+  return { cmd: "workspaces", verb: "create", name, ...url };
+}
+
 export function parseCliArgs(argv: string[]): ParsedCommand {
   const [sub, ...rest] = argv;
   try {
@@ -224,6 +389,8 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
       };
     }
     if (sub === "daemon") return parseDaemonArgs(rest);
+    if (sub === "invite") return parseInviteArgs(rest);
+    if (sub === "workspaces") return parseWorkspacesArgs(rest);
     if (sub === "users") {
       parseArgs({ args: rest, options: {}, allowPositionals: false });
       return { cmd: "users" };
@@ -502,6 +669,86 @@ function printPsRoster(
       stdout(`  ${session.sessionId}  ${session.vendor}  ${session.status}  ${session.cwd}${note}`);
     }
   }
+}
+
+type EnrollmentCommand = Extract<ParsedCommand, { cmd: "invite" } | { cmd: "workspaces" }>;
+
+function describeUses(maxUses: number): string {
+  if (maxUses === 0) return "unlimited uses";
+  return maxUses === 1 ? "single use" : `${maxUses} uses`;
+}
+
+/**
+ * `cadre invite` and `cadre workspaces` (#16): the whole admin side of onboarding a machine, in
+ * place of the register / login / create-workspace / mint-auth-key `curl` sequence that
+ * `deploy/README.md` used to document. The first two of those are what `cadre login <relay-url>`
+ * already does, so what is left is two authenticated REST calls.
+ *
+ * The credential is printed once, inside the command the teammate runs. The relay keeps only its
+ * SHA-256 and this process writes it to no file, so a key lost between here and the recipient is
+ * minted again rather than recovered — but "printed" is not "confined": it is in this terminal's
+ * scrollback, and `cadre login --key` puts it in the recipient's argv and shell history. Revocation
+ * is the answer to that, which is why the mint output names the command.
+ */
+async function runEnrollmentCommand(parsed: EnrollmentCommand, session: RelaySession, io: CliIo): Promise<void> {
+  if (parsed.cmd === "workspaces") {
+    if (parsed.verb === "create") {
+      const created = await createWorkspace(session, parsed.name);
+      io.stdout(`created workspace ${created.name} (${created.workspaceId}); you are its ${created.role}`);
+      io.stdout(`mint an enrollment key for it with: cadre invite --workspace ${created.workspaceId}`);
+      return;
+    }
+    const rows = await listWorkspaces(session);
+    if (parsed.json) return io.stdout(JSON.stringify(rows));
+    if (rows.length === 0) return io.stdout("(none) - create one with `cadre workspaces create <name>`");
+    for (const row of rows) io.stdout(`${row.workspaceId}  ${row.name}  ${row.role}`);
+    return;
+  }
+
+  if (parsed.verb === "list") {
+    const workspace = selectWorkspace(await listWorkspaces(session), parsed.workspace);
+    const keys = await listAuthKeys(session, workspace.workspaceId);
+    if (parsed.json) return io.stdout(JSON.stringify(keys));
+    io.stdout(`enrollment keys in ${workspace.name} (${workspace.workspaceId}) - the keys themselves are not stored, only their hashes:`);
+    if (keys.length === 0) return io.stdout("  (none)");
+    for (const key of keys) {
+      const spent = `${key.uses}/${key.maxUses === 0 ? "unlimited" : key.maxUses}`;
+      // Minter and creation time are here because revocation is by key id: an admin who has lost
+      // the terminal that printed a key needs some way to tell several live ones apart, and `--name`
+      // is optional. See `deploy/README.md` on labelling keys you intend to be able to revoke.
+      io.stdout(
+        `  ${key.id}  ${describeAuthKeyState(key)}  ${key.role}  used ${spent}`
+        + `  minted ${key.createdAt} by ${key.createdByUserId}  expires ${key.expiresAt}  ${key.name}`,
+      );
+    }
+    return;
+  }
+
+  if (parsed.verb === "revoke") {
+    const workspace = selectWorkspace(await listWorkspaces(session), parsed.workspace);
+    await revokeAuthKey(session, workspace.workspaceId, parsed.keyId);
+    io.stdout(`revoked ${parsed.keyId} in ${workspace.name} (${workspace.workspaceId}); it can no longer enrol a machine`);
+    return;
+  }
+
+  const minted = await mintAuthKey(session, {
+    ...(parsed.workspace === undefined ? {} : { workspace: parsed.workspace }),
+    role: parsed.role,
+    uses: parsed.uses,
+    ttlSeconds: parsed.ttlSeconds,
+    name: parsed.name,
+  });
+  const enrollCommand = `cadre login ${session.relayUrl} --key ${minted.authKey} --name <machine-name>`;
+  if (parsed.json) return io.stdout(JSON.stringify({ authKey: minted.authKey, info: minted.info, enrollCommand }));
+  io.stdout(`minted an enrollment key for workspace ${minted.workspace.name} (${minted.workspace.workspaceId})`);
+  io.stdout(`  role ${minted.info.role}   ${describeUses(minted.info.maxUses)}   expires ${minted.info.expiresAt}`);
+  io.stdout("run this on the machine being enrolled - the relay keeps only a hash, so this is the only time the key is shown:");
+  io.stdout(`  ${enrollCommand}`);
+  // Said out loud because the key is about to be pasted into a chat window, which is not a channel
+  // anyone can un-send from. Naming the revoke command here is what makes that recoverable, and
+  // naming its limit is what stops the reader over-trusting it.
+  io.stdout(`treat it like a password. If it reaches the wrong person: cadre invite revoke ${minted.info.id}`);
+  io.stdout("  (that stops further enrolments; a machine already enrolled with it stays enrolled)");
 }
 
 /**
@@ -850,6 +1097,24 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     }
     io.stdout(`removed ${removed} binding${removed === 1 ? "" : "s"}`);
     return 0;
+  }
+
+  if (parsed.cmd === "invite" || parsed.cmd === "workspaces") {
+    const user = readUserConfig(defaultConfigDir());
+    if (!user) {
+      io.stderr(NOT_LOGGED_IN);
+      return 1;
+    }
+    try {
+      const relayUrl = parsed.url ?? user.relayUrl;
+      const token = await relayAuthenticate(relayUrl, user.publicKey, user.secretKey);
+      const session: RelaySession = { relayUrl, token };
+      await runEnrollmentCommand(parsed, session, io);
+      return 0;
+    } catch (err) {
+      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
   }
 
   if (parsed.cmd === "ps") {

@@ -174,22 +174,68 @@ cloud hosts with 1:1 NAT, set `external-ip=<PUBLIC_IP>/<PRIVATE_IP>` in
 ## Pairing a machine
 
 Machine invites were replaced by workspace auth keys — `POST /invites` now returns
-410. Register a user, create a workspace, mint an auth key, then enroll:
+410. Sign in as a human, make a workspace once, then mint a key per machine:
 
 ```
-curl -X POST http://<host>:8787/auth/register -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"<pw>","displayName":"You"}'
-TOKEN=$(curl -sS -X POST http://<host>:8787/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"<pw>"}' | jq -r .token)
-WSID=$(curl -sS -X POST http://<host>:8787/workspaces -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"name":"Dev"}' | jq -r .workspaceId)
-curl -sS -X POST "http://<host>:8787/workspaces/$WSID/auth-keys" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"dev-machine","role":"admin","maxUses":0,"ttlSeconds":2592000}'
+cadre login http://<host>:8787              # device flow; writes ~/.cadre/user.json
+cadre workspaces create Dev                 # once per workspace
+cadre invite --name dev-machine             # once per machine
 ```
 
-Then on the machine (`maxUses: 0` means unlimited uses):
+Name the key (`--name`) if you want to be able to find it again: revocation is by key id, and
+`cadre invite list` is where you look one up.
+
+`cadre invite` prints the line the machine's owner runs:
 
 ```
-cadre login http://<host>:8787 --key <authKey> [--name <machine-name>]
+cadre login http://<host>:8787 --key <authKey> --name <machine-name>
 ```
+
+This used to be four hand-run `curl`s (register, login, create workspace, mint key) and a
+`jq` most machines do not have. The route those curls used, `POST /workspaces/<id>/auth-keys`,
+is unchanged and still there for scripts — `cadre invite --json` prints that route's
+`{ authKey, info }` plus an `enrollCommand` string.
+
+### What the credential is
+
+An auth key is a **bearer secret**: whoever holds it enrols a machine into that workspace
+at that role. The defaults and the bounds follow from that, and the ones marked
+*relay-enforced* hold no matter what client is calling:
+
+- **Single use** by default (`--uses <n>` raises it). `--uses 0` — the relay's spelling of
+  *unlimited* — is refused by the CLI. The route still accepts it for a fleet key minted by
+  a script; nothing an admin types by hand mints one.
+- **One hour** by default (`--ttl 30m|2h|7d|<seconds>`). *Relay-enforced:* no key may be
+  given a life longer than **30 days**, and `INVITE_TTL_MS` is clamped to the same bound, so
+  a mistake in `.env` cannot mint a standing secret either.
+- **Scoped** to one workspace and one role. *Relay-enforced:* minting needs `owner` or
+  `admin` in that workspace; anyone else gets a uniform 401 that does not even confirm the
+  workspace exists.
+- **Revocable** with `cadre invite revoke <keyId>`, which stops any further enrolment at once,
+  including with a key already handed out. `cadre invite list` shows each key's state
+  (live / spent / expired / revoked), who minted it, when, and when it expires.
+- **Stored hashed.** The relay keeps only SHA-256 of the key, the minting CLI writes it to no
+  file, and the request logger's redaction fence covers the `authKey` field
+  (`packages/relay/src/logging.ts`, whose test mints a key, enrols with it and then fails if the
+  raw key appears anywhere in the log). A key lost in transit is re-minted, not recovered.
+
+Use `--uses`/`--ttl` in *both* directions: a long-lived fleet key is a legitimate thing to
+want, and it is also the thing worth revoking first if a laptop is lost.
+
+### What the credential is *not*
+
+Four limits worth knowing before you paste one into a chat window.
+
+- **Revocation does not un-enrol.** If the key was already redeemed, revoking it stops the next
+  enrolment and nothing else: the machine stays in the workspace, and the relay has no
+  `DELETE /machines/:id` to remove it with. Treat a redeemed leak as a compromised machine, not
+  as a compromised key.
+- **A redeemed machine is attributed to whoever minted the key,** because `POST /enroll/machine`
+  sets `ownerUserId` from the key. A machine enrolled by the wrong person shows up as yours.
+- **The key is exposed by the command that redeems it.** `cadre login --key <key>` puts it in the
+  recipient's argv and shell history, and it is in the minting terminal's scrollback. Nothing in
+  this flow can retract those; a short `--ttl` and a `revoke` are what bound the damage.
+- **It travels in a request body, so it needs TLS.** `POST /enroll/machine` is unauthenticated by
+  design — the key *is* the credential — so on an `http://` relay anyone on the path can read it
+  and redeem it first. The compose stack listens on plain `:8787` for local use; put a TLS
+  terminator in front of any relay you hand keys out for.

@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import { parseCliArgs, main, USAGE, type CliIo } from "./cli.js";
 import { CADRE_VERSION } from "./version.js";
 import { AsyncEventQueue } from "@cadre/adapter";
@@ -191,6 +192,104 @@ describe("parseCliArgs", () => {
     });
   });
 
+  it("parses `cadre invite` with the safe defaults it is meant to have", () => {
+    // Defaults are the security posture: one use, one hour. The four-curl block this replaces
+    // documented `maxUses: 0` with a 30-day life, which is exactly the standing secret issue #16
+    // exists to stop handing out.
+    expect(parseCliArgs(["invite"])).toEqual({
+      cmd: "invite", verb: "create", role: "member", uses: 1, ttlSeconds: 3600, name: "invite",
+    });
+    expect(parseCliArgs(["invite", "--workspace", "Dev", "--role", "admin", "--uses", "3", "--ttl", "2h", "--name", "bob-laptop", "--url", "http://relay.test", "--json"]))
+      .toEqual({
+        cmd: "invite", verb: "create", workspace: "Dev", role: "admin", uses: 3, ttlSeconds: 7200,
+        name: "bob-laptop", url: "http://relay.test", json: true,
+      });
+  });
+
+  it("refuses an unlimited-use enrollment key from the CLI", () => {
+    // `maxUses: 0` is the relay's spelling of "unlimited". The route still accepts it for a fleet
+    // key, but the ergonomic path must not be the one that mints a secret with no use bound.
+    const parsed = parseCliArgs(["invite", "--uses", "0"]);
+    expect(parsed.cmd).toBe("error");
+    expect((parsed as { message: string }).message).toMatch(/--uses must be at least 1/);
+    expect(parseCliArgs(["invite", "--uses", "many"]).cmd).toBe("error");
+  });
+
+  it("refuses an enrollment key that would outlive the relay's cap", () => {
+    const parsed = parseCliArgs(["invite", "--ttl", "90d"]);
+    expect(parsed.cmd).toBe("error");
+    expect((parsed as { message: string }).message).toMatch(/2592000s \(30d\)/);
+  });
+
+  it("parses the invite verbs that answer a leak", () => {
+    // A credential that cannot be listed or revoked without curl has no leak response, which is
+    // half of what makes it safe to paste into a chat window.
+    expect(parseCliArgs(["invite", "list"])).toEqual({ cmd: "invite", verb: "list" });
+    expect(parseCliArgs(["invite", "list", "--workspace", "w-1"])).toEqual({ cmd: "invite", verb: "list", workspace: "w-1" });
+    expect(parseCliArgs(["invite", "revoke", "k-1"])).toEqual({ cmd: "invite", verb: "revoke", keyId: "k-1" });
+    expect(parseCliArgs(["invite", "revoke"]).cmd).toBe("error");
+    // A minting flag on a verb that cannot honour it is refused rather than dropped: silently
+    // ignoring `--ttl` on a revoke would teach a caller that revocation has a lifetime.
+    expect((parseCliArgs(["invite", "revoke", "k-1", "--ttl", "5m"]) as { message: string }).message)
+      .toMatch(/--ttl only applies to minting/);
+    expect((parseCliArgs(["invite", "list", "--uses", "3"]) as { message: string }).message)
+      .toMatch(/--uses only applies to minting/);
+    expect((parseCliArgs(["invite", "revoke", "k-1", "--json"]) as { message: string }).message)
+      .toMatch(/no --json output/);
+    expect((parseCliArgs(["workspaces", "create", "Dev", "--json"]) as { message: string }).message)
+      .toMatch(/no --json output/);
+  });
+
+  it("refuses a repeated flag instead of taking the last one", () => {
+    // `parseArgs`' last-one-wins is fine for `--cwd`. It is not fine for the flags that decide a
+    // credential's scope, role and lifetime: `--role member --role admin` would mint an admin key
+    // off a command line that says both words, and the transcript would not show which won.
+    for (const argv of [
+      ["invite", "--role", "member", "--role", "admin"],
+      ["invite", "--workspace", "Prod", "--workspace", "Dev"],
+      ["invite", "--ttl", "5m", "--ttl", "30d"],
+      ["invite", "--uses", "1", "--uses", "50"],
+      ["workspaces", "--url", "http://a.test", "--url", "http://b.test"],
+    ]) {
+      const parsed = parseCliArgs(argv);
+      expect(parsed.cmd, argv.join(" ")).toBe("error");
+      expect((parsed as { message: string }).message).toMatch(/was given 2 times/);
+    }
+  });
+
+  it("refuses a --uses that is a number but not the one that was typed", () => {
+    // `Number("0x10")` is 16 and `Number("1e21")` is an integer large enough to overflow the
+    // relay's `Int` column, so neither mints what the caller wrote.
+    for (const uses of ["0x10", "1e3", "1.5", " 4", "4 ", "+4"]) {
+      expect(parseCliArgs(["invite", "--uses", uses]).cmd, uses).toBe("error");
+    }
+    expect((parseCliArgs(["invite", "--uses", "1e21"]) as { message: string }).message).toMatch(/whole number/);
+    expect(parseCliArgs(["invite", "--uses", "2147483648"]).cmd).toBe("error");
+    expect(parseCliArgs(["invite", "--uses", "4"])).toMatchObject({ uses: 4 });
+  });
+
+  it("refuses --role owner, which is the relay's rule too", () => {
+    const parsed = parseCliArgs(["invite", "--role", "owner"]);
+    expect(parsed.cmd).toBe("error");
+    expect((parsed as { message: string }).message).toMatch(/one owner/);
+  });
+
+  it("parses the workspace verbs the curl block used to cover", () => {
+    expect(parseCliArgs(["workspaces"])).toEqual({ cmd: "workspaces", verb: "list" });
+    expect(parseCliArgs(["workspaces", "create", "Dev"])).toEqual({ cmd: "workspaces", verb: "create", name: "Dev" });
+    expect(parseCliArgs(["workspaces", "create"]).cmd).toBe("error");
+  });
+
+  it("puts the enrollment commands in the usage block, with their defaults", () => {
+    // The usage block is the only help screen there is, and an admin onboarding a teammate reads it
+    // looking for the verb that replaces the curls.
+    expect(USAGE).toMatch(/cadre invite \[--workspace/);
+    expect(USAGE).toMatch(/cadre invite list/);
+    expect(USAGE).toMatch(/cadre invite revoke <keyId>/);
+    expect(USAGE).toMatch(/cadre workspaces/);
+    expect(USAGE).toMatch(/single-use/);
+  });
+
   it("keeps the retired `pair` verb out of the usage block", () => {
     // The help text is read top to bottom by people enrolling their first machine; a dead command
     // in it costs them a failed relay call before they reach the one that works.
@@ -321,7 +420,9 @@ describe("main", () => {
     try {
       // Every command that reads user.json, including the `--machine` spawn, whose check lives in
       // its own branch further down `main` and would otherwise be free to keep the old hint.
-      const argvs = [["ps"], ["attach", "s1"], ["users"], ["share", "m1", "u1"], ["spawn", "--vendor", "claude", "--machine", "m1"]];
+      const argvs = [["ps"], ["attach", "s1"], ["users"], ["share", "m1", "u1"], ["spawn", "--vendor", "claude", "--machine", "m1"],
+        // Minting an enrollment credential is an authenticated act, so it fails the same way.
+        ["invite"], ["invite", "list"], ["invite", "revoke", "k-1"], ["workspaces"], ["workspaces", "create", "Dev"]];
       for (const argv of argvs) {
         const errs: string[] = [];
         expect(await main(argv, testIo([], errs))).toBe(1);
@@ -334,6 +435,57 @@ describe("main", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("mints an enrollment key in one command and prints the line the teammate runs", async () => {
+    // The whole point of issue #16: what used to be register -> login -> create workspace -> mint,
+    // four `curl`s with `jq` between them, is one command against the identity `cadre login`
+    // already wrote.
+    const dir = mkdtempSync(join(tmpdir(), "cadre-invite-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+    const keys = generateSigningKeyPair();
+    writeFileSync(join(dir, "user.json"), JSON.stringify({
+      relayUrl: "http://relay.test", userId: "u-1", displayName: "Admin",
+      publicKey: keys.publicKey, secretKey: keys.secretKey,
+    }));
+
+    const posted: unknown[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+      const path = String(url).replace("http://relay.test", "");
+      const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body } as unknown as Response);
+      if (path === "/auth/challenge") return json({ challengeId: "c-1", nonce: Buffer.alloc(32).toString("base64") });
+      if (path === "/auth/verify") return json({ token: "admin-token", principal: { kind: "user", id: "u-1" } });
+      if (path === "/workspaces") return json([{ workspaceId: "w-1", name: "Dev", role: "owner", createdAt: new Date(0).toISOString() }]);
+      if (path === "/workspaces/w-1/auth-keys") {
+        posted.push(JSON.parse(String(init?.body)));
+        return json({
+          authKey: "SECRET-ENROLLMENT-KEY",
+          info: {
+            id: "k-1", workspaceId: "w-1", role: "member", name: "invite", maxUses: 1, uses: 0,
+            createdByUserId: "u-1", expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            revokedAt: null, createdAt: new Date().toISOString(),
+          },
+        });
+      }
+      throw new Error(`unexpected request ${path}`);
+    }) as unknown as typeof fetch);
+
+    const out: string[] = [];
+    try {
+      expect(await main(["invite"], testIo(out))).toBe(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(posted).toEqual([{ name: "invite", role: "member", maxUses: 1, ttlSeconds: 3600 }]);
+    const printed = out.join("\n");
+    // The command the teammate runs, ready to paste - not a bare token they have to assemble.
+    expect(printed).toMatch(/cadre login http:\/\/relay\.test --key SECRET-ENROLLMENT-KEY/);
+    expect(printed).toMatch(/single use/);
+    expect(printed).toMatch(/cadre invite revoke k-1/);
+    // And what revoking does *not* undo, because a reader who over-trusts it will treat a redeemed
+    // leak as handled when the machine is still in the workspace.
+    expect(printed).toMatch(/already enrolled with it stays enrolled/);
   });
 
   it("refuses `cadre run` where there is no terminal, rather than attaching one it cannot drive", async () => {
