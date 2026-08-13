@@ -222,6 +222,30 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
   );
 });
 
+/**
+ * Connect, in the whole app, in a relay workspace: **which transport it builds**.
+ *
+ * `ConnectionBar` called `controller.connect()` - the *local* dial - from every context, so this
+ * press opened a socket to `daemonUrl` and let the relay pool go (local-mode UX spec §7.2). The
+ * transport badge is what tells the two apart: the relay pool reports `Relay`, and the old
+ * behaviour could only ever produce `Direct` - or, with nothing listening on the daemon port, a
+ * connection failure.
+ *
+ * The claim is deliberately about the *choice of transport*, not about reaching a relay: no
+ * scenario page has one to reach, the seeded roster is offline so the pool dials no machine, and
+ * a test that waited on a real relay handshake would be a network test. Whether the pool can talk
+ * to a relay is `@cadre/transport`'s own suite.
+ */
+test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
+  await gotoScenario(page, "relay-disconnected");
+  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Disconnected");
+
+  await page.getByRole("button", { name: "Connect" }).click();
+
+  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Connected");
+  await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");
+});
+
 test("renaming a session from its row sends session.rename", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 

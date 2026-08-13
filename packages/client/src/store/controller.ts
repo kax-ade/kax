@@ -35,6 +35,22 @@ export interface Controller {
   connectRelay(machineId: string): Promise<void>;
   connectRelayFanout(): Promise<void>;
   /**
+   * Dial **the context that is active**, in whatever shape that context connects.
+   *
+   * What a Connect button means. `connect()` is the *local* dial specifically, and
+   * `ConnectionBar` called it from every context - so pressing Connect in a relay workspace
+   * opened a socket to `daemonUrl`, let the relay pool go, and left the relay context reporting
+   * "connected" over a local daemon's sessions (§7.2 of the local-mode UX spec).
+   *
+   * Not `switchContext(active)`, which §7.2 suggests: a switch **tears the connection down
+   * first**, and that teardown clears the pending re-attach sets, the shell panels and the pty
+   * state. Those exist precisely to survive a drop, and the Connect button is on screen exactly
+   * when the connection is down - so routing it through a switch would silently turn a local
+   * reconnect into "every open session panel stays on screen and is never re-attached". This
+   * picks the dial without the teardown, which is what leaves local mode identical to today.
+   */
+  connectActive(): Promise<void>;
+  /**
    * Replace the current connection with a fresh one of the **same shape**.
    *
    * For settings that are read when a transport is constructed and never again - `relayOnly`, which
@@ -1402,20 +1418,33 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     await dial();
   }
 
+  /**
+   * The dial the active context takes, with no teardown of its own. See {@link Controller.connectActive}.
+   *
+   * The relay shape is the fan-out pool rather than `connectRelayMachine`, for the same reason
+   * `switchContext` picks it: it is what a relay context connects as by default, and it is the only
+   * shape that can be dialled from cold - a single-machine relay connection is a choice made in
+   * `RelayControls`, and reproducing it here would need a machine id nobody has asked for.
+   */
+  async function connectActive(): Promise<void> {
+    const state = store.getState();
+    if (state.contexts.get(state.active.contextId)?.kind === "relay") await connectRelayFanoutActive();
+    else await connectLocal();
+  }
+
   async function switchContext(scope: ActiveScope): Promise<void> {
     await disconnectEngine();
     store.getState().setActiveScope(scope);
     const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
     if (account) store.getState().ensureContextForAccount(account);
-    const context = store.getState().contexts.get(scope.contextId);
-    if (context?.kind === "relay") await connectRelayFanoutActive();
-    else await connectLocal();
+    await connectActive();
   }
 
   return {
     connect: connectLocal,
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
+    connectActive,
     reconnect: reconnectNow,
     disconnect: disconnectEngine,
     switchContext,

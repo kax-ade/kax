@@ -65,7 +65,11 @@ export function ConnectionBar() {
             Disconnect
           </Button>
         ) : (
-          <Button size="sm" onClick={() => void controller.connect()}>
+          // `connectActive`, not `connect`: the latter is the *local* dial, so this button used to
+          // answer "connect" with a socket to `daemonUrl` no matter which workspace was on screen -
+          // dropping a relay context's pool and reporting the local daemon's sessions under it
+          // (§7.2). The button means "connect the thing I am looking at".
+          <Button size="sm" onClick={() => void controller.connectActive()}>
             Connect
           </Button>
         )}
