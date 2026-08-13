@@ -11,6 +11,7 @@ function noopController(): Controller {
     connect: vi.fn(async () => {}),
     connectRelay: vi.fn(async () => {}),
     connectRelayFanout: vi.fn(async () => {}),
+    connectActive: vi.fn(async () => {}),
     reconnect: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
     switchContext: vi.fn(async () => {}),

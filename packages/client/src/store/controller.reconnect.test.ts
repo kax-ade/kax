@@ -241,6 +241,38 @@ describe("controller reconnect", () => {
     expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(1);
   });
 
+  /**
+   * The Connect button's dial, pressed after a drop, must **not** be a context switch.
+   *
+   * `ConnectionBar`'s Connect now routes through `connectActive` so a relay workspace stops being
+   * answered with a local socket (local-mode UX spec §7.2). The spec suggests
+   * `switchContext(active)` for that, and a switch disconnects first - `teardownConnection` clears
+   * `pendingResume`, the pty resume set and the shell panels. Those sets are populated by the drop
+   * itself and are the only record of what has to be re-attached, so routing this button through a
+   * switch would leave every open panel on screen and permanently silent: the exact defect the
+   * rest of this file exists to prevent. Connect is on screen *precisely* when the connection is
+   * down, so this is the common press, not a corner.
+   */
+  it("connectActive redials the local daemon without discarding the pending re-attach", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    controller.attach("s-1");
+    seedTranscript(store, "s-1", [0, 1, 2]);
+    engine.sent.length = 0;
+
+    engine.die();
+    expect(store.getState().connection).toBe("disconnected");
+
+    // What pressing Connect does.
+    await controller.connectActive();
+    expect(store.getState().connection).toBe("connected");
+    engine.fire(listResult("s-1"));
+
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toEqual([
+      { type: "session.attach", sessionId: "s-1", fromSeq: 2 },
+    ]);
+  });
+
   it("does not re-attach a session whose panel has been closed", async () => {
     const { store, engine, controller } = setup();
     await controller.connect();
