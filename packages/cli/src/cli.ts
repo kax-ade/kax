@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import type { DaemonEventMsg, MachineInfo, SessionSummary, Vendor } from "@cadre/protocol";
-import { reservedCliFlag } from "@cadre/protocol";
+import { PROTOCOL_VERSION, reservedCliFlag } from "@cadre/protocol";
 import type { PeerFactory } from "@cadre/transport";
 import { MultiMachineTransport, RelayTransportClient, TransportClient, relayAuthenticate, type SessionTransport } from "@cadre/transport";
 import { startDaemon } from "./daemon.js";
@@ -30,6 +30,7 @@ import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDevic
 import { describeOutcome, runWrapped, type WrapperTerminal } from "./run.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 import type { ShutdownSignal } from "./shutdown.js";
+import { CADRE_VERSION } from "./version.js";
 
 /** WebRTC is an optimization: if the native binding is unavailable, stay on the socket floor. */
 async function loadNodePeerFactory(): Promise<PeerFactory | undefined> {
@@ -69,11 +70,25 @@ export type ParsedCommand =
   | { cmd: "attach"; sessionId: string; url?: string; permissions: PermissionPolicy; relayOnly: boolean; name?: string }
   | { cmd: "users" }
   | { cmd: "share"; machineId: string; userId: string; role: "collaborator" | "observer" }
+  | { cmd: "version" }
   | { cmd: "error"; message: string };
+
+/**
+ * The one line a bug report can quote.
+ *
+ * All three numbers, because each answers a different question the reporter cannot be expected to
+ * separate: the product version says *which build*, the protocol version says *what it can talk to*
+ * (the skew gate in §8 refuses on exactly this), and Node says which runtime is under it — the CLI
+ * runs on whatever `node` the reporter's PATH found, so it is not implied by the build.
+ */
+function versionLine(): string {
+  return `cadre ${CADRE_VERSION} (protocol ${PROTOCOL_VERSION}, node ${process.version})`;
+}
 
 /** Exported so a test can hold the help text to the commands that still work. */
 export const USAGE = [
   "usage:",
+  "  cadre --version",
   "  cadre up [--port <n>] [--no-mirror] [--state-dir <path>]",
   "  cadre daemon start [--port <n>] [--wait <ms>] [--no-mirror] [--json]",
   "  cadre daemon stop [--port <n>] [--timeout <ms>] [--force] [--json]",
@@ -164,6 +179,12 @@ function parseDaemonArgs(argv: string[]): ParsedCommand {
 export function parseCliArgs(argv: string[]): ParsedCommand {
   const [sub, ...rest] = argv;
   try {
+    // Matched in the subcommand slot only, so `cadre run claude -- --version` still passes the flag
+    // through to the wrapped CLI (the passthrough split happens inside `run`'s own parse).
+    if (sub === "--version" || sub === "-v" || sub === "version") {
+      parseArgs({ args: rest, options: {}, allowPositionals: false });
+      return { cmd: "version" };
+    }
     if (sub === "up") {
       // parseArgs has no --no-x negation, so the flag is declared literally.
       const { values } = parseArgs({
@@ -739,6 +760,13 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     io.stderr(parsed.message);
     io.stderr(USAGE);
     return 2;
+  }
+
+  // Before anything that touches the state dir or the network: `--version` has to answer on a broken
+  // install, which is the install whose version a reporter most needs to quote.
+  if (parsed.cmd === "version") {
+    io.stdout(versionLine());
+    return EXIT_OK;
   }
 
   // `--state-dir` is the argv spelling of CADRE_CONFIG_DIR, and setting the variable is the whole

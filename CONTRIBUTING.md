@@ -47,6 +47,75 @@ entries do not match their directory name:
 | — | `docs` | DESIGN.md, specs, guides |
 | — | `infra` | CI, `deploy/`, tooling |
 
+## Versions
+
+CADRE ships **one** product version — currently the `0.1.x` Preview line. This
+page deliberately does not restate the exact number; `cadre --version` and the
+table below say where it lives.
+
+### Where it is declared
+
+Three files, because three toolchains read it and none of them can read the
+others. `packages/cli/src/version.test.ts` fails if they disagree, so a partial
+bump is caught at the gate rather than in a bug report.
+
+| File | Read by |
+| --- | --- |
+| `packages/client/src-tauri/tauri.conf.json` → `version` | the Tauri bundler (installer + `.exe` metadata) and `getVersion()` in the webview |
+| `packages/client/src-tauri/Cargo.toml` → `[package] version` | `cargo`; also Tauri's fallback if the config ever loses its `version` |
+| `packages/cli/src/version.ts` → `CADRE_VERSION` | the engine: `daemon.info`, `cadre --version`, `cadre daemon status`, and `dist-engine/version.json` |
+
+The web build and the scenario harness get it from `vite.config.ts`, which
+*reads* `tauri.conf.json` rather than restating it — so there is nothing extra
+to bump there.
+
+**The ten `package.json` files stay at `0.0.0`, deliberately.** All are
+`private`, none is published, every cross-reference is `workspace:*`, and no
+code reads their version — so bumping them changes nothing a user can observe
+while adding ten more files that can silently fall out of step. If you find
+yourself wanting one of them to carry the version, that means something started
+reading it: wire it to `CADRE_VERSION` instead.
+
+`PROTOCOL_VERSION` in `packages/protocol/src/version.ts` is **not** the product
+version and is not bumped alongside it. It is a wire-compatibility number with
+its own rules (DESIGN.md §8); changing it refuses connections between peers.
+
+### Bumping it
+
+1. Edit the three files above to the same value.
+2. Run the gates that read them:
+   ```sh
+   pnpm --filter cadre test              # the drift + MSI-shape guard, and `cadre --version`
+   pnpm --filter @cadre/client test      # the vite define, and Settings -> About
+   cd packages/client/src-tauri && cargo test
+   ```
+3. Commit as `chore(desktop): release <version>`.
+
+Nothing here runs `tauri build`, so the Windows-installer constraint below is
+enforced by the shape test rather than by bundling an MSI. Once #8 builds
+installers in CI, that becomes the real check.
+
+### What the version may look like
+
+**Semver `MAJOR.MINOR.PATCH`, with no pre-release suffix.** The tempting
+`0.1.0-preview.1` does not survive `tauri build` on Windows: the MSI's WiX
+`ProductVersion` is numeric-only, so `tauri-bundler`'s `convert_version` rejects
+any pre-release identifier that is not a bare number (upstream asserts
+`convert_version("1.1.2-alpha.4").is_err()`). A numeric one such as `0.1.0-1`
+*is* accepted, but is converted to `0.1.0.1` for the installer while the About
+box still says `0.1.0-1` — two numbers for one build, which is the confusion the
+version exists to prevent. Cargo accepts either; the constraint is the bundler's.
+
+So preview iterations move the patch: `0.1.0` → `0.1.1` → `0.1.2`. WiX also caps
+the fields at `255.255.65535`, which the same test enforces.
+
+### Reading it back
+
+- `cadre --version` → `cadre <version> (protocol <version>, node <version>)`
+- Desktop app → **Settings → About**
+- A running daemon → `cadre daemon status`, or the **Local daemon** block in
+  Settings → Connection
+
 ## The project board
 
 [CADRE Development](https://github.com/orgs/AlayaCapybara/projects/1) is the
