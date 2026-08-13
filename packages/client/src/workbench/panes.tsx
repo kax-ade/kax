@@ -52,7 +52,18 @@ import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
+import { CADRE_SCHEME, toCadreUri } from "./fsProvider.js";
 import { isWorkbenchStarted } from "./host.js";
+import {
+  countLeaves,
+  normalizeGeometry,
+  toGroupLayout,
+  validateSnapshot,
+  LAYOUT_SNAPSHOT_VERSION,
+  type LayoutSnapshot,
+  type SnapshotGroup,
+  type TabRecord,
+} from "./layoutSnapshot.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
 import { reportWorkbenchProblem } from "./problems.js";
 import { addPortal, type PortalHandle } from "./portals.js";
@@ -107,6 +118,9 @@ export const SESSION_SCHEME = "cadre-session";
  * kind as well as a session id (`cadre-session:/chat/s-1`).
  */
 const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
+
+/** `GroupsOrder.GRID_APPEARANCE` — grid order == DFS order of the layout tree (spec §3). */
+const GRID_APPEARANCE = 2;
 
 // ---------------------------------------------------------------------------
 // Injected app knowledge
@@ -282,6 +296,21 @@ interface SessionPaneApi {
   /** Test seam: set the dirty flag of an open session input. */
   setSessionDirty(sessionId: string, dirty: boolean): void;
   isSessionDirty(sessionId: string): boolean;
+  /** Serialize the current editor area. `undefined` when the part has no groups yet. */
+  captureLayout(): Promise<LayoutSnapshot | undefined>;
+  /**
+   * Rebuild the editor area from a snapshot. `guards` are answered by the store —
+   * this layer has no roster. Returns what went latent and whether geometry fell
+   * back flat (spec §6.5/§7).
+   */
+  restoreLayout(
+    snapshot: LayoutSnapshot,
+    guards: { canShowSession(sessionId: string): boolean; canShowFile(machineId: string): boolean },
+  ): Promise<{ latent: TabRecord[]; degradedFlat: boolean }>;
+  closeAllEditors(): Promise<void>;
+  hasDirtyEditors(): boolean;
+  /** True when everything saved. */
+  saveAllEditors(): Promise<boolean>;
   dispose(): void;
 }
 
@@ -294,6 +323,11 @@ const INERT: SessionPaneApi = {
   onDidChangeActiveSession: () => ({ dispose() {} }),
   setSessionDirty: () => {},
   isSessionDirty: () => false,
+  captureLayout: async () => undefined,
+  restoreLayout: async () => ({ latent: [], degradedFlat: false }),
+  closeAllEditors: async () => {},
+  hasDirtyEditors: () => false,
+  saveAllEditors: async () => true,
   dispose: () => {},
 };
 
@@ -729,6 +763,120 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       isSessionDirty(sessionId) {
         return findInput(sessionId, DEFAULT_SESSION_VIEW_KIND)?.isDirty() ?? false;
       },
+      async captureLayout() {
+        const part = groupsService.mainPart;
+        // Maximize is state, not geometry — but reading sizes requires the grid
+        // un-maximized, and capture runs right before the area is torn down
+        // anyway (spec §6 step 2), so a momentary toggle is invisible.
+        let maximizedGroup: number | null = null;
+        const ordered = () => groupsService.getGroups(GRID_APPEARANCE);
+        if (part.hasMaximizedGroup()) {
+          maximizedGroup = ordered().indexOf(groupsService.activeGroup);
+          part.toggleMaximizeGroup();
+        }
+        const geometry = normalizeGeometry(groupsService.getLayout());
+        const groups = ordered();
+        if (geometry === null || groups.length === 0) return undefined;
+        if (countLeaves(geometry.nodes) !== groups.length) return undefined;
+
+        const snapshotGroups: SnapshotGroup[] = groups.map((group) => {
+          const tabs: TabRecord[] = [];
+          for (const editor of group.editors) {
+            if (editor instanceof SessionEditorInput) {
+              tabs.push({ kind: "session", sessionId: editor.sessionId, view: editor.kind });
+            } else if (editor.resource?.scheme === CADRE_SCHEME && editor.resource.authority) {
+              tabs.push({
+                kind: "file",
+                machineId: editor.resource.authority,
+                path: editor.resource.path,
+                pinned: group.isPinned(editor),
+              });
+            }
+            // Anything else (untitled, one-off previews) is deliberately not captured.
+          }
+          const activeIndex = group.activeEditor ? group.getIndexOfEditor(group.activeEditor) : 0;
+          return { tabs, active: Math.max(0, activeIndex) };
+        });
+
+        const container = part.contentDimension;
+        const snapshot: LayoutSnapshot = {
+          v: LAYOUT_SNAPSHOT_VERSION,
+          savedAt: new Date().toISOString(),
+          viewport: { w: container?.width ?? 0, h: container?.height ?? 0 },
+          geometry,
+          maximizedGroup,
+          groups: snapshotGroups,
+          activeGroup: Math.max(0, ordered().indexOf(groupsService.activeGroup)),
+          latent: [],
+        };
+        // Own output through the read-path validator: a snapshot the next read
+        // would drop silently must fail here, not persist (spec §3/§7).
+        return validateSnapshot(snapshot).kind === "ok" ? snapshot : undefined;
+      },
+      async restoreLayout(snapshot, guards) {
+        await whenEditorPartVisible();
+        const latent: TabRecord[] = [];
+        let degradedFlat = false;
+        try {
+          groupsService.applyLayout(toGroupLayout(snapshot.geometry));
+        } catch {
+          degradedFlat = true; // spec §6 step 5: flat fallback, never a failed switch
+        }
+        const groups = groupsService.getGroups(GRID_APPEARANCE);
+
+        const openTab = async (tab: TabRecord, groupIndex: number, makeActive: boolean) => {
+          const target = degradedFlat ? groupsService.activeGroup : (groups[groupIndex] ?? groupsService.activeGroup);
+          const options = { pinned: true, inactive: !makeActive, preserveFocus: true };
+          if (tab.kind === "session" && "sessionId" in tab) {
+            if (!guards.canShowSession(tab.sessionId as string)) return latent.push(tab), undefined;
+            const kind = isSessionViewKind((tab as { view?: unknown }).view) ? (tab as { view: SessionViewKind }).view : DEFAULT_SESSION_VIEW_KIND;
+            const existing = findInput(tab.sessionId as string, kind);
+            await target.openEditor(existing ?? track(new SessionEditorInput(tab.sessionId as string, kind)), options);
+            return undefined;
+          }
+          if (tab.kind === "file" && "machineId" in tab && "path" in tab) {
+            if (!guards.canShowFile(tab.machineId as string)) return latent.push(tab), undefined;
+            await editorService.openEditor(
+              { resource: toCadreUri(tab.machineId as string, tab.path as string), options },
+              target.id,
+            );
+            return undefined;
+          }
+          latent.push(tab); // opaque / unknown kind: preserved, never parsed (spec §7)
+          return undefined;
+        };
+
+        for (let g = 0; g < snapshot.groups.length; g += 1) {
+          const group = snapshot.groups[g]!;
+          for (let t = 0; t < group.tabs.length; t += 1) {
+            // `group.active` past the tabs range (validator only bounds it below)
+            // simply never equals `t`: no tab marked active, never a crash.
+            const makeActive = g === snapshot.activeGroup && t === group.active;
+            await openTab(group.tabs[t]!, g, makeActive);
+          }
+        }
+        const activeTarget = groups[snapshot.activeGroup];
+        if (!degradedFlat && activeTarget) groupsService.activateGroup(activeTarget);
+        if (!degradedFlat && snapshot.maximizedGroup !== null) {
+          const toMaximize = groups[snapshot.maximizedGroup];
+          if (toMaximize && !groupsService.mainPart.hasMaximizedGroup()) {
+            groupsService.toggleMaximizeGroup(toMaximize);
+          }
+        }
+        return { latent, degradedFlat };
+      },
+      async closeAllEditors() {
+        for (const group of [...groupsService.groups]) {
+          await group.closeAllEditors();
+        }
+      },
+      hasDirtyEditors() {
+        return groupsService.groups.some((group) => group.editors.some((editor) => editor.isDirty()));
+      },
+      async saveAllEditors() {
+        const result = await editorService.saveAll({ includeUntitled: false });
+        return result.success === true;
+      },
       dispose() {
         for (const registration of registrations) registration.dispose();
         markdownEditor.dispose();
@@ -766,4 +914,29 @@ export async function activeSessionEditorId(): Promise<string | undefined> {
 /** Close every tab showing this session. Does **not** end the session. */
 export async function closeSessionEditor(sessionId: string): Promise<void> {
   await (await initSessionPanes()).closeSession(sessionId);
+}
+
+/** Serialize the current editor area (spec §3). */
+export async function captureWorkbenchLayout(): Promise<LayoutSnapshot | undefined> {
+  return (await initSessionPanes()).captureLayout();
+}
+
+/** Rebuild the editor area from a snapshot; returns latent tabs + degradation (spec §7). */
+export async function restoreWorkbenchLayout(
+  snapshot: LayoutSnapshot,
+  guards: { canShowSession(sessionId: string): boolean; canShowFile(machineId: string): boolean },
+): Promise<{ latent: TabRecord[]; degradedFlat: boolean }> {
+  return (await initSessionPanes()).restoreLayout(snapshot, guards);
+}
+
+export async function closeAllWorkbenchEditors(): Promise<void> {
+  return (await initSessionPanes()).closeAllEditors();
+}
+
+export async function workbenchHasDirtyEditors(): Promise<boolean> {
+  return (await initSessionPanes()).hasDirtyEditors();
+}
+
+export async function saveAllWorkbenchEditors(): Promise<boolean> {
+  return (await initSessionPanes()).saveAllEditors();
 }
