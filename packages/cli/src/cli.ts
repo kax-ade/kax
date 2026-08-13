@@ -26,7 +26,7 @@ import { classifyStartFailure, describeFailure, EXIT_CODE_FOR_KIND, EXIT_OK } fr
 import { FileLogSink } from "./daemon-control/log-sink.js";
 import { ensureStateDir } from "./daemon-control/paths.js";
 import { fetchMachines, resolveSessionMachine } from "./fanout.js";
-import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine, runLogin } from "./pair.js";
+import { defaultConfigDir, readBindings, readUserConfig, removeBinding, runDeviceLogin, runEnrollMachine } from "./pair.js";
 import { describeOutcome, runWrapped, type WrapperTerminal } from "./run.js";
 import { runSession, type PermissionPolicy } from "./session-client.js";
 import type { ShutdownSignal } from "./shutdown.js";
@@ -58,7 +58,6 @@ export type ParsedCommand =
       mirror?: boolean;
       stateDir?: string;
     }
-  | { cmd: "login"; url: string; code: string; name: string }
   | { cmd: "login-key"; url: string; authKey: string; name: string }
   | { cmd: "login-device"; url: string; name: string }
   | { cmd: "bindings" }
@@ -109,7 +108,6 @@ export const USAGE = [
   "    sign in as a human: approve the device code in the browser this opens.",
   "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
   "    enrol this machine into the workspace the auth key was minted for.",
-  "  cadre login <relay-url> <code> [--name <display-name>]",
   "  cadre bindings",
   "  cadre logout --relay <relay-url> [--workspace <workspace-id>]",
   "  cadre users",
@@ -122,6 +120,25 @@ export const USAGE = [
   "    is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it",
   "    running; only the CLI exiting ends it.",
 ].join("\n");
+
+/**
+ * What `cadre login <relay-url> <code>` gets instead of a 404. User invite codes were retired with
+ * `POST /enroll/user`; `POST /invites` answers 410 for the `user` kind, so nothing on the relay can
+ * consume a code any more.
+ */
+const RETIRED_LOGIN_CODE = [
+  "cadre login <relay-url> <code> is retired: user invite codes were replaced by the device flow.",
+  "  sign in as a human:  cadre login <relay-url>",
+  "  enrol this machine:  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
+  "The device flow opens the page the relay nominates; approve the code shown there and this",
+  "machine is signed in. Enrolling a machine instead needs an auth key minted for its workspace.",
+].join("\n");
+
+/**
+ * Every command that needs `user.json` says this. It used to name the `<code>` form, which sent the
+ * commonest first-run failure straight into the one enrollment command that cannot succeed.
+ */
+const NOT_LOGGED_IN = "error: not logged in - run `cadre login <relay-url>` first";
 
 const DAEMON_VERBS = new Set<DaemonVerb>([
   "start", "stop", "restart", "status", "logs",
@@ -410,15 +427,19 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
         args: rest, allowPositionals: true,
         options: { name: { type: "string" }, key: { type: "string" } },
       });
-      const [url, code, extra] = positionals;
+      const [url, code] = positionals;
       if (values.key !== undefined) {
-        if (!url || code || extra) return { cmd: "error", message: "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>]" };
+        if (!url || code) return { cmd: "error", message: "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>]" };
         return { cmd: "login-key", url, authKey: values.key, name: values.name ?? hostname() };
       }
       if (!url) return { cmd: "error", message: "usage: cadre login <relay-url> [--name <display-name>]" };
-      if (!code) return { cmd: "login-device", url, name: values.name ?? hostname() };
-      if (extra) return { cmd: "error", message: "usage: cadre login <relay-url> <code> [--name <display-name>]" };
-      return { cmd: "login", url, code, name: values.name ?? hostname() };
+      // Retired, but still recognised, for the reason `pair` is: user invite codes went with
+      // `POST /enroll/user`, which the relay no longer serves, so the only thing this form could
+      // still do is 404. Falling through to `unknown command` is not on the table — `login` is the
+      // live verb — so the code positional is what has to be answered, with the two spellings of
+      // it that work.
+      if (code) return { cmd: "error", message: RETIRED_LOGIN_CODE };
+      return { cmd: "login-device", url, name: values.name ?? hostname() };
     }
     return { cmd: "error", message: `unknown command: ${sub ?? "(none)"}` };
   } catch (err) {
@@ -785,19 +806,6 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
     return runDaemon(parsed, io);
   }
 
-  if (parsed.cmd === "login") {
-    try {
-      const { userId, configPath } = await runLogin({
-        relayUrl: parsed.url, code: parsed.code, displayName: parsed.name, configDir: defaultConfigDir(),
-      });
-      io.stdout(`logged in as user ${userId}; config written to ${configPath}`);
-      return 0;
-    } catch (err) {
-      io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);
-      return 1;
-    }
-  }
-
   if (parsed.cmd === "login-key") {
     try {
       const { machineId, workspaceId, configPath } = await runEnrollMachine({
@@ -847,7 +855,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.cmd === "ps") {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      io.stderr(NOT_LOGGED_IN);
       return 1;
     }
     try {
@@ -913,7 +921,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.cmd === "attach") {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      io.stderr(NOT_LOGGED_IN);
       return 1;
     }
     try {
@@ -952,7 +960,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.cmd === "users" || parsed.cmd === "share") {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      io.stderr(NOT_LOGGED_IN);
       return 1;
     }
     try {
@@ -982,7 +990,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   if (parsed.machine) {
     const user = readUserConfig(defaultConfigDir());
     if (!user) {
-      io.stderr("error: not logged in - run `cadre login <relay-url> <code>` first");
+      io.stderr(NOT_LOGGED_IN);
       return 1;
     }
     client = new RelayTransportClient({

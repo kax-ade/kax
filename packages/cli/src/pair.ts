@@ -253,27 +253,3 @@ export async function runDeviceLogin(opts: {
   }
   throw new Error("device login timed out");
 }
-
-export async function runLogin(opts: {
-  relayUrl: string; code: string; displayName: string; configDir: string; fetchImpl?: typeof fetch;
-}): Promise<{ userId: string; configPath: string }> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const relayUrl = opts.relayUrl.replace(/\/$/, "");
-  const keyPair = generateSigningKeyPair();
-  const res = await fetchImpl(`${relayUrl}/enroll/user`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: opts.code, publicKey: keyPair.publicKey, displayName: opts.displayName }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(`login failed (${res.status}): ${body.error ?? "unknown error"}`);
-  }
-  const { userId } = (await res.json()) as { userId: string };
-  const config: UserConfig = {
-    relayUrl, userId, publicKey: keyPair.publicKey, secretKey: keyPair.secretKey, displayName: opts.displayName,
-  };
-  mkdirSync(opts.configDir, { recursive: true });
-  const configPath = userConfigPath(opts.configDir);
-  writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
-  return { userId, configPath };
-}
