@@ -32,9 +32,19 @@ running  ws://127.0.0.1:7878  pid 91988  port 7878
 (Captured on a scratch port and state dir so as not to disturb a real daemon; the port and
 paths are shown at their defaults.)
 
-Read `vendors` carefully: **it lists the adapters this build registered, not the agent
-CLIs you have installed.** A machine with no `codex` binary anywhere still says
-`vendors claude, codex`. See [the agent CLI section](#the-agent-cli-is-missing).
+`vendors` lists what this machine can **actually launch** — an adapter CADRE ships *and* an
+executable it can resolve here. A vendor CADRE supports but cannot run is reported
+separately, with the reason:
+
+```
+  vendors    claude
+  missing    codex — Codex CLI was not found on PATH (looked for codex.exe). Install Codex
+             (https://developers.openai.com/codex/cli/), or set CADRE_CODEX_PATH to the full
+             path of the executable.
+```
+
+(One line per vendor; wrapped here for the page.) See
+[the agent CLI section](#the-agent-cli-is-missing).
 
 ---
 
@@ -265,9 +275,19 @@ frames, and the relay cannot read them either way.
 
 ## The agent CLI is missing
 
-**`vendors claude, codex` in `cadre daemon status` does not mean both are installed.**
-That line lists adapters the build registered, which is unconditional. The failure surfaces
-only when you spawn:
+**Start with `cadre daemon status`: it now says so.** A vendor whose CLI cannot be resolved
+here is listed under `missing`, with the same sentence the spawn would have failed with —
+so this page is a second opinion rather than the first place you find out. The same probe
+feeds `capabilities` on the wire, so a machine reached over the relay stops offering a
+vendor it cannot run.
+
+Two things it deliberately does not claim. A vendor's absence is re-checked on every
+status call, so installing the CLI takes effect without restarting the daemon; and the
+`codex` answer is the one the **default** adapter would get (`codex-app-server`, which
+needs a real `codex` on `PATH`), so in a source checkout `--adapter codex-sdk` may still
+work through the binary vendored inside `@openai/codex`.
+
+The failure itself surfaces when you spawn:
 
 ```
 $ cadre spawn --vendor codex --permissions deny

@@ -17,6 +17,7 @@ import {
   fromBinaryEnvelope, isTransportChunk, toBinaryEnvelope,
 } from "@cadre/transport";
 import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import type { AdapterAdvertisement } from "./registry.js";
 import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
 
@@ -37,6 +38,16 @@ export interface RelayForwarderOptions {
   protocolVersion?: string;
   /** 0c: local 3a presence snapshot, uplinked on every connect (manager.listLocalPresence). */
   listLocalPresence?: () => PresenceMsg[];
+  /**
+   * 5a: the whole machine advertisement in one call, evaluated on every connect — **preferred over
+   * {@link capabilities} and {@link adapters}, which it supersedes when supplied.**
+   *
+   * The two exist separately for embedders that have only a vendor list, but reading them separately
+   * asks the adapter probes twice, and the two answers are one statement about this machine: a `codex`
+   * uninstalled between the two calls would put a vendor in `capabilities` with no mode beside it, and
+   * a hello is a snapshot the relay keeps until the next connect.
+   */
+  advertisement?: () => AdapterAdvertisement;
   /** 5a: machine capability advertisement, evaluated on every connect. */
   capabilities?: () => Vendor[];
   /**
@@ -217,9 +228,12 @@ export class RelayForwarder {
       const sessions = summaries.map((summary) => this.toRegistrySession(summary));
       // The lease rides hello because this socket authenticated with the machine keypair:
       // it is the only channel on which the relay may raise the fencing high-water mark.
-      const adapters = this.options.adapters?.() ?? [];
+      // One probe pass, so the vendor list and the mode list in this hello describe the same moment.
+      const advertised = this.options.advertisement?.();
+      const adapters = advertised?.adapters ?? this.options.adapters?.() ?? [];
       socket.emit("uplink", {
-        type: "uplink.hello", sessions, capabilities: this.options.capabilities?.() ?? [],
+        type: "uplink.hello", sessions,
+        capabilities: advertised?.capabilities ?? this.options.capabilities?.() ?? [],
         ...(adapters.length === 0 ? {} : { adapters }),
         ...(this.lease ?? {}),
       });

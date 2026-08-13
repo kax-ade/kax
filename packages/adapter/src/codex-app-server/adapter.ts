@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { AsyncEventQueue } from "../internal/queue.js";
+import { codexAvailability } from "../availability.js";
 import { JsonRpcClient, type Transport } from "./client.js";
 import {
   codexAppServerEnv,
@@ -19,6 +20,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   readonly id = "codex-app-server";
   readonly vendor = "codex" as const;
   readonly capabilities = { interactiveApprovals: true };
+  /** The `codex` this adapter would spawn, resolved without spawning it. */
+  readonly probe = codexAvailability;
 
   constructor(
     private readonly deps: CodexAppServerDeps = { connect: defaultConnect },

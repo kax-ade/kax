@@ -14,7 +14,7 @@ import {
 } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { revokeWriterLease, writerLeaseFor } from "./archive/fence.js";
-import { AdapterRegistry } from "./registry.js";
+import { AdapterRegistry, type AdapterAdvertisement } from "./registry.js";
 import { RelayForwarder } from "./forwarder.js";
 import { SessionManager } from "./manager.js";
 
@@ -92,6 +92,7 @@ function makeHarness(extra: {
   peerFactory?: PeerFactory;
   relayOnly?: boolean;
   log?: (line: string) => void;
+  advertisement?: () => AdapterAdvertisement;
   capabilities?: () => Vendor[];
   adapters?: () => MachineCapability[];
   handleSessionFork?: (event: SessionForkEvent) => void;
@@ -142,6 +143,7 @@ function makeHarness(extra: {
     handle: extra.handle ?? ((command, ctx) => handled.push({ command, ctx })),
     handleBinary: extra.handleBinary ?? ((frame, ctx) => binaries.push({ frame, ctx })),
     listLocalPresence: () => [{ type: "presence" as const, sessionId: "s-1", viewers: [{ userId: "gui-1", name: "Local" }] }],
+    advertisement: extra.advertisement,
     capabilities: extra.capabilities,
     adapters: extra.adapters,
     emitExternalPresence: (msg) => injected.push(msg),
@@ -407,6 +409,29 @@ describe("RelayForwarder", () => {
       .payload as { capabilities: string[]; adapters?: { vendor: string; mode: string }[] };
     expect(hello.capabilities).toEqual(["claude"]);
     expect(hello.adapters).toEqual([{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }]);
+  });
+
+  /**
+   * The vendor list and the mode list are one statement about this machine, and a hello is a snapshot
+   * the relay keeps until the next connect — so they are read in one probe pass, not two.
+   */
+  it("takes both advertisement lists from a single call, and prefers it over the two accessors", async () => {
+    let passes = 0;
+    const h = makeHarness({
+      advertisement: () => {
+        passes += 1;
+        return { capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "sdk" }], unavailable: [] };
+      },
+      // Stale answers from the superseded accessors, which must not reach the wire.
+      capabilities: () => ["claude", "codex"],
+      adapters: () => [{ vendor: "codex", mode: "sdk" }],
+    });
+    await h.forwarder.start();
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { capabilities: string[]; adapters?: { vendor: string; mode: string }[] };
+    expect(hello.capabilities).toEqual(["claude"]);
+    expect(hello.adapters).toEqual([{ vendor: "claude", mode: "sdk" }]);
+    expect(passes).toBe(1);
   });
 
   it("omits adapters entirely when it has none, because [] would claim it can execute nothing", async () => {

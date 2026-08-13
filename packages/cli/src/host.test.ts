@@ -15,16 +15,10 @@ describe("createAdapterRegistry", () => {
     // explicit id selects the sdk adapter (no interactive approvals)
     expect(registry.resolve("codex", "codex-sdk")?.id).toBe("codex-sdk");
     expect(registry.resolve("codex", "codex-sdk")?.capabilities.interactiveApprovals).toBe(false);
-    expect(registry.availableVendors()).toEqual(["claude", "codex"]);
-  });
-
-  it("exposes available vendors through the session host handle", async () => {
-    const handle = createSessionHostHandle();
-    try {
-      expect(handle.availableVendors()).toEqual(["claude", "codex"]);
-    } finally {
-      await handle.manager.stopAll();
-    }
+    // *Supported*, deliberately: which vendors this build has adapters for is a property of the
+    // build, and `availableVendors()` now answers the different question of what this machine can
+    // launch — which depends on what is installed on whatever box the test runs on.
+    expect(registry.supportedVendors()).toEqual(["claude", "codex"]);
   });
 
   it("advertises the (vendor, mode) pairs this build can execute, not just the vendors", () => {
@@ -32,7 +26,7 @@ describe("createAdapterRegistry", () => {
     // claude and none for codex, so a spawn surface can stop guessing which modes are offerable —
     // and on an install where `node-pty` failed to load, this list is how it finds out.
     const registry = createAdapterRegistry();
-    expect(registry.availableAdapters()).toEqual([
+    expect(registry.supportedAdapters()).toEqual([
       { vendor: "claude", mode: "pty" },
       { vendor: "claude", mode: "sdk" },
       { vendor: "codex", mode: "sdk" },
@@ -42,9 +36,28 @@ describe("createAdapterRegistry", () => {
   it("exposes the same advertisement through the session host handle", async () => {
     const handle = createSessionHostHandle();
     try {
-      expect(handle.availableAdapters()).toEqual(createAdapterRegistry().availableAdapters());
+      expect(handle.advertisement()).toEqual(createAdapterRegistry().advertisement());
     } finally {
       await handle.manager.stopAll();
+    }
+  });
+
+  /**
+   * Whatever machine this runs on, the answer has to be *consistent* — every supported vendor is
+   * either advertised as runnable or accounted for with a reason, and never both. The concrete
+   * "vendor deliberately absent" cases are in `packages/daemon/src/registry.test.ts` and
+   * `@cadre/adapter`'s `availability.test.ts`, where the machine is injected rather than inherited.
+   */
+  it("either advertises a vendor or explains it, for whatever is installed here", () => {
+    const registry = createAdapterRegistry();
+    const { capabilities, unavailable, adapters } = registry.advertisement();
+    expect([...capabilities, ...unavailable.map((entry) => entry.vendor)].sort())
+      .toEqual(registry.supportedVendors());
+    for (const entry of unavailable) {
+      expect(capabilities).not.toContain(entry.vendor);
+      expect(entry.reason.length).toBeGreaterThan(0);
+      // Nothing is offered in a mode whose vendor cannot run at all.
+      expect(adapters.some((pair) => pair.vendor === entry.vendor)).toBe(false);
     }
   });
 });

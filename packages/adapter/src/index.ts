@@ -1,3 +1,12 @@
+export type { AdapterAvailability, AvailabilityProbeDeps } from "./internal/availability.js";
+export { createAvailabilityProbe } from "./internal/availability.js";
+export {
+  claudeAvailability,
+  claudeAvailabilityProbe,
+  codexAvailability,
+  codexAvailabilityProbe,
+} from "./availability.js";
+
 export type {
   NormalizedEvent,
   AdapterCapabilities,
