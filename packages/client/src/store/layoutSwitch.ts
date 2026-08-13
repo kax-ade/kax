@@ -55,15 +55,30 @@ function emptySnapshot(): LayoutSnapshot {
   };
 }
 
-export function createLayoutSwitcher(deps: SwitchDeps): {
-  switchTo(nextKey: string, currentKey: string): Promise<void>;
+export function createLayoutSwitcher(
+  deps: SwitchDeps,
+  initialKey: string,
+): {
+  switchTo(nextKey: string): Promise<void>;
 } {
   let running: Promise<void> = Promise.resolve();
   let active = false;
-  let queued: { nextKey: string; currentKey: string } | undefined;
+  let queuedKey: string | undefined;
+  /**
+   * The one ledger of which project's layout is live. A caller-supplied
+   * "current key" cannot be trusted: every abort path before applyActiveKey
+   * (dirty-cancel, failed save, capture/storage failure) leaves the previous
+   * project live while the caller's sampled key has moved on — a queued job
+   * would then capture the old layout into the wrong bucket and push it to
+   * roaming under the wrong key. The ledger moves in exactly one place,
+   * lock-step with the store's key.
+   */
+  let liveKey = initialKey;
 
-  async function run(nextKey: string, currentKey: string): Promise<void> {
-    if (nextKey === currentKey) return;
+  async function run(nextKey: string): Promise<void> {
+    // Checked at run start, not enqueue: a queued job whose target equals the
+    // now-live key (e.g. after the switch ahead of it aborted) is a no-op.
+    if (nextKey === liveKey) return;
 
     // 1. Dirty gate — before any mutation, so cancel is a true no-op (spec §6.1).
     if (await deps.hasDirty()) {
@@ -74,23 +89,25 @@ export function createLayoutSwitcher(deps: SwitchDeps): {
       if (!(await deps.saveAll())) return;
     }
 
-    // 2. Capture the outgoing project.
+    // 2. Capture the outgoing project — filed under the ledger's key, which is
+    //    what the live layout actually belongs to.
     const captured = await deps.capture();
     if (captured) {
-      const existing = deps.loadBucket(currentKey);
+      const existing = deps.loadBucket(liveKey);
       const bucket: LayoutBucket = {
         snapshot: mergeLatent(captured, existing?.snapshot.latent ?? []),
         baseUpdatedAt: existing?.baseUpdatedAt ?? null,
         ...(existing?.noUpload ? { noUpload: true } : {}),
       };
-      deps.saveBucket(currentKey, bucket);
-      if (!bucket.noUpload) deps.roaming?.push(currentKey, bucket);
+      deps.saveBucket(liveKey, bucket);
+      if (!bucket.noUpload) deps.roaming?.push(liveKey, bucket);
     }
 
-    // 3. Only now does the key move — a crash before this (including a
-    //    saveBucket storage failure above) leaves the old project active
-    //    with its bucket intact (spec §6).
+    // 3. Only now do the store key and the ledger move, together — a crash
+    //    before this (including a saveBucket storage failure above) leaves
+    //    the old project active with its bucket intact (spec §6).
     deps.applyActiveKey(nextKey);
+    liveKey = nextKey;
 
     if (!(await deps.closeAll())) {
       // The key HAS moved: Explorer shows the target while the editor keeps
@@ -137,28 +154,28 @@ export function createLayoutSwitcher(deps: SwitchDeps): {
   }
 
   return {
-    switchTo(nextKey, currentKey) {
+    switchTo(nextKey) {
       // One switch at a time. A switch requested while another runs waits in a
       // one-slot queue; a newer request replaces the waiting one (supersede,
-      // spec §6). The slot keeps the *first* queued currentKey — that is the
-      // key the in-flight switch is making active, i.e. what the queued run
-      // will actually be leaving.
+      // spec §6). The slot stores only the target — where the queued run will
+      // be switching *from* is the ledger's business at run time, never the
+      // caller's guess at enqueue time.
       if (active) {
-        queued = { nextKey, currentKey: queued?.currentKey ?? currentKey };
+        queuedKey = nextKey;
         return running;
       }
       active = true;
-      queued = { nextKey, currentKey };
+      queuedKey = nextKey;
       running = (async () => {
         try {
           // The loop starts synchronously (before switchTo returns), so the
           // job that begins from idle is consumed immediately and can no
           // longer be superseded — only jobs queued behind it can.
-          while (queued) {
-            const job = queued;
-            queued = undefined;
+          while (queuedKey !== undefined) {
+            const next = queuedKey;
+            queuedKey = undefined;
             try {
-              await run(job.nextKey, job.currentKey);
+              await run(next);
             } catch (err) {
               // Contain the failure: the shared promise must keep resolving or
               // every later switchTo would return this rejection forever.

@@ -51,21 +51,28 @@ function harness(overrides: Partial<SwitchDeps> = {}) {
 describe("layout switcher", () => {
   it("captures the outgoing project, closes, and clean-restores an unseen project", async () => {
     const { deps, buckets, events } = harness();
-    const switcher = createLayoutSwitcher(deps);
-    await switcher.switchTo("B", "A");
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
     expect(events).toEqual(["capture:a", "key:B", "close"]); // no restore call for a clean target
     expect(buckets.get("A")?.snapshot.groups[0]?.tabs[0]).toMatchObject({ path: "/a.ts" });
+  });
+
+  it("switching to the already-live key is a no-op", async () => {
+    const { deps, events } = harness();
+    await createLayoutSwitcher(deps, "A").switchTo("A");
+    expect(events).toEqual([]);
+    expect(deps.applyActiveKey).not.toHaveBeenCalled();
   });
 
   it("restores the target's bucket when one exists, and switching back round-trips", async () => {
     const { deps, buckets } = harness();
     buckets.set("B", { snapshot: snap("b"), baseUpdatedAt: null });
-    const switcher = createLayoutSwitcher(deps);
-    await switcher.switchTo("B", "A");
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
     expect(deps.restore).toHaveBeenCalledWith(expect.objectContaining({
       groups: [expect.objectContaining({ tabs: [expect.objectContaining({ path: "/b.ts" })] })],
     }));
-    await switcher.switchTo("A", "B");
+    await switcher.switchTo("A");
     expect(deps.restore).toHaveBeenLastCalledWith(expect.objectContaining({
       groups: [expect.objectContaining({ tabs: [expect.objectContaining({ path: "/a.ts" })] })],
     }));
@@ -73,9 +80,9 @@ describe("layout switcher", () => {
 
   it("serializes rapid A->B->C and never captures a half-restored area (spec §6, Codex F1)", async () => {
     const { deps, events } = harness();
-    const switcher = createLayoutSwitcher(deps);
-    const b = switcher.switchTo("B", "A");
-    const c = switcher.switchTo("C", "B");
+    const switcher = createLayoutSwitcher(deps, "A");
+    const b = switcher.switchTo("B");
+    const c = switcher.switchTo("C");
     await Promise.all([b, c]);
     // capture of A happens once, before B's restore; capture for C's switch
     // happens only after B's flow fully settled — strict alternation, no overlap.
@@ -88,10 +95,10 @@ describe("layout switcher", () => {
 
   it("a queued switch is superseded by a newer one (A->B->C with B still pending collapses)", async () => {
     const { deps } = harness();
-    const switcher = createLayoutSwitcher(deps);
-    const first = switcher.switchTo("B", "A");
-    switcher.switchTo("C", "B"); // queued
-    const superseded = switcher.switchTo("D", "C"); // replaces C in the queue
+    const switcher = createLayoutSwitcher(deps, "A");
+    const first = switcher.switchTo("B");
+    switcher.switchTo("C"); // queued
+    const superseded = switcher.switchTo("D"); // replaces C in the queue
     await Promise.all([first, superseded]);
     expect(deps.applyActiveKey).toHaveBeenCalledTimes(2);
     expect(deps.applyActiveKey).toHaveBeenNthCalledWith(1, "B");
@@ -103,14 +110,14 @@ describe("layout switcher", () => {
       hasDirty: vi.fn(async () => true),
       confirmDirty: vi.fn(async () => "cancel" as const),
     });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(events).toEqual([]);
     expect(deps.applyActiveKey).not.toHaveBeenCalled();
   });
 
   it("dirty editors: save proceeds", async () => {
     const { deps } = harness({ hasDirty: vi.fn(async () => true) });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(deps.saveAll).toHaveBeenCalled();
     expect(deps.applyActiveKey).toHaveBeenCalledWith("B");
   });
@@ -120,11 +127,46 @@ describe("layout switcher", () => {
       hasDirty: vi.fn(async () => true),
       saveAll: vi.fn(async () => false),
     });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(deps.confirmDirty).toHaveBeenCalled();
     expect(deps.saveAll).toHaveBeenCalled();
     expect(events).toEqual([]);
     expect(deps.applyActiveKey).not.toHaveBeenCalled();
+  });
+
+  it("a dirty-cancelled switch leaves the ledger put: the queued job captures into the still-live key", async () => {
+    // The corruption this kills: A->B blocks on the dirty dialog, C queues,
+    // the user cancels — the live layout is still A's. C's run must file its
+    // capture under A, not under the B that never went live.
+    const { deps, buckets, events } = harness({
+      hasDirty: vi.fn(async () => false).mockResolvedValueOnce(true),
+      confirmDirty: vi.fn(async () => "cancel" as const),
+    });
+    const switcher = createLayoutSwitcher(deps, "A");
+    const first = switcher.switchTo("B"); // blocks on the dirty dialog, then cancels
+    switcher.switchTo("C"); // queued behind it
+    await first;
+    expect(events).toEqual(["capture:a", "key:C", "close"]);
+    expect(deps.applyActiveKey).toHaveBeenCalledTimes(1);
+    expect(deps.applyActiveKey).toHaveBeenCalledWith("C");
+    expect(buckets.get("A")?.snapshot.groups[0]?.tabs[0]).toMatchObject({ path: "/a.ts" });
+    expect(buckets.get("B")).toBeUndefined(); // B never went live — its bucket is untouched
+  });
+
+  it("a switch queued mid-flight captures into the key that actually went live", async () => {
+    const { deps, buckets } = harness();
+    buckets.set("B", { snapshot: snap("b"), baseUpdatedAt: null });
+    const switcher = createLayoutSwitcher(deps, "A");
+    const first = switcher.switchTo("B"); // mid-flight when C is requested
+    switcher.switchTo("C");
+    await first;
+    expect(deps.applyActiveKey).toHaveBeenNthCalledWith(1, "B");
+    expect(deps.applyActiveKey).toHaveBeenNthCalledWith(2, "C");
+    // C's run captured the restored-B layout into bucket B (the live key);
+    // bucket A keeps only its own capture.
+    expect(vi.mocked(deps.saveBucket).mock.calls.map(([key]) => key)).toEqual(["A", "B", "B"]);
+    expect(buckets.get("A")?.snapshot.groups[0]?.tabs[0]).toMatchObject({ path: "/a.ts" });
+    expect(buckets.get("B")?.snapshot.groups[0]?.tabs[0]).toMatchObject({ path: "/b.ts" });
   });
 
   it("a vetoed close aborts the restore with a warning (the key has already moved)", async () => {
@@ -132,7 +174,7 @@ describe("layout switcher", () => {
       closeAll: vi.fn(async () => { events.push("close"); return false; }),
     });
     buckets.set("B", { snapshot: snap("b"), baseUpdatedAt: null });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(deps.applyActiveKey).toHaveBeenCalledWith("B"); // moved before close — accepted trade-off
     expect(deps.restore).not.toHaveBeenCalled();
     expect(warnSpy).toHaveBeenCalledWith("[cadre] project switch: close was vetoed, aborting restore");
@@ -141,11 +183,11 @@ describe("layout switcher", () => {
   it("a rejecting capture is contained: warned, key unmoved, and the queue survives", async () => {
     const { deps } = harness();
     vi.mocked(deps.capture).mockRejectedValueOnce(new Error("capture exploded"));
-    const switcher = createLayoutSwitcher(deps);
-    await switcher.switchTo("B", "A"); // resolves despite the rejection — errors surface via warn only
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B"); // resolves despite the rejection — errors surface via warn only
     expect(warnSpy).toHaveBeenCalledWith("[cadre] project switch failed", expect.any(Error));
     expect(deps.applyActiveKey).not.toHaveBeenCalled();
-    await switcher.switchTo("C", "A"); // the queue is not poisoned
+    await switcher.switchTo("C"); // the queue is not poisoned
     expect(deps.applyActiveKey).toHaveBeenCalledTimes(1);
     expect(deps.applyActiveKey).toHaveBeenCalledWith("C");
   });
@@ -155,14 +197,14 @@ describe("layout switcher", () => {
     vi.mocked(deps.saveBucket).mockImplementationOnce(() => {
       throw new Error("QuotaExceededError");
     });
-    const switcher = createLayoutSwitcher(deps);
-    await switcher.switchTo("B", "A");
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
     expect(warnSpy).toHaveBeenCalledWith("[cadre] project switch failed", expect.any(Error));
     // The bucket write sits BEFORE applyActiveKey, so a storage failure aborts
     // while the old project is still coherently active (T3 review decision).
     expect(deps.applyActiveKey).not.toHaveBeenCalled();
     expect(events).toEqual(["capture:a"]);
-    await switcher.switchTo("C", "A");
+    await switcher.switchTo("C");
     expect(deps.applyActiveKey).toHaveBeenCalledTimes(1);
     expect(deps.applyActiveKey).toHaveBeenCalledWith("C");
   });
@@ -173,7 +215,7 @@ describe("layout switcher", () => {
       restore: vi.fn(async () => ({ latent, degradedFlat: false })),
     });
     buckets.set("B", { snapshot: snap("b"), baseUpdatedAt: null });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(buckets.get("B")?.snapshot.latent).toEqual(latent);
     expect(deps.notifyRestoreLoss).toHaveBeenCalledWith(1, false);
   });
@@ -187,7 +229,7 @@ describe("layout switcher", () => {
     };
     const { deps, buckets } = harness({ roaming });
     buckets.set("B", { snapshot: snap("stale"), baseUpdatedAt: "T1" });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(deps.restore).toHaveBeenCalledWith(expect.objectContaining({
       groups: [expect.objectContaining({ tabs: [expect.objectContaining({ path: "/r.ts" })] })],
     }));
@@ -201,9 +243,25 @@ describe("layout switcher", () => {
       push: vi.fn(),
     };
     const { deps, buckets } = harness({ roaming });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(deps.restore).not.toHaveBeenCalled(); // clean
     expect(buckets.get("B")?.noUpload).toBe(true);
+  });
+
+  it("a noUpload bucket keeps the flag through the next capture and is never pushed", async () => {
+    const roaming = {
+      resolveRemote: vi.fn(() => undefined),
+      awaitFirstFetch: vi.fn(async () => {}),
+      push: vi.fn(),
+    };
+    const { deps, buckets } = harness({ roaming });
+    buckets.set("A", { snapshot: snap("old"), baseUpdatedAt: "T1", noUpload: true });
+    await createLayoutSwitcher(deps, "A").switchTo("B");
+    const after = buckets.get("A");
+    expect(after?.snapshot.groups[0]?.tabs[0]).toMatchObject({ path: "/a.ts" }); // capture landed
+    expect(after?.noUpload).toBe(true); // the refusal survives the rewrite
+    expect(after?.baseUpdatedAt).toBe("T1");
+    expect(roaming.push).not.toHaveBeenCalled();
   });
 
   it("pushes the outgoing capture through roaming (gate enforcement lives in roaming)", async () => {
@@ -213,7 +271,7 @@ describe("layout switcher", () => {
       push: vi.fn(),
     };
     const { deps } = harness({ roaming });
-    await createLayoutSwitcher(deps).switchTo("B", "A");
+    await createLayoutSwitcher(deps, "A").switchTo("B");
     expect(roaming.push).toHaveBeenCalledWith("A", expect.objectContaining({ baseUpdatedAt: null }));
   });
 });
