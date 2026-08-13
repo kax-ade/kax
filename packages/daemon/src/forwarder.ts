@@ -19,7 +19,7 @@ import { SessionKeyStore } from "./archive/key-store.js";
 
 export interface RelayForwarderOptions {
   relayUrl: string;
-  machineId: string; // relay-assigned machine id (from `cadre pair`)
+  machineId: string; // relay-assigned machine id (from `cadre login --key`)
   bindingId: string;
   publicKey: string; // base64 ed25519 (machine identity)
   secretKey: string; // base64 ed25519
