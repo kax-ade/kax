@@ -4,6 +4,19 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   private waiters: ((r: IteratorResult<T>) => void)[] = [];
   private closed = false;
 
+  /**
+   * Items buffered because no consumer was waiting for them.
+   *
+   * A consumer reads this to tell "catching up" from "live": a producer that
+   * pushes a whole window synchronously leaves the rest of it here while the
+   * first item is being handled, so `pending === 0` means the consumer has seen
+   * everything produced so far. The claude-tail mirror resolves a transcript's
+   * branches per batch on exactly that signal.
+   */
+  get pending(): number {
+    return this.items.length;
+  }
+
   push(item: T): void {
     if (this.closed) return;
     const waiter = this.waiters.shift();
