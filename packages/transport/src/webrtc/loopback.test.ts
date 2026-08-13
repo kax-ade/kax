@@ -2,7 +2,10 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import nodeDataChannel from "node-datachannel";
 import { generateSymmetricKey, secretboxOpen, secretboxSeal } from "@cadre/crypto";
 import type { SignalMessage } from "@cadre/protocol";
-import { fromBinaryEnvelope, toBinaryEnvelope } from "../binary-frame.js";
+import { fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
+import {
+  BinaryChunkReassembler, MAX_DATACHANNEL_MESSAGE_BYTES, chunkBinaryFrame, exceedsDataChannelLimit,
+} from "./chunking.js";
 import { WebRTCDataPath } from "./data-path.js";
 import { createNodePeer } from "./node-peer.js";
 import type { SignalingChannel } from "./types.js";
@@ -142,4 +145,166 @@ describe("WebRTC loopback (real node-datachannel)", () => {
       answerer.close();
     }
   }, 45_000);
+});
+
+/** An open loopback pair, and the teardown for it. */
+async function openPair(id: string): Promise<{ offerer: WebRTCDataPath; answerer: WebRTCDataPath; close: () => void }> {
+  const [clientSignaling, daemonSignaling] = signalingPair();
+  const offerer = new WebRTCDataPath({
+    role: "offerer", machineId: id, peerId: `p-${id}`, iceServers: [],
+    peerFactory: createNodePeer, signaling: clientSignaling,
+  });
+  const answerer = new WebRTCDataPath({
+    role: "answerer", machineId: id, peerId: `p-${id}`, iceServers: [], userId: "u-1",
+    peerFactory: createNodePeer, signaling: daemonSignaling,
+  });
+  await answerer.start();
+  await offerer.start();
+  await vi.waitFor(() => expect(offerer.isOpen && answerer.isOpen).toBe(true), { timeout: 15_000 });
+  return { offerer, answerer, close: () => { offerer.close(); answerer.close(); } };
+}
+
+/** The wire shape both production senders build: a sealed `relay.frame` carrying one envelope. */
+function seal(key: string, machineId: string, envelope: unknown): string {
+  const sealed = secretboxSeal(JSON.stringify(envelope), key);
+  return JSON.stringify({
+    type: "relay.frame", scope: "machine", machineId,
+    nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+  });
+}
+
+function open(key: string, data: string): BinaryFrame | null {
+  const frame = JSON.parse(data) as { nonce: string; ciphertext: string };
+  const plain = secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key);
+  if (plain === null) return null;
+  return fromBinaryEnvelope(JSON.parse(plain));
+}
+
+const HEADER = { type: "fs.readFile.chunk", requestId: "r-big", seq: 0, final: true } as const;
+
+/**
+ * §7.11. Deliberately in *this* file rather than its own: `nodeDataChannel.cleanup()` tears down a
+ * process-wide native backend, and vitest runs test files in parallel workers — a second file
+ * holding node-datachannel open aborts the process ("dc.onOpen is not a function", then a napi
+ * handle-scope assertion). One file, one backend, one cleanup.
+ */
+describe("WebRTC loopback, oversized payloads (real node-datachannel)", () => {
+  it("measures the SCTP ceiling this chunker is sized against", async () => {
+    const pair = await openPair("m-limit");
+    try {
+      const peer = (pair.offerer as unknown as { peer: { send(data: string): void } }).peer;
+      expect(() => peer.send("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES))).not.toThrow();
+      expect(() => peer.send("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES + 1)))
+        .toThrow(/Message size exceeds limit/);
+      // Two bytes per character, so half the characters and the same bytes: the limit counts
+      // UTF-8 bytes, which is why the chunker measures bytes and not `String.length`.
+      expect(() => peer.send("ä".repeat(MAX_DATACHANNEL_MESSAGE_BYTES / 2 + 1)))
+        .toThrow(/Message size exceeds limit/);
+    } finally {
+      pair.close();
+    }
+  }, 45_000);
+
+  it("cannot send a 1 MiB payload as one message, and can as chunks", async () => {
+    const key = generateSymmetricKey();
+    const pair = await openPair("m-chunk");
+    // 1 MiB: `FsManager`'s default read frame, four times the whole SCTP message ceiling.
+    const payload = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 7 + (i >> 8)) % 256);
+
+    const received: BinaryFrame[] = [];
+    const reassembler = new BinaryChunkReassembler();
+    pair.answerer.onFrame((data) => {
+      const frame = open(key, data);
+      if (!frame) return;
+      const done = reassembler.accept(frame);
+      if (done) received.push(done);
+    });
+
+    try {
+      // The gap this closes: one message is refused by SCTP outright.
+      const whole = seal(key, "m-chunk", toBinaryEnvelope(HEADER, payload));
+      expect(exceedsDataChannelLimit(whole)).toBe(true);
+      const peer = (pair.offerer as unknown as { peer: { send(data: string): void } }).peer;
+      expect(() => peer.send(whole)).toThrow(/Message size exceeds limit/);
+
+      const chunks = chunkBinaryFrame(HEADER, payload);
+      expect(chunks).not.toBeNull();
+      expect(chunks!.length).toBeGreaterThan(4);
+      for (const chunk of chunks!) {
+        const wire = seal(key, "m-chunk", chunk);
+        expect(exceedsDataChannelLimit(wire)).toBe(false);
+        pair.offerer.send(wire);
+      }
+
+      await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 20_000 });
+      expect(received[0]!.header).toEqual(HEADER);
+      expect(received[0]!.payload.byteLength).toBe(payload.byteLength);
+      expect(Buffer.from(received[0]!.payload).equals(Buffer.from(payload))).toBe(true);
+      expect(reassembler.pendingBytes).toBe(0);
+    } finally {
+      pair.close();
+    }
+  }, 60_000);
+
+  it("keeps two interleaved oversized transfers apart on one channel", async () => {
+    const key = generateSymmetricKey();
+    const pair = await openPair("m-inter");
+    const a = Uint8Array.from({ length: 600 * 1024 }, (_, i) => i % 256);
+    const b = Uint8Array.from({ length: 600 * 1024 }, (_, i) => (i * 3) % 256);
+
+    const received = new Map<string, BinaryFrame>();
+    const reassembler = new BinaryChunkReassembler();
+    pair.answerer.onFrame((data) => {
+      const frame = open(key, data);
+      if (!frame) return;
+      const done = reassembler.accept(frame);
+      if (done) received.set(done.header.requestId, done);
+    });
+
+    try {
+      const chunksA = chunkBinaryFrame({ ...HEADER, requestId: "r-a" }, a)!;
+      const chunksB = chunkBinaryFrame({ ...HEADER, requestId: "r-b" }, b)!;
+      for (let i = 0; i < Math.max(chunksA.length, chunksB.length); i += 1) {
+        // Alternating, and B's chunk goes first on odd rounds: neither transfer is contiguous.
+        const round = i % 2 === 0 ? [chunksA[i], chunksB[i]] : [chunksB[i], chunksA[i]];
+        for (const chunk of round) if (chunk) pair.offerer.send(seal(key, "m-inter", chunk));
+      }
+      await vi.waitFor(() => expect(received.size).toBe(2), { timeout: 20_000 });
+      expect(Buffer.from(received.get("r-a")!.payload).equals(Buffer.from(a))).toBe(true);
+      expect(Buffer.from(received.get("r-b")!.payload).equals(Buffer.from(b))).toBe(true);
+      expect(reassembler.pendingGroups).toBe(0);
+    } finally {
+      pair.close();
+    }
+  }, 60_000);
+
+  it("leaves nothing behind when the peer disappears mid-message", async () => {
+    const key = generateSymmetricKey();
+    const pair = await openPair("m-gone");
+    const payload = Uint8Array.from({ length: 900 * 1024 }, (_, i) => i % 256);
+    const seen: BinaryFrame[] = [];
+    const reassembler = new BinaryChunkReassembler();
+    pair.answerer.onFrame((data) => {
+      const frame = open(key, data);
+      if (!frame) return;
+      const done = reassembler.accept(frame);
+      if (done) seen.push(done);
+    });
+
+    try {
+      const chunks = chunkBinaryFrame(HEADER, payload)!;
+      for (const chunk of chunks.slice(0, -1)) pair.offerer.send(seal(key, "m-gone", chunk));
+      await vi.waitFor(() => expect(reassembler.pendingGroups).toBe(1), { timeout: 20_000 });
+
+      pair.offerer.close(); // the sender vanishes with the last chunk still owed
+      await vi.waitFor(() => expect(pair.answerer.isOpen).toBe(false), { timeout: 20_000 });
+      reassembler.reset(); // what the owning transport does when its channel goes
+
+      expect(seen).toHaveLength(0);
+      expect(reassembler.pendingGroups).toBe(0);
+      expect(reassembler.pendingBytes).toBe(0);
+    } finally {
+      pair.close();
+    }
+  }, 60_000);
 });
