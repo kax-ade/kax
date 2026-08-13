@@ -286,6 +286,12 @@ export function sessionRefFromResource(resource: URI): SessionEditorRef | undefi
 // Registration
 // ---------------------------------------------------------------------------
 
+/** Answered by the store — the layout layer has no roster (spec §6.5). */
+export interface RestoreGuards {
+  canShowSession(sessionId: string): boolean;
+  canShowFile(machineId: string): boolean;
+}
+
 interface SessionPaneApi {
   openSession(sessionId: string, kind?: SessionViewKind): Promise<void>;
   /** Closes every kind of tab for this session. Does not end the session. */
@@ -296,7 +302,14 @@ interface SessionPaneApi {
   /** Test seam: set the dirty flag of an open session input. */
   setSessionDirty(sessionId: string, dirty: boolean): void;
   isSessionDirty(sessionId: string): boolean;
-  /** Serialize the current editor area. `undefined` when the part has no groups yet. */
+  /**
+   * Serialize the current editor area. `undefined` when the part has no groups yet.
+   *
+   * A *successful* capture leaves a maximized group un-maximized: reading sizes
+   * requires the grid un-maximized, and callers run capture immediately before
+   * tearing the area down anyway (spec §6 step 2). Only a failed capture
+   * restores the maximize state.
+   */
   captureLayout(): Promise<LayoutSnapshot | undefined>;
   /**
    * Rebuild the editor area from a snapshot. `guards` are answered by the store —
@@ -305,7 +318,7 @@ interface SessionPaneApi {
    */
   restoreLayout(
     snapshot: LayoutSnapshot,
-    guards: { canShowSession(sessionId: string): boolean; canShowFile(machineId: string): boolean },
+    guards: RestoreGuards,
   ): Promise<{ latent: TabRecord[]; degradedFlat: boolean }>;
   closeAllEditors(): Promise<void>;
   hasDirtyEditors(): boolean;
@@ -774,13 +787,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           maximizedGroup = ordered().indexOf(groupsService.activeGroup);
           part.toggleMaximizeGroup();
         }
+        // Every failed exit goes through here: a failed capture must not leave
+        // the momentary un-maximize behind — outside the teardown path this
+        // call has no license to change the UI.
+        const bail = (): undefined => {
+          if (maximizedGroup !== null) part.toggleMaximizeGroup();
+          return undefined;
+        };
         const geometry = normalizeGeometry(groupsService.getLayout());
         const groups = ordered();
         if (geometry === null || groups.length === 0 || countLeaves(geometry.nodes) !== groups.length) {
-          // A failed capture must not leave the momentary un-maximize behind:
-          // outside the teardown path this call has no license to change the UI.
-          if (maximizedGroup !== null) part.toggleMaximizeGroup();
-          return undefined;
+          return bail();
         }
 
         const snapshotGroups: SnapshotGroup[] = groups.map((group) => {
@@ -821,7 +838,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         };
         // Own output through the read-path validator: a snapshot the next read
         // would drop silently must fail here, not persist (spec §3/§7).
-        return validateSnapshot(snapshot).kind === "ok" ? snapshot : undefined;
+        return validateSnapshot(snapshot).kind === "ok" ? snapshot : bail();
       },
       async restoreLayout(snapshot, guards) {
         await whenEditorPartVisible();
@@ -829,39 +846,53 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         let degradedFlat = false;
         try {
           groupsService.applyLayout(toGroupLayout(snapshot.geometry));
-        } catch {
+        } catch (err) {
           degradedFlat = true; // spec §6 step 5: flat fallback, never a failed switch
+          console.warn("[cadre] layout restore: applyLayout failed, falling back flat", err);
         }
         const groups = groupsService.getGroups(GRID_APPEARANCE);
 
-        const openTab = async (tab: TabRecord, groupIndex: number, makeActive: boolean) => {
+        // spec §7: a tab that cannot be shown goes latent, never fails the restore.
+        const tryOrLatent = async (tab: TabRecord, open: () => Promise<unknown>): Promise<void> => {
+          try {
+            await open();
+          } catch (err) {
+            latent.push(tab);
+            console.warn("[cadre] layout restore: tab could not open, going latent", err);
+          }
+        };
+
+        const openTab = async (tab: TabRecord, groupIndex: number, makeActive: boolean): Promise<void> => {
           const target = degradedFlat ? groupsService.activeGroup : (groups[groupIndex] ?? groupsService.activeGroup);
           const options = { pinned: true, inactive: !makeActive, preserveFocus: true };
-          if (tab.kind === "session" && "sessionId" in tab) {
-            if (!guards.canShowSession(tab.sessionId as string)) return latent.push(tab), undefined;
-            const kind = isSessionViewKind((tab as { view?: unknown }).view) ? (tab as { view: SessionViewKind }).view : DEFAULT_SESSION_VIEW_KIND;
-            const existing = findInput(tab.sessionId as string, kind);
-            try {
-              await target.openEditor(existing ?? track(new SessionEditorInput(tab.sessionId as string, kind)), options);
-            } catch {
-              latent.push(tab); // spec §7: a tab that cannot be shown goes latent, never fails the restore
+          // Narrowed by field type, not presence: a wrong-typed field routes to
+          // the opaque arm below instead of flowing a non-string into a URI.
+          const fields = tab as { sessionId?: unknown; view?: unknown; machineId?: unknown; path?: unknown };
+          if (tab.kind === "session" && typeof fields.sessionId === "string") {
+            const sessionId = fields.sessionId;
+            if (!guards.canShowSession(sessionId)) {
+              latent.push(tab);
+              return;
             }
-            return undefined;
+            const kind = isSessionViewKind(fields.view) ? fields.view : DEFAULT_SESSION_VIEW_KIND;
+            const existing = findInput(sessionId, kind);
+            await tryOrLatent(tab, () =>
+              target.openEditor(existing ?? track(new SessionEditorInput(sessionId, kind)), options),
+            );
+            return;
           }
-          if (tab.kind === "file" && "machineId" in tab && "path" in tab) {
-            if (!guards.canShowFile(tab.machineId as string)) return latent.push(tab), undefined;
-            try {
-              await editorService.openEditor(
-                { resource: toCadreUri(tab.machineId as string, tab.path as string), options },
-                target.id,
-              );
-            } catch {
-              latent.push(tab); // spec §7: a tab that cannot be shown goes latent, never fails the restore
+          if (tab.kind === "file" && typeof fields.machineId === "string" && typeof fields.path === "string") {
+            const { machineId, path } = fields;
+            if (!guards.canShowFile(machineId)) {
+              latent.push(tab);
+              return;
             }
-            return undefined;
+            await tryOrLatent(tab, () =>
+              editorService.openEditor({ resource: toCadreUri(machineId, path), options }, target.id),
+            );
+            return;
           }
           latent.push(tab); // opaque / unknown kind: preserved, never parsed (spec §7)
-          return undefined;
         };
 
         for (let g = 0; g < snapshot.groups.length; g += 1) {
@@ -934,7 +965,13 @@ export async function closeSessionEditor(sessionId: string): Promise<void> {
   await (await initSessionPanes()).closeSession(sessionId);
 }
 
-/** Serialize the current editor area (spec §3). */
+/**
+ * Serialize the current editor area (spec §3).
+ *
+ * A *successful* capture leaves a maximized group un-maximized — reading sizes
+ * requires it, and capture is meant to run immediately before the area is torn
+ * down (spec §6 step 2). Only a failed capture restores the maximize state.
+ */
 export async function captureWorkbenchLayout(): Promise<LayoutSnapshot | undefined> {
   return (await initSessionPanes()).captureLayout();
 }
@@ -942,7 +979,7 @@ export async function captureWorkbenchLayout(): Promise<LayoutSnapshot | undefin
 /** Rebuild the editor area from a snapshot; returns latent tabs + degradation (spec §7). */
 export async function restoreWorkbenchLayout(
   snapshot: LayoutSnapshot,
-  guards: { canShowSession(sessionId: string): boolean; canShowFile(machineId: string): boolean },
+  guards: RestoreGuards,
 ): Promise<{ latent: TabRecord[]; degradedFlat: boolean }> {
   return (await initSessionPanes()).restoreLayout(snapshot, guards);
 }
