@@ -18,6 +18,7 @@ import { resetWorkbenchFileSystems, setWorkbenchFileSystems, syncWorkspaceRoots 
 import { isWorkbenchStarted } from "../workbench/host.js";
 import { applyWorkbenchTheme, watchWorkbenchTheme } from "../workbench/theme.js";
 import type { Platform } from "../platform/types.js";
+import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
 import { buildChatListModel } from "../components/session-list.js";
@@ -446,7 +447,9 @@ function scenarioPlatform(): Platform {
     kind: "web",
     hasLocalDaemon: false,
     localDaemon: null,
-    async getAppVersion() { return "scenario"; },
+    // The real build version, not a fixture string: the About panel's whole job is to print a
+    // number a bug report can quote, and a screenshot of a placeholder proves nothing about that.
+    async getAppVersion() { return BUILD_VERSION; },
     themeReader() { return null; },
     async exportTheme() {},
     // Recorded, not swallowed - see `__cadreOpenExternal`. Still opens nothing, so a link that

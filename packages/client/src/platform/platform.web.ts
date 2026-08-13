@@ -1,3 +1,4 @@
+import { BUILD_VERSION } from "./buildVersion.js";
 import type { Platform } from "./types.js";
 
 export const webPlatform: Platform = {
@@ -5,8 +6,9 @@ export const webPlatform: Platform = {
   hasLocalDaemon: false,
   // No local process to manage from a browser tab.
   localDaemon: null,
+  // There is no Tauri runtime to ask, so the version comes from the bundle it was built into.
   async getAppVersion() {
-    return "web";
+    return BUILD_VERSION;
   },
   themeReader() {
     return null;

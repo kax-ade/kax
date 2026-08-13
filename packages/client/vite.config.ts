@@ -113,6 +113,23 @@ const vscodeCssNamedSubpaths: Plugin = {
   },
 };
 
+/**
+ * The product version, read from the file the Tauri bundler already stamps on the app.
+ *
+ * Read rather than duplicated for the same reason `cspMeta` reads its policy from there: a second
+ * copy is a second thing to bump, and this number exists to be quoted in a bug report — one that
+ * disagrees with the installer is worse than none. Inside a Tauri window `getAppVersion()` asks the
+ * runtime instead (which returns this same value); the define is what gives the **web** build and
+ * the scenario harness a real number rather than the literal string "web".
+ */
+function productVersion(): string {
+  const conf = JSON.parse(readFileSync(resolve(__dirname, "src-tauri/tauri.conf.json"), "utf8")) as {
+    version?: string;
+  };
+  if (conf.version === undefined) throw new Error("tauri.conf.json has no `version` to build against");
+  return conf.version;
+}
+
 export default defineConfig(({ mode }) => {
   const isWeb = mode === "web";
 
@@ -141,7 +158,10 @@ export default defineConfig(({ mode }) => {
     // Emit an ASCII-only bundle: non-ASCII glyphs become \uXXXX escapes
     // instead of raw multibyte UTF-8.
     esbuild: { charset: "ascii" },
-    define: { CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri") },
+    define: {
+      CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
+      CADRE_APP_VERSION: JSON.stringify(productVersion()),
+    },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {
       port: 3000,
