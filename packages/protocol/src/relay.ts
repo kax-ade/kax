@@ -437,11 +437,39 @@ export const AuthKeyInfo = z.object({
 });
 export type AuthKeyInfo = z.infer<typeof AuthKeyInfo>;
 
+/**
+ * The longest life a workspace auth key may be given, in seconds (30 days).
+ *
+ * An auth key is a bearer secret: whoever holds it can enrol a machine into the workspace at the
+ * key's role, and it is handed over out of band — pasted into a chat window, most often. "Expiring"
+ * therefore has to be a property of the credential rather than of the minter's good intentions, so
+ * the bound lives in the schema every caller goes through instead of in the one client that happens
+ * to be polite. The relay clamps its own configured default to this too (`INVITE_TTL_MS` is
+ * operator config, and is the only other way to reach a long-lived key).
+ *
+ * 30 days rather than something shorter because it is the documented lifetime for a long-running
+ * fleet key in `deploy/README.md`; the *default* an admin gets from `cadre invite` is an hour.
+ */
+export const AUTH_KEY_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/**
+ * The roles an auth key may carry — `WorkspaceRole` minus `owner`.
+ *
+ * A workspace has one owner and ownership is not something a bearer token pasted into a chat window
+ * should be able to claim. The bound has to be here rather than in the CLI: a client-side refusal is
+ * a nicety, and `POST /workspaces/:id/auth-keys` is reachable with any workspace `admin`'s token.
+ */
+export const AuthKeyRole = WorkspaceRole.exclude(["owner"]);
+export type AuthKeyRole = z.infer<typeof AuthKeyRole>;
+
+/** Postgres `Int`, which is what `AuthKey.maxUses` is. Past this the insert 500s instead of 400ing. */
+const INT32_MAX = 2_147_483_647;
+
 export const AuthKeyCreateRequest = z.object({
   name: z.string().min(1),
-  role: WorkspaceRole.default("member"),
-  maxUses: z.number().int().nonnegative().default(1),
-  ttlSeconds: z.number().int().positive().optional(),
+  role: AuthKeyRole.default("member"),
+  maxUses: z.number().int().nonnegative().max(INT32_MAX).default(1),
+  ttlSeconds: z.number().int().positive().max(AUTH_KEY_MAX_TTL_SECONDS).optional(),
 });
 export type AuthKeyCreateRequest = z.infer<typeof AuthKeyCreateRequest>;
 

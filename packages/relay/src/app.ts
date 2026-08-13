@@ -5,6 +5,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { EventEmitter } from "node:events";
 import {
+  AUTH_KEY_MAX_TTL_SECONDS,
   AuthKeyCreateRequest,
   AuthChallengeRequest,
   AuthVerifyRequest,
@@ -1312,6 +1313,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
     const { token, tokenHash } = generateAuthKey();
     const now = Date.now();
+    // `AuthKeyCreateRequest` already bounds a *requested* ttl, but `inviteTtlMs` is operator
+    // config and reaches the same field, so the fallback is clamped rather than trusted:
+    // otherwise one line in `.env` mints enrollment secrets that outlive the deployment.
+    const ttlMs = Math.min(
+      parsed.data.ttlSeconds !== undefined ? parsed.data.ttlSeconds * 1000 : deps.inviteTtlMs,
+      AUTH_KEY_MAX_TTL_SECONDS * 1000,
+    );
     const authKey = await deps.store.createAuthKey({
       tokenHash,
       workspaceId: id,
@@ -1319,7 +1327,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       role: parsed.data.role,
       name: parsed.data.name,
       maxUses: parsed.data.maxUses,
-      expiresAt: now + (parsed.data.ttlSeconds !== undefined ? parsed.data.ttlSeconds * 1000 : deps.inviteTtlMs),
+      expiresAt: now + ttlMs,
     });
 
     return { authKey: token, info: toAuthKeyInfo(authKey) };
