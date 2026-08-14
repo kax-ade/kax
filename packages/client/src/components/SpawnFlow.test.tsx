@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
+import type { MachineRow } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { SpawnFlow } from "./SpawnFlow.js";
@@ -312,6 +313,256 @@ describe("SpawnFlow (interface choice)", () => {
         "m-1",
       );
     });
+  });
+});
+
+/**
+ * **Spawn, gated on whether the target machine can run the vendor at all.**
+ *
+ * The dialog has known this since #49 - it disables the Terminal radio and states the reason in the
+ * daemon's own words - and then offered a live Spawn button underneath, which sent the spawn the
+ * paragraph above it had just said would be refused. The daemon answered with the same refusal a few
+ * seconds later and none of the sentences.
+ *
+ * Four machines, because the shapes are genuinely different on the wire and only one of them is the
+ * one everybody fixtures: a local daemon carries `unavailable` with the resolver's message, a relay
+ * machine carries `capabilities` and nothing else (`VendorUnavailable` is `daemon.info`-only), and a
+ * machine that has simply not answered yet looks like a machine that runs nothing. Gating on the
+ * third would disable Spawn on every healthy install for the window before `daemon.info.result`
+ * lands, which is a worse failure than the one being fixed - so it has a test of its own.
+ */
+describe("SpawnFlow (vendor unavailable on the target machine)", () => {
+  function renderOn(machine: MachineRow, controller = makeController()): Controller {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    store.getState().setMachines([machine]);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow project={plainProject} onClose={vi.fn()} /></AppProvider>);
+    return controller;
+  }
+
+  const row = (over: Partial<MachineRow> = {}): MachineRow => ({
+    machineId: "m-1", name: "Studio Workstation", online: true, lastSeenAt: "2026-06-24T08:00:00Z",
+    capabilities: [], ...over,
+  });
+
+  const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, "
+    + "or set CADRE_CLAUDE_PATH to the full path of the executable.";
+
+  it("disables Spawn, and says so at the button, when the local daemon named the vendor", () => {
+    const controller = renderOn(row({
+      capabilities: ["codex"],
+      adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    }));
+
+    const button = screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    // ...and the reason is reachable *from the button*, not only from the note three rows above it:
+    // a disabled button takes no hover, carries no title and is out of the tab order, so without
+    // this association the explanation exists only for readers who happen to look below it.
+    const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
+    /*
+      **Both** notes, because the cause is in the other one. This note states the consequence and
+      leaves the daemon's sentence to the Interface note (see below), so a reader who follows only
+      the button would otherwise hear that the spawn would be refused and nothing about the install
+      that would fix it. `aria-describedby` takes a list; the sighted reader gets the same by
+      looking up.
+    */
+    const above = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
+    expect(button.getAttribute("aria-describedby")).toBe(`${note.id} ${above.id}`);
+    // The machine by name, because this dialog spawns onto a checkout's machine as readily as the
+    // local one and "this machine" is wrong for every relay target.
+    expect(note.textContent).toMatch(/Studio Workstation cannot run Claude/i);
+
+    /*
+      **The daemon's sentence is on screen once**, and this assertion exists because the first render
+      of this fix put it there twice - all five lines of it, under Interface and again under Run in,
+      inside a dialog 360px wide. Two identical paragraphs read as a bug in the app rather than a
+      fact about the machine, so the note at the button states the consequence and leaves the cause
+      to the one place that was already carrying it.
+    */
+    expect(screen.getByRole("note", { name: "terminal unavailable, no usable cli" }).textContent).toContain(said);
+    expect(note.textContent).not.toContain(said);
+
+    // The click that used to reach the daemon reaches nothing.
+    fireEvent.click(button);
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The relay shape: `capabilities` says *that*, and there is no `unavailable` to say *why*, because
+   * the protocol does not carry it off the machine (`VendorUnavailable` is `daemon.info` only). The
+   * gate still has to close - it is the same refusal - and nothing may be invented in place of the
+   * sentence the daemon did not send.
+   */
+  it("disables Spawn for a machine that enumerated its vendors and left this one out", () => {
+    renderOn(row({ capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] }));
+
+    expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
+    const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
+    expect(note.textContent).toMatch(/Studio Workstation cannot run Claude/i);
+    expect(note.textContent).not.toContain(said);
+    // The fixes are still stated, from facts the resolvers own rather than a paraphrase of a search
+    // this client did not perform - by the note that is already there for this vendor.
+    expect(screen.getByRole("note", { name: "terminal unavailable, no usable cli" }).textContent)
+      .toMatch(/CADRE_CLAUDE_PATH/);
+  });
+
+  /**
+   * **The vendor with no other explanation on screen.**
+   *
+   * For `claude` the interface note above already says the machine cannot run it, so a reader who
+   * looks up finds an answer. For `codex` that note is the *vendor* sentence - "Only Claude can run
+   * in a terminal" - which is about terminals and says nothing about whether this machine has Codex.
+   * So the case a user reaches by switching the select is the one where a disabled button with no
+   * sentence beside it would be completely unexplained.
+   */
+  it("follows the vendor select, and explains the refusal the interface note cannot", async () => {
+    const user = userEvent.setup();
+    const controller = renderOn(row({
+      capabilities: ["claude"],
+      adapters: [{ vendor: "claude", mode: "pty" }],
+      unavailable: [{ vendor: "codex", reason: "Codex CLI was not found on PATH (looked for codex.exe)." }],
+    }));
+
+    // Claude runs here, so the button is live before the switch - this is not a dialog that refuses
+    // everything.
+    expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(false);
+
+    await user.click(screen.getByLabelText(/vendor/i));
+    await user.click(await screen.findByText("codex"));
+
+    const button = screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
+    expect(note.textContent).toMatch(/Studio Workstation cannot run Codex/i);
+    // The whole reason, here, because nothing else on screen carries it: Codex's interface note is
+    // the vendor sentence about terminals, and no note anywhere else mentions the CLI.
+    expect(note.textContent).toContain("Codex CLI was not found on PATH");
+    expect(screen.queryByRole("note", { name: "terminal unavailable, no usable cli" })).toBeNull();
+    fireEvent.click(button);
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The same vendor across a relay, where the daemon's sentence does not travel - so the fallback has
+   * to name the executable and the variable itself. Its own test because this is the one combination
+   * in which nothing else on the surface says anything at all: `codex` gets no `cli-missing`
+   * interface note, and a remote machine sends no `unavailable`.
+   */
+  it("names the codex executable and its path variable when no reason crossed the relay", async () => {
+    const user = userEvent.setup();
+    renderOn(row({ capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "pty" }] }));
+
+    await user.click(screen.getByLabelText(/vendor/i));
+    await user.click(await screen.findByText("codex"));
+
+    expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
+    const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
+    expect(note.textContent).toMatch(/Studio Workstation cannot run Codex/i);
+    expect(note.textContent).toMatch(/codex/);
+    expect(note.textContent).toMatch(/CADRE_CODEX_PATH/);
+  });
+
+  /**
+   * **Silence is not a refusal**, and this is the test that stops the fix being worse than the bug.
+   *
+   * `capabilities` is `[]` on three quite different machines: one that runs nothing, one whose
+   * daemon predates the probe (`MachineInfo` defaults the field to `[]` on the wire), and the local
+   * row in the window between `connectLocal` seeding it and `daemon.info.result` landing. A gate
+   * that read `[]` as "runs nothing" would put a dead Spawn button in front of every healthy install
+   * for that window, and there would be no sentence anywhere that could honestly explain it.
+   */
+  it("still spawns on a machine that has not said what it can run", () => {
+    const controller = renderOn(row());
+
+    const button = screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByRole("note", { name: "spawn unavailable, no usable cli" })).toBeNull();
+    fireEvent.click(button);
+    expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
+  });
+
+  /**
+   * The other button that spawns. "Browse new path…" registers a daemon project and a checkout and
+   * *then* calls `spawnTo`, so leaving it live would reach the same refusal after two writes that
+   * cannot be undone - and it is a separate `disabled` expression, which is exactly how the Spawn
+   * gate came to be missing in the first place.
+   */
+  it("disables the browse-and-spawn path for the same reason", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    store.getState().setMachines([row({ capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] })]);
+    render(
+      <AppProvider value={{ store, controller: makeController() }}>
+        <SpawnFlow
+          project={plainProject}
+          orgProject={{
+            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
+            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
+          }}
+          onClose={vi.fn()}
+        />
+      </AppProvider>,
+    );
+
+    const browse = screen.getByRole("button", { name: /Browse new path/ }) as HTMLButtonElement;
+    expect(browse.disabled).toBe(true);
+    // Described as well as disabled - the same association the Spawn button gets, because a screen
+    // reader that lands here does not get the other button's description for free.
+    expect(browse.getAttribute("aria-describedby"))
+      .toContain(screen.getByRole("note", { name: "spawn unavailable, no usable cli" }).id);
+  });
+
+  /**
+   * **The picker outlives the click that opened it**, and this path writes before it spawns.
+   *
+   * Disabling the button that opens it is not the whole gate: `addCheckoutAndSpawn` registers a
+   * daemon project and creates a checkout - neither undone by the refusal that follows - and the
+   * roster can move in between. A machine reconnecting, or a `daemon.info.result` landing on a row
+   * that had said nothing yet, both arrive as ordinary state updates while the picker is open.
+   *
+   * Found by review, not by use: the first version of this fix checked availability in render only,
+   * so a picker opened one frame earlier still had a live Select.
+   */
+  it("takes the open path picker away when the target stops being able to run the vendor", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    // Says nothing yet, so the dialog gives it the benefit of the doubt and Browse is live.
+    store.getState().setMachines([row()]);
+    const controller = makeController();
+    (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
+      home: "/picked", roots: [{ name: "picked", path: "/picked" }], separator: "/",
+    });
+    (controller.browseDir as ReturnType<typeof vi.fn>).mockResolvedValue({
+      machineId: "m-1", path: "/picked", parent: null, entries: [],
+    });
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow
+          project={plainProject}
+          orgProject={{
+            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
+            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
+          }}
+          onClose={vi.fn()}
+        />
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    expect(await screen.findByRole("button", { name: "Select" })).toBeDefined();
+
+    // ...and now the daemon answers.
+    store.getState().setMachines([row({ capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] })]);
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+    });
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+    expect(screen.getByRole("note", { name: "spawn unavailable, no usable cli" })).toBeDefined();
   });
 });
 

@@ -593,4 +593,34 @@ test("a daemon that cannot find the CLI names the CLI, and never node-pty", asyn
   await expect(note).not.toContainText("node-pty");
   await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
   await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
+
+  /*
+    ...and the button underneath it agrees, which it did not until #77.
+
+    This dialog disabled the Terminal radio, printed the sentence above, and then offered a live
+    Spawn button that sent exactly the spawn the sentence said would be refused - so the app's answer
+    arrived twice, once in words and once, seconds later and wordlessly, from the daemon. Asserted
+    through the shipping bundle for the same reason the note is: the gate reads a roster row the
+    *controller* assembled out of `daemon.info.result`, and the machine that produced it here is a
+    real daemon rather than a fixture.
+  */
+  const spawn = page.getByRole("button", { name: "Spawn", exact: true });
+  await expect(spawn).toBeDisabled();
+  const refusal = page.getByRole("note", { name: "spawn unavailable, no usable cli" });
+  await expect(refusal).toContainText("cannot run Claude");
+  await expect(refusal).toContainText("this spawn would be refused");
+  // The consequence here and the cause above it, said **once** - the first render of this printed
+  // all five lines of the daemon's sentence twice in a dialog 360px wide, which reads as a bug in
+  // the app rather than a fact about the machine.
+  await expect(refusal).not.toContainText(said);
+  /*
+    The association is what makes a disabled button - no hover, no title, out of the tab order -
+    explain itself to somebody who cannot see the paragraph beside it. **Both** ids, in order:
+    the consequence at the button, then the cause under Interface, so a reader who follows only
+    the button hears the fix as well as the refusal.
+  */
+  await expect(spawn).toHaveAttribute(
+    "aria-describedby",
+    `${await refusal.getAttribute("id")} ${await note.getAttribute("id")}`,
+  );
 });

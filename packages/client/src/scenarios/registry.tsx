@@ -2930,6 +2930,28 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "spawn-vendor-unavailable-remote",
+    title: "Spawn - a machine across a relay that cannot run the vendor",
+    description:
+      "The same refusal without the daemon's words, which is every machine that is not the one the "
+      + "user is sitting at: `capabilities` crosses a relay and `unavailable` does not, so this "
+      + "machine has said *that* it cannot run Claude and nothing about why. The gate still closes - "
+      + "Spawn is dead and the sentence beside it says whose machine and which vendor - and the "
+      + "fallback names the executable and the path variable from facts the resolvers own rather "
+      + "than paraphrasing a search this client did not perform. The machine is named, because a "
+      + "relay target is not \"this machine\".",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{
+        ...machine("machine-studio", "Studio Workstation", true, ["codex"]),
+        adapters: [{ vendor: "codex", mode: "sdk" }],
+      }]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
     id: "session-born-in-terminal",
     title: "Session - born in a terminal, both views reachable with no restart",
     description:

@@ -153,6 +153,67 @@ export interface MachineAdvertisement {
   unavailable?: readonly VendorUnavailable[];
 }
 
+export interface VendorAvailability {
+  available: boolean;
+  /**
+   * The daemon's own sentence for the refusal, when it sent one. Local daemons only, exactly as on
+   * the wire - so every reader of this has to say something sensible without it.
+   */
+  detail?: string;
+}
+
+/**
+ * Whether this machine can launch this vendor **at all** - in any mode, terminal or chat.
+ *
+ * The question every spawn surface has to ask before it offers to spawn, and the one that was only
+ * ever asked about *terminals*: a machine with no Claude Code refuses a `pty` binding and an `sdk`
+ * one alike, so a dialog that disables the Terminal radio on this and leaves Spawn enabled states
+ * the truth in a sentence and contradicts it with a button.
+ *
+ * **The hard part is silence, not absence.** `capabilities` is `[]` in three quite different
+ * situations: a machine that genuinely runs nothing, a daemon older than the probe (`MachineInfo`
+ * defaults the field to `[]` on the wire), and the local roster row in the window between
+ * `connectLocal` seeding `LOCAL_MACHINE` and `daemon.info.result` landing. Reading `[]` as "runs
+ * nothing" would disable Spawn on all three, trading a refusal the daemon explains for a dead
+ * button nobody can. So a refusal is returned only on a *statement*:
+ *
+ * - `unavailable` names the vendor - the daemon said so outright, and its sentence comes back as
+ *   `detail`. This is the shape a machine with neither CLI sends, because the daemon omits
+ *   `adapters` when the list is empty and lists both vendors here instead.
+ * - `capabilities` is non-empty and this vendor is not in it - the machine enumerated what it can
+ *   run and left this one out. The relay case, where `unavailable` is not carried at all
+ *   (`VendorUnavailable` is `daemon.info` only), so there is no `detail` to pass on.
+ * - `adapters` is present while `capabilities` is empty - "an empty list is the absence of an
+ *   advertisement, not an advertisement of absence" cuts the other way here: a daemon that took the
+ *   trouble to advertise `(vendor, mode)` pairs has spoken, so its empty `capabilities` is a claim.
+ *
+ * Anything else is silence and gets the benefit of the doubt - the same doubt
+ * {@link terminalAvailability} gives it, so the two can never disagree about whether the machine
+ * spoke.
+ *
+ * **One machine gets through, and it is a wire ambiguity rather than an oversight**: a current
+ * daemon across a relay with *neither* CLI installed sends `capabilities: []`, no `adapters` (the
+ * list would be empty) and no `unavailable` (it does not cross a relay) - which is byte-identical to
+ * a daemon that predates the probe. Spawn stays live there and the refusal comes from the daemon, as
+ * it did before this gate existed. That is the deliberate side of the trade: the same reading that
+ * would catch it would kill the button on every healthy local install for the window before
+ * `daemon.info.result` lands, and on every daemon older than the field, with no sentence that could
+ * honestly explain either. Closing it needs a field that distinguishes "said nothing" from "runs
+ * nothing" off-machine - `unavailable` on `MachineInfo`, or an explicit empty marker - which is a
+ * protocol change, not a client one.
+ */
+export function vendorAvailability(
+  machine: MachineAdvertisement | undefined,
+  vendor: Vendor,
+): VendorAvailability {
+  const named = machine?.unavailable?.find((entry) => entry.vendor === vendor);
+  if (named !== undefined) return { available: false, detail: named.reason };
+  if (machine === undefined) return { available: true };
+  if (machine.capabilities.includes(vendor)) return { available: true };
+  const spoke = machine.capabilities.length > 0 || machine.adapters !== undefined;
+  return spoke ? { available: false } : { available: true };
+}
+
 /**
  * Can this machine run this vendor in a terminal, and if not, which of the three reasons is it?
  *
@@ -166,39 +227,55 @@ export interface MachineAdvertisement {
  * a machine that cannot launch the CLI has not said anything about `node-pty` at all - its PTY
  * adapter is filtered out by the same probe that dropped the vendor from `capabilities`, so reading
  * that absence as a native-module failure is inventing a fault.
+ *
+ * The `cli-missing` half is {@link vendorAvailability} rather than a second reading of the same
+ * fields, and that is not tidying: the Spawn button is gated on one and this note is drawn from the
+ * other, so any divergence between them renders as a paragraph explaining a refusal beside a button
+ * that is happy to send it - which is the defect one field-reading was already responsible for.
  */
 export function terminalAvailability(
   machine: MachineAdvertisement | undefined,
   vendor: Vendor,
 ): TerminalAvailability {
-  const vendorCould = TERMINAL_CAPABLE_VENDORS.includes(vendor);
   const adapters = machine?.adapters;
-  // The daemon's own words when it sent them, because they name the executable it looked for and the
-  // two fixes - which is strictly more than this client can reconstruct.
-  const missing = machine?.unavailable?.find((entry) => entry.vendor === vendor);
-  if (machine === undefined || adapters === undefined) {
-    // Not advertised: fall back to the constant, and attribute a refusal to the vendor - which is the
-    // only thing that is knowable here, and exactly what this surface said before the field existed.
-    if (!vendorCould) return { supported: false, reason: "vendor" };
-    /*
-      ...except when the machine *named* this vendor as one it cannot launch, which is a statement
-      rather than the silence the fallback exists for - and a shape that is easy to reach: the daemon
-      omits `adapters` when the list is **empty** (`daemon.ts`: "an empty list is the absence of an
-      advertisement, not an advertisement of absence"), so a machine with neither CLI installed sends
-      no `adapters` at all and every vendor in `unavailable`. Read as silence, that machine was
-      offered a terminal and found out from the spawn.
-    */
-    return missing === undefined
-      ? { supported: true }
-      : { supported: false, reason: "cli-missing", detail: missing.reason };
+  const vendorCould = TERMINAL_CAPABLE_VENDORS.includes(vendor);
+  /*
+    `cli-missing` first for a vendor the constant already covers, so that this function and the Spawn
+    gate cannot contradict each other on a machine whose two advertisement fields contradict *it*.
+
+    The shape is `{ capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] }` - a pair
+    advertised for a vendor the machine did not list as runnable. The daemon does not produce it (the
+    probe that drops a vendor from `capabilities` drops its pairs in the same pass), but nothing on
+    the wire forbids it, and answering it by reading `adapters` here while the button reads
+    `capabilities` renders as an offered Terminal option above a sentence saying the machine cannot
+    run the vendor at all. One field decides, and it is the one documented as "can **actually**
+    launch".
+
+    Gated on `vendorCould` so the case below keeps its precedence.
+  */
+  if (vendorCould) {
+    const cli = vendorAvailability(machine, vendor);
+    if (!cli.available) {
+      return { supported: false, reason: "cli-missing", ...(cli.detail === undefined ? {} : { detail: cli.detail }) };
+    }
   }
-  if (advertisesMode(adapters, vendor, "pty")) return { supported: true };
+  /*
+    **A machine that has advertised the pair beats the constant.** `TERMINAL_CAPABLE_VENDORS` is the
+    fallback for a daemon that predates mode advertisement, and reading it as authoritative would
+    hide a PTY adapter somebody has actually registered - which is what "believes a daemon that
+    advertises a codex terminal over the client's own table" pins.
+  */
+  if (adapters !== undefined && advertisesMode(adapters, vendor, "pty")) return { supported: true };
+  /*
+    No PTY adapter for this vendor anywhere, and no machine claimed otherwise - so nothing about the
+    CLI can change the answer. **This outranks `cli-missing`**, deliberately: telling somebody whose
+    machine has no Codex that installing it would get them a terminal is a promise this build cannot
+    keep, whatever the daemon said about the executable.
+  */
   if (!vendorCould) return { supported: false, reason: "vendor" };
-  if (missing !== undefined) return { supported: false, reason: "cli-missing", detail: missing.reason };
-  // ...and the same conclusion without the daemon's words, which is the relay case: `capabilities`
-  // and `unavailable` partition the supported vendors daemon-side, so a vendor missing from the
-  // first is one the machine cannot launch even where the second was not carried.
-  if (!machine.capabilities.includes(vendor)) return { supported: false, reason: "cli-missing" };
+  // Not advertised: fall back to the constant, exactly as this surface answered before the field
+  // existed. Absent means "this daemon predates mode advertisement", never "it registered none".
+  if (adapters === undefined) return { supported: true };
   return { supported: false, reason: "no-pty-adapter" };
 }
 
@@ -288,8 +365,15 @@ const UNAVAILABLE_LABELS: Record<TerminalUnavailableReason, string> = {
   "no-pty-adapter": "terminal unavailable on machine",
 };
 
-/** Ties the disabled Terminal option to the sentence that explains it. */
-const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
+/**
+ * Ties the disabled Terminal option to the sentence that explains it.
+ *
+ * Exported since #77, because the disabled Spawn button points here too: when this note is the one
+ * carrying the daemon's reason, the button's own sentence states the consequence and defers the
+ * cause rather than printing five identical lines under it - and a screen reader that follows only
+ * the button would otherwise hear the consequence with no fix attached.
+ */
+export const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
 
 /**
  * The two options, and the consequences of each, on the surface where a session is created.
@@ -510,6 +594,83 @@ export function SpawnModeChoice({
         </p>
       )}
     </div>
+  );
+}
+
+/** Ties a disabled Spawn button to the sentence that explains it. */
+export const SPAWN_UNAVAILABLE_NOTE_ID = "spawn-vendor-unavailable";
+
+/**
+ * Why Spawn is disabled, said **at the button** rather than only above it.
+ *
+ * A disabled button carries no title, takes no hover and is out of the tab order, so a refusal with
+ * no sentence beside it is indistinguishable from a broken dialog - and the reader's next move is to
+ * click harder, restart the app, or file a bug about a control that is working exactly as intended.
+ * `aria-describedby` from the button is what carries the same sentence to somebody who cannot see
+ * it; the id is exported for that association rather than passed down, because the button lives on
+ * the surface above.
+ *
+ * **Not `role="alert"`.** Nothing happened: this is the standing state of a machine that has not got
+ * the CLI, present from the moment the dialog opens, and an assertive live region would interrupt a
+ * screen reader mid-sentence to announce a condition that was already true.
+ *
+ * The machine is named when the caller knows its name, and that is not decoration - `SpawnFlow`
+ * spawns onto a checkout's machine as readily as onto the local one, so "this machine" is wrong for
+ * every relay target. (The interface note above still says "This machine"; it is #75's copy, it is
+ * pinned by that PR's tests, and correcting it is a copy change for its own issue rather than a
+ * rider on this one.)
+ *
+ * `detail` is the daemon's own resolution failure, verbatim - it names the executable it looked for
+ * and the two fixes, which is strictly more than this client can reconstruct. Absent for a machine
+ * reached over a relay, which carries `capabilities` and no `unavailable`, so the fallback says what
+ * to do from facts the resolvers own instead of paraphrasing a search it did not perform.
+ */
+export function VendorUnavailableNote({
+  vendor,
+  machineName,
+  detail,
+  reasonShownAbove = false,
+}: {
+  vendor: Vendor;
+  /** The target machine's roster name, or `undefined` when the caller has no row for it. */
+  machineName?: string;
+  detail?: string;
+  /**
+   * Whether the *why* is already on screen, in which case this note states only the consequence for
+   * the button.
+   *
+   * **Set by looking at the first render, not by reasoning about it.** The `cli-missing` arm of
+   * {@link SpawnModeChoice}'s note carries the same daemon sentence, and the first screenshot of
+   * this control printed all five lines of it twice inside one small dialog - once under Interface
+   * and once under Run in - which reads as a bug in the app rather than a problem with the machine.
+   * The lead sentence stays either way: it is the one that explains the *button*, and it is not in
+   * the note above.
+   */
+  reasonShownAbove?: boolean;
+}) {
+  const vendorName = VENDOR_LABELS[vendor] ?? vendor;
+  const cli = VENDOR_CLI[vendor];
+  return (
+    <p
+      id={SPAWN_UNAVAILABLE_NOTE_ID}
+      role="note"
+      aria-label="spawn unavailable, no usable cli"
+      className="text-[11px] text-muted-foreground"
+    >
+      {machineName ?? "This machine"} cannot run {vendorName}, so this spawn would be refused.
+      {reasonShownAbove ? null : (
+        <>
+          {" "}
+          {detail ?? (
+            <>
+              CADRE found no usable <code>{cli?.exe ?? vendor}</code> executable on it: install{" "}
+              {vendorName} there, or point <code>{cli?.env ?? "the path variable"}</code> at the
+              executable.
+            </>
+          )}
+        </>
+      )}
+    </p>
   );
 }
 
