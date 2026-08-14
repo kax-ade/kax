@@ -977,3 +977,49 @@ func TestTheSchemaRefusesMalformedEventsWrittenDirectly(t *testing.T) {
 			"schema shared with the service that reads this table.", err)
 	}
 }
+
+// TestBumpEpochRefusesPastTheSafeBound pins the bound MaxSafeEpoch's own doc claims is enforced
+// "at the writing end, where it produces a refused bump naming the reason".
+//
+// It was not. `BumpEpoch` validates a placeholder epoch of 1 before the UPSERT (the real value is
+// what the UPSERT returns) and then calls `appendValidated`, which skips `validateAppend` by
+// construction; the column's CHECK constrains positivity only. So the one path a bump can take
+// had no upper bound, and a prose audit found the comment describing better behaviour than the
+// code had. Seeding the counter is the only way to reach it -- ~9e15 real bumps otherwise.
+func TestBumpEpochRefusesPastTheSafeBound(t *testing.T) {
+	database, store, ctx := newStore(t, "lc_epoch_bound")
+	subject := subjectDevice("dev_at_the_ceiling")
+
+	if _, err := database.Writer.ExecContext(ctx,
+		`INSERT INTO `+store.epochs()+` (principal_kind, principal_id, epoch) VALUES ($1, $2, $3)`,
+		string(subject.Kind), subject.ID, MaxSafeEpoch); err != nil {
+		t.Fatalf("seed the counter at the ceiling: %v", err)
+	}
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	_, bumpErr := store.BumpEpoch(ctx, tx, subject, ReasonShareRevoked, Detail{ActorUserID: "usr_admin"})
+	if bumpErr == nil {
+		t.Errorf("BumpEpoch published epoch %d, past MaxSafeEpoch (%d). The relay parses `aze` "+
+			"through JavaScript's number type, so it would install NaN and refuse this "+
+			"principal's tokens with no way to explain why", MaxSafeEpoch+1, MaxSafeEpoch)
+	}
+	// The counter was already incremented when the refusal happened, so the transaction must be
+	// unable to commit -- a bare error return would leave the advance committable.
+	if err := tx.Commit(); err == nil {
+		t.Errorf("the transaction committed after a refused bump, so the counter advanced past " +
+			"the bound anyway")
+	}
+
+	var epoch int64
+	if err := database.Writer.QueryRowContext(ctx,
+		`SELECT epoch FROM `+store.epochs()+` WHERE principal_kind = $1 AND principal_id = $2`,
+		string(subject.Kind), subject.ID).Scan(&epoch); err != nil {
+		t.Fatalf("read the counter back: %v", err)
+	}
+	if epoch != MaxSafeEpoch {
+		t.Errorf("the counter is at %d, want %d: the refused bump was not rolled back", epoch, MaxSafeEpoch)
+	}
+}

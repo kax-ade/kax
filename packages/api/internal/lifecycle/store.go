@@ -205,9 +205,14 @@ func (s *Store) BumpEpoch(ctx context.Context, tx *sql.Tx, subject Subject, reas
 			"lifecycle: %q is not a principal, so it has no authorization epoch; bump the epochs "+
 				"of the affected users instead", subject.Kind)
 	}
-	// Validate before touching the counter. The epoch is not yet known -- it is what the UPSERT
-	// returns -- so the placeholder 1 stands in for "positive", and the real value is validated
-	// implicitly by the column's CHECK.
+	// Validate the parts that are known before touching the counter. The epoch is not yet known
+	// -- it is what the UPSERT returns -- so the placeholder 1 stands in for "positive".
+	//
+	// The placeholder is why the real value needs its own check below: `appendValidated` skips
+	// `validateAppend` by construction, and the column's CHECK constrains positivity only
+	// (`epoch IS NULL OR epoch > 0`), so nothing else on this path enforces MaxSafeEpoch. A
+	// review found this gap after the doc comment had already claimed the bound was enforced
+	// here -- the comment described better behaviour than the code had.
 	if err := validateAppend(appendSpec{
 		Type: EventEpochBumped, Subject: subject, Reason: reason, Epoch: 1, Detail: detail,
 	}); err != nil {
@@ -224,6 +229,20 @@ func (s *Store) BumpEpoch(ctx context.Context, tx *sql.Tx, subject Subject, reas
 		string(subject.Kind), subject.ID).Scan(&epoch)
 	if err != nil {
 		return Appended{}, fmt.Errorf("lifecycle: cannot bump the authorization epoch of %s: %w", subject, err)
+	}
+
+	// The counter has already been incremented, so a bare error return would leave that
+	// increment committable if the caller ignored it -- hence poisoning rather than returning.
+	//
+	// Past the bound the value stops surviving the trip to the consumer: the relay parses `aze`
+	// through JavaScript's number type, so it would install NaN and refuse that principal's
+	// tokens with no way to explain why. Refusing here keeps the failure at the writer, where
+	// it names itself.
+	if epoch > MaxSafeEpoch {
+		return Appended{}, s.poison(ctx, tx, fmt.Errorf(
+			"lifecycle: the authorization epoch of %s reached %d, past the largest value a "+
+				"consumer can read exactly (%d); the bump is refused and the transaction aborted "+
+				"so the counter does not advance", subject, epoch, MaxSafeEpoch))
 	}
 
 	return s.appendValidated(ctx, tx, appendSpec{
