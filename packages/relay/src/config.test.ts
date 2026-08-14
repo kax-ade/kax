@@ -502,4 +502,108 @@ describe("loadRelayConfig", () => {
       expect(load(baseEnv({ RELAY_ACCEPT_HS256: "TRUE" })).tokens.acceptHs256).toBe(true);
     });
   });
+
+  /**
+   * The lifecycle outbox consumer (architecture §4.3), which is what turns the epoch floor
+   * from a seam into revocation. Dormant as a group, for the same reason the block above is:
+   * a deployment that never sets these variables cannot be affected by them.
+   */
+  describe("lifecycle outbox consumer", () => {
+    /** Everything the consumer needs beyond the schema name, since it demands an issuer. */
+    const withIssuer = (overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv =>
+      baseEnv({
+        CADRE_API_JWKS_URL: "https://api.example/jwks.json",
+        CADRE_API_ISSUER: "cadre-api",
+        RELAY_ACCEPT_HS256: "false",
+        ...overrides,
+      });
+
+    it("is absent by default, so today's relay keeps no floor and polls nothing", () => {
+      expect(load(baseEnv()).apiOutbox).toBeUndefined();
+      // Including alongside a fully configured EdDSA verifier: verifying `cadre-api`'s tokens
+      // and consuming its outbox are two separate decisions, and 2a shipped only the first.
+      expect(load(withIssuer()).apiOutbox).toBeUndefined();
+    });
+
+    it("reads the schema, and defaults the consumer identity per host and the poll to 1s", () => {
+      const config = load(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "api" }));
+      expect(config.apiOutbox?.schema).toBe("api");
+      expect(config.apiOutbox?.pollIntervalMs).toBe(1000);
+      // Per process, not per deployment: two relays sharing one cursor would each consume
+      // events the other never sees, leaving each with a floor full of holes.
+      expect(config.apiOutbox?.consumer).toMatch(/^cadre-relay@.+/);
+      const named = load(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "api", CADRE_API_OUTBOX_CONSUMER: "relay-eu-1" }));
+      expect(named.apiOutbox?.consumer).toBe("relay-eu-1");
+    });
+
+    /**
+     * The schema name is interpolated into every statement the consumer runs, because an
+     * identifier cannot be a bind parameter. This check is the whole injection defence, so it
+     * is stated here as well as in the consumer's constructor.
+     */
+    it("refuses a schema name that is not a bare lower-case identifier", () => {
+      for (const schema of ['api"; DROP SCHEMA public; --', "API", "1api", "api-1", "api.lifecycle", "a".repeat(64)]) {
+        expect(problems(withIssuer({ CADRE_API_OUTBOX_SCHEMA: schema })).join("\n"), schema).toContain(
+          "CADRE_API_OUTBOX_SCHEMA",
+        );
+      }
+      expect(load(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "cadre_api_v2" })).apiOutbox?.schema).toBe("cadre_api_v2");
+    });
+
+    it('refuses "public", which is the relay\'s own Prisma-managed schema', () => {
+      expect(problems(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "public" })).join("\n")).toContain(
+        "CADRE_API_OUTBOX_SCHEMA",
+      );
+    });
+
+    /**
+     * The trap this rule exists to make unreachable: §4.3 requires a token with **no** `aze` to
+     * be refused once a floor exists, or omitting the claim would walk around revocation. Only
+     * `cadre-api` stamps `aze`. So a relay that consumes the outbox while still minting its own
+     * HS256 tokens locks a principal out permanently at its *first* authorization change - a
+     * role change, not only a revocation - and the failure appears one bump later, looking like
+     * a broken login rather than a misconfiguration.
+     */
+    it("requires an issuer that stamps `aze` before revocation may be turned on", () => {
+      const noJwks = problems(baseEnv({ CADRE_API_OUTBOX_SCHEMA: "api", RELAY_ACCEPT_HS256: "false" })).join("\n");
+      expect(noJwks).toContain("CADRE_API_JWKS_URL");
+
+      const hs256Live = problems(
+        baseEnv({
+          CADRE_API_OUTBOX_SCHEMA: "api",
+          CADRE_API_JWKS_URL: "https://api.example/jwks.json",
+          CADRE_API_ISSUER: "cadre-api",
+        }),
+      ).join("\n");
+      expect(hs256Live).toContain("RELAY_ACCEPT_HS256");
+    });
+
+    /**
+     * Set-but-unused reads as "revocation is on" and is not. Same rule, and the same failure
+     * mode, as a TURN secret with no TURN URL.
+     */
+    it("refuses a consumer name or poll interval with no schema to consume", () => {
+      expect(problems(baseEnv({ CADRE_API_OUTBOX_CONSUMER: "relay-eu-1" })).join("\n")).toContain(
+        "CADRE_API_OUTBOX_SCHEMA",
+      );
+      expect(problems(baseEnv({ CADRE_API_OUTBOX_POLL_MS: "500" })).join("\n")).toContain("CADRE_API_OUTBOX_SCHEMA");
+    });
+
+    it("validates the poll interval like every other timer", () => {
+      expect(load(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "api", CADRE_API_OUTBOX_POLL_MS: "250" })).apiOutbox
+        ?.pollIntervalMs).toBe(250);
+      for (const value of ["0", "-1", "1s", "2147483648"]) {
+        expect(
+          problems(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "api", CADRE_API_OUTBOX_POLL_MS: value })).join("\n"),
+          value,
+        ).toContain("CADRE_API_OUTBOX_POLL_MS");
+      }
+    });
+
+    it("bounds the consumer name, which is a primary key", () => {
+      expect(
+        problems(withIssuer({ CADRE_API_OUTBOX_SCHEMA: "api", CADRE_API_OUTBOX_CONSUMER: "c".repeat(129) })).join("\n"),
+      ).toContain("CADRE_API_OUTBOX_CONSUMER");
+    });
+  });
 });
