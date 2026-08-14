@@ -387,4 +387,119 @@ describe("loadRelayConfig", () => {
       expect(problems(baseEnv({ TRUST_PROXY: "10.0.0.0/8," })).join("\n")).toContain("TRUST_PROXY");
     });
   });
+
+  /**
+   * Token verification (architecture §4.1). The whole group is optional and dormant: with
+   * none of it set the relay verifies exactly the HS256 tokens it mints, which is what
+   * makes the verifier deployable before `cadre-api` exists to issue anything.
+   */
+  describe("token verification", () => {
+    it("defaults to today's behaviour: no JWKS, HS256 accepted, the documented audiences", () => {
+      const config = load(baseEnv());
+      expect(config.tokens.jwksUrl).toBeUndefined();
+      expect(config.tokens.issuer).toBeUndefined();
+      expect(config.tokens.acceptHs256).toBe(true);
+      expect(config.tokens.userAudience).toBe("cadre-relay");
+      expect(config.tokens.uplinkAudience).toBe("cadre-relay-uplink");
+    });
+
+    it("accepts an https JWKS URL with an issuer", () => {
+      const config = load(
+        baseEnv({ CADRE_API_JWKS_URL: "https://api.example/.well-known/jwks.json", CADRE_API_ISSUER: "cadre-api" }),
+      );
+      expect(config.tokens.jwksUrl).toBe("https://api.example/.well-known/jwks.json");
+      expect(config.tokens.issuer).toBe("cadre-api");
+    });
+
+    /**
+     * The issuer is what stops a token minted by some other EdDSA signer the relay happens
+     * to trust the key set of from being accepted, so a JWKS URL without one is a verifier
+     * with `iss` unpinned - refused rather than defaulted.
+     */
+    it("refuses a JWKS URL with no issuer to pin", () => {
+      const found = problems(baseEnv({ CADRE_API_JWKS_URL: "https://api.example/jwks.json" })).join("\n");
+      expect(found).toContain("CADRE_API_ISSUER");
+    });
+
+    it("refuses to retire HS256 when there is no JWKS to verify anything else with", () => {
+      const found = problems(baseEnv({ RELAY_ACCEPT_HS256: "false" })).join("\n");
+      expect(found).toContain("RELAY_ACCEPT_HS256");
+      // ...but retiring it alongside a configured issuer is the supported end state.
+      const config = load(
+        baseEnv({
+          RELAY_ACCEPT_HS256: "false",
+          CADRE_API_JWKS_URL: "https://api.example/jwks.json",
+          CADRE_API_ISSUER: "cadre-api",
+        }),
+      );
+      expect(config.tokens.acceptHs256).toBe(false);
+    });
+
+    it("rejects a JWKS URL that is not an absolute http(s) URL", () => {
+      for (const value of ["jwks.json", "/.well-known/jwks.json", "ftp://api.example/jwks.json", "api.example"]) {
+        expect(problems(baseEnv({ CADRE_API_JWKS_URL: value, CADRE_API_ISSUER: "cadre-api" })).join("\n")).toContain(
+          "CADRE_API_JWKS_URL",
+        );
+      }
+    });
+
+    /**
+     * The JWKS endpoint is a trust anchor: over plaintext, anyone on the path substitutes
+     * their own key and mints principals at will. Local dev has no such path, and the
+     * compose stack's `cadre-api` will be reached over the loopback/host-local address
+     * before TLS terminates anywhere, so http is allowed there and nowhere else - stricter
+     * than the generic URL check the other variables share.
+     */
+    it("allows http only for loopback hosts", () => {
+      for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+        expect(
+          load(baseEnv({ CADRE_API_JWKS_URL: `http://${host}:8080/jwks.json`, CADRE_API_ISSUER: "cadre-api" })).tokens
+            .jwksUrl,
+        ).toBe(`http://${host}:8080/jwks.json`);
+      }
+      for (const host of ["api.example", "10.0.0.5", "localhost.example.com", "notlocalhost"]) {
+        expect(
+          problems(baseEnv({ CADRE_API_JWKS_URL: `http://${host}/jwks.json`, CADRE_API_ISSUER: "cadre-api" })).join(
+            "\n",
+          ),
+        ).toContain("CADRE_API_JWKS_URL");
+      }
+    });
+
+    /**
+     * A JWKS is public, so credentials in the URL buy nothing - and `server.ts` logs the
+     * URL at startup, so they would be copied into the log of every relay that has them.
+     */
+    it("refuses a JWKS URL carrying credentials", () => {
+      const found = problems(
+        baseEnv({ CADRE_API_JWKS_URL: "https://user:pw@api.example/jwks.json", CADRE_API_ISSUER: "cadre-api" }),
+      ).join("\n");
+      expect(found).toContain("CADRE_API_JWKS_URL");
+      expect(found).toContain("credentials");
+    });
+
+    /** Whitespace is emptiness everywhere in this file, so "   " must not pin an issuer. */
+    it("treats a whitespace-only issuer as unset rather than as an empty iss", () => {
+      const found = problems(
+        baseEnv({ CADRE_API_JWKS_URL: "https://api.example/jwks.json", CADRE_API_ISSUER: "   " }),
+      ).join("\n");
+      expect(found).toContain("CADRE_API_ISSUER");
+      expect(load(baseEnv({ RELAY_TOKEN_AUDIENCE: "   " })).tokens.userAudience).toBe("cadre-relay");
+    });
+
+    it("reads the audience names, and refuses one name for both", () => {
+      const config = load(baseEnv({ RELAY_TOKEN_AUDIENCE: "relay-eu", RELAY_UPLINK_AUDIENCE: "uplink-eu" }));
+      expect(config.tokens.userAudience).toBe("relay-eu");
+      expect(config.tokens.uplinkAudience).toBe("uplink-eu");
+      // One name for both would silently undo the machine/user audience separation that
+      // lets `cadre-api` reject uplink tokens on product routes by default (§4.1).
+      expect(problems(baseEnv({ RELAY_UPLINK_AUDIENCE: "cadre-relay" })).join("\n")).toContain("RELAY_UPLINK_AUDIENCE");
+    });
+
+    it("rejects an RELAY_ACCEPT_HS256 that is neither true nor false", () => {
+      expect(problems(baseEnv({ RELAY_ACCEPT_HS256: "no" })).join("\n")).toContain("RELAY_ACCEPT_HS256");
+      expect(problems(baseEnv({ RELAY_ACCEPT_HS256: "0" })).join("\n")).toContain("RELAY_ACCEPT_HS256");
+      expect(load(baseEnv({ RELAY_ACCEPT_HS256: "TRUE" })).tokens.acceptHs256).toBe(true);
+    });
+  });
 });

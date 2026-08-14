@@ -67,6 +67,13 @@ services:
       WEB_ROOT: ${WEB_ROOT}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL}
+      # Token verification (architecture §4.1). All five unset until a `cadre-api` exists
+      # to sign anything, which leaves the relay verifying only the HS256 tokens it mints.
+      CADRE_API_JWKS_URL: ${CADRE_API_JWKS_URL}
+      CADRE_API_ISSUER: ${CADRE_API_ISSUER}
+      RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
+      RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
+      RELAY_ACCEPT_HS256: ${RELAY_ACCEPT_HS256}
       REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
