@@ -25,3 +25,4 @@ packages/protocol/schema/generated/*.json text eol=lf
 *.go text eol=lf
 packages/protocol/go/go.mod text eol=lf
 packages/protocol/go/go.sum text eol=lf
+packages/api/go.mod text eol=lf

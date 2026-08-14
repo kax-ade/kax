@@ -1,0 +1,300 @@
+// Package config resolves `cadre-api`'s configuration from the environment once, at
+// startup, and refuses to start on an invalid one.
+//
+// The posture is copied from packages/relay/src/config.ts, and so is the reason. The relay
+// used to read the environment inline with a plausible default behind every read, which is
+// what made misconfiguration invisible: a deployed relay mailed verification links to
+// localhost and printed verification mail into container logs, and both deployments looked
+// healthy. So: a value this service cannot invent is required, a value that is set at all
+// must be valid even when the feature it belongs to is unused, and **every** problem is
+// collected before failing. Reporting only the first turns fixing a fresh .env into one
+// container restart per typo.
+//
+// One value is required with no default at all, and it is the signing key. An
+// ephemeral-key-on-boot fallback is the obvious developer convenience and is deliberately
+// absent: two replicas would each sign with their own key while publishing only their own
+// JWKS, so tokens would verify or not depending on which pod answered the key fetch - a
+// fraction of logins failing for no visible reason, which is a worse outcome than a service
+// that will not start.
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Defaults. The audience names and their env var names are the relay's
+// (DEFAULT_TOKEN_AUDIENCE / DEFAULT_UPLINK_AUDIENCE, RELAY_TOKEN_AUDIENCE /
+// RELAY_UPLINK_AUDIENCE in config.ts), reused verbatim so that one .env configures the
+// issuer and the verifier consistently. A separate spelling here would be a pair of
+// services that disagree about the audience while both looking correctly configured.
+const (
+	DefaultUserAudience    = "cadre-relay"
+	DefaultMachineAudience = "cadre-relay-uplink"
+
+	// Loopback, not 0.0.0.0. A service holding a signing key should not become reachable
+	// from the network because someone forgot to set a variable; a container publishes it
+	// by setting CADRE_API_ADDR explicitly.
+	DefaultAddr = "127.0.0.1:8788"
+
+	// §4.3 drops the access-token TTL from the relay's 3600s to ~300s as defence in depth,
+	// absorbed by refresh rotation. That is the default here rather than a value to
+	// remember to set, since the whole point is that a stolen bearer token stays useful for
+	// five minutes instead of an hour.
+	DefaultAccessTokenTTL = 300 * time.Second
+
+	// A day. Not a real policy - the policy is the 300s default - but an upper bound with a
+	// reason: `aze` revocation only takes effect when tokens expire, so a TTL measured in
+	// weeks would make the epoch floor decorative for as long as the longest live token.
+	MaxAccessTokenTTL = 24 * time.Hour
+)
+
+// Env var names, in one place so the error messages and the docs cannot drift from the reads.
+const (
+	EnvAddr            = "CADRE_API_ADDR"
+	EnvIssuer          = "CADRE_API_ISSUER"
+	EnvUserAudience    = "RELAY_TOKEN_AUDIENCE"
+	EnvMachineAudience = "RELAY_UPLINK_AUDIENCE"
+	EnvAccessTokenTTL  = "CADRE_API_ACCESS_TOKEN_TTL"
+	EnvSigningKey      = "CADRE_API_SIGNING_KEY"
+	EnvSigningKeyFile  = "CADRE_API_SIGNING_KEY_FILE"
+)
+
+// Config is the resolved configuration. Every field is valid by construction: Load either
+// returns one of these or an Error listing everything wrong.
+type Config struct {
+	// Addr is the host:port to listen on.
+	Addr string
+	// Issuer is the `iss` stamped into every token. The relay pins the same string through
+	// its own CADRE_API_ISSUER, hence the shared variable name.
+	Issuer string
+	// UserAudience and MachineAudience are the kind-keyed audiences of §4.1, and differ.
+	UserAudience    string
+	MachineAudience string
+	AccessTokenTTL  time.Duration
+	// SigningKeySeed is a 32-byte Ed25519 seed. Never logged, never served, and not
+	// re-read after startup.
+	SigningKeySeed []byte
+}
+
+// Error is an invalid configuration, carrying every problem found rather than the first.
+type Error struct {
+	Problems []string
+}
+
+func (e *Error) Error() string {
+	count := fmt.Sprintf("%d problems", len(e.Problems))
+	if len(e.Problems) == 1 {
+		count = "1 problem"
+	}
+	lines := make([]string, 0, len(e.Problems)+1)
+	lines = append(lines, fmt.Sprintf("cadre-api configuration is invalid (%s):", count))
+	for _, problem := range e.Problems {
+		lines = append(lines, "  - "+problem)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Env reads one variable. Returns "" for both unset and whitespace-only.
+//
+// Treating "" as unset matters for the same reason it does in the relay: Compose expands an
+// unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose file always *defines*
+// FOO. Reading that as "configured" would make an untouched knob look set - here, an empty
+// CADRE_API_SIGNING_KEY_FILE would be a path to read rather than an absent option.
+type Env func(name string) string
+
+// OSEnv reads the process environment. The indirection is a test seam: config tests must
+// not depend on, or mutate, the environment of the process running them.
+func OSEnv(name string) string { return os.Getenv(name) }
+
+// Load resolves and validates the configuration, or returns an *Error listing every problem.
+func Load(env Env) (*Config, error) {
+	var problems []string
+	fail := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+	read := func(name string) string { return strings.TrimSpace(env(name)) }
+
+	// --- listen address ---------------------------------------------------------------
+	addr := read(EnvAddr)
+	if addr == "" {
+		addr = DefaultAddr
+	} else if err := validateAddr(addr); err != nil {
+		fail(`%s=%q is not a host:port listen address (%v); e.g. %q or ":8788"`, EnvAddr, addr, err, DefaultAddr)
+	}
+
+	// --- issuer -----------------------------------------------------------------------
+	// No default. The relay pins this exact string, and a default of "cadre-api" here
+	// would let a staging deployment mint tokens a production relay accepts.
+	issuer := read(EnvIssuer)
+	if issuer == "" {
+		fail(`%s is required: it is the "iss" every token carries and the relay pins `+
+			`(the relay reads the same variable name), e.g. "cadre-api" or "cadre-api-staging"`, EnvIssuer)
+	}
+
+	// --- audiences (§4.1) -------------------------------------------------------------
+	userAudience := read(EnvUserAudience)
+	if userAudience == "" {
+		userAudience = DefaultUserAudience
+	}
+	machineAudience := read(EnvMachineAudience)
+	if machineAudience == "" {
+		machineAudience = DefaultMachineAudience
+	}
+	if userAudience == machineAudience {
+		// The separation is the whole point: a machine credential carrying the user
+		// audience is accepted by every route that only asks "is this audience mine".
+		fail(`%s=%q must differ from %s; machine tokens carry a separate audience so `+
+			`user-facing routes reject them by default`, EnvMachineAudience, machineAudience, EnvUserAudience)
+	}
+
+	// --- access token ttl -------------------------------------------------------------
+	ttl := DefaultAccessTokenTTL
+	if raw := read(EnvAccessTokenTTL); raw != "" {
+		// Seconds, matching the relay's ACCESS_TOKEN_TTL, rather than a Go duration string:
+		// the two services are configured from one .env by one person, and "300" meaning
+		// five minutes in one file and 300 nanoseconds in the other is a trap.
+		seconds, err := strconv.Atoi(raw)
+		// The ceiling is compared in *seconds*, before the multiplication. Converting first
+		// overflows: `time.Duration` is an int64 of nanoseconds, so 18446744074 seconds wraps
+		// to 290.448384ms - a value that is positive and comfortably under a 24h ceiling, so
+		// an absurd number would have been accepted as a sub-second TTL. Measured, not
+		// theorised. Same family as the relay's `Number("1".repeat(400)) === Infinity` note on
+		// TRUST_PROXY: a bound checked after a lossy conversion is not a bound.
+		switch {
+		case err != nil || seconds <= 0:
+			fail("%s=%q is not a positive integer number of seconds", EnvAccessTokenTTL, raw)
+		case int64(seconds) > int64(MaxAccessTokenTTL/time.Second):
+			fail("%s=%q exceeds the %s ceiling: `aze` revocation only bites when tokens "+
+				"expire, so a long-lived access token makes the epoch floor decorative",
+				EnvAccessTokenTTL, raw, MaxAccessTokenTTL)
+		default:
+			ttl = time.Duration(seconds) * time.Second
+		}
+	}
+
+	// --- signing key ------------------------------------------------------------------
+	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
+	problems = append(problems, keyProblems...)
+
+	if len(problems) > 0 {
+		return nil, &Error{Problems: problems}
+	}
+	return &Config{
+		Addr:            addr,
+		Issuer:          issuer,
+		UserAudience:    userAudience,
+		MachineAudience: machineAudience,
+		AccessTokenTTL:  ttl,
+		SigningKeySeed:  seed,
+	}, nil
+}
+
+// loadSigningKey resolves the 32-byte Ed25519 seed from exactly one of the two sources.
+//
+// Exactly one, not "the inline value wins": a deployment that sets both has two beliefs
+// about which key is live, and silently preferring one is how a rotation appears to have
+// happened. Refusing makes the ambiguity visible while it is still a config file.
+func loadSigningKey(inline, path string) ([]byte, []string) {
+	generate := fmt.Sprintf("generate one with `openssl rand -base64 32` and set %s, or point %s at a file holding it",
+		EnvSigningKey, EnvSigningKeyFile)
+	switch {
+	case inline == "" && path == "":
+		return nil, []string{fmt.Sprintf(
+			"a signing key is required: %s holds the Ed25519 private key `cadre-api` signs every "+
+				"token with, and there is deliberately no ephemeral fallback (replicas signing with "+
+				"different keys would each publish only their own JWKS, so tokens would verify or not "+
+				"depending on which pod answered). %s", EnvSigningKey, generate)}
+	case inline != "" && path != "":
+		return nil, []string{fmt.Sprintf("%s and %s are both set; set exactly one so there is no "+
+			"question which key is live", EnvSigningKey, EnvSigningKeyFile)}
+	}
+
+	source, encoded := EnvSigningKey, inline
+	if path != "" {
+		source = EnvSigningKeyFile
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			// The path is quoted; the error is not wrapped further. os.ReadFile's message
+			// already names the path and the reason, and neither can contain key material -
+			// the file was never opened successfully.
+			return nil, []string{fmt.Sprintf("%s=%q cannot be read: %v", EnvSigningKeyFile, path, err)}
+		}
+		// Trailing newline: `openssl rand -base64 32 > key` writes one, and so does every
+		// editor. A key that fails to parse because of the newline the documented command
+		// added would be an unpleasant first five minutes.
+		encoded = strings.TrimSpace(string(contents))
+		if encoded == "" {
+			return nil, []string{fmt.Sprintf("%s=%q is empty", EnvSigningKeyFile, path)}
+		}
+	}
+
+	seed, err := decodeSeed(encoded)
+	if err != nil {
+		// Deliberately does not quote the value. Everything else in this file echoes the
+		// offending input, which is the right trade for a URL or a port; this one is a
+		// private key, and a rejected key is still a key - the message goes to a log.
+		return nil, []string{fmt.Sprintf("%s is not a base64 32-byte Ed25519 seed: %v (value not shown). %s",
+			source, err, generate)}
+	}
+	return seed, nil
+}
+
+// decodeSeed accepts base64 in any of the four spellings a keygen one-liner might produce -
+// standard or URL alphabet, padded or not - because "which base64" is not a thing an
+// operator should have to get right, and the alternatives all decode unambiguously.
+func decodeSeed(encoded string) ([]byte, error) {
+	if strings.ContainsAny(encoded, " \t\r\n") {
+		// A key with whitespace *inside* it is a line-wrapped or truncated paste, not a
+		// variant spelling. Some decoders would silently accept a prefix.
+		return nil, errors.New("contains whitespace")
+	}
+	var lastErr error
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		decoded, err := encoding.DecodeString(encoded)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(decoded) != 32 {
+			// Reported as a length problem rather than retried: a 64-byte value is the
+			// expanded Ed25519 private key, which is a plausible mistake worth naming.
+			return nil, fmt.Errorf("decodes to %d bytes, want 32 (an Ed25519 *seed*, not the 64-byte expanded key)", len(decoded))
+		}
+		return decoded, nil
+	}
+	return nil, fmt.Errorf("not valid base64: %w", lastErr)
+}
+
+// validateAddr checks the shape `net.Listen` will be handed, so a typo fails at startup
+// with a message naming the variable instead of as a bind error 40 lines later.
+func validateAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	_ = host // an empty host means "all interfaces", which is a legitimate explicit choice
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		// A named port ("http") resolves through /etc/services, which is a dependency on
+		// the container's file layout for no benefit.
+		return fmt.Errorf("port %q is not a number", port)
+	}
+	if number == 0 {
+		// `net.Listen` reads 0 as "any free port", which is useful in a test and useless in
+		// a deployment: the service comes up on a port nothing is configured to reach.
+		return errors.New("port 0 would bind an arbitrary free port")
+	}
+	if number < 0 || number > 65535 {
+		return fmt.Errorf("port %d is out of range", number)
+	}
+	return nil
+}
