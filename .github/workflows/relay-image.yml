@@ -1,0 +1,284 @@
+name: Relay image
+
+# Why this workflow exists at all.
+#
+# `ci.yml` builds, typechecks and tests the workspace; nothing anywhere built `deploy/`. That gap
+# has already shipped a broken deployment: PR #26 added `"postinstall": "prisma generate"` to
+# `packages/relay/package.json`, which is correct for a checkout, but in `deploy/relay.Dockerfile`
+# the postinstall fired during `pnpm install` **before** `COPY packages/relay/prisma`, so
+# `prisma generate` could not find the schema and the image build died outright. The relay image -
+# which *is* the deployment - was unbuildable from the moment #26 merged until PR #42 reordered the
+# COPY, and every gate was green for the whole of it (issue #44).
+#
+# So this job builds the image the same way a deploy does, and then boots it. What it is *not* is a
+# publish: no push, no registry credentials, no tags. The question being answered is "does this
+# still build and come up", not "where does it go".
+#
+# ## When it runs, and why not on every PR
+#
+# On every push to `main`, on a pull request **only when it touches something the image consumes**,
+# and on demand - the same shape `installer.yml` argues for, for the same reason: the failure modes
+# are determined entirely by a known set of input files, and a PR that edits a React component
+# cannot break a build that never reads one.
+#
+# The `paths` list below is what that claim rests on, so it is exactly the set of things
+# `relay.Dockerfile` COPYs or runs, and it was checked against the incident: #26 changed
+# `packages/relay/package.json`, which is inside `packages/relay/**`, so this job would have caught
+# it before the merge rather than a fortnight later.
+#
+# Two entries are worth defending individually:
+#
+#   - **`pnpm-lock.yaml` is included**, where `installer.yml` deliberately excludes it. That is not
+#     an inconsistency, it is a different measurement. The lockfile is a *direct input* here: the
+#     build stage runs `pnpm install --frozen-lockfile`, so a lockfile that disagrees with any
+#     manifest fails the image build, and a relay dependency that has no musl build (the argon2 and
+#     AWS SDK native paths, in particular) fails on alpine while passing every job in `ci.yml` on
+#     the runner's glibc. And the cost argument installer.yml makes does not hold on the current
+#     record: of the last 40 first-parent commits on `main`, **zero** touched `pnpm-lock.yaml` (the
+#     most recent was 637564b, four days earlier). Including it costs approximately nothing today
+#     and covers a failure mode nothing else can see.
+#   - **`packages/protocol/**` and `packages/crypto/**` are included, not just their manifests.**
+#     The tempting economy is to list only the `package.json` of each - the Dockerfile names those
+#     in their own COPY lines, so a new workspace dependency there breaks the install stage while
+#     the repo builds perfectly - and to argue that their *sources* are already compiled by
+#     `pnpm build` in `ci.yml` with the same tsc. But that is not the same build: `ci.yml` compiles
+#     them on glibc after a full workspace install, and the image compiles them on musl after
+#     `pnpm install --filter cadre-relay...`, which resolves a strictly smaller dependency closure.
+#     Anything that builds under the first and not the second is invisible until a deploy, which is
+#     the exact shape of the bug this workflow exists for. The measured cost of being conservative
+#     is 4 extra runs in 40.
+#
+# Of the last 40 first-parent commits on `main`, 9 touched something in this list (6 of them
+# `packages/relay/**`), so on the current rate this runs on roughly one PR in four rather than on
+# all of them.
+#
+# One consequence to know before adding this to branch protection: a path-filtered workflow reports
+# no status at all on a PR that does not match, so requiring this check would block every unrelated
+# PR forever. `installer.yml` is in the same position. Require it only if both are changed to run
+# unconditionally.
+on:
+  # Unfiltered on `main` on purpose, unlike the pull_request trigger. Partly so a break is found
+  # within one commit of landing however it arrived, and partly because it is what keeps the
+  # buildx layer cache warm: GitHub scopes cache writes to the branch that made them and lets a PR
+  # read its base branch's entries, so `main` populating the cache on every merge is what makes the
+  # PR runs cheap. A filtered `main` trigger would let the entry age out and hand the next relay PR
+  # a cold build.
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'packages/relay/**'
+      - 'packages/protocol/**'
+      - 'packages/crypto/**'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      - 'tsconfig.base.json'
+      # There is no `.dockerignore` today, so this matches nothing - which is the point. Docker
+      # reads `<context>/.dockerignore` implicitly, so the day someone adds one it becomes an
+      # input to this build that no COPY line mentions, and a filter written without it would
+      # skip the one PR most able to break the image by omission.
+      - '.dockerignore'
+      - '.github/workflows/relay-image.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: relay-image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs, not tags, exactly as `ci.yml` and `installer.yml` are: a tag
+# is a movable pointer, so `@v3` silently re-points at whatever the action author pushes next. The
+# trailing comment is the tag that SHA carried when it was pinned - update both together.
+jobs:
+  relay:
+    name: relay image (build, boot, health)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Throwaway Postgres and Redis for the boot check below, so the built image is exercised
+    # against the dependencies it actually has rather than being declared healthy for starting a
+    # process. Both are the images `deploy/docker-compose.yml` runs, so a version skew between what
+    # CI proves and what a deployment gets cannot creep in silently.
+    #
+    # MinIO is deliberately absent: archive storage is optional in `config.ts` (all of
+    # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET, or none of them), so leaving it out is a
+    # supported deployment rather than a gap. It also keeps this job clear of #25 - compose pins
+    # `minio/minio:RELEASE.2025-06-01T00-00-00Z` and `minio/mc` at the same all-zeros timestamp,
+    # and neither tag exists (`no such manifest`, confirmed from a runner while writing this; the
+    # evidence is on #25). Booting the image against a bare Postgres and Redis rather than through
+    # compose is what keeps this job from inheriting that.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cadre
+          POSTGRES_PASSWORD: cadre
+          POSTGRES_DB: cadre
+        ports:
+          - 5432:5432
+        # `-h 127.0.0.1` is load-bearing and the reason is copied from the compose file rather than
+        # rediscovered here: on a first boot the image's entrypoint runs a temporary server with
+        # `listen_addresses=''` to apply initdb, which answers on the unix socket. A socket-mode
+        # `pg_isready` therefore reports ready while TCP - the only thing the relay container can
+        # reach - is still refused, and the boot check would race it.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        # The reply is checked, not just the exit code, for the reason compose records: `redis-cli
+        # ping` exits 0 on an error reply, so a server answering "NOAUTH Authentication required"
+        # reads as healthy.
+        options: >-
+          --health-cmd "redis-cli ping | grep -q PONG"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      IMAGE: cadre-relay:ci
+      # Throwaway credentials for a container that lives for about a minute on a disposable runner
+      # and is never reachable from outside it. Inline rather than in `secrets` on purpose: a
+      # secret here would be a secret in name only, and hiding it would only make the boot step
+      # harder to reproduce locally.
+      RELAY_JWT_SECRET: ci-only-not-a-secret-ci-only-not-a-secret
+      DATABASE_URL: postgresql://cadre:cadre@127.0.0.1:5432/cadre
+      REDIS_URL: redis://127.0.0.1:6379
+      WEB_BASE_URL: http://127.0.0.1:8787
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # buildx rather than the stock builder, for the cache alone: `type=gha` needs the
+      # docker-container driver. Without it every run pays a full `pnpm install` plus three tsc
+      # builds plus a vite build from scratch.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # `load: true`, `push: false`: the image is wanted in the local daemon for the boot check and
+      # nowhere else, so this job needs no registry credentials and cannot publish anything.
+      #
+      # `mode=max` caches the intermediate build stage as well as the final one. The build stage is
+      # where all the time goes and none of its layers survive into the runtime image, so `min`
+      # would cache the cheap half and re-run the expensive one.
+      #
+      # `context: .` because `relay.Dockerfile` COPYs workspace manifests from the repo root -
+      # which is also what compose passes it (`context: ..`).
+      - name: Build the relay image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/relay.Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Booting it, not just building it, because the two catch different things. The build catches
+      # COPY ordering and install failures; only a boot catches a runtime stage that is missing
+      # something the build stage had - the generated Prisma client, the migrations, the web
+      # bundle - since `relay.Dockerfile`'s second stage copies `/repo` wholesale and would look
+      # fine either way.
+      #
+      # `--network host` so the container reaches the service containers on the runner's published
+      # ports. Service containers sit on a network only a *job* container can join, and this job
+      # runs on the runner itself, so there is no shared bridge to attach to; host networking is
+      # the supported way across that line on Linux runners. It also puts the relay's own 8787 on
+      # the runner, which is what the health poll below curls.
+      #
+      # No S3_* and no TURN_*: `config.ts` treats archive storage and TURN as all-or-nothing
+      # optional groups, so omitting them is a valid configuration rather than a stripped-down one.
+      # WEB_BASE_URL is passed because it is required with no default (PR #52) - a boot test that
+      # left it out would exit 1 and be correct to.
+      - name: Boot it
+        run: |
+          docker run -d --name relay --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e REDIS_URL="$REDIS_URL" \
+            -e RELAY_JWT_SECRET="$RELAY_JWT_SECRET" \
+            -e WEB_BASE_URL="$WEB_BASE_URL" \
+            "$IMAGE"
+
+      # The container's entrypoint is `prisma migrate deploy && node dist/server.js`, so the wait
+      # covers a full migration of an empty database before anything listens. The loop gives up
+      # after 120s, but it also gives up the moment the container is no longer running: a relay
+      # that refused its configuration or failed to migrate exits in seconds, and waiting out the
+      # full budget to report a timeout would hide the actual error under a stopwatch.
+      #
+      # `--max-time` is what makes "120s" true. A process that accepts the connection and then
+      # never answers - a relay wedged behind a hung dependency probe is exactly that - would
+      # otherwise park curl on the first iteration until the job timeout fires 30 minutes later,
+      # and the failure would be reported as the wrong thing.
+      #
+      # `|| code=000` rather than `|| echo 000` inside the substitution: curl already prints "000"
+      # through `-w` when a transfer fails, so appending another would leave `code` as the
+      # nonsense "000\n000" in every log line. The assignment being part of an `||` list is also
+      # what keeps `bash -e` from killing the step before the diagnostics below run.
+      - name: Wait for GET /health
+        run: |
+          for _ in $(seq 1 60); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o /tmp/health.json -w '%{http_code}' http://127.0.0.1:8787/health) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            if [ -z "$(docker ps -q -f name=relay -f status=running)" ]; then
+              echo "::error::the relay container exited before it answered /health"
+              docker logs relay
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::GET /health answered $code after 120s"
+            docker logs relay
+            exit 1
+          fi
+          cat /tmp/health.json
+
+      # The status code is not enough on its own, and that is by design rather than by omission:
+      # `GET /health` is liveness, so it answers 200 whenever the process can reply at all and puts
+      # the dependency state in the body (packages/relay/src/health.ts). A 200 alone would
+      # therefore pass for an image whose Prisma client cannot reach Postgres - which is most of
+      # what could go wrong with the schema-and-generate ordering that started this. `postgres:
+      # "up"` is the assertion that the generated client in the *runtime* stage works.
+      - name: Assert the dependencies answered
+        run: |
+          jq -e '.status == "ok" and .checks.postgres == "up" and .checks.redis == "up"' /tmp/health.json \
+            || { echo "::error::/health reported $(cat /tmp/health.json)"; docker logs relay; exit 1; }
+
+      # `/login` is served from the web bundle and 404s without it, which makes this the cheapest
+      # possible check on the thing `relay.Dockerfile`'s longest comment warns about: the browser
+      # UI is a separate workspace package that the relay serves but does not import, so it only
+      # ships if `--filter @cadre/relay-web` is named explicitly. Drop that filter and the image
+      # builds, boots and reports healthy while every sign-in page and the `cadre login` device
+      # page are gone. Nothing else in CI would notice.
+      #
+      # The body is checked as well as the code, so that "200" cannot come from something other
+      # than the bundle. It stops at the mount point vite renders into rather than fetching the
+      # hashed asset it references: whether that asset is *correct* is a question about the vite
+      # build, which `pnpm build` in `ci.yml` already answers on every PR. The question here is
+      # only whether the build's output reached the image.
+      - name: Assert the web bundle shipped
+        run: |
+          code=$(curl -sS --connect-timeout 2 --max-time 10 \
+            -o /tmp/login.html -w '%{http_code}' http://127.0.0.1:8787/login) || code=000
+          if [ "$code" != "200" ] || ! grep -q 'id="root"' /tmp/login.html; then
+            echo "::error::GET /login answered $code; the image booted without the @cadre/relay-web bundle"
+            head -c 500 /tmp/login.html || true
+            docker logs relay
+            exit 1
+          fi
+
+      # Unconditional, because the interesting logs are the ones from a run that failed somewhere
+      # the steps above did not think to dump them - and a container that is still running at the
+      # end has nothing else to show for itself.
+      - name: Relay logs
+        if: always()
+        run: docker logs relay || true
