@@ -42,6 +42,65 @@ export const RELAY_SOCKET_OPTIONS: Partial<ServerOptions> = {
 const sessionBelongsToMachine = (session: RegistrySession, machineId: string): boolean =>
   session.machineId === machineId;
 
+/**
+ * Drop the live sockets of one principal whose token no longer clears the floor, after telling
+ * them why (§4.3).
+ *
+ * §4.3 asks for more than refusing future tokens: "the relay ... rejects any token whose `aze`
+ * is below it, **disconnecting live sockets for that principal**". Without this half, a client
+ * that is already connected keeps its access until it happens to reconnect — and §2.4 measured
+ * that the relay never revalidates a live socket, so "happens to reconnect" can mean never.
+ * That is exactly the hole that made the earlier `role.changed` pub/sub design theatre.
+ *
+ * **The predicate is `checkToken`'s, not "everything in the room".** A raised floor is learned
+ * from a poll, so a client can legitimately reconnect with a *new* token at the new epoch in
+ * the window between `cadre-api` committing the bump and this relay reading it; dropping the
+ * whole room would kick a connection that is entitled to be there. So each socket is judged by
+ * the epoch it authenticated with, exactly as `auth.ts` judges a token: no `aze` fails once a
+ * floor exists, a floor that is not a safe integer fails everything, and `aze < floor` fails.
+ *
+ * The close itself follows `fenceOtherUplinks`, deliberately rather than by coincidence: emit
+ * the terminal reason, then defer the close by one tick so the packet reaches the wire before
+ * the transport closes under it. A second pattern for the same problem would be a second thing
+ * to get wrong.
+ *
+ * Rooms rather than a socket registry, because the rooms already exist and are already the
+ * relay's authorization scope: a user principal joins `user:<id>` on connect, and a machine
+ * principal joins `uplink:<id>`. With the Redis adapter attached, `fetchSockets` and
+ * `disconnect` both reach other nodes, so one node's consumer can drop a socket held by
+ * another — but that is a bonus, not the mechanism: every node applies every event to its own
+ * floor, so each drops the sockets it holds.
+ *
+ * Returns how many sockets were dropped.
+ */
+export const disconnectPrincipal = async (
+  io: Server,
+  principal: { kind: string; id: string },
+  floor: number,
+  event: unknown,
+): Promise<number> => {
+  const room = principal.kind === "machine" ? `uplink:${principal.id}` : `user:${principal.id}`;
+  const sockets = await io.in(room).fetchSockets();
+  const doomed = sockets.filter((socket) => {
+    if (!Number.isSafeInteger(floor)) return true;
+    const aze = (socket.data as { principal?: { aze?: unknown } } | undefined)?.principal?.aze;
+    return !Number.isSafeInteger(aze) || (aze as number) < floor;
+  });
+  if (doomed.length === 0) return 0;
+  for (const socket of doomed) socket.emit("revoked", event);
+  setTimeout(() => {
+    // Guarded because this runs outside any promise chain: a throw here would reach the process
+    // as an uncaught exception, and a socket that cannot be closed is not worth a relay that
+    // cannot serve. The consumer keeps the principal queued and retries on its next poll.
+    try {
+      for (const socket of doomed) socket.disconnect(true);
+    } catch {
+      // observed by the retry, not here
+    }
+  }, 0);
+  return doomed.length;
+};
+
 export const attachLive = (io: Server, deps: LiveDeps): void => {
   const connections = new Map<string, number>();
   const touchIntervalMs = deps.touchIntervalMs ?? 30_000;
