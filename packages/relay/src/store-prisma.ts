@@ -1528,18 +1528,24 @@ export class PrismaRelayStore implements RelayStore {
     return row ? toRefreshToken(row) : null;
   }
 
+  /**
+   * Claims the token for one caller: null means it was already spent.
+   *
+   * The revokedAt guard has to live in the UPDATE's WHERE, not in a preceding
+   * SELECT. Under READ COMMITTED a concurrent transaction's SELECT still sees
+   * the pre-update snapshot, so a read-then-write lets every racer through —
+   * measured at 8/8 winners. Matching on revokedAt = null instead makes the
+   * losers re-evaluate against the committed row and match nothing.
+   */
   async revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null> {
     return await this.prisma.$transaction(async (tx) => {
-      const row = await tx.refreshToken.findUnique({ where: { tokenHash } });
-      if (!row || row.revokedAt !== null) {
-        return null;
-      }
-
-      const updated = await tx.refreshToken.update({
-        where: { tokenHash },
+      const claimed = await tx.refreshToken.updateMany({
+        where: { tokenHash, revokedAt: null },
         data: { revokedAt: new Date(now) },
       });
-      return toRefreshToken(updated);
+      if (claimed.count === 0) return null;
+
+      return toRefreshToken(await tx.refreshToken.findUniqueOrThrow({ where: { tokenHash } }));
     });
   }
 

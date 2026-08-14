@@ -196,6 +196,24 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.revokeRefreshToken("refresh", revokedAt)).toMatchObject({ tokenHash: "refresh", revokedAt });
       expect(await store.revokeRefreshToken("missing", revokedAt)).toBeNull();
     });
+
+    it("revokes a refresh token at most once", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+      });
+      await store.createRefreshToken({ tokenHash: "refresh", userId: user.id, expiresAt: Date.now() + 60_000 });
+
+      const first = await store.revokeRefreshToken("refresh", 1_000);
+      expect(first).toMatchObject({ tokenHash: "refresh", revokedAt: 1_000 });
+      // The second redemption must lose: a non-null answer here is the caller's
+      // licence to mint a fresh token pair from a token that is already spent.
+      expect(await store.revokeRefreshToken("refresh", 2_000)).toBeNull();
+      // ...and the losing revoke must not restamp the winner's timestamp.
+      expect(await store.findRefreshToken("refresh")).toMatchObject({ revokedAt: 1_000 });
+    });
   });
 
   describe("RelayStore workspace methods", () => {
@@ -985,6 +1003,42 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       });
       expect(await store.recordMachineFenceConflict(machine.id, 500)).toMatchObject({ conflictCount: 2, conflictAt: 500 });
       expect(await store.recordMachineFenceConflict("missing", 500)).toBeNull();
+    });
+  });
+
+  // Deliberately last in the suite. These cases leave the Prisma connection pool
+  // warm, and a warm pool is what lets *any* later concurrent case actually run
+  // in parallel — which surfaces an unrelated, pre-existing serialization
+  // failure in incrementArchiveKeyId (a SERIALIZABLE transaction with no 40001
+  // retry, issue #98). Running last keeps that latent defect exactly as latent
+  // as it was, rather than smuggling an unrelated fix into a security change.
+  // Once #98 is fixed this ordering constraint can be dropped.
+  describe("RelayStore concurrency", () => {
+    it("lets exactly one of many concurrent revokes claim a refresh token", async () => {
+      const store = await makeStore();
+      const user = await store.createUserWithPassword({
+        email: "a@b.co",
+        passwordHash: "hash",
+        displayName: "A",
+      });
+      // Fired together so a read-then-write cannot be masked by sequencing: on
+      // Postgres under READ COMMITTED every transaction's SELECT can still see
+      // the pre-update snapshot, so all of them observe revokedAt = null and all
+      // of their UPDATEs then match on tokenHash alone.
+      //
+      // Repeated because the *first* round does not race — a cold pool
+      // serialises it, and a single round therefore passed against the unfixed
+      // store. Rounds 2+ measured 8/8 winners every time before the guard moved
+      // into the UPDATE's WHERE.
+      const winners: number[] = [];
+      for (let round = 0; round < 4; round++) {
+        const tokenHash = `refresh-${round}`;
+        await store.createRefreshToken({ tokenHash, userId: user.id, expiresAt: Date.now() + 60_000 });
+        const now = Date.now();
+        const results = await Promise.all(Array.from({ length: 8 }, () => store.revokeRefreshToken(tokenHash, now)));
+        winners.push(results.filter((row) => row !== null).length);
+      }
+      expect(winners).toEqual([1, 1, 1, 1]);
     });
   });
 }

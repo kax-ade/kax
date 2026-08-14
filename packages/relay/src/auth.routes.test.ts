@@ -25,6 +25,18 @@ function makeDeps(overrides: Partial<AppDeps> = {}): AppDeps & { store: InMemory
   };
 }
 
+/** Resolves every caller only once `count` of them have arrived. */
+function makeLatch(count: number): () => Promise<void> {
+  let arrived = 0;
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return async () => {
+    arrived += 1;
+    if (arrived >= count) open();
+    await opened;
+  };
+}
+
 async function loggedInToken(app: FastifyInstance, email = "a@b.co"): Promise<string> {
   await app.inject({ method: "POST", url: "/auth/register", payload: { email, password: "longpass1", displayName: "A" } });
   const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email, password: "longpass1" } });
@@ -105,6 +117,36 @@ describe("auth account routes", () => {
 
     const replay = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } });
     expect(replay.statusCode).toBe(401);
+  });
+
+  it("redeems a refresh token once when two requests race the same token", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    await app.inject({ method: "POST", url: "/auth/register", payload: { email: "a@b.co", password: "longpass1", displayName: "A" } });
+    const login = await app.inject({ method: "POST", url: "/auth/login", payload: { email: "a@b.co", password: "longpass1" } });
+    const { refreshToken } = login.json();
+
+    // Hold every reader until both have read, so the two requests interleave the
+    // way concurrent processes do on Postgres: both clear the pre-check on an
+    // unrevoked row before either writes. Sequential replay cannot show this —
+    // the pre-check masks it — which is why the suite missed the defect.
+    const bothHaveRead = makeLatch(2);
+    const readRow = deps.store.findRefreshToken.bind(deps.store);
+    deps.store.findRefreshToken = async (tokenHash: string) => {
+      const row = await readRow(tokenHash);
+      await bothHaveRead();
+      return row;
+    };
+
+    const [a, b] = await Promise.all([
+      app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } }),
+      app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken } }),
+    ]);
+
+    // One winner, one 401. Two 200s means a stolen refresh token still buys the
+    // thief a live access token after the rightful owner has rotated it.
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 401]);
+    expect([a, b].filter((r) => r.statusCode === 200)).toHaveLength(1);
   });
 
   it("rejects login with wrong password", async () => {

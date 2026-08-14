@@ -415,17 +415,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return sendUnauthorized(reply);
     }
 
+    // The read above is only a fast reject. Redemption is the revoke itself:
+    // it claims the token atomically and answers null when someone else already
+    // claimed it, so a replayed token cannot mint a second pair.
+    const revoked = await deps.store.revokeRefreshToken(oldHash, now);
+    if (revoked === null) {
+      return sendUnauthorized(reply);
+    }
+
+    // Everything below derives from the row we actually claimed, not the row we
+    // merely read.
     const newRefreshToken = randomBytes(32).toString("base64url");
-    await deps.store.revokeRefreshToken(oldHash, now);
     await deps.store.createRefreshToken({
       tokenHash: hashBearerToken(newRefreshToken),
-      userId: existing.userId,
-      deviceId: existing.deviceId,
+      userId: revoked.userId,
+      deviceId: revoked.deviceId,
       expiresAt: now + refreshTokenTtlSeconds * 1000,
     });
 
     return {
-      token: await deps.auth.issueToken({ kind: "user", id: existing.userId }),
+      token: await deps.auth.issueToken({ kind: "user", id: revoked.userId }),
       refreshToken: newRefreshToken,
     };
   });
