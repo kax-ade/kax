@@ -243,9 +243,20 @@ export interface MachineFileSystem {
    * files unopenable altogether (#33).
    *
    * Omitted when the machine has not said - it is not registered in the roster,
-   * or its daemon predates the field. The provider then reads the resource's own
-   * shape rather than the UI host's OS.
+   * or its daemon predates the field. The provider then reads the machine's own
+   * roots rather than the UI host's OS (see `locateOn`).
    *
+   * **What it is not: an authorization input.** In relay mode this arrives inside
+   * a `MachineInfo` the relay composes, so a hostile relay could claim `windows`
+   * for a POSIX machine and make the fold below admit `/srv/Root/secret` under a
+   * root of `/srv/root`. That costs nothing, for the reason the module header
+   * gives about symlinks: the check here is *lexical, advisory fast feedback*,
+   * and the enforcing boundary is the daemon's own authorizer, which resolves
+   * both sides on the machine that actually has the filesystem (D2, decisions
+   * §2.3). The same relay could equally rename the machine or claim it can run
+   * any vendor; none of that reaches a file, because the daemon refuses.
+   *
+
    * Caveat that cannot be fixed here: `FileSystemProviderCapabilities` is
    * per-scheme, not per-authority, so the *capability* VS Code sees is still the
    * provider-wide one. Mixed fleets will have VS Code comparing some URIs with
@@ -427,17 +438,22 @@ export function toProviderError(err: unknown, opts: PathOptions = {}): Error {
    *
    * A number means one thing on Win32 and another on POSIX, so the machine's own answer is used
    * when the caller has it - every call from the provider does, because `locate` resolved the
-   * machine first. When it does not (an external caller, or a machine that could not be resolved
-   * at all), **both** tables are consulted rather than the reader's own OS. What makes that safe
-   * is a property of the table above: across every rule the two lists are disjoint apart from `2`,
-   * which is `FileNotFound` in both - so consulting both can find the right code or none, never a
-   * wrong one. An entry added later that breaks that has to state which platform it means.
+   * machine first.
+   *
+   * When it does not (an external caller, or a machine that could not be resolved at all), only
+   * numbers that mean **the same thing on both platforms** are read - in practice `2`, which is
+   * `FileNotFound` either way. Not the reader's own OS, which is the assumption #33 is about; and
+   * not the union of the two tables either, which looks safe because no number appears in two of
+   * the rules below but is not: the columns list the numbers we *recognise*, not the numbers that
+   * exist, so POSIX `5` (EIO, absent from our POSIX column) would be answered from the Win32
+   * column as `NoPermissions`, and Win32 `17` (ERROR_NOT_SAME_DEVICE) as `FileExists`. A confident
+   * wrong code is worse than none: the phrase matcher below still runs, and "no such file or
+   * directory" is the same sentence on both platforms.
    */
   const matchesErrno = (r: ErrnoRule): boolean =>
-    (opts.windows === undefined
-      ? [...(r.posix ?? []), ...(r.win32 ?? [])]
-      : (opts.windows ? r.win32 : r.posix) ?? []
-    ).includes(errno);
+    opts.windows === undefined
+      ? (r.posix?.includes(errno) ?? false) && (r.win32?.includes(errno) ?? false)
+      : ((opts.windows ? r.win32 : r.posix) ?? []).includes(errno);
 
   const match =
     ERRNO_RULES.find((r) => nodeCode !== "" && r.errnos.includes(nodeCode)) ??
@@ -580,9 +596,17 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
    * filesystem a path that was only ever checked against another's roots.
    */
   private locateOn(machine: MachineFileSystem, machineId: string, resource: URI): Located {
-    // Path semantics come from the addressed machine, and when it did not say, from the resource
-    // itself - never from `this.windows`, which is the UI host's and is now only the capability bit.
-    const windows = machine.windows ?? usesWindowsPaths(undefined, resource.path.replace(/^\//, ""));
+    // Path semantics come from the addressed machine, and when it did not say, from its **roots** -
+    // never from `this.windows`, which is the UI host's and is now only the capability bit.
+    //
+    // The roots rather than the resource, and the difference is not cosmetic. A URI path is a lossy
+    // form: `toUriPath` turns the Windows path `C:/work` into `/c:/work`, which is also exactly how
+    // a POSIX machine's top-level directory named `c:` is spelled - so inferring from the resource
+    // answers "windows" for both, and the POSIX machine's own root (`/c:/work`, which registration
+    // read as POSIX) then matches nothing and every file under it is refused. The roots are held in
+    // filesystem form, the same form the registration inferred from, so the two agree by
+    // construction. A machine with no roots admits nothing anyway, and falls back to the resource.
+    const windows = machine.windows ?? this.inferFromRoots(machine.roots, resource);
     const fold = (p: string) => (windows ? p.toLowerCase() : p);
 
     let path: string;
@@ -608,6 +632,22 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     }
 
     return { machineId, machine, fs: machine.fs, path, windows, uri };
+  }
+
+  /**
+   * The path rules a machine's own roots imply, for a machine that has not said.
+   *
+   * Any root is evidence, and one is enough: they are all on one machine, so they cannot disagree
+   * about the machine. An empty (or unusable) root list leaves nothing to read, and the resource is
+   * the last resort - it admits no path either way, so this only decides the shape of the refusal.
+   */
+  private inferFromRoots(roots: readonly string[], resource: URI): boolean {
+    for (const root of roots) {
+      const normalized = normalize(root);
+      if (normalized === "") continue;
+      return usesWindowsPaths(undefined, normalized);
+    }
+    return usesWindowsPaths(undefined, resource.path.replace(/^\//, ""));
   }
 
   private async run<T>(fn: () => Promise<T>, windows?: boolean): Promise<T> {

@@ -343,6 +343,27 @@ describe("path rules come from the machine, not from the client", () => {
   });
 
   /**
+   * The lossy corner of the URI form, read from the roots instead of from the resource.
+   *
+   * `toUriPath` spells the Windows path `C:/work` as `/c:/work` - which is also exactly how a POSIX
+   * machine's top-level directory named `c:` is spelled. So a provider that inferred from the
+   * *resource* would call both "windows", convert this machine's `/c:/repo/a.ts` to `C:/repo/a.ts`,
+   * and match it against no root at all: every file under that root refused. The machine's own
+   * roots are in filesystem form - the form registration inferred from - so reading them keeps the
+   * two ends of the round trip agreeing.
+   */
+  it("reads an unadvertised machine's rules from its roots, not from the ambiguous URI", async () => {
+    const fs = new FakeFs(["/c:/repo"], { "/c:/repo/a.ts": "posix\n" });
+    const registry = new MachineFileSystemRegistry();
+    // No `windows` on the machine: an older daemon, or a row that has not arrived.
+    registry.register("m-quiet", { fs, roots: ["/c:/repo"] });
+    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+
+    const resource = toCadreUri("m-quiet", "/c:/repo/a.ts", { windows: false });
+    expect(new TextDecoder().decode(await provider.readFile(resource))).toBe("posix\n");
+  });
+
+  /**
    * The other direction, and the reason it is not merely cosmetic.
    *
    * A Windows client must not fold a posix machine's paths: folding would let `/srv/Root/secret`
@@ -881,21 +902,25 @@ describe("toProviderError", () => {
   });
 
   /**
-   * A caller that does not know the machine reads the number against **both** tables.
+   * A caller that does not know the machine trusts only the numbers that agree on both platforms.
    *
-   * The alternative is what the code used to do - fall back to `navigator.platform` - which is the
-   * reader's OS answering a question about the writer's. Consulting both is safe because the two
-   * lists are disjoint apart from `2` (`FileNotFound` in both), so it can find the right code or
-   * none, never a wrong one.
+   * The rejected alternatives are instructive. Falling back to `navigator.platform` is the reader's
+   * OS answering a question about the writer's - the #33 assumption. Taking the *union* of the two
+   * tables looks safe (no number appears in two rules) but is not: the columns list the numbers we
+   * recognise, not the ones that exist, so POSIX 5 (EIO) would come back as Win32 ACCESS_DENIED.
    */
-  it("reads an os error against both tables when nobody said which machine it came from", () => {
-    // 183 is Win32-only, 17 is POSIX-only: with no platform stated, each still resolves.
-    expect(codeOf(toProviderError(new Error("os error 183")))).toBe(FileSystemProviderErrorCode.FileExists);
-    expect(codeOf(toProviderError(new Error("os error 17")))).toBe(FileSystemProviderErrorCode.FileExists);
-    // 5 is ACCESS_DENIED on Win32 and EIO on POSIX; naming the machine is what narrows it, and a
-    // caller that cannot is told the more useful of the two rather than the reader's local guess.
-    expect(codeOf(toProviderError(new Error("os error 5")))).toBe(FileSystemProviderErrorCode.NoPermissions);
+  it("reads an os error only where both platforms agree, when nobody said which machine it is", () => {
+    // 2 is "not found" on both, so it is answerable with no platform at all.
     expect(codeOf(toProviderError(new Error("os error 2")))).toBe(FileSystemProviderErrorCode.FileNotFound);
+    // 5, 17 and 183 each mean different things per platform: unknown, not a confident wrong answer.
+    expect(codeOf(toProviderError(new Error("os error 5")))).toBe(FileSystemProviderErrorCode.Unknown);
+    expect(codeOf(toProviderError(new Error("os error 17")))).toBe(FileSystemProviderErrorCode.Unknown);
+    expect(codeOf(toProviderError(new Error("os error 183")))).toBe(FileSystemProviderErrorCode.Unknown);
+    // ...and the wording, which is what these messages usually carry, still resolves either way.
+    expect(codeOf(toProviderError(new Error("Access is denied. (os error 5)"))))
+      .toBe(FileSystemProviderErrorCode.NoPermissions);
+    expect(codeOf(toProviderError(new Error("Permission denied (os error 13)"))))
+      .toBe(FileSystemProviderErrorCode.NoPermissions);
   });
 
   it("passes an already-translated provider error through unchanged", () => {
