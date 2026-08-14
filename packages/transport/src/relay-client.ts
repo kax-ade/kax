@@ -11,7 +11,8 @@ import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import {
-  BinaryChunkReassembler, chunkBinaryFrame, exceedsMessageLimit, frameMayExceed, isTransportChunk,
+  BinaryChunkReassembler, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit, frameMayExceed,
+  isTransportChunk, isTransportText, textFromFrame,
 } from "./webrtc/chunking.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
@@ -289,7 +290,11 @@ export class RelayTransportClient implements SessionTransport {
       void this.refetchOnce(); // key may have been granted since connect
       return true; // pre-§7.13 behaviour: a key still in flight is a race, not a refusal
     }
-    const sealed = secretboxSeal(JSON.stringify(command), key);
+    // Serialized once and kept, because §7.14's split needs the same bytes: a second
+    // `JSON.stringify` over a multi-MB command would be a second full-size string, on a path that
+    // is already holding the sealed copy of it.
+    const body = JSON.stringify(command);
+    const sealed = secretboxSeal(body, key);
     const { scope, sessionId } = this.scopeOf(command);
     const frame = {
       type: "relay.frame", scope, machineId: this.options.machineId,
@@ -309,6 +314,9 @@ export class RelayTransportClient implements SessionTransport {
         // Against the *frame* budget, not the server's ceiling: socket.io frames this as
         // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
         if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
+          // §7.14: only here, where the alternative is the drop below. A text frame merely over the
+          // data channel's 256 KiB still takes the floor whole, as it does today.
+          if (this.sendChunkedText(command, body, sessionId)) return true;
           this.refuseOversized(command.type, wire.length);
           return false;
         }
@@ -361,6 +369,26 @@ export class RelayTransportClient implements SessionTransport {
     const payload = base64Decode(command.payloadB64);
     if (!payload) return false;
     const chunks = chunkBinaryFrame(command.header, payload);
+    if (!chunks) return false;
+    for (const chunk of chunks) this.emitFrame(chunk);
+    return true;
+  }
+
+  /**
+   * A **text** command over the relay's frame budget, split into the same carriers (§7.14).
+   *
+   * The one command this must refuse to split is a `binary.frame`: {@link sendChunked} has already
+   * declined it — it is a `transport.chunk`, or its base64 is unusable — and wrapping a chunk in a
+   * text carrier would be the nesting the reassembler exists to refuse, by another route.
+   *
+   * The routing scope goes on the carriers, not just the outer frame, because each chunk is sealed
+   * and routed on its own: `scopeOf` decides both from the header it finds there.
+   *
+   * False means nothing went out and the caller drops the command, as it did before this existed.
+   */
+  private sendChunkedText(command: ClientCommandMsg, body: string, sessionId?: string): boolean {
+    if (command.type === "binary.frame") return false;
+    const chunks = chunkTextFrame(body, { machineId: this.options.machineId, sessionId });
     if (!chunks) return false;
     for (const chunk of chunks) this.emitFrame(chunk);
     return true;
@@ -461,7 +489,20 @@ export class RelayTransportClient implements SessionTransport {
       // A frame that was never split passes straight through; a chunk is held until its group is
       // whole, then dispatched as the frame it was before the transport divided it (§7.11).
       const complete = this.reassembler.accept(binary);
-      if (complete) for (const handler of this.binaryHandlers) handler(complete);
+      if (!complete) return;
+      // §7.14: a group that rebuilds into a text wrapper is a message, not a payload. It is
+      // re-validated here exactly as an ordinary frame is — the bytes came from the same untrusted
+      // place — and a `binary.frame` inside one is refused rather than unwrapped, so a text carrier
+      // cannot be used to smuggle a second layer past the never-nested rule.
+      if (isTransportText(complete.header)) {
+        const text = textFromFrame(complete);
+        if (text === null) return;
+        const inner = decodeDaemonFrame(text);
+        if (!inner || inner.type === "binary.frame") return;
+        for (const handler of this.handlers) handler(inner);
+        return;
+      }
+      for (const handler of this.binaryHandlers) handler(complete);
       return;
     }
     for (const handler of this.handlers) handler(event);
