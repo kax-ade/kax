@@ -24,7 +24,8 @@
  * `cadre.settings`). Anything beyond that would need the old bundle checked out
  * and served, which is a release-time exercise, not a suite this repo can run.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench } from "./_ready";
 
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";

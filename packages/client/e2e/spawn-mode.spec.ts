@@ -29,7 +29,8 @@
  * the agent process (a queue that stays open instead of a real `claude` under a real PTY) and the
  * project lookup (`resolveTarget`, one line, so no git repo has to exist on disk).
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { AdapterRegistry, SessionManager } from "cadred";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel } from "@cadre/adapter";

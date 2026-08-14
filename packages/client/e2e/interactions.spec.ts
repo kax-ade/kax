@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 test("allowing a permission request records a permission decision", async ({ page }) => {

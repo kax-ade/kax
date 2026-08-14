@@ -123,3 +123,10 @@ It is automatically picked up by `screenshots` (a new PNG) and available at
 - Visual regression (pixel diffing) is intentionally **not** in the default gate (cross-OS
   font rendering flakes). For same-machine pixel diffs use Playwright's
   `expect(page).toHaveScreenshot()` with `--update-snapshots`.
+- Every spec imports `test`/`expect` from `e2e/_fixtures.ts`, not from `@playwright/test`.
+  That is where the browser-crash reporter lives: when a renderer dies, Playwright says only
+  `Page crashed`, so the fixture subscribes to Chromium's `Target.targetCrashed` and reports
+  the **process exit code** plus a two-minute history of the machine's free memory. Both land
+  on stderr and in a `browser-crashes` attachment under `test-results/`, which CI uploads.
+  `e2e/crash-report.spec.ts` keeps the reporter honest by killing a renderer on purpose. See
+  issue #66 for the flake it exists to make legible.

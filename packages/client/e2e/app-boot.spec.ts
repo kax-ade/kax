@@ -12,7 +12,8 @@
  * is what ships and has already been observed to differ (the TextMate worker behaves differently
  * under it).
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type {
   ClientCommandMsg,

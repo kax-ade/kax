@@ -11,7 +11,8 @@
  * for one of them and fail for the others, and the point of putting it in the wrapper is that a
  * dialog added tomorrow inherits it.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /**
