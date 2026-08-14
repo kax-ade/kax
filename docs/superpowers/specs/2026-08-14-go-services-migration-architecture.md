@@ -447,6 +447,8 @@ Specs 1, 1b, and 1c are mutually independent and can run in parallel. 4 may run 
 
 ### 10.1.1 Cross-boundary foreign keys
 
+> **Superseded 2026-08-15 — this section undercounts by a factor of five.** Enumerating `@relation` finds only the *enforced* half of the coupling. A full sweep against both the schema file and the live database found **19 objects crossing the line**, and the two most dangerous classes are absent from the table below. See `docs/superpowers/notes/2026-08-15-relay-cross-boundary-constraints.md`, and §10.1.2 for what changed.
+
 **Verified 2026-08-14** by enumerating `@relation` in `prisma/schema.prisma`. Four FKs cross the proposed ownership boundary:
 
 | FK | Relay-owned side | `cadre-api`-owned side |
@@ -464,6 +466,20 @@ What is real is the **DDL coupling** — the constraint graph spans the ownershi
 - The two `onDelete: Cascade` relations (`ArchiveChunk`, `ArchiveKeyWrap` → `SessionArchive`) are wholly relay-internal and unaffected.
 - Deleting a `cadre-api`-owned row that a relay-owned row references must be **tombstone-then-reap**, not a hard delete, since `cadre-api` cannot see the referencing rows. This rides the §4.3 lifecycle stream.
 - This inventory is a prerequisite for spec 3, not a discovery to be made during it.
+
+### 10.1.2 What the full sweep found (2026-08-15)
+
+Measured against `prisma/schema.prisma` **and** `pg_constraint` on a live database. The schema file and the database agree on all 23 FKs; the only divergence is an unapplied migration on relay-owned columns, with no boundary impact.
+
+**1. Five references cross the line with no foreign key at all.** `KeyGrant.machineId`, `KeyGrant.granteeUserId`, `KeyGrant.granteeDeviceId`, `SessionArchive.ownerUserId`, `SessionArchive.machineId` are plain columns — indexed, and part of `KeyGrant`'s composite primary key, but carrying no `@relation` and therefore no constraint. (Contrast `Machine.ownerUserId`, which does.)
+
+So once `cadre-api` owns `User`/`Device`/`Machine`, it can hard-delete a row these still reference and **Postgres will not object**. An archive key wrapped to a deleted device is unreadable ciphertext — data loss with no error at the moment it is caused. §4.3's tombstone-then-reap lifecycle therefore cannot be scoped to the four FKs; it has to cover the unenforced references too, which is precisely the set no tool will remind anyone about.
+
+**2. The two `ON DELETE SET NULL` FKs are more dangerous than the `RESTRICT` pair.** §10.1.1 reasoned about deletes that *fail*. Deleting a `WorkspaceProject` or `ProjectCheckout` **succeeds** and silently nulls columns on `Session`, a relay-owned table. The writer generation cannot catch it, because the writer in that moment is the constraint machinery rather than either service.
+
+**3. `Machine` must be split before the write flip.** A per-table writer generation cannot express two owners of one row, and `Machine` is exactly that: identity (`publicKey`, `name`, `ownerUserId`, `workspaceId`) belongs to `cadre-api`, while the F1 lease columns (`fenceEpoch`, `fenceWriterId`, conflict counters) must stay with the relay per §5. Worse, deleting the shared row resets `fenceEpoch` to its default — reopening the ABA case the fence exists to close. Splitting `Machine` into an identity table and a `MachineFence` table is a **prerequisite** of the transfer, not a tidy-up after it.
+
+**4. `api` DDL must not reference `public`.** Verified: a Prisma reset drops a cross-schema foreign key from `api` into `public` **silently**, reporting nothing — worse than dropping a table, which at least announces itself. The `api` schema insulates Prisma from drift (confirmed: `migrate status`, `migrate dev` and `migrate diff` all report clean with an `api` schema present), but that insulation is one-directional.
 
 ### 10.2 Monorepo integration
 
