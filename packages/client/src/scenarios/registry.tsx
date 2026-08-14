@@ -1008,17 +1008,126 @@ function nextFrame(): Promise<void> {
 }
 
 /**
- * How many distinct `mtkN` colour classes Monaco has painted. TextMate
- * tokenization is asynchronous - it runs after the editor first renders - and
- * one class means every token still carries the editor foreground.
+ * Whether Monaco has painted **more than one** `mtkN` colour class.
+ *
+ * TextMate tokenization is asynchronous - it runs after the editor first renders - and until it
+ * lands every token carries the editor foreground, which is a single class. `workbench/theme.ts`
+ * says the same thing from the other side: a theme without `tokenColors` makes "every TextMate
+ * scope collapse onto one `mtk1` class". So "more than one colour on screen" *is* "tokenization
+ * happened", and it is the whole of what these boots are waiting for.
+ *
+ * ## Why not the `>= 4` this used to count
+ *
+ * Because four is not a property of tokenization, it is a property of **how much of the document
+ * is visible**. Measured on this machine at 1280x800: `editor-file` paints 9 classes,
+ * `editor-markdown-source` 6, and `editor-markdown-side-by-side` - the same markdown in a
+ * half-width pane, where word wrap fits fewer source lines on screen - exactly 4. A wait that must
+ * never expire cannot be keyed on a number that clears its own threshold by zero margin and would
+ * drop below it if the viewport, the wrap column or the fixture's first lines ever changed.
+ *
+ * And the extra three buy nothing. Sampling every animation frame from the first script the page
+ * runs, across 16 loads under 6x CPU throttling, the count goes `0 -> 1 -> terminal` in one step
+ * every time; no run ever showed a partial plateau between 2 and terminal-1. So `> 1` and `>= 4`
+ * name the same instant, and only one of them also names the viewport.
+ *
+ * `e2e/scenarios.spec.ts` still asserts `>= 4`, deliberately: an assertion may be stronger than
+ * the settle condition. The wait's job is "the asynchronous thing happened"; the spec's job is
+ * "and it produced enough colours to prove the grammars are real". Nothing observable from the
+ * DOM *proves* tokenization is complete - if Monaco ever did plateau mid-viewport, this would
+ * clear early and the spec would fail as "expected >= 4, received 2". That is still the better
+ * failure: it names the real state, where the shape removed here published `ready=true` over an
+ * editor painting one colour and left the spec to be wrong about something else.
+ *
+ * Document-wide rather than scoped to one editor, as the count it replaces was. Sound because no
+ * scenario reaching these waits has a second Monaco instance to borrow colours from: measured,
+ * `editor-markdown` has 0 editors, and `editor-markdown-source` and
+ * `editor-markdown-side-by-side` have exactly 1 - the one under test. A scenario that opened two
+ * would have to scope this.
  */
-function paintedTokenClasses(): number {
+function editorTokenized(): boolean {
   const seen = new Set<string>();
   for (const element of document.querySelectorAll(".monaco-editor [class*='mtk']")) {
     const match = /(?:^|\s)(mtk\d+)(?:\s|$)/.exec(element.className);
-    if (match) seen.add(match[1]!);
+    if (match) {
+      seen.add(match[1]!);
+      if (seen.size > 1) return true;
+    }
   }
-  return seen.size;
+  return false;
+}
+
+/**
+ * Hold a scenario's `data-scenario-loading` marker until the thing it is waiting for has
+ * **happened** - never on the strength of a timer that ran out.
+ *
+ * ## Why there is no bound here
+ *
+ * Every wait in this file used to be `for (attempts < N && !condition)` and then carry on
+ * regardless. That shape cannot distinguish *finished* from *not started*: past `N` polls the
+ * marker came down whether or not the condition held, the page published
+ * `data-scenario-ready=true` over a half-built screen, and the spec that asserted against it
+ * failed somewhere else entirely - blaming the renderer, the grammars or whichever test drew the
+ * short straw. It is the same defect as #56 in `markReady` and #67 in `MarkdownDocumentBoot`, and
+ * it is not hypothetical here: stalling `onig.wasm` by 12 s past the 400x25 ms budget makes
+ * `editor-file` report ready with **one** token class, which is precisely the uncoloured editor
+ * `e2e/scenarios.spec.ts` then measures.
+ *
+ * So the escape hatch is gone. `scenarios/main.tsx`'s frame budget is the single bound - one
+ * budget shared by the whole page rather than one per wait, so a stall cannot outlive Playwright's
+ * own timeout unnoticed - and its expiry publishes `data-scenario-ready=failed` naming what was
+ * outstanding, because `markersCleared` folds this marker's **value** into the published step.
+ * Hence `outstanding()` returns reasons rather than a boolean: they are the failure message.
+ *
+ * Frames rather than a 25 ms timer, for the same reason that budget counts frames: a runner slow
+ * enough to need the extra time is slow at painting too, the two then tick together, and polling
+ * faster than the browser can paint only spends CPU on the very work being waited for.
+ *
+ * Resolves `false` only when the component unmounted mid-wait - the one exit that is not "the
+ * condition happened" - so callers stop rather than proceed on a dead tree.
+ *
+ * Callers re-query the element they waited for and assert it non-null. That is sound, and worth
+ * saying because it looks like a check-then-use race: `resolve` runs inside a
+ * `requestAnimationFrame` callback (or, when the condition already holds, inside the effect), and
+ * the awaiting continuation is a **microtask** of that same task. React commits from Scheduler
+ * tasks and layout effects, none of which can interleave with a microtask checkpoint, so no
+ * commit can remove the node between the test and the use. Put an `await` between them and that
+ * stops being true.
+ */
+function settleWhen(
+  marker: { readonly current: HTMLElement | null },
+  outstanding: () => readonly string[],
+  alive: () => boolean,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const tick = (): void => {
+      if (!alive()) {
+        resolve(false);
+        return;
+      }
+      const missing = outstanding();
+      if (missing.length === 0) {
+        // Cleared, not left behind. A boot does more between its waits than wait - dynamic
+        // imports, `buddyLayoutSettled()`, a scroll, an animation beat - and a reason left on the
+        // marker would make a stall in any of those report the *previous* step as outstanding.
+        // Empty puts the page back to the generic "a marker never cleared", which `markersCleared`
+        // filters values out of; a wrong reason is worse than no reason.
+        marker.current?.setAttribute("data-scenario-loading", "");
+        resolve(true);
+        return;
+      }
+      // Written straight onto the node rather than held in React state, exactly as
+      // `MarkdownDocumentBoot` does: this changes on most frames early on, and re-rendering the
+      // scenario to relabel its own loading marker would be work taken from what it waits for.
+      marker.current?.setAttribute("data-scenario-loading", missing.join(", "));
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+}
+
+/** `outstanding()` for a single condition: the reason, or nothing when it holds. */
+function unless(held: boolean, reason: string): readonly string[] {
+  return held ? [] : [reason];
 }
 
 /**
@@ -1030,6 +1139,11 @@ function paintedTokenClasses(): number {
  */
 function markdownPaneBody(): HTMLElement | null {
   return document.querySelector<HTMLElement>("[data-cadre-markdown-pane] [data-markdown-pane]");
+}
+
+/** Whether the preview's local image has been read through the provider and drawn. */
+function markdownImagePainted(): boolean {
+  return document.querySelector('img[data-markdown-image="painted"]') !== null;
 }
 
 /**
@@ -1084,9 +1198,12 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
 }) {
   const [ready, setReady] = useState(false);
+  /** The loading marker below, so each wait can say on it what it is still waiting for. */
+  const marker = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const alive = (): boolean => !cancelled;
     void (async () => {
       const workbench = await import("../workbench/services.js");
       await workbench.workbenchReady();
@@ -1112,30 +1229,31 @@ function WorkbenchBoot({
         // file into the background. One call leaves the screenshot on the session tab.
         await workbench.openFileEditor(machineId, openPath);
         // The pane resolves its text model asynchronously, so "the tab is open" is not "the
-        // document is on screen". Bounded, so a broken registration settles the scenario and
-        // fails its assertions rather than hanging the whole screenshot run.
-        //
-        // TODO(#69): this loop and the ones below it settle *whether or not* the condition held,
-        // which is the escape hatch #67 removed from `MarkdownDocumentBoot` - on a slow runner the
-        // page then reports ready over a document that never finished, and the spec's failure
-        // blames the renderer. Not fixed here because, unlike that component's three conditions,
-        // these are only reachable for some scenarios (`paintedTokenClasses() < 4` needs a fixture
-        // with four token classes), so refusing to settle needs a per-scenario answer first.
-        for (let attempts = 0; attempts < 400 && !markdownPaneBody(); attempts += 1) await sleep(25);
+        // document is on screen". Reachable for every scenario that gets here: `markdown` is set
+        // only by `openMarkdown`, whose path is always the fixture `.md`, and a `.md` always
+        // resolves to this pane.
+        if (!(await settleWhen(marker, () => unless(markdownPaneBody() !== null, "the markdown pane to mount"), alive))) {
+          return;
+        }
         // The local image is read through the provider and painted from a `data:` URL, all of it
         // after first paint - a shot taken before it lands shows a placeholder chip and looks
-        // exactly like the image wiring not existing.
-        for (
-          let attempts = 0;
-          attempts < 200 && !document.querySelector('img[data-markdown-image="painted"]');
-          attempts += 1
+        // exactly like the image wiring not existing. Reachable for the same reason: the fixture
+        // document always carries the image and `workbenchScenario` always installs the PNG.
+        if (
+          !(await settleWhen(
+            marker,
+            () => unless(markdownImagePainted(), "the preview's local image to paint"),
+            alive,
+          ))
         ) {
-          await sleep(25);
+          return;
         }
         if (markdownSource) {
           markdownPaneBody()?.querySelector<HTMLElement>("[data-markdown-show-source]")?.click();
           // The swap re-resolves the editor and mounts Monaco, which then has to tokenize.
-          for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
+          if (!(await settleWhen(marker, () => unless(editorTokenized(), "the markdown source to tokenize"), alive))) {
+            return;
+          }
         }
         if (markdownSideBySide) {
           // Through the pane's own button, so the screenshot is of the affordance a user would
@@ -1145,12 +1263,24 @@ function WorkbenchBoot({
             ?.click();
           // Both halves, and the source half tokenized: a shot of a side-by-side view whose left
           // pane is still uncoloured is a shot of the wrong moment.
-          for (
-            let attempts = 0;
-            attempts < 400 && (!markdownPaneBody() || paintedTokenClasses() < 4);
-            attempts += 1
+          //
+          // The Monaco half is named explicitly because the pane body alone tests nothing here -
+          // it has been on screen since the wait above and stays on screen in preview-only mode,
+          // so a condition made only of it and a document-wide token count would hold before the
+          // button was even pressed. Measured, the mode switch is the transition
+          // `.monaco-editor` 0 -> 1; the pane body is kept as the other half's liveness.
+          if (
+            !(await settleWhen(
+              marker,
+              () => [
+                ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
+                ...unless(document.querySelector(".monaco-editor") !== null, "the source half to mount"),
+                ...unless(editorTokenized(), "the source half to tokenize"),
+              ],
+              alive,
+            ))
           ) {
-            await sleep(25);
+            return;
           }
           if (markdownScrollLine !== undefined) {
             await scrollMarkdownSourceToLine(markdownScrollLine);
@@ -1169,17 +1299,42 @@ function WorkbenchBoot({
         // finish tokenizing. Waiting first therefore times out and the scenario
         // settles on an unhighlighted buffer.
         await workbench.openFileEditor(machineId, openPath);
-        // Bounded, so broken tokenization still settles the scenario and fails
-        // its assertions instead of hanging the whole screenshot run.
-        for (let attempts = 0; attempts < 400 && paintedTokenClasses() < 4; attempts += 1) await sleep(25);
-        if (dirty) await typeIntoActiveEditor("// unsaved scenario edit\n");
+        // Reachable for every scenario that gets here: the plain-editor branch always opens the
+        // `sample.ts` fixture, which `seed.ts` keeps "deliberately dense in TextMate scopes".
+        if (!(await settleWhen(marker, () => unless(editorTokenized(), "the editor to tokenize"), alive))) return;
+        if (dirty) {
+          await typeIntoActiveEditor("// unsaved scenario edit\n");
+          // The edit reaches the tab through VS Code's working-copy service, so the marker is not
+          // on screen when `applyEdits` returns. Waited here rather than inside the helper on
+          // purpose: a helper that returns early on a missing model would skip its own wait and let
+          // the page settle over a clean tab, which is the shape being removed.
+          if (
+            !(await settleWhen(
+              marker,
+              () => unless(document.querySelector(".tab.dirty") !== null, "the tab to show its unsaved marker"),
+              alive,
+            ))
+          ) {
+            return;
+          }
+        }
       }
       if (buddy) {
         // The arrangement is asynchronous by construction - it reacts to the opens
-        // above - so a shot taken now would catch the moment before the split. Poll
-        // for the enforcer (`AppShell` starts it from an effect) and then settle it.
+        // above - so a shot taken now would catch the moment before the split. Wait for the
+        // enforcer (`AppShell` starts it from an effect) and then settle it. Reachable wherever it
+        // is reached: `buddy` is exactly `layoutMode === "buddy"`, the mode `AppShell` attaches the
+        // enforcer for.
         const { activeBuddyLayout, buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
-        for (let waited = 0; waited < 200 && !activeBuddyLayout(); waited += 1) await sleep(25);
+        if (
+          !(await settleWhen(
+            marker,
+            () => unless(activeBuddyLayout() !== undefined, "buddy mode's layout enforcer to attach"),
+            alive,
+          ))
+        ) {
+          return;
+        }
         await buddyLayoutSettled();
         await nextFrame();
         await nextFrame();
@@ -1370,7 +1525,7 @@ function WorkbenchBoot({
   return ready ? (
     <div data-workbench-boot="settled" className="sr-only" />
   ) : (
-    <div data-workbench-boot="pending" data-scenario-loading className="sr-only" />
+    <div ref={marker} data-workbench-boot="pending" data-scenario-loading className="sr-only" />
   );
 }
 
@@ -1394,6 +1549,11 @@ async function scrollMarkdownSourceToLine(line: number): Promise<void> {
  * Dirty state produced by editing the model, not by setting a flag: the marker in
  * the screenshot is then evidence that the whole edit -> working copy -> tab
  * chain works, which is what the DockTab dot used to prove.
+ *
+ * Applies the edit and returns; the caller waits for `.tab.dirty`. This used to poll for the
+ * marker itself, bounded, and give up - and it also returns without editing when no model has
+ * resolved, so the two together let the page settle over a clean tab with nothing said. The wait
+ * belongs where it cannot be skipped: see `WorkbenchBoot`'s `dirty` branch.
  */
 async function typeIntoActiveEditor(text: string): Promise<void> {
   const monaco = await import("monaco-editor");
@@ -1403,7 +1563,6 @@ async function typeIntoActiveEditor(text: string): Promise<void> {
   model.applyEdits([
     { range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text },
   ]);
-  for (let attempts = 0; attempts < 100 && !document.querySelector(".tab.dirty"); attempts += 1) await sleep(25);
 }
 
 /**
@@ -1647,42 +1806,62 @@ function workbenchScenario(
  */
 function AutoContextMenu({ rowText }: { rowText: string }) {
   const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const explorerRow = (): HTMLElement | undefined =>
+      [...document.querySelectorAll<HTMLElement>(".explorer-folders-view .monaco-list-row")].find((candidate) =>
+        candidate.textContent?.includes(rowText),
+      );
     void (async () => {
       // After the boot handle exists, not merely after the row does. `WorkbenchBoot`
       // opens the active session's editor on its way up, and the focus change that
       // costs would dismiss a context view opened before it - leaving a screenshot
       // with no menu and no error to say why.
-      for (let waited = 0; waited < 400 && !cancelled && !window.__cadreWorkbench; waited += 1) await sleep(25);
-      await sleep(100);
-      for (let attempts = 0; attempts < 400 && !cancelled; attempts += 1) {
-        const row = [...document.querySelectorAll<HTMLElement>(".explorer-folders-view .monaco-list-row")].find(
-          (candidate) => candidate.textContent?.includes(rowText),
-        );
-        if (row) {
-          const box = row.getBoundingClientRect();
-          row.dispatchEvent(
-            new MouseEvent("contextmenu", {
-              bubbles: true,
-              cancelable: true,
-              clientX: Math.round(box.x + box.width / 2),
-              clientY: Math.round(box.y + box.height / 2),
-            }),
-          );
-          for (let waited = 0; waited < 80 && !document.querySelector(".monaco-menu"); waited += 1) await sleep(25);
-          await sleep(150);
-          break;
-        }
-        await sleep(25);
+      if (
+        !(await settleWhen(
+          marker,
+          () => unless(window.__cadreWorkbench !== undefined, "the workbench boot to publish its handle"),
+          alive,
+        ))
+      ) {
+        return;
       }
+      await sleep(100);
+      // The one scenario that renders this passes `secondRoot`, which is what seeds the worktree
+      // the row names - so the row is coming, and a wait that never expires is the honest way to
+      // say "and if it is not, this scenario is broken".
+      if (!(await settleWhen(marker, () => unless(explorerRow() !== undefined, `the Explorer row "${rowText}" to appear`), alive))) {
+        return;
+      }
+      const row = explorerRow()!;
+      const box = row.getBoundingClientRect();
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: Math.round(box.x + box.width / 2),
+          clientY: Math.round(box.y + box.height / 2),
+        }),
+      );
+      if (
+        !(await settleWhen(
+          marker,
+          () => unless(document.querySelector(".monaco-menu") !== null, "the Explorer context menu to open"),
+          alive,
+        ))
+      ) {
+        return;
+      }
+      await sleep(150);
       if (!cancelled) setDone(true);
     })();
     return () => { cancelled = true; };
   }, [rowText]);
 
-  return done ? null : <div data-scenario-loading className="sr-only" />;
+  return done ? null : <div ref={marker} data-scenario-loading className="sr-only" />;
 }
 
 function AutoLoginPanel({
@@ -1705,32 +1884,44 @@ function AutoLoginPanel({
   delayMs?: (ms: number) => Promise<void>;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
 
   useLayoutEffect(() => {
     let cancelled = false;
+    const alive = (): boolean => !cancelled;
     host.current?.querySelector<HTMLButtonElement>("button[type='submit']")?.click();
 
     async function waitForReadyUi(): Promise<void> {
-      for (let attempts = 0; attempts < 160 && !cancelled; attempts += 1) {
-        const root = host.current;
-        if (root?.textContent?.includes(readyText)) {
-          if (revealRecoveryForm) {
-            const button = [...root.querySelectorAll<HTMLButtonElement>("button")]
-              .find((candidate) => candidate.textContent?.trim() === "Recover with code");
-            button?.click();
-            for (let formAttempts = 0; formAttempts < 40 && !cancelled; formAttempts += 1) {
-              if (root.querySelector("#login-panel-recovery-code")) {
-                setReady(true);
-                return;
-              }
-              await sleep(25);
-            }
-          }
-          setReady(true);
+      // `readyText` is the scenario's own declaration of the screen it is a picture of, so this
+      // condition is reachable by construction: a scenario that named text its mock flow never
+      // produces is misconfigured, and the page should say so rather than shoot the wrong screen.
+      if (
+        !(await settleWhen(
+          marker,
+          () => unless(host.current?.textContent?.includes(readyText) === true, `the panel to show "${readyText}"`),
+          alive,
+        ))
+      ) {
+        return;
+      }
+      if (revealRecoveryForm) {
+        const button = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
+          .find((candidate) => candidate.textContent?.trim() === "Recover with code");
+        button?.click();
+        if (
+          !(await settleWhen(
+            marker,
+            () =>
+              unless(
+                host.current?.querySelector("#login-panel-recovery-code") != null,
+                "the recovery-code form to open",
+              ),
+            alive,
+          ))
+        ) {
           return;
         }
-        await sleep(25);
       }
       if (!cancelled) setReady(true);
     }
@@ -1741,7 +1932,7 @@ function AutoLoginPanel({
 
   return (
     <div ref={host} className="h-full">
-      {!ready ? <div data-scenario-loading className="sr-only" /> : null}
+      {!ready ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
       <LoginPanel
         defaultRelayUrl="http://relay.test"
         fetchImpl={fetchImpl}
@@ -1760,20 +1951,23 @@ function AutoLoginPanel({
  */
 function AutoClickByLabel({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const button = (): HTMLButtonElement | null =>
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
     async function run(): Promise<void> {
-      for (let attempts = 0; attempts < 240 && !cancelled; attempts += 1) {
-        const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-        if (button) {
-          button.click();
-          await sleep(60);
-          break;
-        }
-        await sleep(25);
-      }
+      // `label` is the scenario's own declaration of the control it is about, so the button is
+      // reachable wherever this is rendered - and a label that never mounts is a broken scenario,
+      // which is worth a named failure rather than a screenshot of the screen before the click.
+      if (!(await settleWhen(marker, () => unless(button() !== null, `the "${label}" button to mount`), alive))) return;
+      button()!.click();
+      // A fixed beat for the click's own effect rather than a poll: what the click produces differs
+      // per scenario, and `markReady` waits for React to commit it afterwards regardless.
+      await sleep(60);
       if (!cancelled) setDone(true);
     }
 
@@ -1783,7 +1977,7 @@ function AutoClickByLabel({ label, children }: { label: string; children: ReactN
 
   return (
     <>
-      {!done ? <div data-scenario-loading className="sr-only" /> : null}
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
       {children}
     </>
   );
@@ -1798,22 +1992,22 @@ function AutoClickByLabel({ label, children }: { label: string; children: ReactN
  */
 function AutoOpenMenu({ label, children }: { label: string; children: ReactNode }) {
   const [done, setDone] = useState(false);
+  const marker = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     let cancelled = false;
+    const alive = (): boolean => !cancelled;
+    const trigger = (): HTMLElement | null => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
 
     async function run(): Promise<void> {
-      for (let attempts = 0; attempts < 240 && !cancelled; attempts += 1) {
-        const trigger = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
-        if (trigger) {
-          trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-          // Long enough for the menu's open animation to finish, so the shot is not a half-faded
-          // panel; markReady only waits two frames.
-          await sleep(400);
-          break;
-        }
-        await sleep(25);
+      if (!(await settleWhen(marker, () => unless(trigger() !== null, `the "${label}" menu trigger to mount`), alive))) {
+        return;
       }
+      trigger()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+      // Long enough for the menu's open animation to finish, so the shot is not a half-faded
+      // panel; markReady only waits two frames. A fixed beat, not a poll with a give-up: it is
+      // waiting out an animation of known length rather than testing for an event.
+      await sleep(400);
       if (!cancelled) setDone(true);
     }
 
@@ -1823,7 +2017,7 @@ function AutoOpenMenu({ label, children }: { label: string; children: ReactNode 
 
   return (
     <>
-      {!done ? <div data-scenario-loading className="sr-only" /> : null}
+      {!done ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
       {children}
     </>
   );
