@@ -33,7 +33,7 @@ export const emit = (
       basePath: ["#"],
       $refStrategy: "root",
       // The single option separating the two artifacts. For `unknownKeys: "strip"`
-      // (zod's default, 213 of 264 schemas) the emitter otherwise writes
+      // (zod's default for every object schema here but two) the emitter otherwise writes
       // additionalProperties:false, which INVERTS zod's strip semantics and would
       // make a Go peer reject messages from a newer TypeScript peer. "strict" here
       // makes strip-mode objects permissive; genuine z.strictObject keeps its false.
