@@ -5,7 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// poisonTimeout bounds the abort statement, which runs detached from the caller's cancellation.
+// Same value and same reasoning as internal/writergen's.
+const poisonTimeout = 5 * time.Second
 
 // Tombstoned is what marking a resource deleted returns.
 type Tombstoned struct {
@@ -176,16 +183,18 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 	return nil
 }
 
-// Reap authorises the hard delete, inside the caller's transaction.
+// Reap authorises the hard delete, inside the caller's transaction, against the deletion the
+// caller has just performed.
 //
 // # How to use it
 //
-// Call it in the **same transaction** as the actual `DELETE`, before or after, and commit:
+// `DELETE` first, then Reap with what it affected, then commit -- all in one transaction:
 //
 //	tx, _ := db.BeginTx(ctx, nil)
 //	defer tx.Rollback()
-//	if _, err := store.Reap(ctx, tx, subject, []string{"cadre-relay"}); err != nil { return err }
-//	tx.ExecContext(ctx, `DELETE FROM public."Device" WHERE id = $1`, subject.ID)
+//	result, err := tx.ExecContext(ctx, `DELETE FROM public."Device" WHERE id = $1`, subject.ID)
+//	deleted, err := lifecycle.DeletedRows(result)
+//	if _, err := store.Reap(ctx, tx, subject, []string{"cadre-relay"}, deleted); err != nil { return err }
 //	tx.Commit()
 //
 // A refusal **aborts the transaction**, the same way internal/writergen poisons a refused
@@ -194,22 +203,33 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 // silently, so a refusal that only returns an error would leave the dangerous path one ignored
 // error away.
 //
-// # What Reap does not do
+// The delete now goes **first**, which reads like the gate has been moved behind the thing it
+// guards. It has not: the refusal aborts the transaction, so a delete that runs before a
+// refused Reap cannot commit. What the order buys is that Reap is handed a fact instead of a
+// promise.
 //
-// It does not delete anything. It authorises a delete and records that the authorisation
-// happened; the `DELETE` is the caller's statement, in the caller's transaction, because the
-// identity tables are in `public` and this service does not own them yet (migration 00001 seeds
-// the identity group as relay-held). Two consequences worth stating rather than discovering:
+// # What Reap does not do, and what it therefore demands
 //
-//   - A caller that calls Reap and forgets the `DELETE`, or whose `DELETE` matches no rows,
-//     still commits a `resource.reaped` event. A consumer acting on it would drop state for a
-//     principal that is still live. Nothing here detects that, and nothing can until the write
-//     flip makes the deletion this service's own statement.
-//   - Symmetrically, Tombstone does not check that the resource exists, so it will happily
-//     announce the deletion of an id that never did.
+// It does not delete anything. The `DELETE` is the caller's statement, in the caller's
+// transaction, because the identity tables are in `public` and this service must not write
+// there -- not merely because it does not own them yet (migration 00001 seeds the identity group
+// as relay-held), but because the constraint inventory §9.1 shows an `api` object reaching into
+// `public` loses its constraints silently on a Prisma reset. Performing the deletion here would
+// mean this package holding a kind-to-table map of another service's schema and writing to it.
 //
-// Both are the same shape as the gate's own limit below: this is the service's delete path, not
-// the database's.
+// That left `resource.reaped` -- an event whose whole content is "the row is gone" -- as an
+// unverified claim. A caller that forgot the `DELETE`, or whose `WHERE` matched nothing,
+// committed the event anyway, and a consumer acting on it drops the dependents of a principal
+// that is still live and still authenticating. Found in review; the fix is the `deleted`
+// argument. The caller reports what its statement affected and anything other than exactly one
+// row is refused (ReapDeletionUnproven), so the claim is at least as good as the caller's own
+// measurement rather than an assumption.
+//
+// The limit that remains, stated rather than left to be discovered: the count says a row was
+// deleted, not that it was *this* row. A caller deleting the wrong single row still passes. And
+// symmetrically, Tombstone does not check that the resource exists, so it will happily announce
+// the deletion of an id that never did. Closing either needs this package to own the identity
+// tables, which is the write flip.
 //
 // # A savepoint defeats the poisoning
 //
@@ -238,28 +258,31 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 // gate from configuration this package owns; both are hardenings for when a second consumer
 // actually exists, and neither is built here. Until then the required set is a caller
 // obligation, and this paragraph is the record that it is one.
-func (s *Store) Reap(ctx context.Context, tx *sql.Tx, subject Subject, required []string) (Appended, error) {
+func (s *Store) Reap(ctx context.Context, tx *sql.Tx, subject Subject, required []string, deleted Deletion) (Appended, error) {
 	if tx == nil {
 		return Appended{}, errors.New("lifecycle: Reap requires the caller's transaction; " +
 			"authorising the delete in a different transaction from the delete itself is not a gate")
 	}
 	if _, ok := knownKinds[subject.Kind]; !ok {
-		return Appended{}, fmt.Errorf("lifecycle: %q is not a known subject kind", subject.Kind)
+		// Poisoned like every other refusal here: a bare error would leave the caller's DELETE
+		// -- which has already run by this point -- free to commit unannounced.
+		return Appended{}, s.poison(ctx, tx,
+			fmt.Errorf("lifecycle: %q is not a known subject kind", subject.Kind))
 	}
 
 	state, err := s.lockTombstone(ctx, tx, subject)
 	if err != nil {
-		return Appended{}, err
+		return Appended{}, s.poison(ctx, tx, err)
 	}
 	confirmations, err := s.confirmationsFor(ctx, tx, subject)
 	if err != nil {
-		return Appended{}, err
+		return Appended{}, s.poison(ctx, tx, err)
 	}
 
-	verdict, missing := DecideReap(state, required, confirmations)
+	verdict, missing := DecideReap(state, required, confirmations, deleted)
 	if !verdict.OK() {
 		return Appended{}, s.poison(ctx, tx, &ReapRefusal{
-			Subject: subject, Verdict: verdict, Missing: missing,
+			Subject: subject, Verdict: verdict, Missing: missing, Deleted: deleted,
 		})
 	}
 
@@ -269,7 +292,7 @@ func (s *Store) Reap(ctx context.Context, tx *sql.Tx, subject Subject, required 
 		Reason:  ReasonDependentsReaped,
 		// The link back to the announcement. Stream position cannot express this dependency --
 		// see the package doc -- so the event carries it.
-		Detail: Detail{AnnouncedSeq: state.Announced.Seq},
+		Detail: Detail{AnnouncedSeq: SeqRef(state.Announced.Seq)},
 	})
 	if err != nil {
 		return Appended{}, err
@@ -428,8 +451,23 @@ func (s *Store) confirmationsFor(ctx context.Context, tx *sql.Tx, subject Subjec
 // `defer tx.Rollback()` and its Commit error handling behave inconsistently. An aborted
 // transaction fails loudly wherever the caller next touches it, and the original refusal is
 // returned regardless of what the poisoning statement reports.
+//
+// And copied including the correction: the statement runs on a context detached from the
+// caller's cancellation, because `database/sql` refuses a query on a done context *before* it
+// reaches Postgres -- so a cancellation between the decision and this call used to leave the
+// transaction untouched and the refused DELETE committable. If the statement cannot be shown to
+// have reached the server (a `*pgconn.PgError` proves it did, and any server-side error aborts
+// the transaction), the transaction is rolled back instead, which fails closed less
+// informatively but does fail closed. See internal/writergen.Store.poison for the full argument.
 func (s *Store) poison(ctx context.Context, tx *sql.Tx, cause error) error {
-	_, _ = tx.ExecContext(ctx,
+	poisonCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poisonTimeout)
+	defer cancel()
+	_, err := tx.ExecContext(poisonCtx,
 		`DO $$BEGIN RAISE EXCEPTION 'lifecycle: hard delete refused; transaction aborted so the delete cannot commit'; END$$`)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return cause
+	}
+	_ = tx.Rollback()
 	return cause
 }

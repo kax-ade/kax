@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -34,6 +35,22 @@ func insertProbe(t *testing.T, ctx context.Context, database *db.DB, id string) 
 		`INSERT INTO `+identityProbe+` (id) VALUES ($1)`, id); err != nil {
 		t.Fatalf("seeding the identity probe: %v", err)
 	}
+}
+
+// deleteProbe performs the caller's half of a reap -- the hard delete -- and returns the count
+// Reap now demands. Every reaping test goes through it, so the tests exercise the same
+// DELETE-then-report shape the doc comment prescribes rather than a hand-written count.
+func deleteProbe(t *testing.T, ctx context.Context, tx *sql.Tx, id string) Deletion {
+	t.Helper()
+	result, err := tx.ExecContext(ctx, `DELETE FROM `+identityProbe+` WHERE id = $1`, id)
+	if err != nil {
+		t.Fatalf("the caller's DELETE failed: %v", err)
+	}
+	deleted, err := DeletedRows(result)
+	if err != nil {
+		t.Fatalf("DeletedRows: %v", err)
+	}
+	return deleted
 }
 
 func probeExists(t *testing.T, ctx context.Context, database *db.DB, id string) bool {
@@ -106,7 +123,13 @@ func TestHardDeleteRefusesUntilDependentsAreConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer})
+	// The caller deletes first and reports what it affected, which is the contract: the gate is
+	// handed a fact rather than a promise, and its refusal is what stops the delete committing.
+	deleted := deleteProbe(t, ctx, tx, subject.ID)
+	if deleted.Rows != 1 {
+		t.Fatalf("the caller's DELETE affected %d rows, want 1", deleted.Rows)
+	}
+	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleted)
 	var refusal *ReapRefusal
 	if !errors.As(reapErr, &refusal) {
 		t.Fatalf("Reap returned %v (%T), want a *ReapRefusal", reapErr, reapErr)
@@ -159,12 +182,10 @@ func TestHardDeleteRefusesUntilDependentsAreConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	reaped, err := store.Reap(ctx, tx, subject, []string{relayConfirmer})
+	reaped, err := store.Reap(ctx, tx, subject, []string{relayConfirmer},
+		deleteProbe(t, ctx, tx, subject.ID))
 	if err != nil {
 		t.Fatalf("Reap after confirmation: %v", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM `+identityProbe+` WHERE id = $1`, subject.ID); err != nil {
-		t.Fatalf("the authorised delete failed: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
@@ -200,10 +221,140 @@ func TestHardDeleteRefusesUntilDependentsAreConfirmed(t *testing.T) {
 		t.Fatalf("BeginTx: %v", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = store.Reap(ctx, tx, subject, []string{relayConfirmer})
+	// The row is already gone, so the caller's second DELETE affects nothing -- and the refusal
+	// is still `already-reaped`, which is the diagnosis rather than its symptom.
+	_, err = store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleteProbe(t, ctx, tx, subject.ID))
 	if !errors.As(err, &refusal) || refusal.Verdict != ReapAlreadyReaped {
 		t.Errorf("a second reap returned %v, want a %q refusal", err, ReapAlreadyReaped)
 	}
+}
+
+// `resource.reaped` says "the hard delete happened". It must not be published when it did not.
+//
+// Reap does not perform the deletion -- the identity tables are in `public` and this service
+// must not write there -- so the `DELETE` is the caller's statement. That left the event as an
+// unverified claim: a caller that forgot the DELETE, or whose WHERE matched nothing (a typo'd
+// id, a row another writer had already removed, a resource that never existed), still committed
+// a `resource.reaped`. A consumer acting on it drops every dependent of a principal whose row is
+// still live and still authenticating, and nothing afterwards can tell that happened.
+//
+// So the caller must report what its DELETE actually affected, and the gate refuses anything
+// other than the one row the subject names.
+func TestReapRefusesWhenTheDeleteAffectedNoRows(t *testing.T) {
+	database, store, ctx := newTombstoneStore(t, "lc_reap_no_delete")
+	subject := Subject{Kind: KindMachine, ID: "mach_undeleted"}
+	insertProbe(t, ctx, database, subject.ID)
+
+	announced := tombstoneAndConfirm(t, ctx, database, store, subject)
+	_ = announced
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The caller's DELETE names an id that is not there -- the shape of every typo and every
+	// already-removed row.
+	result, err := tx.ExecContext(ctx, `DELETE FROM `+identityProbe+` WHERE id = $1`, subject.ID+"_typo")
+	if err != nil {
+		t.Fatalf("the caller's DELETE failed: %v", err)
+	}
+	deleted, err := DeletedRows(result)
+	if err != nil {
+		t.Fatalf("DeletedRows: %v", err)
+	}
+
+	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleted)
+	var refusal *ReapRefusal
+	if !errors.As(reapErr, &refusal) {
+		t.Fatalf("Reap authorised a deletion that affected no rows and returned %v; it published "+
+			"`resource.reaped` for a resource that is still live", reapErr)
+	}
+	if refusal.Verdict != ReapDeletionUnproven {
+		t.Errorf("verdict %q, want %q", refusal.Verdict, ReapDeletionUnproven)
+	}
+	if refusal.Retryable() {
+		t.Error("a deletion that affected no rows will not start affecting rows on a retry")
+	}
+	// And the refusal is a gate, not a report: the transaction cannot commit.
+	if err := tx.Commit(); err == nil {
+		t.Error("the transaction committed after an unproven deletion")
+	}
+	if !probeExists(t, ctx, database, subject.ID) {
+		t.Error("the identity row is gone")
+	}
+	if got := countEvents(t, ctx, database); got != 2 {
+		t.Errorf("the outbox holds %d events, want 2: a reap that deleted nothing must not "+
+			"publish `resource.reaped`", got)
+	}
+}
+
+// The symmetric error: a DELETE that took out more than the subject.
+//
+// One resource, one row. A caller whose statement affected several has deleted something the
+// announcement never named, and the reap event would describe only one of them.
+func TestReapRefusesWhenTheDeleteAffectedSeveralRows(t *testing.T) {
+	database, store, ctx := newTombstoneStore(t, "lc_reap_many_deleted")
+	subject := Subject{Kind: KindMachine, ID: "mach_many"}
+	insertProbe(t, ctx, database, subject.ID)
+	insertProbe(t, ctx, database, "mach_bystander")
+
+	tombstoneAndConfirm(t, ctx, database, store, subject)
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, `DELETE FROM `+identityProbe)
+	if err != nil {
+		t.Fatalf("the caller's DELETE failed: %v", err)
+	}
+	deleted, err := DeletedRows(result)
+	if err != nil {
+		t.Fatalf("DeletedRows: %v", err)
+	}
+	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleted)
+	var refusal *ReapRefusal
+	if !errors.As(reapErr, &refusal) || refusal.Verdict != ReapDeletionUnproven {
+		t.Fatalf("Reap authorised a deletion of %d rows: %v", deleted.Rows, reapErr)
+	}
+	if err := tx.Commit(); err == nil {
+		t.Error("the transaction committed after deleting a bystander")
+	}
+	if !probeExists(t, ctx, database, "mach_bystander") {
+		t.Error("the bystander row was deleted")
+	}
+}
+
+// tombstoneAndConfirm runs the two steps before a reap and returns the announcement.
+func tombstoneAndConfirm(t *testing.T, ctx context.Context, database *db.DB, store *Store, subject Subject) Position {
+	t.Helper()
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	tombstoned, err := store.Tombstone(ctx, tx, subject, ReasonDeleted, Detail{})
+	if err != nil {
+		t.Fatalf("Tombstone: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	tx, err = database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	if err := store.ConfirmDependents(ctx, tx, subject, tombstoned.Announced, relayConfirmer); err != nil {
+		t.Fatalf("ConfirmDependents: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	return tombstoned.Announced
 }
 
 // Reaping something that was never tombstoned is the unsafe path, and it stays refused. This is
@@ -217,7 +368,7 @@ func TestReapWithoutATombstoneIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	_, err = store.Reap(ctx, tx, subject, []string{relayConfirmer})
+	_, err = store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleteProbe(t, ctx, tx, subject.ID))
 	var refusal *ReapRefusal
 	if !errors.As(err, &refusal) || refusal.Verdict != ReapNotTombstoned {
 		t.Fatalf("Reap returned %v, want a %q refusal", err, ReapNotTombstoned)
@@ -257,7 +408,9 @@ func TestReapWithNoRequiredConfirmersIsRefused(t *testing.T) {
 		t.Fatalf("BeginTx: %v", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = store.Reap(ctx, tx, subject, nil)
+	// A correct single-row deletion is reported, so the refusal below is about the empty
+	// required set and nothing else.
+	_, err = store.Reap(ctx, tx, subject, nil, Deletion{Rows: 1})
 	var refusal *ReapRefusal
 	if !errors.As(err, &refusal) || refusal.Verdict != ReapNoConfirmersRequired {
 		t.Fatalf("Reap returned %v, want a %q refusal", err, ReapNoConfirmersRequired)
@@ -392,6 +545,7 @@ func TestConfirmingTwiceIsIdempotent(t *testing.T) {
 func TestAReapedResourceCannotBeTombstonedAgain(t *testing.T) {
 	database, store, ctx := newTombstoneStore(t, "lc_retombstone")
 	subject := Subject{Kind: KindDevice, ID: "dev_gone"}
+	insertProbe(t, ctx, database, subject.ID)
 
 	tx, err := database.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -404,7 +558,8 @@ func TestAReapedResourceCannotBeTombstonedAgain(t *testing.T) {
 	if err := store.ConfirmDependents(ctx, tx, subject, tombstoned.Announced, relayConfirmer); err != nil {
 		t.Fatalf("ConfirmDependents: %v", err)
 	}
-	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}); err != nil {
+	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer},
+		deleteProbe(t, ctx, tx, subject.ID)); err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -526,8 +681,9 @@ func TestASavepointDefeatsThePoisoning(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT before_gate`); err != nil {
 		t.Fatalf("SAVEPOINT: %v", err)
 	}
-	// Never tombstoned, so the gate refuses and poisons.
-	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}); err == nil {
+	// Never tombstoned, so the gate refuses and poisons. The reported deletion is a correct
+	// one, so it is the missing tombstone that refuses this and not the count.
+	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}, Deletion{Rows: 1}); err == nil {
 		t.Fatal("Reap did not refuse")
 	}
 	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT before_gate`); err != nil {
@@ -555,6 +711,7 @@ func TestASavepointDefeatsThePoisoning(t *testing.T) {
 func TestTheReapEventNamesTheAnnouncementItCompletes(t *testing.T) {
 	database, store, ctx := newTombstoneStore(t, "lc_reap_link")
 	subject := Subject{Kind: KindDevice, ID: "dev_link"}
+	insertProbe(t, ctx, database, subject.ID)
 
 	tx, err := database.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -567,7 +724,8 @@ func TestTheReapEventNamesTheAnnouncementItCompletes(t *testing.T) {
 	if err := store.ConfirmDependents(ctx, tx, subject, tombstoned.Announced, relayConfirmer); err != nil {
 		t.Fatalf("ConfirmDependents: %v", err)
 	}
-	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}); err != nil {
+	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer},
+		deleteProbe(t, ctx, tx, subject.ID)); err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -584,7 +742,7 @@ func TestTheReapEventNamesTheAnnouncementItCompletes(t *testing.T) {
 	if reaped == nil {
 		t.Fatalf("no %s event on the stream", EventResourceReaped)
 	}
-	if reaped.Detail.AnnouncedSeq != tombstoned.Announced.Seq {
+	if reaped.Detail.AnnouncedSeq != SeqRef(tombstoned.Announced.Seq) {
 		t.Errorf("the reap event names announcement %d, want %d; without it a consumer meeting "+
 			"the reap first cannot tell an inversion from a missed event",
 			reaped.Detail.AnnouncedSeq, tombstoned.Announced.Seq)
@@ -606,7 +764,7 @@ func TestTheTombstonePathRequiresTheCallersTransaction(t *testing.T) {
 	if _, err := store.Tombstone(ctx, nil, subjectDevice("d"), ReasonDeleted, Detail{}); err == nil {
 		t.Error("Tombstone accepted a nil transaction")
 	}
-	if _, err := store.Reap(ctx, nil, subjectDevice("d"), []string{relayConfirmer}); err == nil {
+	if _, err := store.Reap(ctx, nil, subjectDevice("d"), []string{relayConfirmer}, Deletion{Rows: 1}); err == nil {
 		t.Error("Reap accepted a nil transaction")
 	}
 	if err := store.ConfirmDependents(ctx, nil, subjectDevice("d"), Start, relayConfirmer); err == nil {

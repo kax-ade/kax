@@ -67,8 +67,11 @@
 //   - **A logical restore (pg_dump/pg_restore) invalidates every stored cursor.** The restored
 //     rows keep their original commit ids while the new cluster's transaction counter starts
 //     over low, so old rows sit far above the new watermark and new events are written *below*
-//     an existing cursor. A consumer resuming across such a restore would skip them silently.
-//     Restoring logically therefore requires resetting every consumer cursor to Start.
+//     an existing cursor. Restoring logically therefore requires resetting every consumer
+//     cursor to Start. A consumer that does not is **refused rather than silently starved**:
+//     Store.Read compares an empty batch's cursor against the watermark and fails with a
+//     *CursorAheadError naming both. Before that check the case presented as a stream that was
+//     idle forever, which is indistinguishable from a healthy system with nothing happening.
 //   - **The floor survives that anyway**, which is why this is recoverable rather than a data
 //     loss. `authorization_epoch` is ordinary data: it restores intact, and Store.CurrentEpoch
 //     reads a principal's epoch without consulting the stream at all. So the rebuild after a
@@ -100,6 +103,8 @@
 package lifecycle
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -210,6 +215,19 @@ var knownReasons = map[Reason]struct{}{
 // id approaches it.
 const MaxIdentifierLength = 256
 
+// MaxSafeEpoch is the largest epoch this outbox will publish: JavaScript's `Number.MAX_SAFE_INTEGER`.
+//
+// The epoch is a BIGINT and the consumer is JavaScript, which has no integer type: above this
+// value `Number()` rounds, and a floor that rounds *down* is a revocation that stops holding.
+// The relay already fails closed on it -- `epochAsNumber` returns NaN for anything outside the
+// safe range and `auth.ts` refuses a non-integer floor -- so this bound is the same decision
+// taken at the writing end, where it produces a refused bump naming the reason instead of a
+// principal whose tokens are all rejected with no explanation.
+//
+// Unreachable in practice (it is 9e15 authorization-affecting changes to **one** principal) and
+// cheap to state, which is the whole argument for stating it.
+const MaxSafeEpoch = int64(1)<<53 - 1
+
 // Subject is who or what an event is about.
 type Subject struct {
 	Kind Kind
@@ -244,7 +262,50 @@ type Detail struct {
 	// *before* the tombstone it completes. A consumer that meets a reap for an announcement it
 	// has not processed can therefore detect the inversion from the event itself instead of
 	// concluding it missed something.
-	AnnouncedSeq int64 `json:"announcedSeq,omitempty"`
+	//
+	// See SeqRef for why it is written as a decimal string rather than a JSON number.
+	AnnouncedSeq SeqRef `json:"announcedSeq,omitempty"`
+}
+
+// SeqRef is an outbox `seq` carried *inside* a JSON payload, serialised as a decimal string.
+//
+// A string because the consumer is JavaScript. `seq` is a BIGSERIAL, and `JSON.parse` silently
+// rounds a number above 2^53-1 -- so the one field whose entire job is to be compared for
+// equality against an announcement would compare unequal to it, and a reap could never be
+// correlated with the tombstone it completes. Nothing announces the rounding; the link simply
+// stops matching. The relay's consumer already selects `commit_id::text` and `epoch::text` for
+// precisely this reason, so this is the same decision applied to the one 64-bit value that
+// travels in JSONB rather than in a column.
+//
+// The threshold is ~9e15 events, which is not a schedule anybody is on. It is done now because
+// it is free now: nothing reads `detail` yet, so the encoding costs one type, whereas changing
+// it once a consumer parses the field costs a coordinated deploy.
+//
+// **Decoding accepts both spellings**, which is the part that is not merely tidiness: rows
+// written before this change carry a JSON number, an outbox has no delete path by design, and a
+// consumer that cannot read an old row is worse than one that reads it as the number it is.
+type SeqRef int64
+
+func (s SeqRef) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + strconv.FormatInt(int64(s), 10) + `"`), nil
+}
+
+func (s *SeqRef) UnmarshalJSON(data []byte) error {
+	text := string(data)
+	if text == "null" {
+		return nil
+	}
+	// Both spellings, deliberately -- see the type doc. `strconv` is stricter than JSON about
+	// what a number may look like, so a float spelling ("1e3") is refused rather than truncated.
+	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
+		text = text[1 : len(text)-1]
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return fmt.Errorf("lifecycle: %s is not a sequence reference: %w", data, err)
+	}
+	*s = SeqRef(value)
+	return nil
 }
 
 // Validate checks Detail's field lengths. Same bound and same reason as Subject's.
@@ -398,6 +459,11 @@ func validateAppend(a appendSpec) error {
 		if a.Epoch <= 0 {
 			return fmt.Errorf("lifecycle: %s needs a positive epoch, got %d", a.Type, a.Epoch)
 		}
+		if a.Epoch > MaxSafeEpoch {
+			return fmt.Errorf("lifecycle: %s carries epoch %d, above the %d a JavaScript consumer "+
+				"can hold exactly; publishing it would give the relay a floor that rounds",
+				a.Type, a.Epoch, MaxSafeEpoch)
+		}
 	case EventResourceTombstoned, EventResourceReaped:
 		if a.Epoch != 0 {
 			return fmt.Errorf("lifecycle: %s carries no epoch, got %d", a.Type, a.Epoch)
@@ -472,6 +538,23 @@ const (
 	// consumer catches up.
 	ReapUnconfirmed ReapVerdict = "unconfirmed"
 
+	// ReapDeletionUnproven -- the caller's own `DELETE` did not affect exactly the one row the
+	// subject names.
+	//
+	// `resource.reaped` asserts that the hard delete happened, and this package cannot perform
+	// it: the identity rows are in `public`, which `cadre-api` must not write. So the assertion
+	// used to be unverified -- a caller that forgot the `DELETE`, or whose `WHERE` matched
+	// nothing (a typo'd id, a row another writer had already removed, an id that never existed),
+	// committed a `resource.reaped` for a resource that is still live, and a consumer acting on
+	// it drops the dependents of a principal that is still authenticating. Nothing afterwards
+	// can detect that.
+	//
+	// Since the deletion cannot move inside this package, the count moves in instead: the caller
+	// reports what its statement affected and the gate refuses anything but one. Refused rather
+	// than warned, and not retryable -- a statement that affected no rows will affect none on a
+	// retry.
+	ReapDeletionUnproven ReapVerdict = "deletion-unproven"
+
 	// ReapNoConfirmersRequired -- the caller asked to reap with an empty required set.
 	//
 	// Refused rather than allowed, which is the fail-closed choice and worth stating: "nobody
@@ -485,18 +568,59 @@ const (
 // OK reports whether the verdict permits the hard delete. Exactly one verdict does.
 func (v ReapVerdict) OK() bool { return v == ReapAllowed }
 
+// Deletion is the caller's report of the hard delete it performed, in the same transaction.
+//
+// A named type rather than a bare int64 so the argument cannot be transposed with anything else
+// at a call site, and so the only convenient way to build one is from a `sql.Result` the caller
+// actually got back (DeletedRows). A caller can still write `Deletion{Rows: 1}` -- Go has no way
+// to prevent that -- but it has to write it deliberately, which is the difference between a
+// contract and an accident.
+type Deletion struct {
+	// Rows is what the caller's `DELETE` reported through sql.Result.RowsAffected. Exactly one
+	// is admissible: the subject names one resource, so zero means the delete did not happen and
+	// more than one means it took something the announcement never named.
+	Rows int64
+}
+
+// DeletedRows reads a `DELETE`'s affected-row count for Reap.
+//
+//	result, err := tx.ExecContext(ctx, `DELETE FROM public."Device" WHERE id = $1`, subject.ID)
+//	deleted, err := lifecycle.DeletedRows(result)
+//	appended, err := store.Reap(ctx, tx, subject, required, deleted)
+//
+// The error is reported rather than folded into a zero count: a driver that cannot report
+// affected rows (pgx can) would otherwise make every reap look like a delete that did nothing,
+// which is a confusing way to discover a driver limitation.
+func DeletedRows(result sql.Result) (Deletion, error) {
+	if result == nil {
+		return Deletion{}, errors.New("lifecycle: DeletedRows needs the result of the caller's DELETE")
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return Deletion{}, fmt.Errorf("lifecycle: cannot read how many rows the delete affected: %w", err)
+	}
+	return Deletion{Rows: affected}, nil
+}
+
 // DecideReap answers whether a hard delete may proceed, and if not, why and who is missing.
 //
 // Pure, total, and the only place the admissibility rules live. Order of the checks is
-// deliberate: existence, then already-reaped, then the empty required set, then the missing
-// confirmers. Reporting "unconfirmed" for a resource that was never tombstoned would send an
-// operator looking for a lagging consumer that has nothing to do.
+// deliberate: existence, then already-reaped, then the empty required set, then the deletion the
+// caller reports, then the missing confirmers.
+//
+// Two of those placements carry an argument. Existence and already-reaped come before the
+// deletion check because a caller reaping something already reaped will report zero rows
+// deleted, and "already-reaped" is the diagnosis while "deletion-unproven" is a symptom of it.
+// The deletion check comes before the confirmers because a delete that affected nothing is a
+// fact about this caller's own statement, whereas an unconfirmed reap points at another service:
+// reporting "waiting on cadre-relay" for a caller whose `WHERE` matched no rows sends an
+// operator to the wrong system entirely.
 //
 // The returned slice names the required confirmers that have not confirmed **this**
 // announcement -- a confirmation carrying a different AnnouncedSeq does not count, because it
 // describes work done for a superseded tombstone. It is sorted so the message is stable
 // between calls.
-func DecideReap(state TombstoneState, required []string, confirmations []Confirmation) (ReapVerdict, []string) {
+func DecideReap(state TombstoneState, required []string, confirmations []Confirmation, deleted Deletion) (ReapVerdict, []string) {
 	if !state.Exists {
 		return ReapNotTombstoned, nil
 	}
@@ -505,6 +629,9 @@ func DecideReap(state TombstoneState, required []string, confirmations []Confirm
 	}
 	if len(required) == 0 {
 		return ReapNoConfirmersRequired, nil
+	}
+	if deleted.Rows != 1 {
+		return ReapDeletionUnproven, nil
 	}
 
 	confirmed := make(map[string]struct{}, len(confirmations))
@@ -554,11 +681,19 @@ type ReapRefusal struct {
 	Verdict ReapVerdict
 	// Missing is populated only for ReapUnconfirmed.
 	Missing []string
+	// Deleted is what the caller reported its DELETE affected. Carried on every refusal rather
+	// than only on ReapDeletionUnproven, because "the delete affected 0 rows" is also the first
+	// thing worth knowing about a reap refused for any other reason.
+	Deleted Deletion
 }
 
 func (r *ReapRefusal) Error() string {
 	base := fmt.Sprintf("lifecycle: refusing to hard-delete %s: %s", r.Subject, r.Verdict)
-	if len(r.Missing) > 0 {
+	switch {
+	case r.Verdict == ReapDeletionUnproven:
+		return fmt.Sprintf("%s (the caller's DELETE affected %d rows; exactly 1 is required, "+
+			"since `resource.reaped` tells every consumer the row is gone)", base, r.Deleted.Rows)
+	case len(r.Missing) > 0:
 		return base + " (waiting on " + strings.Join(r.Missing, ", ") + ")"
 	}
 	return base
@@ -566,6 +701,8 @@ func (r *ReapRefusal) Error() string {
 
 // Retryable reports whether the refusal might succeed later with no code or operator change.
 //
-// Only ReapUnconfirmed is: the consumer is behind and will catch up. The other three describe
-// a caller doing something wrong, and retrying them turns a clean refusal into a hot loop.
+// Only ReapUnconfirmed is: the consumer is behind and will catch up. The other four describe a
+// caller doing something wrong -- including ReapDeletionUnproven, since a statement that
+// affected no rows will affect none on a retry -- and retrying them turns a clean refusal into a
+// hot loop.
 func (r *ReapRefusal) Retryable() bool { return r.Verdict == ReapUnconfirmed }

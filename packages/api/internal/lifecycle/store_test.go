@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -766,6 +767,63 @@ func TestReadWorksOnAPoolAndOnATransaction(t *testing.T) {
 	if len(fromPool) != 1 || len(fromTx) != 1 {
 		t.Errorf("pool returned %d events and the transaction %d, want 1 each",
 			len(fromPool), len(fromTx))
+	}
+}
+
+// A cursor from another cluster's history must fail loudly rather than read as an idle stream.
+//
+// Position.CommitID is a PostgreSQL transaction id, which is cluster history rather than data
+// this system controls. After a logical restore the restored rows keep their original commit
+// ids while the new cluster's counter starts over low, so a retained cursor sits *above* the
+// watermark: `(commit_id, seq) > cursor` excludes every new event, and Read returns an empty
+// batch forever. The package doc already told a consumer implementer to reset cursors across a
+// restore, but nothing detected the case -- a consumer that missed the instruction saw an idle
+// stream and reported healthy while every revocation was silently skipped.
+//
+// The watermark is only ever non-decreasing within one cluster (a new transaction always takes
+// a higher id), and Read releases only events strictly below it, so a cursor that came from
+// this cluster's own Read can never be above the current watermark. A cursor that is did not
+// come from here.
+func TestACursorFromAnotherClusterIsRefusedRatherThanReadAsIdle(t *testing.T) {
+	database, store, ctx := newStore(t, "lc_stranded_cursor")
+	appendCommitted(t, ctx, database, store, appendSpec{
+		Type: EventResourceTombstoned, Subject: subjectDevice("dev_restored"), Reason: ReasonDeleted,
+	})
+	settledEvents(t, ctx, database.Writer, store, Start, 1)
+
+	lag, err := store.Lag(ctx, database.Writer, Start)
+	if err != nil {
+		t.Fatalf("Lag: %v", err)
+	}
+	// What a pg_restore leaves behind: the cursor names a transaction this cluster has not
+	// reached and may never reach.
+	stranded := Position{CommitID: lag.Watermark + 1_000_000, Seq: 1}
+
+	events, err := store.Read(ctx, database.Writer, stranded, 100)
+	if len(events) != 0 {
+		t.Fatalf("a cursor above the watermark returned %d events", len(events))
+	}
+	var strandedErr *CursorAheadError
+	if !errors.As(err, &strandedErr) {
+		t.Fatalf("Read returned (%v) for a cursor %s that is ahead of the watermark %d. An empty "+
+			"batch is indistinguishable from an idle stream, so a consumer stranded by a restore "+
+			"reports healthy forever while skipping every event.", err, stranded, lag.Watermark)
+	}
+	if strandedErr.Cursor != stranded {
+		t.Errorf("the error names cursor %s, want %s", strandedErr.Cursor, stranded)
+	}
+	if strandedErr.Watermark > stranded.CommitID {
+		t.Errorf("the error reports watermark %d, which is not behind the cursor", strandedErr.Watermark)
+	}
+
+	// And an ordinary cursor is unaffected: an idle stream still reads as idle, not as an error.
+	latest := settledEvents(t, ctx, database.Writer, store, Start, 1)
+	caughtUp, err := store.Read(ctx, database.Writer, latest[len(latest)-1].Position, 100)
+	if err != nil {
+		t.Errorf("a caught-up consumer got an error instead of an empty batch: %v", err)
+	}
+	if len(caughtUp) != 0 {
+		t.Errorf("a caught-up consumer read %d events", len(caughtUp))
 	}
 }
 
