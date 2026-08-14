@@ -41,8 +41,14 @@ func TestHealthIsLivenessOnly(t *testing.T) {
 	if report.Status != "ok" {
 		t.Errorf("status %q, want ok", report.Status)
 	}
-	if len(report.Checks) != 0 {
-		t.Errorf("checks %v: nothing is probed in this slice", report.Checks)
+	// testHandler configures no probes, so Postgres reports `disabled` -- "this deployment
+	// does not run it", which is distinct from `down`. Reporting `down` for an unconfigured
+	// dependency would make every probe-less deployment permanently degraded.
+	if got := report.Checks["postgres"]; got != StatusDisabled {
+		t.Errorf("checks.postgres = %q, want %q when no probe is configured", got, StatusDisabled)
+	}
+	if len(report.Checks) != 1 {
+		t.Errorf("checks %v, want only the postgres key", report.Checks)
 	}
 }
 

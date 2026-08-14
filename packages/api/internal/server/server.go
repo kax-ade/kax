@@ -18,8 +18,8 @@ import (
 // DependencyStatus mirrors the relay's three-valued health vocabulary (health.ts).
 //
 // `disabled` means this deployment does not run the dependency at all - not that it is
-// down. There are no dependencies to report yet (no database in this slice), so the type
-// exists to fix the vocabulary before the first probe arrives rather than to be used today.
+// down. Postgres is the first real dependency to report; see health.go for the probe and for
+// why the status code stays 200 while it is down.
 type DependencyStatus string
 
 const (
@@ -35,11 +35,10 @@ const (
 // latency, no error text. A driver error quotes the connection string it failed to dial,
 // which is how a database password ends up published to anyone who can reach the port.
 //
-// `checks` is present and empty rather than omitted, so that a monitor written against this
-// body keeps parsing when spec 3 adds Postgres to it.
+// `checks` gained its "postgres" key in spec 3, which is why it was always present and empty
+// rather than omitted: a monitor written against the 2b body still parses this one.
 type HealthReport struct {
 	// Status is "ok" when every configured dependency answered, "degraded" when one did not.
-	// Always "ok" today, because there is nothing to probe.
 	Status string                      `json:"status"`
 	Checks map[string]DependencyStatus `json:"checks"`
 }
@@ -50,6 +49,10 @@ type Config struct {
 	Signer *tokens.Signer
 	// JWKSMaxAge is the Cache-Control lifetime advertised on the key set.
 	JWKSMaxAge time.Duration
+	// Health configures the dependency probes behind /health. A zero value reports every
+	// dependency as `disabled`, which is the honest answer for a deployment with no database
+	// wired up - and keeps the route working in the tests that only care about JWKS.
+	Health HealthProbes
 }
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
@@ -73,18 +76,18 @@ func New(config Config) http.Handler {
 	if maxAge <= 0 {
 		maxAge = DefaultJWKSMaxAge
 	}
+	reporter := newHealthReporter(config.Health)
+
 	mux := http.NewServeMux()
 	// Exact paths. `http.ServeMux` treats a trailing-slash pattern as a subtree, and
 	// "/health/../anything" answering the health route is a small thing that reads as a
 	// bigger one in a scan report.
-	mux.HandleFunc("/health", onlyGET(func(w http.ResponseWriter, _ *http.Request) {
-		// Liveness, not readiness: 200 whenever this process can still serve HTTP. A 503
-		// while a dependency is unreachable hands a supervisor the authority to restart the
-		// service for a fault a restart cannot fix, and the reasoning is written out at
-		// length in packages/relay/src/health.ts. Same posture here, and cheaper - with no
-		// dependencies there is nothing to probe, so there is also no cache and no probe
-		// timeout to get wrong.
-		writeJSON(w, http.StatusOK, HealthReport{Status: "ok", Checks: map[string]DependencyStatus{}})
+	mux.HandleFunc("/health", onlyGET(func(w http.ResponseWriter, r *http.Request) {
+		// Always 200, including when Postgres is down. Liveness, not readiness: the status
+		// code answers "should this process be restarted?" (no, unless it cannot reply at
+		// all) and the body answers "is it serving correctly right now?". The full reasoning
+		// is in packages/relay/src/health.ts and summarised at the top of health.go.
+		writeJSON(w, http.StatusOK, reporter.Report(r.Context()))
 	}))
 	mux.HandleFunc("/.well-known/jwks.json", onlyGET(func(w http.ResponseWriter, _ *http.Request) {
 		// A JWKS is public by definition: it is the *public* half of the signing key, and
