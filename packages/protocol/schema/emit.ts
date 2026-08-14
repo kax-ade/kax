@@ -1,5 +1,6 @@
 import { ZodSchema } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import refinements from "./refinements.json" with { type: "json" };
 
 export type Variant = "permissive" | "codegen";
 
@@ -44,6 +45,17 @@ export const emit = (
     root = {};
   }
   const $defs = (root["$defs"] ?? {}) as Record<string, unknown>;
+  // The emitter cannot see into a predicate closure, so all 4 zod refinements
+  // vanish silently. Splice the hand-written equivalents back in. fence.test.ts
+  // (Task 5) fails if a new refinement lands without an entry here.
+  for (const [name, rule] of Object.entries(refinements as Record<string, object>)) {
+    const def = $defs[name];
+    if (def === undefined) {
+      failures.push(`refinements.json names unknown $def: ${name}`);
+      continue;
+    }
+    Object.assign(def as object, rule);
+  }
   return {
     artifact: { $schema: "https://json-schema.org/draft/2020-12/schema", $defs },
     failures,
