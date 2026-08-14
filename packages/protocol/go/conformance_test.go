@@ -248,6 +248,9 @@ func TestConformanceVectors(t *testing.T) {
 	cache := map[string]*jsonschema.Schema{}
 	ran, skipped := 0, 0
 	skipReasons := map[string]int{}
+	// Collected as labels, not merely counted, so the pinned sets below can name a vector
+	// that moved across the executed/skipped boundary.
+	var ranLabels, skippedLabels []string
 
 	for _, v := range vectors {
 		at := fmt.Sprintf("%s :: %s/%s", v.file, v.Schema, v.Label)
@@ -261,6 +264,7 @@ func TestConformanceVectors(t *testing.T) {
 
 		if reason, ok := transformDependent[v.Schema]; ok {
 			skipped++
+			skippedLabels = append(skippedLabels, v.Schema+"/"+v.Label)
 			skipReasons[fmt.Sprintf("%s: %s", v.Schema, reason)]++
 			continue
 		}
@@ -280,6 +284,7 @@ func TestConformanceVectors(t *testing.T) {
 			}
 			t.Errorf("%s: want ok=%t got ok=%t%s", at, *v.Expect.OK, got, why)
 		}
+		ranLabels = append(ranLabels, v.Schema+"/"+v.Label)
 		ran++
 	}
 
@@ -307,21 +312,97 @@ func TestConformanceVectors(t *testing.T) {
 			keys(transformDependent))
 	}
 
-	// `ran > 0` and `skipped > 0` together still admit 1 ran / 34 skipped, which would be a
-	// green run that validates almost nothing. The TypeScript runner pins its own per-file
-	// counts, but it cannot observe how many vectors reach *this* validator: a schema-name
-	// typo in the skip map, or a genuine port of the transform, changes the split here and
-	// nowhere else. So the split is pinned on this side too — deliberately as friction, so
-	// that moving a vector across the boundary is an edit someone has to justify.
-	const (
-		wantRan     = 20
-		wantSkipped = 15
-	)
-	if ran != wantRan || skipped != wantSkipped {
-		t.Errorf("vector split changed: ran %d want %d, skipped %d want %d. "+
-			"If this is intended — a vector was added, or the transform was ported so its "+
-			"vectors now execute — update these constants in the same commit.",
-			ran, wantRan, skipped, wantSkipped)
+	// `ran > 0` and `skipped > 0` together still admit 1 ran of 35, which would be a green
+	// run validating almost nothing. The TypeScript runner pins its own per-file counts but
+	// cannot observe how many vectors reach *this* validator: a typo in the skip map, or a
+	// genuine port of the transform, changes the split here and nowhere else.
+	//
+	// Pinned by LABEL, not by count, because counts admit a compensating swap: one
+	// intended-executed vector becoming skipped while a skipped one starts executing leaves
+	// 20/15 unchanged and the misclassification invisible. Verified by simulating exactly
+	// that swap — the counts held and these assertions named all four movements.
+	assertSameSet(t, "executed", ranLabels, wantRan)
+	assertSameSet(t, "skipped", skippedLabels, wantSkipped)
+}
+
+// wantRan is every vector this validator is expected to execute. They are the four
+// cross-field constraints, which are the whole point of the artifact: they exist in
+// TypeScript only inside `.refine()` closures, and are enforced here from the emitted JSON
+// alone, by a validator that has never seen CADRE.
+var wantRan = []string{
+	"BinaryFrameHeader/pty frame may carry sessionId",
+	"BinaryFrameHeader/shell frame may not carry sessionId",
+	"BinaryFrameHeader/shell frame without sessionId is fine",
+	"BinaryFrameHeader/the delimiter is part of the prefix: 'shellish.x' is not a shell frame",
+	"BinaryFrameHeader/the prefix is anchored: 'x.shell.y' is not a shell frame",
+	"BinaryFrameHeader/the prefix is case-sensitive: 'Shell.output' is not a shell frame",
+	"RelayFrame/machine scope does not require sessionId",
+	"RelayFrame/machine scope may still carry sessionId: the rule is one-way",
+	"RelayFrame/session scope requires sessionId",
+	"RelayFrame/session scope with sessionId",
+	"SessionOccupant/process requires pid",
+	"SessionOccupant/process with pid",
+	"SessionOccupant/unnamed forbids pid",
+	"SessionOccupant/unnamed without pid",
+	"WorkspaceArchiveSettingsRequest/guardians accepts a non-blank key too: the rule is scoped to org-key, not to the key",
+	"WorkspaceArchiveSettingsRequest/guardians ignores a blank key",
+	"WorkspaceArchiveSettingsRequest/no recoveryMode at all",
+	"WorkspaceArchiveSettingsRequest/org-key requires a non-blank key",
+	"WorkspaceArchiveSettingsRequest/org-key with a key",
+	"WorkspaceArchiveSettingsRequest/org-key with an absent key",
+}
+
+// wantSkipped is every vector whose verdict depends on the stateFromLegacyClass preprocess
+// transform, which no JSON Schema construct can express. Porting that transform is what
+// moves these across, and doing so should fail this test until both lists are updated.
+var wantSkipped = []string{
+	"SessionSummary/a missing required field is still rejected after the transform",
+	"SessionSummary/an explicit name is preserved, not overwritten by the default",
+	"SessionSummary/explicit dead wins even though the legacy pair computes occupied",
+	"SessionSummary/explicit occupied wins even though the legacy pair computes dead",
+	"SessionSummary/explicit state wins over any default",
+	"SessionSummary/legacy app-managed + ended",
+	"SessionSummary/legacy app-managed + error is dead",
+	"SessionSummary/legacy app-managed + running is alive, not occupied",
+	"SessionSummary/legacy human-started + ended is dead, not occupied",
+	"SessionSummary/legacy human-started + error is dead: the test is status===running, not status!==ended",
+	"SessionSummary/legacy human-started + running",
+	"SessionSummary/name defaults to the empty string",
+	"SessionSummary/no class and no state defaults to dead",
+	"SessionSummary/unrecognised legacy class + ended is dead, not alive",
+	"SessionSummary/unrecognised legacy class falls to the app-managed branch",
+}
+
+// assertSameSet reports the two directions separately, so a vector that moved across the
+// boundary is named rather than reduced to two numbers that no longer match.
+func assertSameSet(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	inWant := make(map[string]bool, len(want))
+	for _, w := range want {
+		inWant[w] = true
+	}
+	inGot := make(map[string]bool, len(got))
+	for _, g := range got {
+		inGot[g] = true
+	}
+	var unexpected, missing []string
+	for _, g := range got {
+		if !inWant[g] {
+			unexpected = append(unexpected, g)
+		}
+	}
+	for _, w := range want {
+		if !inGot[w] {
+			missing = append(missing, w)
+		}
+	}
+	sort.Strings(unexpected)
+	sort.Strings(missing)
+	for _, u := range unexpected {
+		t.Errorf("%s set: unexpected vector %q — add it to the pinned list in the same commit if intended", what, u)
+	}
+	for _, m := range missing {
+		t.Errorf("%s set: vector %q is no longer %s — remove it from the pinned list in the same commit if intended", what, m, what)
 	}
 }
 
