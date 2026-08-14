@@ -40,7 +40,21 @@
 //! A closed list of keyword *names* is only half of it, because two of the allowed keywords carry
 //! values this generator has no rendering for: a non-string `enum` and a non-string `const` both
 //! pass a name check and both used to emit the wrong type in silence. [`check_literals`] closes
-//! that, on the same principle and with the same refusal.
+//! that, on the same principle and with the same refusal — including the case where a string
+//! literal contradicts its own sibling `type`, which describes a schema no message can satisfy.
+//!
+//! # Names are the other silent failure
+//!
+//! Every Rust identifier here is derived from schema text by [`pascal`] or [`snake`], and neither
+//! is injective: `a-b` and `a.b` are one variant, `sessionId` and `session_id` one field,
+//! `Foo.barBaz` and `FooBar.baz` one default function. Each site that derives an identifier
+//! therefore checks the *result* for collisions rather than trusting the input to be distinct —
+//! [`render_enum`] for enum variants, [`Generator::union_arms`] for union variants,
+//! [`Generator::render_struct`] for fields, [`Generator::render_field`] for default functions,
+//! and [`Generator::insert`] for declarations. The freshness gate cannot stand in for any of
+//! them: it byte-compares the output against a fresh run of the same generator, so broken output
+//! matches broken output and the suite stays green while `generated.rs` does not compile — or, in
+//! the default-function case, compiles and is quietly wrong.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -472,10 +486,27 @@ impl Generator<'_> {
 
         let mut body = String::new();
         let mut consts = String::new();
+        // Two property names that snake-case to one Rust field. The artifact's names are
+        // case-sensitive and may contain separators, so `sessionId` and `session_id` are two
+        // distinct keys on the wire and one `pub session_id` here — a struct with the same field
+        // twice, which does not compile, from a generator run that reported success. The union
+        // variant collision below has the same shape and the same reason for existing; the
+        // freshness gate cannot see either, because the file it compares against is the broken
+        // one. `const_ident` is `snake` uppercased, so a duplicate associated const implies a
+        // duplicate field and this one check fences both.
+        let mut seen_fields: BTreeMap<String, &String> = BTreeMap::new();
         for (property, schema) in properties {
             let permissive_schema = permissive_properties
                 .get(property)
                 .ok_or_else(|| format!("{path}.{property}: missing from the permissive artifact"))?;
+            if let Some(previous) = seen_fields.insert(field_ident(property)?, property) {
+                return Err(format!(
+                    "{path}: properties `{previous}` and `{property}` both map to the Rust field \
+                     `{}`; the generated struct would not compile. One of them needs an explicit \
+                     rename here and a decision about what to call it.",
+                    field_ident(property)?
+                ));
+            }
             let field = self.render_field(
                 schema,
                 permissive_schema,
@@ -549,13 +580,27 @@ impl Generator<'_> {
             let function = default_fn_name(parent, property);
             let literal = serde_json::to_string(default)
                 .map_err(|e| format!("{path}: default is not serialisable: {e}"))?;
-            self.defaults.insert(
-                function.clone(),
-                format!(
-                    "/// `{path}`'s `default` in the artifact: `{literal}`.\nfn {function}() -> {ty} {{\n    \
-                     serde_json::from_str({literal:?}).expect(\"artifact default parses as its own field type\")\n}}\n"
-                ),
+            let body = format!(
+                "/// `{path}`'s `default` in the artifact: `{literal}`.\nfn {function}() -> {ty} {{\n    \
+                 serde_json::from_str({literal:?}).expect(\"artifact default parses as its own field type\")\n}}\n"
             );
+            // The name is `default_{snake(parent)}_{snake(property)}` and that join is not
+            // injective: `Foo.barBaz` and `FooBar.baz` both give `default_foo_bar_baz`. A plain
+            // `insert` let the second silently overwrite the first, so one field kept its
+            // attribute and got the *other* field's default value — output that compiles, passes
+            // the freshness gate, and is wrong, which is the failure this crate exists to make
+            // impossible. Two sites cannot produce identical bodies (the doc line carries the
+            // path), so any collision is a real one.
+            if let Some(existing) = self.defaults.get(&function) {
+                if *existing != body {
+                    return Err(format!(
+                        "{path}: two fields would both need the default function `{function}`, and \
+                         one would silently take the other's value. The name is derived from the \
+                         type and property names, so one of the two needs a different one."
+                    ));
+                }
+            }
+            self.defaults.insert(function.clone(), body);
             attrs.push(format!("default = {function:?}"));
             declared = ty;
         } else if required && nullable {
@@ -954,6 +999,15 @@ fn check_keywords(schema: &Value, path: &str) -> Result<()> {
 /// rather than a live bug, and it is deliberately a *refusal*: rendering `i64` for a numeric
 /// enum or picking a Rust type from the literal's JSON type would both be guesses, and the whole
 /// design of this generator is that a construct it has not been told about stops it.
+///
+/// The third case is a string literal whose *sibling* `type` forbids strings.
+/// `{"type": "integer", "enum": ["a"]}` and `{"type": "integer", "const": "x"}` are both valid
+/// JSON Schema and both accept nothing at all, yet a check that reads only the literal waves
+/// them through: the first takes the string-enum path and the second the `const`-as-`String`
+/// path, so an uninhabited schema emits an inhabited Rust type. Measured at 0 sites — all 158
+/// literal sites in both artifacts carry `type: "string"` or no `type` at all — so this too is a
+/// fence rather than a live bug, and refusing is the same decision: a type that describes a
+/// protocol no message can speak is worse than no type.
 fn check_literals(object: &Map<String, Value>, path: &str) -> Result<()> {
     if let Some(values) = object.get("enum") {
         let all_strings = values
@@ -967,6 +1021,13 @@ fn check_literals(object: &Map<String, Value>, path: &str) -> Result<()> {
                  enum should generate before adding one."
             ));
         }
+        if let Some(ty) = incompatible_string_type(object) {
+            return Err(format!(
+                "{path}: `enum` is a list of strings but `type` is {ty}, so the schema accepts no \
+                 value at all. Generating the string enum anyway would emit an inhabited Rust type \
+                 for an uninhabited schema; fix the artifact, or decide what this should generate."
+            ));
+        }
     }
     if let Some(literal) = object.get("const") {
         if !literal.is_string() {
@@ -976,8 +1037,31 @@ fn check_literals(object: &Map<String, Value>, path: &str) -> Result<()> {
                  the literal, which is a decision rather than a mapping."
             ));
         }
+        if let Some(ty) = incompatible_string_type(object) {
+            return Err(format!(
+                "{path}: `const` is a string but `type` is {ty}, so the schema accepts no value at \
+                 all. `const` is consulted before `type`, so this would have emitted `String` — an \
+                 inhabited Rust type for an uninhabited schema."
+            ));
+        }
     }
     Ok(())
+}
+
+/// The sibling `type`, when it is one no string can satisfy.
+///
+/// `None` for the two spellings the artifact uses — no `type` at all, or `type: "string"` — and
+/// for `.nullable()`'s `["string", "null"]`, which [`strip_null`] would peel down to `"string"`
+/// anyway. A `type` that is neither a string nor an array is malformed rather than merely
+/// conflicting, and is reported here because this is the earlier fence.
+fn incompatible_string_type(object: &Map<String, Value>) -> Option<&Value> {
+    let ty = object.get("type")?;
+    let compatible = match ty {
+        Value::String(name) => name == "string",
+        Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
+        _ => false,
+    };
+    (!compatible).then_some(ty)
 }
 
 /// Determine the unknown-key policy for one object node. See [`UnknownPolicy`].
@@ -1468,6 +1552,120 @@ mod tests {
         .expect("distinct variant names are fine");
         assert!(ok.contains("Ab(Ab),"), "{ok}");
         assert!(ok.contains("Cd(ProbeCd),"), "{ok}");
+    }
+
+    /// Two values of one string `enum` may not pascalise to the same variant.
+    ///
+    /// `render_enum` has carried this check since the type generator was written, but nothing
+    /// exercised it, so a refactor could have dropped it without turning anything red — and the
+    /// freshness gate could not have noticed, because it byte-compares the broken output against
+    /// the same broken fresh output. `a-b` and `a.b` are the shortest witness: `pascal` drops
+    /// every non-alphanumeric character, so both become `AB`.
+    #[test]
+    fn a_string_enum_may_not_produce_duplicate_variants() {
+        let error = generate_defs(&json!({"Probe": {"type": "string", "enum": ["a-b", "a.b"]}}))
+            .expect_err("`a-b` and `a.b` both pascalise to `AB`");
+        assert!(error.contains("AB"), "{error}");
+        assert!(error.contains("duplicate variant"), "{error}");
+
+        // Not every pair that looks alike collides: a separator is a *word boundary*, so `a_b`
+        // is `AB` while `ab` is `Ab`, and the check must not refuse those.
+        assert!(generate_defs(&json!({"Probe": {"type": "string", "enum": ["ab", "a_b"]}})).is_ok());
+        let ok = generate_defs(&json!({"Probe": {"type": "string", "enum": ["a-b", "a.c"]}}))
+            .expect("distinct variant names are fine");
+        assert!(ok.contains("AB,"), "{ok}");
+        assert!(ok.contains("AC,"), "{ok}");
+    }
+
+    /// A `type` that no value of the literal can satisfy stops the generator.
+    ///
+    /// `{"type": "integer", "enum": ["a"]}` and `{"type": "integer", "const": "x"}` are both
+    /// valid JSON Schema and both accept *nothing*: the literal is a string and the `type`
+    /// forbids strings. [`check_literals`] used to look only at the literal, so the first took
+    /// the string-enum path and the second the `const`-as-`String` path, and each emitted an
+    /// inhabited Rust type for a schema no message can satisfy. Refusing is the same decision as
+    /// everywhere else here: a construct the generator was not told about stops it rather than
+    /// producing types that describe a protocol that cannot exist.
+    #[test]
+    fn a_literal_that_contradicts_its_type_stops_the_generator() {
+        let error = generate_defs(&json!({"Probe": {"type": "integer", "enum": ["a"]}}))
+            .expect_err("no value is both an integer and \"a\"");
+        assert!(error.contains("enum"), "{error}");
+        assert!(error.contains("integer"), "the message must name the conflict: {error}");
+
+        let error = generate_defs(&json!({"Probe": {"type": "integer", "const": "x"}}))
+            .expect_err("no value is both an integer and \"x\"");
+        assert!(error.contains("const"), "{error}");
+        assert!(error.contains("integer"), "the message must name the conflict: {error}");
+
+        // The two spellings the artifact does use are unaffected: `type: "string"` alongside the
+        // literal (158 sites), and no `type` at all (3 `const` sites).
+        assert!(generate_defs(&json!({"Probe": {"type": "string", "enum": ["a"]}})).is_ok());
+        assert!(generate_defs(&json!({"Probe": {"const": "x"}})).is_ok());
+        // And `.nullable()`'s array spelling, which is a string type too.
+        assert!(generate_defs(&json!({"Probe": {"type": ["string", "null"], "const": "x"}})).is_ok());
+    }
+
+    /// Two properties of one object may not map to the same Rust field.
+    ///
+    /// The third member of the same family as the two collision checks above, and found by
+    /// auditing for it rather than by anything going wrong: `snake` is not injective, so the
+    /// distinct wire keys `sessionId` and `session_id` both became `pub session_id: String` in
+    /// one struct. Measured before the fix — generation returned `Ok` with the field emitted
+    /// twice, so the failure was a `rustc` error in a file no test compiles standalone, and the
+    /// freshness gate compared the broken output against the same broken fresh output.
+    #[test]
+    fn two_properties_may_not_map_to_one_field() {
+        let object = |properties: Value| {
+            json!({"type": "object", "additionalProperties": false, "properties": properties})
+        };
+        let error = generate_defs(&json!({
+            "Probe": object(json!({"sessionId": {"type": "string"}, "session_id": {"type": "string"}})),
+        }))
+        .expect_err("`sessionId` and `session_id` are one Rust field");
+        assert!(error.contains("session_id"), "{error}");
+        assert!(error.contains("sessionId"), "the message must name both properties: {error}");
+
+        // Distinct fields still generate, or the check has been set too wide.
+        let ok = generate_defs(&json!({
+            "Probe": object(json!({"sessionId": {"type": "string"}, "machineId": {"type": "string"}})),
+        }))
+        .expect("distinct field names are fine");
+        assert!(ok.contains("pub session_id: Option<String>"), "{ok}");
+        assert!(ok.contains("pub machine_id: Option<String>"), "{ok}");
+    }
+
+    /// Two `.default()` fields may not share a default function.
+    ///
+    /// The sharpest of the collision family, because it is the one that *compiles*. The function
+    /// name joins the parent type and the property with an underscore, which is not injective:
+    /// `Foo.barBaz` and `FooBar.baz` both give `default_foo_bar_baz`. The map insert let the
+    /// second body overwrite the first, so `Foo.bar_baz` kept its `#[serde(default =
+    /// "default_foo_bar_baz")]` and silently acquired `FooBar.baz`'s value — measured before the
+    /// fix: the emitted file carried one function, documented as `FooBar.baz`, and both fields
+    /// pointed at it. Exactly the "one field out of 1100 is quietly wrong" failure the module
+    /// documentation claims a generator makes impossible.
+    #[test]
+    fn two_defaults_may_not_share_a_default_function() {
+        let error = generate_defs(&json!({
+            "Foo": {"type": "object", "additionalProperties": false,
+                    "properties": {"barBaz": {"type": "string", "default": "y"}}},
+            "FooBar": {"type": "object", "additionalProperties": false,
+                       "properties": {"baz": {"type": "string", "default": "x"}}},
+        }))
+        .expect_err("both fields want `default_foo_bar_baz`");
+        assert!(error.contains("default_foo_bar_baz"), "{error}");
+
+        // Two defaults that do not collide still generate one function each.
+        let ok = generate_defs(&json!({
+            "Foo": {"type": "object", "additionalProperties": false,
+                    "properties": {"barBaz": {"type": "string", "default": "y"}}},
+            "Qux": {"type": "object", "additionalProperties": false,
+                    "properties": {"baz": {"type": "string", "default": "x"}}},
+        }))
+        .expect("distinct default functions are fine");
+        assert!(ok.contains("fn default_foo_bar_baz() -> String"), "{ok}");
+        assert!(ok.contains("fn default_qux_baz() -> String"), "{ok}");
     }
 
     /// A nested `anyOf` stops the generator, and says why.
