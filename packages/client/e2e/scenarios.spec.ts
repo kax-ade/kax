@@ -69,8 +69,8 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible();
-  // The Projects pane is retired: its browsing was duplicated here, in the switcher and in the
-  // file tree, and its actions moved rather than being dropped.
+  // The Projects pane is retired: its browsing was duplicated here and in the switcher, and its
+  // actions moved rather than being dropped.
   await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
 
   // Host headings, and most-recent-first inside the busy one.
@@ -115,19 +115,16 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
 });
 
-test("a hidden chat section leaves no toggle on the rail, and persists the key nothing toggles", async ({ page }) => {
-  await gotoScenario(page, "sidebar-chat-collapsed");
-  await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  // The rail is a workspace switcher (§4.1/D4): no section toggles at all, retired or otherwise.
-  // Showing and hiding Chats is VS Code's own view menu's job now.
+// The rail is a workspace switcher (§4.1/D4): every icon in it is somewhere to go, so no pane
+// toggle belongs there - and with the file tree deleted there is nothing left to toggle either.
+// Chats is the sidebar container's only view and is registered `canToggleVisibility: false`.
+test("the rail carries no section toggles", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
   await expect(page.getByRole("button", { name: "toggle chats" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
-  // `explorer` is still written, untouched, though nothing toggles it: the id is a persisted
-  // settings key and dropping it from the record would rewrite every existing user's stored
-  // preference on the next save.
-  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
-  expect(persisted).toEqual({ chat: false, explorer: true });
-  // The switcher survives the section being hidden - it is not one of the panes.
+  await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveCount(0);
+  // The switcher is not one of the panes; it sits above them and stays.
   await expect(page.getByLabel("active project")).toBeVisible();
 });
 
@@ -150,8 +147,8 @@ test("an empty sidebar points at the project menu rather than offering a second 
 
 /**
  * Every action the Projects pane owned has a new home, and this is the half that
- * landed on the switcher. Merge and discard are the other half; they are on the
- * worktree root's Explorer context menu and gated in `workbench.spec.ts`.
+ * landed on the switcher. Merge and discard are the other half; they are on
+ * `SessionHeader`, on the session that holds a worktree.
  */
 test("the switcher carries spawn, and marks a project whose VCS cannot be reached", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");

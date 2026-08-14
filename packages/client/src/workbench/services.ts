@@ -35,7 +35,6 @@ import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
 import type { WorkspaceRootSpec } from "./roots.js";
 import { applyTabHeight } from "./chrome.js";
-import { registerExplorerActions } from "./explorerActions.js";
 import { registerFileDecorations } from "./fileDecorations.js";
 import {
   markWorkbenchStarted,
@@ -75,7 +74,7 @@ export interface RoutableSession {
  * never imports the store.
  *
  * The two lists are deliberately separate, because **what is readable and what is
- * shown are not the same set**. `roots` is the Explorer's folder list, derived
+ * scoped are not the same set**. `roots` is the workspace's folder list, derived
  * from registered projects and their worktrees (see `roots.ts`). `sessions` is
  * every open session's cwd, and every one of them is registered with the
  * `cadre://` provider whether or not it is a root - otherwise opening a file from
@@ -106,7 +105,7 @@ export function setWorkspaceSource(source: WorkspaceSource): void {
  * render with no daemon and no Tauri host at all.
  *
  * Returning `undefined` means "this machine has no filesystem here": the root is not registered
- * and the Explorer never shows it, rather than showing a tree whose every node fails.
+ * and is not added to the workspace, rather than being scoped to a provider whose every read fails.
  */
 export type MachineFileSystemFactory = (machineId: string) => FileSystem | undefined;
 
@@ -174,9 +173,9 @@ function machineFor(machineId: string): MachineEntry | undefined {
 }
 
 /**
- * Register a session root so the Explorer (and any editor opened from it) can
- * read it. Returns the `cadre://` URI of the root, or undefined when no filesystem
- * is available for that machine.
+ * Register a session root so the `cadre://` provider (and any editor opened over
+ * it) can read it. Returns the `cadre://` URI of the root, or undefined when no
+ * filesystem is available for that machine.
  */
 export async function registerWorkspaceRoot(machineId: string, root: string): Promise<string | undefined> {
   if (!machineId || !root) return undefined;
@@ -223,7 +222,7 @@ function resolveMachine(machineId: string): { fs: FileSystem; roots: string[]; w
 }
 
 // ---------------------------------------------------------------------------
-// Workspace roots (the Explorer's roots)
+// Workspace roots (the workspace's folders)
 // ---------------------------------------------------------------------------
 
 /**
@@ -250,38 +249,38 @@ function resolveMachine(machineId: string): { fs: FileSystem; roots: string[]; w
  * the *folder list* does not, and a root belonging to a session that no longer
  * exists cannot come back from disk.
  *
- * The **file name is user-visible**: `ExplorerView.name` is
- * `ILabelService.getWorkspaceLabel()`, which for a multi-root workspace is the
- * config file's basename plus " (Workspace)". So the file explorer pane is
- * titled "Files (Workspace)" rather than being named after whichever checkout
- * happened to be first.
+ * The name used to be user-visible too - `ExplorerView.name` is
+ * `ILabelService.getWorkspaceLabel()`, so the file tree's pane was titled
+ * "Files (Workspace)" after this basename. That tree is deleted (`views.tsx`) and
+ * nothing renders the workspace label any more, but the name still decides the
+ * storage identity above, so it is no freer to change than it ever was.
  */
 export const WORKSPACE_CONFIG_URI = URI.from({
   scheme: "vscode-userdata",
   path: "/User/Files.code-workspace",
 });
 
-/** One resolved Explorer folder: the URI to add, and the name to show on it. */
+/** One resolved workspace folder: the URI to add, and the name it carries. */
 interface WorkspaceFolderSpec {
   uri: URI;
   name: string;
 }
 
 /**
- * The Explorer's folders, with every readable path registered on the way.
+ * The workspace's folders, with every readable path registered on the way.
  *
  * Two registrations happen here, and they are not the same set. Every **root**
- * is registered because the Explorer is about to browse it. Every **session
+ * is registered because it is about to become a workspace folder. Every **session
  * cwd** is registered too, root or not, because `registerWorkspaceRoot` is what
  * governs what the `cadre://` provider will *read* - and a file opened from a
  * chat whose checkout nobody registered would otherwise fail as `NoPermissions`.
- * Showing fewer folders than we can read is a deliberate asymmetry; reading
- * fewer than we show would be a bug.
+ * Scoping fewer folders than we can read is a deliberate asymmetry; reading
+ * fewer than we scope would be a bug.
  *
  * **Remote machines are included.** They were skipped only while the fan-out
- * transport dropped inbound binary frames, which would have given a tree that
- * browses and cannot open a file; the pool now carries them, so the seam really
- * is the same for every machine.
+ * transport dropped inbound binary frames, which would have given a workspace that
+ * holds a folder it cannot open a file from; the pool now carries them, so the
+ * seam really is the same for every machine.
  *
  * The cost is honest rather than hidden: a remote read is sealed by the relay at
  * roughly 883 ms per 10 MiB against 4.9 ms locally, so opening a large file from
@@ -312,7 +311,7 @@ async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
 }
 
 /**
- * Reconcile the Explorer's roots with the registered projects and their worktrees.
+ * Reconcile the workspace's roots with the registered projects and their worktrees.
  *
  * Multi-root works here only because the workspace is bootstrapped in
  * `WorkbenchState.WORKSPACE` (a `workspaceUri`, not a `folderUri`). In
@@ -342,7 +341,7 @@ async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
  * a buffer the user can see, to no benefit - the root was legitimately granted by
  * a session that existed. The consequence is stated rather than hidden: provider
  * roots are per-page and only ever grow, so a page that has seen a checkout can
- * still resolve URIs under it after the Explorer stops showing it.
+ * still resolve URIs under it after the workspace stops holding it.
  */
 let syncing: Promise<unknown> = Promise.resolve();
 
@@ -430,9 +429,10 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
      * the case the other handles.
      *
      * Removing *everything* while adding (a context or workspace switch) has to
-     * add first, or the Explorer collapses to an empty tree for the frame in
-     * between. That is safe here precisely because every old folder is leaving:
-     * the survivors are exactly the inserted ones, already in desired order.
+     * add first, or the workspace is momentarily empty - and an empty workspace
+     * is one nothing can be read from. That is safe here precisely because every
+     * old folder is leaving: the survivors are exactly the inserted ones, already
+     * in desired order.
      *
      * Removing *some* has to remove first, or an insert index computed against
      * the desired list lands in a list that still contains folders which are
@@ -461,52 +461,20 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
     }
     return true;
   } catch (err) {
-    // Logged, not thrown: the Explorer showing the wrong roots is a degradation,
+    // Logged, not thrown: the workspace holding the wrong roots is a degradation,
     // not a reason to break whatever store update triggered this.
-    console.error("[cadre] could not reconcile the Explorer roots", err);
+    console.error("[cadre] could not reconcile the workspace roots", err);
     return false;
   }
 }
 
-/**
- * Reveal a path inside the Explorer, expanding whichever root contains it.
- *
- * This is what "opening a session" does to the file tree now: it selects the
- * session's directory **inside** the project root it belongs to, rather than
- * adding a root for it. `IExplorerService.select` resolves the closest root
- * itself and returns quietly when there is none, so a session in a directory the
- * tree does not cover costs nothing here.
- */
-export async function revealInExplorer(machineId: string, path: string): Promise<void> {
-  if (!machineId || !path) return;
-  try {
-    await workbenchReady();
-    // Behind whatever reconciliation is in flight. On a cold start the session
-    // that triggers this arrives in the same store notification that schedules
-    // the sync which creates its root, and `select` on a resource no root covers
-    // returns quietly - so revealing first would silently do nothing exactly
-    // once, for the first session a user opens.
-    await syncing.catch(() => undefined);
-    const { getService, IExplorerService } = await import("@codingame/monaco-vscode-api");
-    const explorer = (await getService(IExplorerService)) as unknown as {
-      select(resource: URI, reveal?: boolean | string): Promise<void>;
-    };
-    const target = normalize(path);
-    await explorer.select(toCadreUri(machineId, target, { windows: machineWindows(machineId, target) }), true);
-  } catch (err) {
-    // A reveal is an affordance, not an operation: failing it must not break
-    // opening the session that asked for it.
-    console.warn("[cadre] could not reveal the session directory", err);
-  }
-}
-
-/** Test/inspection seam: the Explorer roots, as `cadre://` URI strings. */
+/** Test/inspection seam: the workspace roots, as `cadre://` URI strings. */
 export async function workspaceRoots(): Promise<string[]> {
   return (await workspaceFolders()).map((folder) => folder.uri);
 }
 
 /**
- * Test/inspection seam: the Explorer roots *with their labels*.
+ * Test/inspection seam: the workspace roots *with their labels*.
  *
  * Separate from `workspaceRoots` because the label is the half a URI list cannot
  * show, and it is the half this design turns on.
@@ -760,11 +728,12 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
              */
             "workbench.tips.enabled": false,
             /**
-             * The file icon theme, and the reason the Explorer has icons at all.
-             * monaco-vscode-api leaves this unset, which is *not* the same as VS
-             * Code's default: stock VS Code ships `vs-seti` selected, so an
-             * unset value renders the tree as bare text with a twisty and reads
-             * as "our tree is unstyled" rather than "the icon theme is off".
+             * The file icon theme, and the reason editor tabs, quick open and
+             * breadcrumbs have file icons at all. monaco-vscode-api leaves this
+             * unset, which is *not* the same as VS Code's default: stock VS Code
+             * ships `vs-seti` selected, so an unset value renders every one of
+             * those as bare text and reads as "our tabs are unstyled" rather
+             * than "the icon theme is off".
              *
              * Set here rather than with `setFileIconTheme(id)` on purpose - see
              * `registerFileIconTheme` in `theme.ts` for why the configuration
@@ -796,10 +765,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // drops that memo when it fails, so re-entering them on a retry is what *should* happen - the
     // registration they own is the thing that did not happen.
     await registerSidebarViews();
-    // The worktree actions live on the Explorer's own context menu now that a
-    // worktree is a root, so they register with the other contributions.
-    await registerExplorerActions();
-    // The dirty-file badges on those same roots' contents.
+    // The dirty-file badges on the roots' contents, which reach the eye on editor tabs.
     await registerFileDecorations();
     await initSessionPanes();
     // A start that got all the way here is not a failed one, whatever the previous attempt said.
@@ -875,10 +841,10 @@ async function persistWorkbenchStateOnHide(): Promise<void> {
 /**
  * Open a file in the editor part.
  *
- * Almost nothing calls this: the Explorer opens files itself, which is the point
- * of the cutover. It exists for the scenarios (which need a deterministic open)
- * and for any future "reveal this path" affordance. The root must already be
- * registered, or the provider refuses the read as `NoPermissions`.
+ * The way in, now that there is no file tree to browse from (`views.tsx`): the
+ * scenarios drive it, and it is what a "open this path" affordance would call. The
+ * root must already be registered, or the provider refuses the read as
+ * `NoPermissions`.
  */
 export async function openFileEditor(machineId: string, path: string): Promise<void> {
   await workbenchReady();

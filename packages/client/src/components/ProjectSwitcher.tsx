@@ -20,9 +20,8 @@ import type { ProjectEntry } from "./session-list.js";
  * ## Why the actions are here
  *
  * They used to be in the Projects pane, which was retired because everything it *browsed* was
- * browsed somewhere else too - sessions in the chat list, projects in this switcher, files in the
- * file tree. Its actions were not duplicated anywhere, so they had to land somewhere real rather
- * than disappear with it:
+ * browsed somewhere else too - sessions in the chat list, projects in this switcher. Its actions
+ * were not duplicated anywhere, so they had to land somewhere real rather than disappear with it:
  *
  * | action | where it is now |
  * |---|---|
@@ -33,8 +32,8 @@ import type { ProjectEntry } from "./session-list.js";
  * | new project | `Add project…`, which already lived here |
  * | add checkout | `Add checkout…` in this menu, for an org project the user may write to |
  *
- * Merge and discard did **not** come here: they act on a worktree, and a worktree is an Explorer
- * root now, so they are on that root's context menu (`workbench/explorerActions.ts`).
+ * Merge and discard did **not** come here: they act on a worktree, not on a project, and
+ * `SessionHeader` offers both on the session that holds one.
  */
 export function ProjectSwitcher() {
   const { entries, active } = useChatListModel();

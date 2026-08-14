@@ -518,12 +518,17 @@ for (const mode of MODES) {
     /**
      * Move focus *out of the editor part*, which is what makes the selection inactive.
      *
-     * The Explorer tree, because it is the neighbour a reader actually clicks into and because it
-     * takes DOM focus for real - `page.keyboard`-driven blur or a click on a non-focusable div
-     * leaves VS Code's `editorFocus` context key set and the selection stays active, which would
-     * silently measure the same state twice.
+     * The project switcher, because it is a real `<button>` and takes DOM focus for real -
+     * `page.keyboard`-driven blur or a click on a non-focusable div leaves VS Code's `editorFocus`
+     * context key set and the selection stays active, which would silently measure the same state
+     * twice. It used to be an Explorer row, which is the neighbour a reader clicked into before
+     * the file tree was deleted (`workbench/views.tsx`).
+     *
+     * Escape closes the menu the click opened - which would otherwise sit over the editor in the
+     * crop below - and Radix returns focus to the trigger, so focus stays out of the editor.
      */
-    await page.locator(".explorer-folders-view .monaco-list-row").first().click();
+    await page.getByLabel("active project").click();
+    await page.keyboard.press("Escape");
     await expect(page.locator(".monaco-editor.focused")).toHaveCount(0);
     await expect(selection).toBeVisible();
     const unfocused = await washOverSurface(selection);

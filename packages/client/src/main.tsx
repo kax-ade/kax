@@ -15,8 +15,6 @@ import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
 import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
 import { reportWorkbenchProblem } from "./workbench/problems.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
-import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "./workbench/explorerActions.js";
-import { WorktreeDiscardConfirm } from "./workbench/WorktreeDiscardConfirm.js";
 import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/roots.js";
 import { buildChatListModel } from "./components/session-list.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
@@ -80,10 +78,10 @@ function currentScope(s: SessionState): ExplorerScope {
 /**
  * What the workbench reconciles against.
  *
- * The Explorer's roots come from **the selected project's worktrees**
- * (`workbench/roots.ts`), not from session cwds - a tree that appears and
- * disappears with agent activity is not a tree anyone can navigate, and one
- * holding every registered project is not the scope the rest of the window is
+ * The workspace roots come from **the selected project's worktrees**
+ * (`workbench/roots.ts`), not from session cwds - a folder list that appears and
+ * disappears with agent activity is not one anything can be resolved against, and
+ * one holding every registered project is not the scope the rest of the window is
  * on. Sessions are handed over twice, for two different jobs: `scope.sessions`
  * (the selected entry's) can contribute a root when no project claims their
  * directory, while **every** session cwd is registered with the `cadre://`
@@ -155,43 +153,12 @@ function workspaceSnapshot() {
 const workbench = import("./workbench/services.js");
 
 /**
- * Merge and discard, dispatched from the worktree root's Explorer context menu.
+ * Which open files are dirty, from the status the daemon already sends.
  *
- * The workbench module holds no store reference by design, so the two commands
- * are handed the controller rather than importing it.
- *
- * `discard` is reached only through the confirmation - `explorerActions.ts`
- * publishes the request and `WorktreeDiscardConfirm` (mounted below) renders it,
- * so this host method runs when the user has actually said yes.
- */
-setWorktreeActionHost({
-  merge: (worktreeId) => controller.mergeWorktree(worktreeId),
-  discard: (worktreeId) => controller.removeWorktree(worktreeId),
-});
-
-/**
- * Which Explorer roots are worktrees, and what may be done to them.
- *
- * `roots.ts` decides *what is shown*; `worktreeRootEntries` decides *what is
- * actionable*, and the two are deliberately computed from the same store
- * snapshot - and now from the same **scope** - so a menu can never offer to
- * merge a worktree the tree no longer holds.
- */
-function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
-  const s = store.getState();
-  return worktreeRootEntries({
-    projects: currentScope(s).projects,
-    worktrees: s.worktrees,
-    pathStyles: machinePathStyles(),
-  });
-}
-
-/**
- * Which files in the tree are dirty, from the status the daemon already sends.
- *
- * Scoped through `currentScope` like the roots and the worktree actions, so the tree cannot show a
- * badge for a checkout it is not showing. The status itself is per worktree (`worktreeFiles`) and
- * relative to that worktree's root - `worktreeFileDecorations` is where the two are joined.
+ * Scoped through `currentScope` like the roots, so a badge cannot appear for a checkout this
+ * window is not showing. The status itself is per worktree (`worktreeFiles`) and relative to that
+ * worktree's root - `worktreeFileDecorations` is where the two are joined. There is no file tree
+ * any more; these land on editor tabs.
  */
 function publishFileDecorations(): void {
   const s = store.getState();
@@ -330,7 +297,7 @@ function retryWorkbench(): void {
 }
 
 /**
- * Keep the Explorer's roots in step with the registered projects, their
+ * Keep the workspace's roots in step with the registered projects, their
  * worktrees, and any session running outside all of them.
  *
  * The workspace *identity* is a constant (see `WORKSPACE_CONFIG_URI`), so this
@@ -340,7 +307,7 @@ function retryWorkbench(): void {
  * The signature covers the **labels** as well as the paths: a worktree list
  * arriving after its project turns `cadre` into `cadre (main)` at the same URI,
  * and a signature made of paths alone would call that "no change" and leave the
- * stale name on screen forever.
+ * stale name on the folder forever.
  */
 function rootSignature(): string {
   const { roots, sessions } = workspaceSnapshot();
@@ -364,19 +331,13 @@ function rootSignature(): string {
  * calls - and remembering it as applied would make that state permanent; leaving
  * it unrecorded means the next store change recomputes the diff against what the
  * workspace actually holds and finishes the job.
- *
- * The worktree action set is published unconditionally, before the guard: it is a
- * plain assignment with no service call behind it, and gating it on the same
- * signature would leave the context keys stale whenever a sync failed.
  */
 let syncedRoots: string | undefined;
 let syncingRoots = false;
 store.subscribe(() => {
-  setWorktreeRoots(currentWorktreeRoots());
-  // Unconditionally, before the guard, for the same reason as the worktree actions: it is a plain
-  // publish with no service call behind it, it diffs itself and stays silent when nothing changed,
-  // and the roots signature would not notice a file's status changing inside an unchanged tree -
-  // which is exactly when a badge has to appear.
+  // Unconditionally, before the guard: it is a plain publish with no service call behind it, it
+  // diffs itself and stays silent when nothing changed, and the roots signature would not notice a
+  // file's status changing inside an unchanged root - which is exactly when a badge has to appear.
   publishFileDecorations();
   if (syncingRoots) return;
   const signature = rootSignature();
@@ -384,7 +345,7 @@ store.subscribe(() => {
   syncingRoots = true;
   // The workbench may still be starting; awaiting it here rather than gating the subscription
   // keeps the very first root set from being dropped on the floor. `catch` is not optional: a
-  // failed start that left `syncingRoots` true would stop the Explorer updating for good.
+  // failed start that left `syncingRoots` true would stop the roots updating for good.
   void workbenchReady
     .then((services) => services.syncWorkspaceRoots())
     .catch(() => false)
@@ -423,13 +384,6 @@ function renderApp(): void {
             */}
             <LocalDaemonProvider daemon={platform.localDaemon} onRunning={() => void controller.connect()}>
               <App key={appGeneration} />
-              {/*
-                Outside `App`, and therefore outside the remount `retryWorkbench` performs: the
-                Explorer command that raises this prompt is registered once per page, so a prompt
-                unmounted by a remount would be a discard nobody could answer and nobody could
-                dismiss.
-              */}
-              <WorktreeDiscardConfirm />
             </LocalDaemonProvider>
           </AppProvider>
         </PlatformProvider>
