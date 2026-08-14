@@ -10,7 +10,7 @@ import type { HealthProbe } from "./health.js";
 import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
-import { RelayAuth } from "./auth.js";
+import { createJwksResolver, RelayAuth } from "./auth.js";
 import { attachLive, RELAY_SOCKET_OPTIONS } from "./live.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
@@ -53,7 +53,26 @@ if (config.archive) {
     archive = undefined;
   }
 }
-const auth = new RelayAuth(new TextEncoder().encode(config.jwtSecret), config.accessTokenTtlSeconds);
+// Verification of tokens the relay did not mint (architecture §4.1). With no JWKS URL
+// configured this is exactly the HS256-only verifier the relay has always been: the
+// asymmetric path is not constructed, so there is nothing for an EdDSA-labelled token to
+// reach. Configured, it opens a second pinned path while HS256 keeps working, which is the
+// order that avoids rejecting every token the moment `cadre-api` starts signing.
+const jwks = config.tokens.jwksUrl ? createJwksResolver({ url: config.tokens.jwksUrl }) : undefined;
+// (the `undefined` is challengeTtlMs, left at the class default)
+const auth = new RelayAuth(new TextEncoder().encode(config.jwtSecret), config.accessTokenTtlSeconds, undefined, {
+  jwks,
+  issuer: config.tokens.issuer,
+  userAudience: config.tokens.userAudience,
+  machineAudience: config.tokens.uplinkAudience,
+  acceptHs256: config.tokens.acceptHs256,
+});
+if (jwks) {
+  console.log(
+    `[relay] EdDSA token verification enabled (jwks=${config.tokens.jwksUrl}, iss=${config.tokens.issuer}, ` +
+      `hs256=${config.tokens.acceptHs256 ? "accepted" : "retired"})`,
+  );
+}
 const email: EmailTransport = config.emailTransport === "smtp"
   ? new SmtpEmailTransport({ url: config.smtpUrl, from: config.emailFrom })
   : new ConsoleEmailTransport();

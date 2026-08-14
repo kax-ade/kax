@@ -1,5 +1,8 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
+// The audience names live with the verifier that pins them, so a default cannot drift
+// between the two files.
+import { DEFAULT_TOKEN_AUDIENCE, DEFAULT_UPLINK_AUDIENCE } from "./auth.js";
 
 /**
  * Relay configuration, resolved from the environment once at startup (issue #4).
@@ -40,6 +43,28 @@ export interface IceConfig {
   turnTtlSeconds?: number;
 }
 
+/**
+ * How the relay verifies the tokens it is handed (go-services-migration architecture §4.1).
+ *
+ * Every field is optional in the environment and the whole group is dormant by default:
+ * with no `CADRE_API_JWKS_URL` the relay verifies exactly the HS256 tokens it mints, which
+ * is today's behaviour and the only behaviour available until `cadre-api` exists to sign
+ * anything. Setting the URL opens a *second*, separately pinned verification path; it does
+ * not change the first one.
+ */
+export interface TokenVerificationConfig {
+  /** `cadre-api`'s JWKS endpoint. Absent disables EdDSA verification entirely. */
+  jwksUrl?: string;
+  /** Expected `iss` on EdDSA tokens. Required whenever `jwksUrl` is set. */
+  issuer?: string;
+  /** Expected `aud` for user tokens. */
+  userAudience: string;
+  /** Expected `aud` for machine tokens - deliberately not the user audience. */
+  uplinkAudience: string;
+  /** Whether the relay's own symmetric tokens are still accepted. */
+  acceptHs256: boolean;
+}
+
 export interface RelayConfig {
   port: number;
   jwtSecret: string;
@@ -75,6 +100,7 @@ export interface RelayConfig {
   smtpUrl?: string;
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
+  tokens: TokenVerificationConfig;
   bootstrapAdminPublicKey?: string;
   ice: IceConfig;
   archive?: ArchiveConfig;
@@ -122,6 +148,8 @@ const BASE64_ED25519_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
  * which proxy-addr treats as "trust every hop".
  */
 const MAX_TRUST_PROXY_HOPS = 10;
+/** Hosts a plaintext JWKS fetch cannot be intercepted on. `URL` keeps IPv6 brackets. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * Compose expands an unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose
@@ -166,6 +194,17 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
       return fallback;
     }
     return value;
+  };
+
+  const boolean = (name: string, fallback: boolean): boolean => {
+    const raw = read(env, name);
+    if (raw === undefined) return fallback;
+    const normalized = raw.trim().toLowerCase();
+    if (normalized !== "true" && normalized !== "false") {
+      problems.push(`${name}="${raw}" must be "true" or "false"`);
+      return fallback;
+    }
+    return normalized === "true";
   };
 
   /**
@@ -299,6 +338,76 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
   const port = integer("PORT", DEFAULT_PORT, { max: 65535 });
   const accessTokenTtlSeconds = integer("ACCESS_TOKEN_TTL", DEFAULT_ACCESS_TOKEN_TTL);
   const refreshTokenTtlSeconds = integer("REFRESH_TOKEN_TTL", DEFAULT_REFRESH_TOKEN_TTL);
+
+  // --- token verification (architecture §4.1) ----------------------------------------
+
+  // Dormant as a group. Unset, all of this resolves to "verify the HS256 tokens the relay
+  // mints", which is what the relay did before `cadre-api` was on the horizon - so a
+  // deployment that never sets these variables cannot be affected by them.
+  const jwksUrl = read(env, "CADRE_API_JWKS_URL")?.trim();
+  const apiIssuer = read(env, "CADRE_API_ISSUER")?.trim();
+  if (jwksUrl !== undefined) {
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(jwksUrl);
+    } catch {
+      problems.push(
+        `CADRE_API_JWKS_URL="${jwksUrl}" is not an absolute URL ` +
+          "(e.g. https://api.example/.well-known/jwks.json)",
+      );
+    }
+    if (parsed) {
+      // Stricter than the shared `url()` check above, and deliberately so: this endpoint is
+      // a trust anchor. Fetched over plaintext, anyone on the path substitutes their own
+      // signing key and mints whatever principal they like, and no other check in this file
+      // would notice. http is therefore allowed only where there is no path to be on.
+      // `hostname` is already lower-cased and, for http(s), never empty - `new URL("https://")`
+      // and `new URL("https://:8080/")` both throw, so the "names no host" check the other
+      // URL variables need has nothing to catch here (measured, not assumed).
+      const loopback = LOOPBACK_HOSTS.has(parsed.hostname);
+      if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+        problems.push(
+          `CADRE_API_JWKS_URL="${jwksUrl}" must use https:// (http:// is allowed only for ` +
+            "localhost/127.0.0.1): the JWKS endpoint is the trust anchor for every token the relay accepts",
+        );
+      }
+      // A JWKS is public by definition, so credentials in the URL buy nothing - and they
+      // are copied into the startup log line and into every error that quotes the URL.
+      if (parsed.username.length > 0 || parsed.password.length > 0) {
+        problems.push(
+          "CADRE_API_JWKS_URL must not carry credentials in the URL: a JWKS is public, and " +
+            "the URL is written to the relay's log at startup",
+        );
+      }
+    }
+    // Without a pinned issuer the relay would accept any token signed by any key that key
+    // set happens to publish, for any issuer that ever borrows the endpoint.
+    if (apiIssuer === undefined) {
+      problems.push(
+        'CADRE_API_ISSUER is required when CADRE_API_JWKS_URL is set (the expected "iss", e.g. "cadre-api"); ' +
+          "without it the issuer is unpinned",
+      );
+    }
+  }
+
+  const userAudience = read(env, "RELAY_TOKEN_AUDIENCE")?.trim() ?? DEFAULT_TOKEN_AUDIENCE;
+  const uplinkAudience = read(env, "RELAY_UPLINK_AUDIENCE")?.trim() ?? DEFAULT_UPLINK_AUDIENCE;
+  if (userAudience === uplinkAudience) {
+    // The separation is the whole point: a machine credential carrying the user audience
+    // is accepted by every route that only checks "is this audience mine".
+    problems.push(
+      `RELAY_UPLINK_AUDIENCE="${uplinkAudience}" must differ from RELAY_TOKEN_AUDIENCE; machine ` +
+        "tokens carry a separate audience so user-facing routes reject them by default",
+    );
+  }
+
+  const acceptHs256 = boolean("RELAY_ACCEPT_HS256", true);
+  if (!acceptHs256 && jwksUrl === undefined) {
+    problems.push(
+      "RELAY_ACCEPT_HS256=false requires CADRE_API_JWKS_URL: with the symmetric path retired " +
+        "and no key set to verify EdDSA against, the relay would accept no token at all",
+    );
+  }
 
   // --- email: mode-conditional -------------------------------------------------------
 
@@ -444,6 +553,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     smtpUrl,
     accessTokenTtlSeconds,
     refreshTokenTtlSeconds,
+    tokens: { jwksUrl, issuer: apiIssuer, userAudience, uplinkAudience, acceptHs256 },
     bootstrapAdminPublicKey,
     ice: { stunUrl, turnUrl, turnTlsUrl, turnSecret, turnTtlSeconds },
     archive: archiveConfigured
