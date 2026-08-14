@@ -1,6 +1,6 @@
 import type { EventEmitter } from "node:events";
-import { RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent } from "@cadre/protocol";
-import { type Server } from "socket.io";
+import { MAX_RELAY_SOCKET_MESSAGE_BYTES, RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent } from "@cadre/protocol";
+import { type Server, type ServerOptions } from "socket.io";
 import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
@@ -21,6 +21,22 @@ export type LiveDeps = {
   touchIntervalMs?: number;
   /** F1: operator-visible warning sink for fenced uplinks. */
   log?: (line: string) => void;
+};
+
+/**
+ * The options every relay socket.io server is constructed with (§7.13).
+ *
+ * One object rather than an option list at the construction site, because the construction site is
+ * not the only one that matters: `server.ts` builds the production server, and each socket test
+ * builds its own. A ceiling written only in `server.ts` is a ceiling no test exercises, which is
+ * exactly how `maxHttpBufferSize` came to be unset here in the first place — nothing failed when
+ * nobody chose it.
+ *
+ * See {@link MAX_RELAY_SOCKET_MESSAGE_BYTES} for why the ceiling is the number it is.
+ */
+export const RELAY_SOCKET_OPTIONS: Partial<ServerOptions> = {
+  transports: ["websocket", "polling"],
+  maxHttpBufferSize: MAX_RELAY_SOCKET_MESSAGE_BYTES,
 };
 
 const sessionBelongsToMachine = (session: RegistrySession, machineId: string): boolean =>

@@ -52,6 +52,19 @@ import { decodeBinaryFrame, encodeBinaryFrame, toBinaryEnvelope, type BinaryFram
  * strings in the schema, so {@link chunkBinaryFrame} recomputes the budget from the carrier header
  * it actually built and shrinks the chunk when the routing scope is unusually large. Sizing every
  * chunk at 128 KiB regardless would have turned one oversized send into several oversized sends.
+ *
+ * ## The socket floor obeys the same number (§7.13)
+ *
+ * Measured on the data channel, but **adopted as the ceiling for both paths**. The floor has one of
+ * its own — socket.io's `maxHttpBufferSize`, now `MAX_RELAY_SOCKET_MESSAGE_BYTES` — and leaving the
+ * two apart meant an `fs.readFile` frame crossed P2P and killed the socket it fell back to. So a
+ * frame is measured *before* a path is chosen and split if it is over this number, whether it is
+ * about to take the channel or the socket. One ceiling has two consequences worth stating:
+ *
+ * - A transfer that starts on the channel and finishes on the floor (or the reverse) is made of
+ *   chunks every hop can carry, so a mid-transfer path change costs nothing.
+ * - `MAX_RELAY_SOCKET_MESSAGE_BYTES` only has to cover the frames chunking cannot split — a text
+ *   command or event — rather than the bulk ones, which is why it did not have to grow.
  */
 export const MAX_DATACHANNEL_MESSAGE_BYTES = 262_144;
 
@@ -103,11 +116,60 @@ export function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-/** Whether a wire string is too large for one data-channel message. */
-export function exceedsDataChannelLimit(value: string, limit = MAX_DATACHANNEL_MESSAGE_BYTES): boolean {
+/** Whether a wire string is too large for one message on the path with this `limit`. */
+export function exceedsMessageLimit(value: string, limit = MAX_DATACHANNEL_MESSAGE_BYTES): boolean {
   if (value.length > limit) return true;      // >= 1 byte per character
   if (value.length * 3 <= limit) return false; // <= 3 bytes per character
   return utf8ByteLength(value) > limit;
+}
+
+/**
+ * The most a JSON string can cost per source character: `JSON.stringify` renders a control
+ * character, or a lone surrogate, as a six-byte \uXXXX escape. Every unescaped alternative is
+ * cheaper - at most 3 UTF-8 bytes for a BMP character, and 4 for a surrogate *pair*, which is two
+ * characters.
+ */
+const MAX_JSON_BYTES_PER_CHAR = 6;
+
+/**
+ * The `relay.frame` skeleton with every field present and all values empty:
+ * `{"type":"relay.frame","scope":"session","machineId":"","sessionId":"","senderUserId":"",`
+ * `"targetUserId":"","nonce":"","ciphertext":""}`. Asserted against the real thing in the tests, so
+ * it cannot drift as fields are added.
+ */
+const RELAY_FRAME_SKELETON_BYTES = 160;
+
+/** The routing strings a `RelayFrame` carries in clear, for {@link frameMayExceed}. */
+export interface SealedFrameShape {
+  ciphertext: string;
+  nonce: string;
+  machineId: string;
+  sessionId?: string;
+  targetUserId?: string;
+}
+
+/**
+ * Could the serialized `relay.frame` for this sealed payload exceed `limit`?
+ *
+ * **A genuine upper bound, not an estimate**, and that is the whole requirement: `false` has to
+ * mean "certainly under", because a sender that trusts a `false` skips the measurement and emits.
+ * `ciphertext` and `nonce` are this process's own base64 from `secretboxSeal`, so they are one
+ * ASCII byte per character and need no escaping; the routing ids are unbounded strings from the
+ * schema, so they are charged at the worst {@link MAX_JSON_BYTES_PER_CHAR} a JSON encoder can
+ * spend. A frame that answers `false` here cannot be over `limit` however hostile its metadata.
+ *
+ * **What it buys.** Since §7.13 a frame is measured before a path is chosen, so the ordinary case —
+ * an ordinary-sized event with no data channel open — would otherwise pay a `JSON.stringify` of the
+ * whole frame purely to learn that it is small, and then pay it again inside socket.io. At PTY
+ * output rates that is the serialization bill twice per frame. Answering `true` too readily costs
+ * only that one `JSON.stringify`, which then finds nothing; the bound is therefore deliberately
+ * loose in the safe direction and exact in the unsafe one.
+ */
+export function frameMayExceed(frame: SealedFrameShape, limit = MAX_DATACHANNEL_MESSAGE_BYTES): boolean {
+  const routing = frame.machineId.length + (frame.sessionId?.length ?? 0) + (frame.targetUserId?.length ?? 0);
+  const bound = frame.ciphertext.length + frame.nonce.length
+    + routing * MAX_JSON_BYTES_PER_CHAR + RELAY_FRAME_SKELETON_BYTES;
+  return bound > limit;
 }
 
 /** True for a frame this module produced. Senders use it to refuse to chunk a chunk. */

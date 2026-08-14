@@ -11,7 +11,7 @@ import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
 import { RelayAuth } from "./auth.js";
-import { attachLive } from "./live.js";
+import { attachLive, RELAY_SOCKET_OPTIONS } from "./live.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
@@ -102,7 +102,7 @@ const app = await buildApp({
 });
 
 await app.ready();
-const io = new Server(app.server, { transports: ["websocket", "polling"] });
+const io = new Server(app.server, RELAY_SOCKET_OPTIONS);
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
 attachLive(io, { store, auth, online, advertisements, presence, shareEvents, orgEvents });
 

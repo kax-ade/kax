@@ -4,7 +4,7 @@ import { generateSymmetricKey, secretboxOpen, secretboxSeal } from "@cadre/crypt
 import type { SignalMessage } from "@cadre/protocol";
 import { fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
 import {
-  BinaryChunkReassembler, MAX_DATACHANNEL_MESSAGE_BYTES, chunkBinaryFrame, exceedsDataChannelLimit,
+  BinaryChunkReassembler, MAX_DATACHANNEL_MESSAGE_BYTES, chunkBinaryFrame, exceedsMessageLimit,
 } from "./chunking.js";
 import { WebRTCDataPath } from "./data-path.js";
 import { createNodePeer } from "./node-peer.js";
@@ -223,7 +223,7 @@ describe("WebRTC loopback, oversized payloads (real node-datachannel)", () => {
     try {
       // The gap this closes: one message is refused by SCTP outright.
       const whole = seal(key, "m-chunk", toBinaryEnvelope(HEADER, payload));
-      expect(exceedsDataChannelLimit(whole)).toBe(true);
+      expect(exceedsMessageLimit(whole)).toBe(true);
       const peer = (pair.offerer as unknown as { peer: { send(data: string): void } }).peer;
       expect(() => peer.send(whole)).toThrow(/Message size exceeds limit/);
 
@@ -232,7 +232,7 @@ describe("WebRTC loopback, oversized payloads (real node-datachannel)", () => {
       expect(chunks!.length).toBeGreaterThan(4);
       for (const chunk of chunks!) {
         const wire = seal(key, "m-chunk", chunk);
-        expect(exceedsDataChannelLimit(wire)).toBe(false);
+        expect(exceedsMessageLimit(wire)).toBe(false);
         pair.offerer.send(wire);
       }
 

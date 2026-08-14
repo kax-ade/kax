@@ -216,6 +216,57 @@ export const UplinkSessionRemoved = z.object({ type: z.literal("uplink.session.r
 export type UplinkSessionRemoved = z.infer<typeof UplinkSessionRemoved>;
 
 // ---- E2E forwarding (0b) ----
+
+/**
+ * The largest message the relay's socket.io server will accept, in bytes (§7.13).
+ *
+ * **Set explicitly because the default is not a decision.** socket.io's own default is `1e6`, and
+ * inheriting it is how the relay came to refuse the traffic it exists to carry: a 1 MiB
+ * `fs.readFile` frame is ~1.86 MB by the time it is base64'd into a binary envelope, sealed, and
+ * base64'd again as {@link RelayFrame}`.ciphertext`. socket.io does not drop an oversized packet —
+ * engine.io hands `maxHttpBufferSize` to `ws` as `maxPayload`, and `ws` answers an over-limit
+ * message by **closing the connection** (RFC 6455 code 1009). On the relay one socket carries every
+ * session a client or a daemon has open, so a single oversized frame took all of them down.
+ *
+ * **1 MiB, and deliberately not more.** Bulk payloads no longer need a large ceiling: a frame over
+ * the per-message limit both transports share (`MAX_DATACHANNEL_MESSAGE_BYTES`, 256 KiB) is split
+ * into `transport.chunk` carriers before a path is chosen, so what reaches this socket is at most a
+ * ~256 KiB chunk. The number therefore only has to cover the frames that *cannot* be split, and the
+ * largest of those the daemon can produce is a PTY snapshot of the 256 KiB output ring — ~466 KB
+ * once base64'd, sealed and base64'd again, i.e. under half of this.
+ *
+ * **1 MiB, derived from two floors rather than chosen for roominess.** It must clear the largest
+ * frame chunking *cannot* split — a PTY snapshot of the 256 KiB output ring, ~466 KB once base64'd,
+ * sealed and base64'd again — and it must not fall below `1e6`, or traffic that works today would
+ * start being refused. 1 MiB is the smallest round number above both. It is not raised further
+ * because `ws` accumulates a message's fragments in memory *before* applying the ceiling, so on a
+ * multi-tenant relay this number is multiplied by the socket count: it is `sockets x 1 MiB` of
+ * attacker-reachable buffer. Chunking is what makes bulk transfers work, not a bigger buffer.
+ */
+export const MAX_RELAY_SOCKET_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * What socket.io's own framing costs on top of the frame a sender serializes.
+ *
+ * `maxHttpBufferSize` is applied to the **encoded engine.io packet**, not to the payload a caller
+ * emits: `socket.emit("frame", frame)` goes on the wire as `42["frame",<frame>]` — engine.io's
+ * MESSAGE type, socket.io's EVENT type, the event name and the argument array. Twelve bytes for
+ * this event today; 64 is a deliberate over-provision, covering a longer event name, a namespace
+ * prefix and an ack id, none of which this path uses.
+ *
+ * Without the reserve a sender that measured its own frame against the ceiling would pass a frame
+ * twelve bytes under it and still be disconnected — the exact failure this is all about, moved to
+ * a narrower window rather than removed.
+ */
+export const SOCKET_IO_ENVELOPE_BYTES = 64;
+
+/**
+ * The budget a sender may spend on one serialized `RelayFrame`. **This is the number a sender
+ * checks**, not {@link MAX_RELAY_SOCKET_MESSAGE_BYTES}, which is what the server enforces against
+ * the framed packet.
+ */
+export const MAX_RELAY_FRAME_BYTES = MAX_RELAY_SOCKET_MESSAGE_BYTES - SOCKET_IO_ENVELOPE_BYTES;
+
 export const FrameScope = z.enum(["machine", "session"]);
 export type FrameScope = z.infer<typeof FrameScope>;
 
