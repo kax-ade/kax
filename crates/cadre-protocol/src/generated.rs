@@ -103,11 +103,11 @@ pub struct ArchiveContentsResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveCreateRequest {
-    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<String>,
     #[serde(rename = "ownerUserId")]
     pub owner_user_id: String,
-    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub parent_session_id: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: String,
@@ -121,7 +121,7 @@ pub struct ArchiveCreateRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveForkRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
     #[serde(rename = "newSessionId")]
     pub new_session_id: String,
@@ -152,7 +152,7 @@ pub struct ArchiveInfo {
     #[serde(rename = "currentKeyId", default = "default_archive_info_current_key_id")]
     pub current_key_id: f64,
     pub id: String,
-    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<String>,
     #[serde(rename = "orgRecoveryPublicKey", deserialize_with = "crate::serde_support::required_nullable")]
     pub org_recovery_public_key: Option<String>,
@@ -160,7 +160,7 @@ pub struct ArchiveInfo {
     pub owner_recovery_public_key: Option<String>,
     #[serde(rename = "ownerUserId")]
     pub owner_user_id: String,
-    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub parent_session_id: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: String,
@@ -180,7 +180,7 @@ pub struct ArchiveInfo {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveKeyWrapPostRequest {
     pub boxed: String,
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     #[serde(rename = "keyId", default = "default_archive_key_wrap_post_request_key_id")]
     pub key_id: i64,
@@ -188,7 +188,7 @@ pub struct ArchiveKeyWrapPostRequest {
     pub recipient: ArchiveKeyWrapRecipientSchema,
     #[serde(rename = "senderPublicKey")]
     pub sender_public_key: String,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -206,13 +206,13 @@ pub enum ArchiveKeyWrapRecipientSchema {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveRotateKeyRequest {
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
-    #[serde(rename = "operationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "operationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub operation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reason: Option<String>,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -230,10 +230,10 @@ pub struct ArchiveRotateKeyResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveStatusPatch {
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     pub status: ArchiveStatusSchema,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -391,7 +391,7 @@ pub struct AuthKeyCreateRequest {
     pub name: String,
     #[serde(default = "default_auth_key_create_request_role")]
     pub role: AuthKeyRole,
-    #[serde(rename = "ttlSeconds", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "ttlSeconds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub ttl_seconds: Option<i64>,
 }
 
@@ -491,25 +491,25 @@ impl BinaryEnvelope {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BinaryFrameHeader {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cols: Option<i64>,
-    #[serde(rename = "contentType", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "contentType", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub content_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub r#final: Option<bool>,
-    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<MachineId>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub seq: Option<i64>,
-    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub session_id: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub truncated: Option<bool>,
     pub r#type: String,
 }
@@ -534,16 +534,16 @@ pub struct BindingChangedData {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BindingSpec {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cols: Option<SharedCols>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mcp: Option<Vec<String>>,
     pub mode: SessionMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedCols>,
     pub vendor: Vendor,
 }
@@ -553,7 +553,7 @@ pub struct BindingSpec {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CheckoutCreateRequest {
-    #[serde(rename = "daemonProjectId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "daemonProjectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub daemon_project_id: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -565,13 +565,13 @@ pub struct CheckoutCreateRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChunkConfirmRequest {
-    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     pub nonce: String,
     pub size: i64,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -593,12 +593,12 @@ pub struct ChunkInfo {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChunkRegisterRequest {
-    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     pub index: i64,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -898,9 +898,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClientHello {
     pub name: DisplayName,
-    #[serde(rename = "protocolVersion", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "protocolVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub protocol_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub token: Option<String>,
     pub r#type: String,
     #[serde(rename = "userId")]
@@ -929,7 +929,7 @@ pub struct DaemonBindingInfo {
     pub machine_id: MachineId,
     #[serde(rename = "relayUrl")]
     pub relay_url: String,
-    #[serde(rename = "workspaceId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "workspaceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub workspace_id: Option<String>,
 }
 
@@ -1154,7 +1154,7 @@ impl DaemonInfoCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DaemonInfoResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapters: Option<MachineCapabilitiesField>,
     pub bindings: Vec<DaemonBindingInfo>,
     #[serde(rename = "cadreVersion")]
@@ -1176,7 +1176,7 @@ pub struct DaemonInfoResult {
     #[serde(rename = "stateDir")]
     pub state_dir: String,
     pub r#type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub unavailable: Option<Vec<VendorUnavailable>>,
     pub url: String,
 }
@@ -1224,7 +1224,7 @@ impl DaemonProtocolMismatch {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DaemonShutdownAck {
     pub accepted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reason: Option<String>,
     pub r#type: String,
 }
@@ -1287,7 +1287,7 @@ impl DeviceAuthPollExpired {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceAuthPollOk {
-    #[serde(rename = "deviceId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "deviceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub device_id: Option<String>,
     #[serde(rename = "refreshToken")]
     pub refresh_token: String,
@@ -1384,7 +1384,7 @@ impl<'de> serde::Deserialize<'de> for DeviceAuthPollResponse {
 pub struct DeviceAuthStartRequest {
     #[serde(rename = "deviceKind")]
     pub device_kind: DeviceKind,
-    #[serde(rename = "devicePublicKey", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "devicePublicKey", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub device_public_key: Option<String>,
 }
 
@@ -1480,7 +1480,7 @@ pub struct EnrollMachineWithKeyResponse {
     pub machine_id: MachineId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
     pub membership: Option<Option<EnrollMachineWithKeyResponseMembership>>,
-    #[serde(rename = "ownerUserId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "ownerUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub owner_user_id: Option<UserId>,
     pub role: WorkspaceRole,
     #[serde(rename = "workspaceId")]
@@ -1581,7 +1581,7 @@ pub struct FsDeleteCmd {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub recursive: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
@@ -1598,9 +1598,9 @@ impl FsDeleteCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsDeleteResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -1622,11 +1622,11 @@ impl FsDeleteResult {
 pub struct FsEntry {
     #[serde(rename = "isDir")]
     pub is_dir: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mtime: Option<f64>,
     pub name: String,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub size: Option<f64>,
 }
 
@@ -1636,14 +1636,14 @@ pub struct FsEntry {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsError {
     pub code: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub denied: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub errno: Option<i64>,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub syscall: Option<String>,
 }
 
@@ -1657,7 +1657,7 @@ pub struct FsListDirCmd {
     pub path: String,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub stat: Option<bool>,
     pub r#type: String,
 }
@@ -1673,9 +1673,9 @@ impl FsListDirCmd {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsListDirResult {
     pub entries: Vec<FsEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -1684,7 +1684,7 @@ pub struct FsListDirResult {
     pub path: String,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub truncated: Option<bool>,
     pub r#type: String,
 }
@@ -1702,7 +1702,7 @@ pub struct FsMkdirCmd {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub recursive: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
@@ -1719,9 +1719,9 @@ impl FsMkdirCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsMkdirResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -1759,17 +1759,17 @@ impl FsReadFileCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsReadFileResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub bytes: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub chunks: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mtime: Option<f64>,
     pub path: String,
     #[serde(rename = "requestId")]
@@ -1790,7 +1790,7 @@ pub struct FsRenameCmd {
     pub from: String,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub overwrite: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
@@ -1808,9 +1808,9 @@ impl FsRenameCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsRenameResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     pub from: String,
     #[serde(rename = "machineId")]
@@ -1831,9 +1831,9 @@ impl FsRenameResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsRoot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub kind: Option<String>,
     pub name: String,
     pub path: String,
@@ -1861,9 +1861,9 @@ impl FsRootsCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsRootsResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     pub home: String,
     #[serde(rename = "machineId")]
@@ -1871,7 +1871,7 @@ pub struct FsRootsResult {
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub roots: Vec<FsRoot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub scoped: Option<bool>,
     pub separator: String,
     pub r#type: String,
@@ -1887,13 +1887,13 @@ impl FsRootsResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsStat {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub ctime: Option<f64>,
     #[serde(rename = "isDir")]
     pub is_dir: bool,
-    #[serde(rename = "isSymlink", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "isSymlink", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub is_symlink: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mtime: Option<f64>,
     pub size: f64,
 }
@@ -1921,16 +1921,16 @@ impl FsStatCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsStatResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub path: String,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub stat: Option<FsStat>,
     pub r#type: String,
 }
@@ -1945,13 +1945,13 @@ impl FsStatResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsWriteFileCmd {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub bytes: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub create: Option<bool>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub overwrite: Option<bool>,
     pub path: String,
     #[serde(rename = "requestId")]
@@ -1969,15 +1969,15 @@ impl FsWriteFileCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FsWriteFileResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub bytes: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error: Option<String>,
-    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub error_detail: Option<FsError>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mtime: Option<f64>,
     pub path: String,
     #[serde(rename = "requestId")]
@@ -1995,10 +1995,10 @@ impl FsWriteFileResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IceServer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub credential: Option<String>,
     pub urls: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub username: Option<String>,
 }
 
@@ -2059,7 +2059,7 @@ pub struct KeyGrant {
     pub boxed_key: String,
     #[serde(rename = "granteeUserId")]
     pub grantee_user_id: UserId,
-    #[serde(rename = "keyId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "keyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub key_id: Option<i64>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
@@ -2067,7 +2067,7 @@ pub struct KeyGrant {
     pub scope: FrameScope,
     #[serde(rename = "senderPublicKey")]
     pub sender_public_key: String,
-    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub session_id: Option<SessionId>,
 }
 
@@ -2158,7 +2158,7 @@ pub type MachineId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineInfo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapters: Option<MachineCapabilitiesField>,
     #[serde(default = "default_machine_info_capabilities")]
     pub capabilities: Vec<Vendor>,
@@ -2261,7 +2261,7 @@ impl<'de> serde::Deserialize<'de> for McpServerConfig {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct McpServerConfigSseHttp {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub headers: Option<std::collections::BTreeMap<String, String>>,
     pub r#type: McpServerConfigSseHttpType,
     pub url: String,
@@ -2281,12 +2281,12 @@ pub enum McpServerConfigSseHttpType {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct McpServerConfigStdio {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub args: Option<Vec<String>>,
     pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub r#type: Option<String>,
 }
 
@@ -2319,9 +2319,9 @@ pub struct OrgCheckoutInfo {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrgEvent {
     pub change: OrgEventChange,
-    #[serde(rename = "checkoutId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "checkoutId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub checkout_id: Option<String>,
-    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<String>,
     pub r#type: String,
     #[serde(rename = "workspaceId")]
@@ -2435,7 +2435,7 @@ pub struct OrgRecoveryShareInfo {
     pub admin_device_id: String,
     pub id: String,
     pub nonce: String,
-    #[serde(rename = "orgRecoveryPublicKey", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "orgRecoveryPublicKey", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub org_recovery_public_key: Option<String>,
     #[serde(rename = "sealedShare")]
     pub sealed_share: String,
@@ -2553,11 +2553,11 @@ impl Presence {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PresenceViewer {
     pub name: DisplayName,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub role: Option<Role>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub verified: Option<bool>,
 }
 
@@ -2578,7 +2578,7 @@ pub struct ProjectAddCmd {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub path: String,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
 }
@@ -2596,7 +2596,7 @@ pub type ProjectId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectInfo {
-    #[serde(rename = "defaultRef", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "defaultRef", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub default_ref: Option<String>,
     #[serde(default = "default_project_info_health")]
     pub health: VcsHealth,
@@ -2616,7 +2616,7 @@ pub struct ProjectInfo {
 pub struct ProjectLifecycle {
     pub change: ProjectLifecycleChange,
     pub project: ProjectInfo,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
 }
@@ -2715,7 +2715,7 @@ impl PtyActivity {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PtyAttach {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub binary: Option<bool>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
@@ -2864,19 +2864,19 @@ impl<'de> serde::Deserialize<'de> for PtyTarget {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RebindTarget {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cols: Option<SharedCols>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
-    #[serde(rename = "mcpServers", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "mcpServers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mcp_servers: Option<std::collections::BTreeMap<String, McpServerConfig>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mode: Option<SessionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedCols>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vendor: Option<Vendor>,
 }
 
@@ -3261,11 +3261,11 @@ pub struct RelayFrame {
     pub machine_id: MachineId,
     pub nonce: String,
     pub scope: FrameScope,
-    #[serde(rename = "senderUserId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "senderUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub sender_user_id: Option<UserId>,
-    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub session_id: Option<SessionId>,
-    #[serde(rename = "targetUserId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "targetUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub target_user_id: Option<UserId>,
     pub r#type: String,
 }
@@ -3299,9 +3299,9 @@ impl RelayViewerLeft {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RequestCancel {
-    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<MachineId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reason: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
@@ -3318,10 +3318,10 @@ impl RequestCancel {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RequestCancelled {
-    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub machine_id: Option<MachineId>,
     pub outcome: RequestCancelledOutcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reason: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
@@ -3460,7 +3460,7 @@ impl SessionDetach {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionEvent {
     pub event: SessionEventEvent,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub seq: i64,
     #[serde(rename = "sessionId")]
@@ -3479,7 +3479,7 @@ impl SessionEvent {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionEventEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub data: Option<serde_json::Value>,
     pub kind: EventKind,
 }
@@ -3491,7 +3491,7 @@ pub struct SessionEventEvent {
 pub struct SessionForkEvent {
     #[serde(rename = "archiveSessionId")]
     pub archive_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
     #[serde(rename = "newSessionId")]
     pub new_session_id: String,
@@ -3567,7 +3567,7 @@ impl SessionLeave {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionLifecycle {
     pub change: SessionLifecycleChange,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
@@ -3637,14 +3637,14 @@ pub enum SessionMode {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionOccupant {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub detail: Option<String>,
     pub kind: SessionOccupantKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub pid: Option<i64>,
-    #[serde(rename = "procStart", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "procStart", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub proc_start: Option<String>,
 }
 
@@ -3735,15 +3735,15 @@ impl SessionSetModel {
 pub struct SessionSpawn {
     #[serde(default = "default_session_spawn_args")]
     pub args: SpawnArgs,
-    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub conversation_id: Option<ConversationId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub target: Option<SpawnTarget>,
     pub r#type: String,
     pub vendor: Vendor,
@@ -3781,26 +3781,26 @@ pub enum SessionStatus {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionSummary {
-    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub conversation_id: Option<ConversationId>,
     pub cwd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
     #[serde(rename = "lastSeq")]
     pub last_seq: i64,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mode: Option<SessionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
-    #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub modified_at: Option<Timestamp>,
     #[serde(default = "default_session_summary_name")]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub occupant: Option<SessionOccupant>,
-    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
@@ -3809,10 +3809,10 @@ pub struct SessionSummary {
     #[serde(default = "default_session_summary_state")]
     pub state: SessionState,
     pub status: SessionStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub tracked: Option<bool>,
     pub vendor: Vendor,
-    #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub worktree_id: Option<WorktreeId>,
 }
 
@@ -3904,7 +3904,7 @@ impl ShellActivity {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellAttach {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub binary: Option<bool>,
     pub target: ShellPtyTarget,
     pub r#type: String,
@@ -3948,7 +3948,7 @@ impl ShellClose {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellClosed {
-    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub exit_code: Option<i64>,
     pub reason: ShellClosedReason,
     #[serde(rename = "terminalId")]
@@ -3994,9 +3994,9 @@ impl ShellDetach {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellError {
     pub message: String,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
-    #[serde(rename = "terminalId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "terminalId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub terminal_id: Option<TerminalId>,
     pub r#type: String,
 }
@@ -4016,7 +4016,7 @@ pub struct ShellInfo {
     #[serde(rename = "createdAt")]
     pub created_at: String,
     pub cwd: String,
-    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
     pub rows: SharedRows,
     pub shell: String,
@@ -4045,7 +4045,7 @@ impl ShellInput {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellList {
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
     pub r#type: String,
 }
@@ -4060,7 +4060,7 @@ impl ShellList {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellListResult {
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
     pub terminals: Vec<ShellInfo>,
     pub r#type: String,
@@ -4076,15 +4076,15 @@ impl ShellListResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellOpen {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cols: Option<SharedCols2>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
-    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedRows>,
     pub r#type: String,
 }
@@ -4099,7 +4099,7 @@ impl ShellOpen {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellOpened {
-    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
     pub terminal: ShellInfo,
     pub r#type: String,
@@ -4282,9 +4282,9 @@ impl<'de> serde::Deserialize<'de> for SignalBody {
 pub struct SignalIce {
     pub candidate: String,
     pub kind: String,
-    #[serde(rename = "sdpMLineIndex", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sdpMLineIndex", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub sdp_m_line_index: Option<i64>,
-    #[serde(rename = "sdpMid", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sdpMid", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub sdp_mid: Option<String>,
 }
 
@@ -4303,11 +4303,11 @@ pub struct SignalMessage {
     pub machine_id: MachineId,
     #[serde(rename = "peerId")]
     pub peer_id: String,
-    #[serde(rename = "relayOnly", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "relayOnly", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub relay_only: Option<bool>,
-    #[serde(rename = "senderUserId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "senderUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub sender_user_id: Option<UserId>,
-    #[serde(rename = "targetUserId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "targetUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub target_user_id: Option<UserId>,
     pub r#type: String,
 }
@@ -4336,21 +4336,21 @@ impl SignalOffer {
 /// Unknown keys are accepted and **kept** (`z.passthrough()`); see `extra`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnArgs {
-    #[serde(rename = "adapterId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "adapterId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapter_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cols: Option<SharedCols>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
-    #[serde(rename = "mcpServers", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "mcpServers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mcp_servers: Option<std::collections::BTreeMap<String, McpServerConfig>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mode: Option<SessionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub rows: Option<SharedCols>,
     /// Keys the protocol does not model, carried through untouched (`z.passthrough()`).
     #[serde(flatten)]
@@ -4440,12 +4440,12 @@ impl SpawnTargetWorktreeExisting {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnTargetWorktreeNew {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub base: Option<String>,
     pub kind: String,
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub r#ref: Option<String>,
 }
 
@@ -4471,7 +4471,7 @@ pub struct Turn {
     pub holder: Option<Viewer>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
-    #[serde(rename = "takenFrom", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "takenFrom", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub taken_from: Option<Viewer>,
     pub r#type: String,
 }
@@ -4516,15 +4516,15 @@ impl TurnRelease {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UplinkHello {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapters: Option<MachineCapabilitiesField>,
     #[serde(default = "default_uplink_hello_capabilities")]
     pub capabilities: Vec<Vendor>,
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
     pub sessions: Vec<RegistrySession>,
     pub r#type: String,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
@@ -4658,9 +4658,9 @@ pub type UserId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserMessageData {
-    #[serde(rename = "fullText", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fullText", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub full_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub injected: Option<Vec<InjectedSpan>>,
     pub name: DisplayName,
     pub text: String,
@@ -4691,7 +4691,7 @@ pub struct VcsCapabilities {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VcsDescriptor {
     pub capabilities: VcsCapabilities,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub config: Option<serde_json::Value>,
     pub kind: String,
     #[serde(rename = "refKind")]
@@ -4760,13 +4760,13 @@ pub struct Viewer {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceArchiveSettingsRequest {
-    #[serde(rename = "archiveEnabled", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "archiveEnabled", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub archive_enabled: Option<bool>,
-    #[serde(rename = "archiveRetentionDays", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "archiveRetentionDays", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub archive_retention_days: Option<i64>,
     #[serde(rename = "orgRecoveryPublicKey", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
     pub org_recovery_public_key: Option<Option<String>>,
-    #[serde(rename = "recoveryMode", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "recoveryMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub recovery_mode: Option<WorkspaceArchiveSettingsRequestRecoveryMode>,
 }
 
@@ -4882,7 +4882,7 @@ pub struct WorkspaceUpdateRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeCreateCmd {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub base: Option<String>,
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
@@ -4978,7 +4978,7 @@ impl WorktreeListResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeMergeCmd {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub into: Option<String>,
     pub r#type: String,
     #[serde(rename = "worktreeId")]
@@ -5010,7 +5010,7 @@ impl WorktreeOpenReviewCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeRemoveCmd {
-    #[serde(rename = "deleteRef", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "deleteRef", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub delete_ref: Option<bool>,
     pub r#type: String,
     #[serde(rename = "worktreeId")]
@@ -5038,14 +5038,14 @@ pub enum WorktreeState {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub ahead: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub behind: Option<i64>,
     #[serde(rename = "changedFiles")]
     pub changed_files: i64,
     pub state: WorktreeState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub summary: Option<String>,
 }
 
@@ -5054,7 +5054,7 @@ pub struct WorktreeStatus {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeStatusEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub files: Option<Vec<FileStatusEntry>>,
     pub status: WorktreeStatus,
     pub r#type: String,
@@ -5083,9 +5083,9 @@ pub struct WriterLease {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WriterLeaseFields {
-    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
-    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<SharedWriterId>,
 }
 
