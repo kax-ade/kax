@@ -13,7 +13,9 @@
 //! the real thing. Neither replaces the other: this file proves the state machine, that one proves
 //! the vendor still speaks this dialect.
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use cadre_claude_sdk::wire::{ControlOutcome, Inbound};
@@ -22,7 +24,7 @@ use cadre_claude_sdk::{
     Session,
 };
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 /// Anything in this file that waits does so with this budget. Long enough that a loaded CI box does
 /// not flake, short enough that a genuine deadlock is a failed test rather than a hung suite —
@@ -100,6 +102,70 @@ fn scripted_with_dead_stdin(
         close_grace,
     );
     (session, events, cli_stdout_writer)
+}
+
+/// A session stdin that **parks** every write until the test breaks it.
+///
+/// `scripted_with_dead_stdin` fails on the very first write, which is too early to reproduce the
+/// ordering finding 1 turns on: the writer has to be holding an already-accepted permission answer
+/// at the moment a *second* ask is indexed, and only then discover that stdin is gone. Parking the
+/// write puts the test in charge of that instant instead of a sleep.
+#[derive(Clone)]
+struct GatedStdin {
+    state: Arc<Mutex<GateState>>,
+}
+
+#[derive(Default)]
+struct GateState {
+    broken: bool,
+    waker: Option<Waker>,
+}
+
+impl GatedStdin {
+    fn new() -> Self {
+        GatedStdin { state: Arc::new(Mutex::new(GateState::default())) }
+    }
+
+    /// Stdin dies: the parked write fails, and so does every write after it.
+    fn break_pipe(&self) {
+        let mut state = self.state.lock().expect("gate poisoned");
+        state.broken = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+
+    fn poll_gate(&self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let mut state = self.state.lock().expect("gate poisoned");
+        if state.broken {
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "gated stdin",
+            )));
+        }
+        state.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl AsyncWrite for GatedStdin {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.poll_gate(cx).map_ok(|()| buf.len())
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.poll_gate(cx)
+    }
+
+    /// Always ready: the writer shuts stdin down on its way out, and a shutdown that parked would
+    /// stop it before it could report what it failed to deliver.
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 /// Writes one frame to a raw CLI-side stdout handle.
@@ -1334,6 +1400,176 @@ async fn a_control_request_settles_while_the_consumer_never_drains_events() {
         .expect("task")
         .expect("a control request must settle even with 2048 events undrained");
     drop(events);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Third review round (Codex, 2026-08-15). Both findings are about the *reporting* half of an answer
+// that never reached the CLI: one lost a live ask to the report, the other lost the report itself.
+// ------------------------------------------------------------------------------------------------
+
+/// Reporting an undelivered answer must not evict the ask that took its place.
+///
+/// Finding 1, and a regression introduced by the previous round's fix. That fix handed an
+/// undelivered decision back to the permission index so teardown would report it — but the index is
+/// a bijection over *live* asks, and a dead answer re-inserted into it evicts whatever now holds its
+/// `tool_use_id`. The CLI re-asking under the same `tool_use_id` is exactly the case the index's
+/// eviction logic exists for, so the sequence is reachable: answer `r-1`, watch `r-2` arrive while
+/// the answer is still in the writer, then break stdin. Before the fix `r-2` vanished from the index
+/// without a cancellation, leaving the CLI blocked on a question no id could resolve and a human
+/// prompt on screen with nothing left to answer it.
+#[tokio::test]
+async fn an_undelivered_answer_does_not_evict_the_ask_that_replaced_it() {
+    let stdin = GatedStdin::new();
+    let (mut cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(50),
+    );
+    let ask = |request_id: &str| {
+        json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {},
+                "tool_use_id": "toolu_dup"
+            }
+        })
+    };
+
+    feed(&mut cli, &ask("r-1")).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request("r-1"), PermissionResult::allow())
+        .expect("the answer is accepted");
+    // The writer takes it off the queue and parks on the gated write, so the decision is in flight —
+    // committed by the index, not yet on the wire — for everything that follows.
+    tokio::task::yield_now().await;
+
+    // The CLI re-asks under the same `tool_use_id`. Nothing collides: the answered ask is gone from
+    // the index, so this is simply the live one.
+    feed(&mut cli, &ask("r-2")).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+
+    stdin.break_pipe();
+
+    let mut cancelled: Vec<(String, String)> = Vec::new();
+    loop {
+        match next_event(&mut events).await {
+            Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+                assert_eq!(reason, PermissionCancelReason::SessionEnded);
+                cancelled.push((request_id, tool_use_id));
+            }
+            Event::Closed { .. } => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(
+        cancelled.contains(&("r-1".to_string(), "toolu_dup".to_string())),
+        "the decision the writer could not deliver must still be reported: {cancelled:?}"
+    );
+    assert!(
+        cancelled.contains(&("r-2".to_string(), "toolu_dup".to_string())),
+        "the live ask must not be evicted by the report of a dead one: {cancelled:?}"
+    );
+}
+
+/// An answer the queue refuses must leave its ask **cancellable**, not consume it.
+///
+/// Finding 2. `respond_permission` consumed the correlation entry and only then discovered that the
+/// queue would not take the frame — so the caller was told `Closed`, the CLI was left blocked, and
+/// teardown had nothing left in the index to withdraw the human's prompt with. Codex reached it
+/// through the narrow window where an answer lands *behind* the shutdown sentinel; the same lost
+/// entry is reachable through the wide one: on a single-threaded runtime `close()` returns with the
+/// reader still queued, so this call sees `closed` set and the index still populated. Both are the
+/// same defect — a commit that happens before the thing it is committing to.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_the_queue_refuses_leaves_its_prompt_cancellable() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+
+    session.close().await.expect("close");
+
+    // Refused, because nothing can be delivered any more …
+    let err = session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect_err("a closed session cannot deliver an answer");
+    assert!(
+        matches!(err, ClaudeError::Closed | ClaudeError::UnknownPermissionRequest(_)),
+        "got {err:?}"
+    );
+
+    // … and refusing it must not be what makes the prompt unwithdrawable.
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::PermissionCancelled { request_id, tool_use_id, reason }
+                if request_id == ASK_REQUEST_ID
+                    && tool_use_id == ASK_TOOL_USE_ID
+                    && *reason == PermissionCancelReason::SessionEnded
+        )),
+        "a refused answer must leave the ask reportable: {seen:?}"
+    );
+}
+
+/// Teardown must not finish ahead of the writer's report of what it could not deliver.
+///
+/// The third round's own residue, found by review of the fix above: the writer files an undelivered
+/// decision on its way out, so a teardown that the *child* started — stdout closing while the writer
+/// is still parked on a write — could drain both maps and emit `Closed` a moment before the report
+/// arrived, and the decision would be lost exactly as before. Ending the writer and waiting for it
+/// is what makes the report ordered rather than lucky. Here the reader reaches teardown first by
+/// construction: closing the CLI's stdout wakes it, and only then does stdin break.
+#[tokio::test(flavor = "current_thread")]
+async fn teardown_waits_for_the_writers_report_instead_of_racing_it() {
+    let stdin = GatedStdin::new();
+    let (cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(200),
+    );
+
+    let mut cli = cli;
+    feed(&mut cli, &recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect("the answer is accepted");
+    // The decision is in the writer, parked on a write that has not returned.
+    tokio::task::yield_now().await;
+
+    // The child's stdout closes: teardown starts with the answer still in flight …
+    drop(cli);
+    // … and stdin only fails afterwards, so the report cannot precede the teardown that must carry
+    // it. Neither task has run since: this is a wake-up queued behind the reader's.
+    stdin.break_pipe();
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::PermissionCancelled { request_id, reason, .. }
+                if request_id == ASK_REQUEST_ID
+                    && *reason == PermissionCancelReason::SessionEnded
+        )),
+        "the lost decision must be reported even when teardown got there first: {seen:?}"
+    );
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
 }
 
 /// Environment variable that turns this test binary into a long-lived child process.

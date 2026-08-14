@@ -25,7 +25,9 @@
 //!   for the write to flush, would put the human's answer behind the child's stdin backpressure.
 //!   The price of not waiting is that `Ok` means *queued*; the compensating half is that a decision
 //!   the writer could not deliver comes back as an [`Event::PermissionCancelled`] rather than being
-//!   silently assumed to have landed.
+//!   silently assumed to have landed. `Err` is the mirror of that promise: the correlation entry is
+//!   consumed only once the line is queued, so an answer the queue refuses leaves the ask exactly as
+//!   it was — still answerable if the refusal was spurious, still withdrawable by teardown if not.
 //!
 //! - **Neither queue is bounded, and that is a decision.** Backpressure on the event channel would
 //!   park the reader in `send` — and the reader is also the only task that dispatches control
@@ -52,7 +54,7 @@
 //!   them. Silence would look like a stalled tool call. The same rule covers an ask this crate has
 //!   to evict from its index and one nobody is left to approve: both are answered *closed*.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -99,9 +101,10 @@ const SHUTDOWN_DRAIN_LIMIT: usize = 1024;
 ///
 /// A typed queue rather than the bare `String` it started as, for one reason: the writer is the only
 /// task that learns a frame could not be delivered, and for a permission decision that is not a lost
-/// write but a lost *answer* — the correlation entry has already been consumed, so no id resolves it
-/// and nothing can retry it. Carrying the decision's two ids alongside the line is what lets the
-/// writer hand an undelivered answer back to the index, where teardown reports it.
+/// write but a lost *answer* — the correlation entry was consumed the moment the line was queued, so
+/// no id resolves it and nothing can retry it. Carrying the decision's two ids alongside the line is
+/// what lets the writer file an undelivered answer in [`Inner::undelivered_answers`], where teardown
+/// reports it.
 enum OutFrame {
     Line {
         line: String,
@@ -258,13 +261,25 @@ impl PermissionIndex {
         superseded
     }
 
-    /// Remove by either id, returning `(request_id, tool_use_id)`.
-    fn take(&mut self, key: &PermissionKey) -> Option<(String, String)> {
+    /// Resolve either id to the pair **without** removing it.
+    ///
+    /// Split out of `take` for one caller: [`Session::respond_permission`] needs both ids to build
+    /// the frame, but must not consume the entry until that frame has actually been queued. A
+    /// resolve that removed would leave a refused answer with nothing left to report — the entry is
+    /// the only thing teardown can withdraw a prompt with.
+    fn resolve(&self, key: &PermissionKey) -> Option<(String, String)> {
         let request_id = match key {
             PermissionKey::Request(id) => id.clone(),
             PermissionKey::ToolUse(id) => self.by_tool_use.get(id)?.clone(),
         };
-        let tool_use_id = self.by_request.remove(&request_id)?;
+        let tool_use_id = self.by_request.get(&request_id)?.clone();
+        Some((request_id, tool_use_id))
+    }
+
+    /// Remove by either id, returning `(request_id, tool_use_id)`.
+    fn take(&mut self, key: &PermissionKey) -> Option<(String, String)> {
+        let (request_id, tool_use_id) = self.resolve(key)?;
+        self.by_request.remove(&request_id);
         // Only when it still points back at us. Without the check, removing one entry could evict
         // a *different* live ask's inverse — see `insert`.
         if self.by_tool_use.get(&tool_use_id).is_some_and(|r| *r == request_id) {
@@ -284,6 +299,30 @@ struct Inner {
     to_child: mpsc::UnboundedSender<OutFrame>,
     pending_control: Mutex<HashMap<String, oneshot::Sender<ControlOutcome>>>,
     permissions: Mutex<PermissionIndex>,
+    /// Permission decisions the writer accepted and could not deliver, waiting for teardown to
+    /// report them as [`Event::PermissionCancelled`].
+    ///
+    /// A list of its own rather than a hand-back into `permissions`, which is what the first
+    /// version did. `permissions` is a *bijection over live asks*, and a dead decision pushed into
+    /// it evicts whatever now holds either of its two ids — so a CLI that re-asked under the same
+    /// `tool_use_id` while the answer sat in the writer had its live ask silently deleted from the
+    /// index by the report of the dead one: no cancellation, and no id left to answer it with. The
+    /// two collections answer different questions and cannot share a container.
+    ///
+    /// Filing here is *ordered* rather than lucky, and [`Inner::writer_done`] is what orders it: a
+    /// teardown the child started could otherwise drain this list, emit `Closed`, and only then have
+    /// the writer discover what it had been holding.
+    undelivered_answers: Mutex<Vec<(String, String)>>,
+    /// Resolves when the writer task has ended. Awaited by teardown, bounded by
+    /// [`Inner::close_grace`], and taken rather than cloned because exactly one teardown runs.
+    ///
+    /// A `oneshot` nobody sends on: the writer holds the sender and *dropping* it on the way out is
+    /// the signal, so the task ending — returning, or unwinding — resolves it without an explicit
+    /// step that a future refactor could forget on one path. What teardown needs it for is
+    /// [`Inner::undelivered_answers`]: the writer is the only task that knows which accepted
+    /// decisions never reached the wire, so draining that list before the writer has stopped is
+    /// reading an answer that has not been written yet.
+    writer_done: Mutex<Option<oneshot::Receiver<()>>>,
     stderr_tail: Arc<Mutex<String>>,
     /// The `initialize` response, once it has arrived.
     initialize_result: Mutex<Option<Value>>,
@@ -478,11 +517,14 @@ impl Session {
         let (to_child, to_child_rx) = mpsc::unbounded_channel::<OutFrame>();
         let (events_tx, events_rx) = mpsc::unbounded_channel::<Event>();
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let (writer_done_tx, writer_done_rx) = oneshot::channel::<()>();
 
         let inner = Arc::new(Inner {
             to_child,
             pending_control: Mutex::new(HashMap::new()),
             permissions: Mutex::new(PermissionIndex::default()),
+            undelivered_answers: Mutex::new(Vec::new()),
+            writer_done: Mutex::new(Some(writer_done_rx)),
             stderr_tail,
             initialize_result: Mutex::new(None),
             auto_initialize_id: Mutex::new(None),
@@ -494,7 +536,7 @@ impl Session {
             shutdown,
         });
 
-        tokio::spawn(writer_task(stdin, to_child_rx, Arc::downgrade(&inner)));
+        tokio::spawn(writer_task(stdin, to_child_rx, Arc::downgrade(&inner), writer_done_tx));
         // A **`Weak`**, and this is the difference between a clean teardown and a permanent leak.
         //
         // With a strong `Arc` the reader keeps `Inner` alive, `Inner` owns the `to_child` sender, the
@@ -549,18 +591,18 @@ impl Session {
     /// error rather than a silent success so the daemon can close the prompt instead of leaving a
     /// dead question on someone's screen.
     pub fn respond_permission(&self, key: PermissionKey, result: PermissionResult) -> Result<()> {
-        let (request_id, tool_use_id) = self
-            .inner
-            .permissions
-            .lock()
-            .expect("permission index poisoned")
-            .take(&key)
-            .ok_or_else(|| {
-                ClaudeError::UnknownPermissionRequest(match &key {
-                    PermissionKey::Request(id) => format!("request_id {id}"),
-                    PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
-                })
-            })?;
+        // Held across the whole function, which is what makes "resolve, queue, *then* consume"
+        // atomic: nothing can answer the same ask twice through the window, and nothing can drain
+        // the index between the resolve and the commit. Everything under it is non-blocking — two
+        // map operations, a `to_string`, and a push onto an unbounded queue — so there is no await
+        // point inside the hold and no second lock to order against.
+        let mut index = self.inner.permissions.lock().expect("permission index poisoned");
+        let (request_id, tool_use_id) = index.resolve(&key).ok_or_else(|| {
+            ClaudeError::UnknownPermissionRequest(match &key {
+                PermissionKey::Request(id) => format!("request_id {id}"),
+                PermissionKey::ToolUse(id) => format!("tool_use_id {id}"),
+            })
+        })?;
 
         // `toolUseID` is echoed because the vendor SDK does (`sdk.mjs`: the result is spread with
         // `toolUseID: e.request.tool_use_id`). It is *not* what correlates the answer — a response
@@ -576,15 +618,23 @@ impl Session {
                 response: Some(body),
             },
         };
-        // Tagged with the ids it decides, because `take` above has already consumed them: if this
-        // line is never written, the decision is gone and no key resolves it any more. The writer
-        // hands an undelivered answer back to the index so teardown reports it as
-        // [`Event::PermissionCancelled`], instead of leaving the caller holding an `Ok` for an
-        // approval the CLI never saw.
+        // Tagged with the ids it decides, because the commit below consumes them: once the entry is
+        // gone no key resolves it any more, so a line the writer accepts and then cannot deliver is
+        // a *lost decision* rather than a lost write. The writer records those and teardown reports
+        // them as [`Event::PermissionCancelled`], instead of leaving the caller holding an `Ok` for
+        // an approval the CLI never saw.
         self.enqueue(OutFrame::Line {
             line: serde_json::to_string(&frame)?,
             answer: Some((request_id, tool_use_id)),
-        })
+        })?;
+        // **Committed only now**, and the order is the fix. Consuming the entry first meant a queue
+        // that refused the frame — a concurrent `close()`, a stdin already discovered dead — left
+        // the caller with an `Err` *and* took away the only thing teardown could withdraw the human's
+        // prompt with: the ask was no longer in the index, so no `PermissionCancelled` was ever
+        // emitted for a question the CLI is still blocked on. Refusing without consuming means the
+        // ask stays answerable if the refusal was spurious, and reportable if it was not.
+        index.take(&key);
+        Ok(())
     }
 
     /// The `initialize` handshake: models, slash commands, account info.
@@ -822,6 +872,13 @@ impl Session {
         self.enqueue(OutFrame::Line { line, answer: None })
     }
 
+    /// Queue a frame. `Ok` means "queued ahead of any shutdown sentinel"; `Err` means "queued behind
+    /// one, refused outright, or not certainly ahead of one".
+    ///
+    /// That asymmetry is what callers are entitled to lean on. `respond_permission` commits its
+    /// correlation entry only on `Ok`, so the false negative [`Session::write_line`] describes costs
+    /// a redundant [`Event::PermissionCancelled`] for an answer that did land, while the alternative
+    /// — treating an uncertain queue as delivered — costs a human prompt that can never be closed.
     fn enqueue(&self, frame: OutFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
@@ -862,12 +919,24 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     mut stdin: W,
     mut rx: mpsc::UnboundedReceiver<OutFrame>,
     weak: Weak<Inner>,
+    // Never sent on: teardown is waiting for this to be *dropped*, which is what returning from
+    // here does. Named rather than `_` only so it is obvious it must outlive the body.
+    _done: oneshot::Sender<()>,
 ) {
     let mut write_failed = false;
     // Permission decisions this task accepted and could not deliver.
     let mut undelivered: Vec<(String, String)> = Vec::new();
     while let Some(frame) = rx.recv().await {
-        let OutFrame::Line { line, answer } = frame else { break };
+        let OutFrame::Line { line, answer } = frame else {
+            // The shutdown sentinel. Anything still queued *behind* it will never be written, and a
+            // decision among them is a lost answer rather than a lost write — so the queue is
+            // emptied and read rather than abandoned where it stands. Belt to the braces of
+            // `respond_permission`, which no longer consumes an entry it could not queue ahead of
+            // this sentinel; a lost answer reported twice is deduplicated in teardown, and one
+            // reported nowhere is a prompt that never closes.
+            undelivered.extend(drain_undelivered(&mut rx));
+            break;
+        };
         // A write failure normally means the child exited, and the reader reports *that* with the
         // exit status and the stderr tail — so the diagnosis is not duplicated here.
         //
@@ -884,12 +953,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
             // Everything still queued behind it is undeliverable too, and a queued *decision* is
             // the one kind of loss that cannot be recovered from outside: `respond_permission`
             // consumed its correlation entry to produce it.
-            rx.close();
-            while let Ok(frame) = rx.try_recv() {
-                if let OutFrame::Line { answer: Some(answer), .. } = frame {
-                    undelivered.push(answer);
-                }
-            }
+            undelivered.extend(drain_undelivered(&mut rx));
             break;
         }
     }
@@ -897,18 +961,20 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     // a `--input-format stream-json` session.
     let _ = stdin.shutdown().await;
 
-    if write_failed {
-        if let Some(inner) = weak.upgrade() {
+    if let Some(inner) = weak.upgrade() {
+        if !undelivered.is_empty() {
+            // Filed where teardown will report them, and *not* into `permissions` — see
+            // [`Inner::undelivered_answers`] for the live ask that cost. This happens before the
+            // shutdown request below *and* before this task returns, which is what teardown is
+            // waiting on: the report is in the list before the signal that lets it be read.
+            inner
+                .undelivered_answers
+                .lock()
+                .expect("undelivered answers poisoned")
+                .extend(undelivered);
+        }
+        if write_failed {
             inner.closed.store(true, Ordering::SeqCst);
-            if !undelivered.is_empty() {
-                let mut index = inner.permissions.lock().expect("permission index poisoned");
-                for (request_id, tool_use_id) in &undelivered {
-                    // Back into the index they go, purely so teardown's drain reports them: the
-                    // decisions are lost, and the consumer that made them has to be told that
-                    // rather than left holding an `Ok`.
-                    let _ = index.insert(request_id, tool_use_id);
-                }
-            }
             // The rest — releasing control waiters, cancelling prompts, ending the child, emitting
             // `Closed` — is teardown's job, and teardown runs when the reader stops. Waking it is
             // the whole of this task's remaining responsibility: doing half the teardown here was
@@ -916,6 +982,22 @@ async fn writer_task<W: AsyncWrite + Unpin>(
             inner.request_shutdown();
         }
     }
+}
+
+/// Empties the outbound queue, returning the permission decisions that were in it.
+///
+/// Closes the receiver first, so a frame enqueued after this point is *refused* rather than added
+/// to a queue nobody will read again — which is what keeps [`Session::respond_permission`] from
+/// committing an entry to a line that can no longer be written.
+fn drain_undelivered(rx: &mut mpsc::UnboundedReceiver<OutFrame>) -> Vec<(String, String)> {
+    rx.close();
+    let mut lost = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let OutFrame::Line { answer: Some(answer), .. } = frame {
+            lost.push(answer);
+        }
+    }
+    lost
 }
 
 /// Parses the child's stdout and dispatches every frame.
@@ -1280,20 +1362,48 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
         .collect();
     drop(abandoned);
 
+    // End the writer, so a child that exited on its own does not leave this task parked in
+    // `rx.recv()` for as long as the caller keeps a `Session` handle. Cheap and idempotent: the
+    // sentinel is [`OutFrame::Stop`], which the writer already treats as "return", and a writer that
+    // has already returned simply never reads it.
+    let _ = inner.to_child.send(OutFrame::Stop);
+    // …and then **wait for it**, because the report below is partly the writer's to make. The
+    // decisions it accepted and could not deliver are known only to it, and a teardown that the
+    // child started — stdout closing while a write is still parked — would otherwise drain an empty
+    // list, emit `Closed`, and leave the writer filing its report into a session nobody is reading
+    // any more. That is the same lost cancellation this round set out to fix, one task further out.
+    //
+    // Bounded by `close_grace` for the same reason the child's wait is: a writer parked on a
+    // transport that will neither flush nor fail must not be able to postpone `Closed` forever.
+    let writer_done = inner.writer_done.lock().expect("writer done poisoned").take();
+    if let Some(done) = writer_done {
+        // Either arm is "the writer is no longer going to tell us anything": it returned (the sender
+        // dropped, so this resolves `Err`) or it is stuck past the grace period.
+        let _ = tokio::time::timeout(inner.close_grace, done).await;
+    }
+
+    // Two sources, one report. The index holds asks nobody answered; `undelivered_answers` holds
+    // the ones somebody *did* answer into a writer that could not deliver it. Both mean "no answer
+    // will ever reach the CLI for this", which is exactly what `SessionEnded` says, and both have
+    // to be emitted — the second list exists because merging it into the first evicted live asks.
     let orphaned = inner.permissions.lock().expect("permission index poisoned").drain();
-    for (request_id, tool_use_id) in orphaned {
+    let undelivered: Vec<(String, String)> = std::mem::take(
+        &mut *inner.undelivered_answers.lock().expect("undelivered answers poisoned"),
+    );
+    // Deduplicated on the pair, because the two lists can legitimately name the same ask: an answer
+    // refused by the queue leaves its entry in the index *and* can be swept out of the queue by the
+    // writer. One withdrawal per prompt; a second would be noise a consumer has to reason about.
+    let mut reported: HashSet<(String, String)> = HashSet::new();
+    for (request_id, tool_use_id) in orphaned.into_iter().chain(undelivered) {
+        if !reported.insert((request_id.clone(), tool_use_id.clone())) {
+            continue;
+        }
         let _ = events.send(Event::PermissionCancelled {
             request_id,
             tool_use_id,
             reason: PermissionCancelReason::SessionEnded,
         });
     }
-
-    // End the writer, so a child that exited on its own does not leave this task parked in
-    // `rx.recv()` for as long as the caller keeps a `Session` handle. Cheap and idempotent: the
-    // sentinel is [`OutFrame::Stop`], which the writer already treats as "return", and a writer that
-    // has already returned simply never reads it.
-    let _ = inner.to_child.send(OutFrame::Stop);
 
     // Taken *out* of the mutex before awaiting. A `std::sync::MutexGuard` held across an `.await`
     // makes the future `!Send`, so this would not even compile inside `tokio::spawn` — and the
