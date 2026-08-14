@@ -87,6 +87,8 @@ import {
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
 import type { FileStat, FileSystem } from "../fs/types.js";
+import { usesWindowsPaths } from "@cadre/protocol";
+
 import { DaemonUnavailableError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import { detectWindows } from "./hostPlatform.js";
@@ -104,7 +106,16 @@ export const CADRE_SCHEME = "cadre";
  * Windows changes three things: `/c:/...` means a drive, path comparison folds
  * case, and the OS error numbers in seam messages are the Win32 ones.
  *
- * `navigator.platform` is deprecated but is the only synchronous signal here.
+ * **Whose Windows, though.** These rules belong to the machine whose filesystem
+ * is being addressed - a session `cwd` comes from a daemon, which since Phase 5
+ * may be on an entirely different OS from the browser rendering this. Sniffing
+ * `navigator.platform` answered the wrong question and broke every
+ * Linux-or-macOS client attached to a Windows machine: `C:/work` took the posix
+ * branch, had no leading `/`, and the workbench refused to boot (#33). The
+ * machine now says so itself (`MachineInfo.pathStyle`), and the two places that
+ * remain free to decide - an unregistered machine, or a daemon too old to have
+ * the field - go through `usesWindowsPaths`, which reads the *path*. It is never
+ * the reader's own OS.
  *
  * **This is now the only case-folding policy in the client.** `services.ts` used
  * to run a second one that folded on macOS as well, for the `file:`-URI ->
@@ -118,7 +129,12 @@ export const CADRE_SCHEME = "cadre";
  */
 
 export interface PathOptions {
-  /** Force Windows path semantics. Defaults to `detectWindows()`. */
+  /**
+   * This machine's path semantics, from `MachineInfo.pathStyle` by way of
+   * `usesWindowsPaths`. Omitted means "nobody said": the path's own shape
+   * decides (a drive letter, a UNC prefix or a backslash is evidence a POSIX
+   * absolute path cannot carry), **not** the platform this code is running on.
+   */
   windows?: boolean;
 }
 
@@ -158,7 +174,7 @@ export function toAuthority(machineId: string): string {
 
 /** Filesystem path -> `URI.path` (always absolute, always forward slashes). */
 export function toUriPath(path: string, opts: PathOptions = {}): string {
-  const windows = opts.windows ?? detectWindows();
+  const windows = opts.windows ?? usesWindowsPaths(undefined, path);
   // UNC is refused, not mishandled: `normalize()` in src/fs/sandbox.ts collapses
   // the leading "\\\\" of "\\\\server\\share\\x" to a single "/", silently turning
   // the share host into a top-level directory. Supporting UNC means teaching the
@@ -180,9 +196,16 @@ export function toUriPath(path: string, opts: PathOptions = {}): string {
   return p;
 }
 
-/** `URI.path` -> filesystem path, in the casing the seam expects. */
+/**
+ * `URI.path` -> filesystem path, in the casing the seam expects.
+ *
+ * The inference the `windows` default falls back to reads `/c:/...` - the URI form of a drive - as
+ * evidence, so a machine that never said what it is still round-trips its own paths. The one case
+ * that costs is stated in the module header: a POSIX machine with a top-level directory literally
+ * named `c:`, whose daemon is too old to send `pathStyle`, has that directory's case folded.
+ */
 export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
-  const windows = opts.windows ?? detectWindows();
+  const windows = opts.windows ?? usesWindowsPaths(undefined, uriPath.replace(/^\//, ""));
   let p = uriPath;
   if (windows && /^\/[a-zA-Z]:/.test(p)) {
     // Upper-case the drive: VS Code emits "c:", the daemon reports "C:", and
@@ -212,11 +235,28 @@ export interface MachineFileSystem {
   roots: readonly string[];
   /**
    * Whether **this machine** uses Windows path semantics - drive letters and
-   * case-folded comparison. Defaults to the provider's own setting, which sniffs
-   * the machine the UI runs on. Getting this from the machine matters as soon as
-   * a Windows client drives a Linux host: folding case there would let
-   * `/srv/root/secret` pass a check against a root of `/srv/Root`.
+   * case-folded comparison. It comes from what the machine said about itself
+   * (`MachineInfo.pathStyle`, by way of `services.ts`), which is the only party
+   * that knows: folding a Linux host's paths because the client runs on Windows
+   * would let `/srv/root/secret` pass a check against a root of `/srv/Root`, and
+   * *not* folding a Windows host's because the client runs on Linux made its
+   * files unopenable altogether (#33).
    *
+   * Omitted when the machine has not said - it is not registered in the roster,
+   * or its daemon predates the field. The provider then reads the machine's own
+   * roots rather than the UI host's OS (see `locateOn`).
+   *
+   * **What it is not: an authorization input.** In relay mode this arrives inside
+   * a `MachineInfo` the relay composes, so a hostile relay could claim `windows`
+   * for a POSIX machine and make the fold below admit `/srv/Root/secret` under a
+   * root of `/srv/root`. That costs nothing, for the reason the module header
+   * gives about symlinks: the check here is *lexical, advisory fast feedback*,
+   * and the enforcing boundary is the daemon's own authorizer, which resolves
+   * both sides on the machine that actually has the filesystem (D2, decisions
+   * §2.3). The same relay could equally rename the machine or claim it can run
+   * any vendor; none of that reaches a file, because the daemon refuses.
+   *
+
    * Caveat that cannot be fixed here: `FileSystemProviderCapabilities` is
    * per-scheme, not per-authority, so the *capability* VS Code sees is still the
    * provider-wide one. Mixed fleets will have VS Code comparing some URIs with
@@ -385,7 +425,6 @@ export function toProviderError(err: unknown, opts: PathOptions = {}): Error {
     return createFileSystemProviderError(err, FileSystemProviderErrorCode.Unavailable);
   }
   if (isProviderError(err)) return err; // already translated; keep the code
-  const windows = opts.windows ?? detectWindows();
   const error = err instanceof Error ? err : new Error(String(err));
 
   const rawCode = (err as { code?: unknown } | undefined)?.code;
@@ -394,12 +433,32 @@ export function toProviderError(err: unknown, opts: PathOptions = {}): Error {
   const errno = Number(/os error (\d+)/i.exec(error.message)?.[1] ?? NaN);
   const phrases = error.message.toLowerCase();
 
+  /**
+   * Which errno table an `os error N` is read against.
+   *
+   * A number means one thing on Win32 and another on POSIX, so the machine's own answer is used
+   * when the caller has it - every call from the provider does, because `locate` resolved the
+   * machine first.
+   *
+   * When it does not (an external caller, or a machine that could not be resolved at all), only
+   * numbers that mean **the same thing on both platforms** are read - in practice `2`, which is
+   * `FileNotFound` either way. Not the reader's own OS, which is the assumption #33 is about; and
+   * not the union of the two tables either, which looks safe because no number appears in two of
+   * the rules below but is not: the columns list the numbers we *recognise*, not the numbers that
+   * exist, so POSIX `5` (EIO, absent from our POSIX column) would be answered from the Win32
+   * column as `NoPermissions`, and Win32 `17` (ERROR_NOT_SAME_DEVICE) as `FileExists`. A confident
+   * wrong code is worse than none: the phrase matcher below still runs, and "no such file or
+   * directory" is the same sentence on both platforms.
+   */
+  const matchesErrno = (r: ErrnoRule): boolean =>
+    opts.windows === undefined
+      ? (r.posix?.includes(errno) ?? false) && (r.win32?.includes(errno) ?? false)
+      : ((opts.windows ? r.win32 : r.posix) ?? []).includes(errno);
+
   const match =
     ERRNO_RULES.find((r) => nodeCode !== "" && r.errnos.includes(nodeCode)) ??
     ERRNO_RULES.find((r) => prefix !== "" && r.errnos.includes(prefix)) ??
-    (Number.isNaN(errno)
-      ? undefined
-      : ERRNO_RULES.find((r) => (windows ? r.win32 : r.posix)?.includes(errno))) ??
+    (Number.isNaN(errno) ? undefined : ERRNO_RULES.find(matchesErrno)) ??
     ERRNO_RULES.find((r) => r.phrases?.some((p) => phrases.includes(p)));
 
   return createFileSystemProviderError(error, match?.code ?? FileSystemProviderErrorCode.Unknown);
@@ -471,6 +530,13 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
 
   readonly capabilities: FileSystemProviderCapabilities;
 
+  /**
+   * @param options.windows - **Only** the page-wide `PathCaseSensitive` capability bit, which VS
+   * Code asks per *scheme* and so cannot be answered per machine. Every path conversion and every
+   * root check is answered per machine (`MachineFileSystem.windows`); this is what is left over,
+   * and defaulting it to the UI host is the least-wrong page-wide answer rather than a decision
+   * about any particular machine.
+   */
   constructor(options: CadreFileSystemProviderOptions) {
     this.resolveMachine = options.resolve;
     this.windows = options.windows ?? detectWindows();
@@ -510,7 +576,9 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     try {
       machine = await this.resolveMachine(machineId);
     } catch (err) {
-      throw toProviderError(err, { windows: this.windows });
+      // No machine resolved, so no path rules to read the failure against: `toProviderError`
+      // consults both errno tables rather than assuming this client's.
+      throw toProviderError(err);
     }
     if (!machine) {
       throw providerError(
@@ -528,8 +596,17 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
    * filesystem a path that was only ever checked against another's roots.
    */
   private locateOn(machine: MachineFileSystem, machineId: string, resource: URI): Located {
-    // Path semantics come from the addressed machine, not the UI host.
-    const windows = machine.windows ?? this.windows;
+    // Path semantics come from the addressed machine, and when it did not say, from its **roots** -
+    // never from `this.windows`, which is the UI host's and is now only the capability bit.
+    //
+    // The roots rather than the resource, and the difference is not cosmetic. A URI path is a lossy
+    // form: `toUriPath` turns the Windows path `C:/work` into `/c:/work`, which is also exactly how
+    // a POSIX machine's top-level directory named `c:` is spelled - so inferring from the resource
+    // answers "windows" for both, and the POSIX machine's own root (`/c:/work`, which registration
+    // read as POSIX) then matches nothing and every file under it is refused. The roots are held in
+    // filesystem form, the same form the registration inferred from, so the two agree by
+    // construction. A machine with no roots admits nothing anyway, and falls back to the resource.
+    const windows = machine.windows ?? this.inferFromRoots(machine.roots, resource);
     const fold = (p: string) => (windows ? p.toLowerCase() : p);
 
     let path: string;
@@ -557,7 +634,23 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     return { machineId, machine, fs: machine.fs, path, windows, uri };
   }
 
-  private async run<T>(fn: () => Promise<T>, windows = this.windows): Promise<T> {
+  /**
+   * The path rules a machine's own roots imply, for a machine that has not said.
+   *
+   * Any root is evidence, and one is enough: they are all on one machine, so they cannot disagree
+   * about the machine. An empty (or unusable) root list leaves nothing to read, and the resource is
+   * the last resort - it admits no path either way, so this only decides the shape of the refusal.
+   */
+  private inferFromRoots(roots: readonly string[], resource: URI): boolean {
+    for (const root of roots) {
+      const normalized = normalize(root);
+      if (normalized === "") continue;
+      return usesWindowsPaths(undefined, normalized);
+    }
+    return usesWindowsPaths(undefined, resource.path.replace(/^\//, ""));
+  }
+
+  private async run<T>(fn: () => Promise<T>, windows?: boolean): Promise<T> {
     try {
       return await fn();
     } catch (err) {
@@ -759,7 +852,7 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
   private async statOrUndefined(
     fs: FileSystem,
     path: string,
-    windows = this.windows,
+    windows?: boolean,
   ): Promise<SeamStat | undefined> {
     try {
       return await fs.stat(path);

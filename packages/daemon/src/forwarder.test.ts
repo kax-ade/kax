@@ -450,6 +450,21 @@ describe("RelayForwarder", () => {
     expect("adapters" in legacyHello).toBe(false);
   });
 
+  /**
+   * The hello says how this machine spells its paths (#33).
+   *
+   * Unconditional, unlike `adapters`: every other message this daemon sends carries paths, and a
+   * relay client that has to guess guesses from the OS it is *rendering* on - which is how a Linux
+   * desktop came to be unable to open any file on a Windows machine.
+   */
+  it("states this machine's path style in the hello", async () => {
+    const h = makeHarness({ capabilities: () => ["claude"] });
+    await h.forwarder.start();
+    const hello = h.socket.sent.find((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.hello")!
+      .payload as { pathStyle?: string };
+    expect(hello.pathStyle).toBe(process.platform === "win32" ? "windows" : "posix");
+  });
+
   it("encrypts outbound session events; plaintext never appears in the envelope", async () => {
     const h = makeHarness();
     await h.forwarder.start();

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, SessionMode, VendorUnavailable } from "./binding.js";
+import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import {
   ShellActivity, ShellClosed, ShellError, ShellListResult, ShellOpened, ShellOutput, ShellSnapshot,
@@ -581,6 +582,19 @@ export const DaemonInfoResult = z.object({
    * not "none". See {@link MachineCapability}.
    */
   adapters: MachineCapabilitiesField,
+  /**
+   * This machine's path rules — drive letters and case folding, or neither.
+   *
+   * Local as well as remote, and not because a GUI on the same box could not sniff its own OS: it
+   * addresses every machine through one `cadre://` provider, so "the machine this session is on"
+   * has to be answerable the same way for the local daemon as for a relayed one. A single code path
+   * that reads the field for remote machines and `navigator.platform` for the local one is the bug
+   * with an extra branch, not a fix for it (#33).
+   *
+   * Optional so a client built against an older daemon still parses; absent means "not advertised",
+   * and is answered by {@link usesWindowsPaths} rather than by the reader's own platform.
+   */
+  pathStyle: PathStyleField,
   bindings: z.array(DaemonBindingInfo),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;

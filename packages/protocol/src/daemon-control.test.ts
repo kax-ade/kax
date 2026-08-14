@@ -81,6 +81,22 @@ describe("daemon control messages", () => {
     expect(DaemonInfoResult.safeParse({ ...info, unavailable: [{ vendor: "codex" }] }).success).toBe(false);
   });
 
+  /**
+   * The local daemon answers "how do I read your paths?" too, and for the same reason a relayed one
+   * does: the client addresses every machine through one `cadre://` provider, so reading the field
+   * for remote machines and `navigator.platform` for the local one would be the #33 bug with a
+   * branch in front of it.
+   */
+  it("carries the daemon's own path rules, absently on a daemon that predates them", () => {
+    expect(DaemonInfoResult.parse({ ...info, pathStyle: "windows" }).pathStyle).toBe("windows");
+    expect(DaemonInfoResult.parse({ ...info, pathStyle: "posix" }).pathStyle).toBe("posix");
+    expect(DaemonInfoResult.parse(info).pathStyle).toBeUndefined();
+    // An unrecognised style degrades to "did not say" instead of failing the whole result, which is
+    // what keeps a newer daemon readable by this client at all.
+    expect(DaemonInfoResult.safeParse({ ...info, pathStyle: "vms" }).success).toBe(true);
+    expect(DaemonInfoResult.parse({ ...info, pathStyle: "vms" }).pathStyle).toBeUndefined();
+  });
+
   it("treats the client.hello token as optional so an untokened daemon keeps working", () => {
     expect(ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U" }).success).toBe(true);
     const withToken = ClientHello.safeParse({ type: "client.hello", userId: "u-1", name: "U", token: "t" });

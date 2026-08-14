@@ -36,11 +36,14 @@
 // buys nothing and makes Rollup warn that a chunk is imported both ways.
 import { Emitter } from "@codingame/monaco-vscode-api/vscode/vs/base/common/event";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
-import type { FileEntryStatus, FileStatusEntry, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import {
+  usesWindowsPaths,
+  type FileEntryStatus, type FileStatusEntry, type ProjectInfo, type WorktreeInfo,
+} from "@cadre/protocol";
 import { normalize } from "../fs/sandbox.js";
 import { toCadreUri } from "./fsProvider.js";
 import { isWorkbenchStarted } from "./host.js";
-import { detectWindows } from "./hostPlatform.js";
+import type { MachinePathStyles } from "./hostPlatform.js";
 import { byProject } from "./roots.js";
 
 /** One decorated file: the `cadre://` URI the Explorer addresses it by, and what git says about it. */
@@ -57,18 +60,18 @@ export interface FileDecorationInput {
   /** Keyed by `worktreeId`, exactly as the store holds it. */
   worktreeFiles: ReadonlyMap<string, readonly FileStatusEntry[]>;
   /**
-   * Windows path semantics: fold case when matching, and build a drive-letter URI the way
-   * `fsProvider` does. It defaults to the host's, so a caller that omits it gets exactly the URIs
-   * the Explorer's own roots were built with - which is the only way the two can match.
+   * How each machine spells its paths: fold case when matching where *that machine* would, and
+   * build a drive-letter URI the way `fsProvider` does for it. The same lookup `explorerRoots` is
+   * given, so the URIs here and the Explorer's roots are built by the same rule - which is the only
+   * way the two can match.
    *
-   * **This is the UI host's OS, not the addressed machine's**, and the consequence is stated rather
-   * than hidden: a Windows client browsing a case-sensitive machine folds two files differing only
-   * in case together, so one of the pair keeps its badge and the other does not. That is the same
-   * known approximation `explorerRoots` documents, for the same reason - the per-machine flag is
-   * discovered by `fsProvider` on first contact and is not in the store, so there is nothing better
-   * to consult at the moment the set is computed. It costs a badge, never a read.
+   * **Per machine, not per client** (`MachineInfo.pathStyle`). It used to be the UI host's OS, with
+   * the cost stated rather than hidden: a Windows client browsing a case-sensitive machine folded
+   * two files differing only in case together, so one of the pair kept its badge and the other did
+   * not. That approximation is gone. A machine that has not said falls back to the path's own
+   * shape, never to the client's platform (#33).
    */
-  windows?: boolean;
+  pathStyles?: MachinePathStyles;
 }
 
 /**
@@ -88,13 +91,17 @@ export interface FileDecorationInput {
  * resolve by iteration order.
  */
 export function worktreeFileDecorations(input: FileDecorationInput): FileDecorationEntry[] {
-  const windows = input.windows ?? detectWindows();
+  const styleFor = input.pathStyles ?? (() => undefined);
   const entries: FileDecorationEntry[] = [];
   const seen = new Set<string>();
   for (const project of [...input.projects].sort(byProject)) {
+    const style = styleFor(project.machineId);
     for (const worktree of input.worktrees.get(project.projectId) ?? []) {
       const root = normalize(worktree.path);
       if (!root) continue;
+      // The worktree's own path is the evidence when the machine did not say: it is the path these
+      // URIs are built from, and it lives outside the project directory.
+      const windows = usesWindowsPaths(style, root);
       for (const file of input.worktreeFiles.get(worktree.worktreeId) ?? []) {
         if (file.status === "clean") continue;
         const path = normalize(`${root}/${file.path}`);
@@ -115,6 +122,20 @@ export function worktreeFileDecorations(input: FileDecorationInput): FileDecorat
 /** How a URI is matched: identity, plus case folding on Windows. See {@link FileDecorationInput}. */
 export function decorationKey(uri: string, windows: boolean): string {
   return windows ? uri.toLowerCase() : uri;
+}
+
+/**
+ * {@link decorationKey} for a caller holding only the URI - the provider, which is handed one by
+ * VS Code and has no project record to read a machine off.
+ *
+ * The machine is in the URI: `cadre://<machineId>/<path>` addresses by authority, so the same
+ * lookup that decided the key at publish time decides it again here. A URI of another scheme (VS
+ * Code asks about `vscode-userdata:` and friends) has no machine and no style to look up, which is
+ * correct: it matches nothing in the published set either way.
+ */
+function keyFor(uri: string, styleFor: MachinePathStyles): string {
+  const parsed = URI.parse(uri);
+  return decorationKey(uri, usesWindowsPaths(styleFor(parsed.authority), parsed.path.replace(/^\//, "")));
 }
 
 function isInside(root: string, path: string, windows: boolean): boolean {
@@ -156,7 +177,14 @@ export function decorationFor(status: FileEntryStatus): { letter: string; color:
 
 /** The published set, keyed for matching. Values keep the original URI so a change can name it. */
 let published = new Map<string, FileDecorationEntry>();
-let windowsFolding = false;
+/**
+ * The roster the published keys were folded by, kept so a *lookup* folds the same way.
+ *
+ * Held rather than re-derived because the provider is asked about a URI, not about a store: without
+ * it, `fileDecorationFor` would have to guess the machine's rules and a badge published under a
+ * folded key would never be found again.
+ */
+let foldingStyles: MachinePathStyles = () => undefined;
 let announce: ((uris: readonly string[]) => void) | undefined;
 
 /**
@@ -173,11 +201,11 @@ let announce: ((uris: readonly string[]) => void) | undefined;
  */
 export function setFileDecorations(
   entries: readonly FileDecorationEntry[],
-  windows = windowsFolding,
+  pathStyles = foldingStyles,
 ): readonly string[] {
-  windowsFolding = windows;
+  foldingStyles = pathStyles;
   const next = new Map<string, FileDecorationEntry>();
-  for (const entry of entries) next.set(decorationKey(entry.uri, windows), entry);
+  for (const entry of entries) next.set(keyFor(entry.uri, pathStyles), entry);
   const changed: string[] = [];
   for (const [key, entry] of next) {
     if (published.get(key)?.status !== entry.status) changed.push(entry.uri);
@@ -193,12 +221,13 @@ export function setFileDecorations(
 
 /** What the provider would answer for this URI right now. Test/inspection seam. */
 export function fileDecorationFor(uri: string): FileEntryStatus | undefined {
-  return published.get(decorationKey(uri, windowsFolding))?.status;
+  return published.get(keyFor(uri, foldingStyles))?.status;
 }
 
 /** Test seam: forget the published set, as a fresh page would. */
 export function resetFileDecorations(): void {
   published = new Map();
+  foldingStyles = () => undefined;
   announce = undefined;
 }
 

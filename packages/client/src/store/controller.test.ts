@@ -816,6 +816,37 @@ describe("connectLocal + the synthesized local machine", () => {
   });
 
   /**
+   * The local machine's path rules, filed on the row the workbench reads (#33).
+   *
+   * The GUI addresses every machine through one `cadre://` provider, so "how does this machine
+   * spell its paths" has to be answerable for the local daemon exactly the way it is for a relayed
+   * one. Until this result lands the row says nothing - which is a real state, not a bug, and the
+   * one the path-shape fallback exists for.
+   */
+  it("files the local daemon's path style on the machine row, and says nothing until it lands", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    expect("pathStyle" in store.getState().machines.get("local")!).toBe(false);
+
+    engine.fire(daemonInfo({ capabilities: ["claude"], pathStyle: "windows" }));
+    expect(store.getState().machines.get("local")!.pathStyle).toBe("windows");
+  });
+
+  it("leaves the path style absent when the daemon does not report one", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({ capabilities: ["claude"] }));
+
+    expect("pathStyle" in store.getState().machines.get("local")!).toBe(false);
+  });
+
+  /**
    * A late answer must not resurrect a roster the disconnect emptied - the local row would then claim
    * a machine for a connection that no longer exists.
    */

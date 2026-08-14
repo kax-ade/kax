@@ -8,7 +8,7 @@ import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore, type SessionState } from "./store/store.js";
-import { selectLocalMachineId } from "./store/context.js";
+import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
@@ -21,7 +21,7 @@ import { explorerRoots, explorerScope, type ExplorerScope } from "./workbench/ro
 import { buildChatListModel } from "./components/session-list.js";
 // From `hostPlatform`, not from `fsProvider` which re-exports it: this is the boot path, and
 // `fsProvider` statically imports VS Code's `uri`, `event` and `files` modules.
-import { detectWindows } from "./workbench/hostPlatform.js";
+import { pathStylesOf, type MachinePathStyles } from "./workbench/hostPlatform.js";
 import { createDaemonFileSystem, createDaemonFsClient } from "./fs/index.js";
 import "./fonts.js";
 import "./styles.css";
@@ -90,6 +90,30 @@ function currentScope(s: SessionState): ExplorerScope {
  * provider so a file opened from a chat in an unselected project still reads
  * rather than failing as `NoPermissions`.
  */
+/**
+ * How each machine in the active context spells its paths, from the roster (`MachineInfo.pathStyle`).
+ *
+ * Never captured by a caller: the local daemon's row is *upgraded in place* when
+ * `daemon.info.result` lands (see `controller.ts`), and a lookup held across that would go on
+ * answering "this machine has not said" for the whole life of the page - the state the client used
+ * to guess its way out of (#33).
+ *
+ * Memoized on the roster's identity for the same reason `currentScope` is: one of its callers is
+ * the file-decoration publisher, which runs on every store notification and therefore on every
+ * streamed transcript line. Zustand hands out a fresh Map per update, so identity is a sound key.
+ */
+let pathStylesFor: ReadonlyMap<string, MachineRow> | undefined;
+let pathStylesCache: MachinePathStyles = () => undefined;
+
+function machinePathStyles(): MachinePathStyles {
+  const machines = store.getState().machines;
+  if (pathStylesFor !== machines) {
+    pathStylesFor = machines;
+    pathStylesCache = pathStylesOf(machines);
+  }
+  return pathStylesCache;
+}
+
 function workspaceSnapshot() {
   const s = store.getState();
   const sessions = [...s.sessions.values()].map((x) => ({
@@ -104,7 +128,7 @@ function workspaceSnapshot() {
       worktrees: s.worktrees,
       sessions: scope.sessions,
       machineNames: new Map([...s.machines].map(([id, machine]) => [id, machine.name])),
-      windows: detectWindows(),
+      pathStyles: machinePathStyles(),
     }),
     sessions,
     // `?? "local"` here and nowhere else: this is an *address* for the filesystem seam, where
@@ -155,7 +179,11 @@ setWorktreeActionHost({
  */
 function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
   const s = store.getState();
-  return worktreeRootEntries({ projects: currentScope(s).projects, worktrees: s.worktrees });
+  return worktreeRootEntries({
+    projects: currentScope(s).projects,
+    worktrees: s.worktrees,
+    pathStyles: machinePathStyles(),
+  });
 }
 
 /**
@@ -167,15 +195,15 @@ function currentWorktreeRoots(): ReturnType<typeof worktreeRootEntries> {
  */
 function publishFileDecorations(): void {
   const s = store.getState();
-  const windows = detectWindows();
+  const pathStyles = machinePathStyles();
   setFileDecorations(
     worktreeFileDecorations({
       projects: currentScope(s).projects,
       worktrees: s.worktrees,
       worktreeFiles: s.worktreeFiles,
-      windows,
+      pathStyles,
     }),
-    windows,
+    pathStyles,
   );
 }
 
@@ -220,6 +248,9 @@ function startWorkbench(): Promise<Awaited<typeof workbench>> {
     // Not an effect: StrictMode double-invokes effects and Vite HMR re-runs them, and VS Code can
     // only be initialized once per page.
     services.setWorkspaceSource(workspaceSnapshot);
+    // Read through on every call, not captured: a roster row can arrive (or be upgraded) long
+    // after the workbench started, and the provider must pick that up without re-registering.
+    services.setWorkbenchPathStyles((machineId) => machinePathStyles()(machineId));
     services.setWorkbenchFileSystems((machineId) => {
       const key = machineId.toLowerCase();
       let fs = machineFileSystems.get(key);
