@@ -40,6 +40,7 @@
  */
 import { test, expect, chromium, type Browser, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -520,6 +521,63 @@ test("the installed app resolves the packaged engine and can actually run it", a
 });
 
 /**
+ * A stand-in relay that answers just enough of the device flow, and records who visits the
+ * verification URL it hands out.
+ *
+ * `access-control-allow-*` on every response because the window's origin is `tauri://` and the panel
+ * `fetch`es this with `content-type: application/json`, which is preflighted. Without the OPTIONS
+ * answer the sign-in never starts and the test fails for a reason that has nothing to do with #47.
+ */
+function deviceFlowProbe(verificationPath: string): {
+  server: Server;
+  visits: string[];
+} {
+  const visits: string[] = [];
+  const server = createHttpServer((request, response) => {
+    const cors = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "content-type, authorization",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+    };
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, cors);
+      response.end();
+      return;
+    }
+    const path = (request.url ?? "").split("?")[0] ?? "";
+    if (path === "/auth/device/start") {
+      response.writeHead(200, { ...cors, "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          deviceCode: "packaged-device-code",
+          userCode: "PKGDCODE",
+          verificationUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}${verificationPath}`,
+          // Long enough that the panel's first poll never comes due inside this test: what is under
+          // test is the hop, not the loop.
+          interval: 600,
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        }),
+      );
+      return;
+    }
+    if (path === "/auth/device/poll") {
+      response.writeHead(200, { ...cors, "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "authorization_pending" }));
+      return;
+    }
+    // Anything else is the browser arriving. Recorded by path, so a favicon request cannot be
+    // mistaken for the visit that matters.
+    if (path === verificationPath) visits.push(request.url ?? "");
+    response.writeHead(200, { ...cors, "content-type": "text/html; charset=utf-8" });
+    response.end(
+      "<!doctype html><title>CADRE test probe</title>" +
+        "<p>This tab was opened by CADRE's packaged smoke test. You can close it.",
+    );
+  });
+  return { server, visits };
+}
+
+/**
  * The window the user opens, against a daemon: it lists conversations and opens one.
  *
  * `app-boot.spec.ts` proves this over HTTP in Chromium. Here it runs over `tauri://`, with the
@@ -562,6 +620,106 @@ test("the packaged window boots against a daemon and opens a session", async () 
 
   expect(pageErrors, `the packaged entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
   expect(await violationsOn(page)).toEqual([]);
+});
+
+/**
+ * The browser hop, end to end, answered by whether an HTTP request arrives rather than by looking at
+ * the screen.
+ *
+ * This is the regression from #47 and the one defect in this file that **only** a packaged window
+ * can show. Measured in the installed 0.1.0 app: `window.open(url, "_blank")` returns `null`, reaches
+ * no browser, opens no in-app window and logs nothing, with and without a user gesture. The device
+ * flow is the only way a human signs in from the desktop app, so that made an installed app
+ * impossible to sign into - and every gate in the repo missed it, because the one scenario that
+ * renders `LoginPanel` passes `openBrowser={() => {}}`.
+ *
+ * So this drives the **real sign-in panel** in the installed window rather than invoking the new
+ * command directly: the rail's sign-in button, a relay URL typed into the real field, the real
+ * submit. Everything between the button and the OS is production code - `LoginPanel`'s default
+ * opener, `tauriPlatform.openExternal`, the IPC, `browser.rs`. Invoking the command on its own would
+ * stay green if the panel went back to `window.open` tomorrow, which is exactly how this bug lived.
+ *
+ * *This test opens a real browser window on the machine that runs it*, at a `127.0.0.1` page that
+ * says so. That is unavoidable: anything less is not evidence that the hop works.
+ *
+ * Ordered after the boot test on purpose (this file is `mode: "serial"`): that one writes
+ * `cadre.settings` into the installed app's own storage, which is what makes the workbench - and so
+ * the rail this clicks - come up at all.
+ */
+test("the sign-in panel hands its verification URL to a real browser", async () => {
+  // Measured between 21 s and 2.1 min on the same machine across consecutive runs - the workbench
+  // re-boot and the OS browser's own cold start, neither of which this app controls. `test.slow()`
+  // triples the file's 180 s budget rather than leaving "slow machine" and "broken app" to a coin
+  // flip; the assertions below keep their own, tighter deadlines.
+  test.slow();
+  const VERIFY_PATH = "/cadre-issue-47-verify";
+  const { server, visits } = deviceFlowProbe(VERIFY_PATH);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const relayUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const visited = async (atLeast: number, withinMs: number): Promise<boolean> => {
+    const until = Date.now() + withinMs;
+    while (Date.now() < until) {
+      if (visits.length >= atLeast) return true;
+      await new Promise((done) => setTimeout(done, 200));
+    }
+    return visits.length >= atLeast;
+  };
+
+  try {
+    // The control, from inside the real window: the expression this fix replaced, at the same URL.
+    // Logged rather than asserted - it measures WebView2's behaviour, not this app's, and a runtime
+    // that started honouring it would be good news rather than a failure.
+    const windowOpenResult = await page.evaluate((target) => {
+      const opened = window.open(target, "_blank");
+      return opened === null ? "null" : "a window";
+    }, `${relayUrl}${VERIFY_PATH}?via=window.open`);
+    console.log(
+      `[packaged] control: window.open returned ${windowOpenResult} and reached the URL: ` +
+        `${await visited(1, 4_000)}`,
+    );
+    const before = visits.length;
+
+    // The app the user installed, signing in the way the user signs in.
+    await page.goto("http://tauri.localhost/index.html");
+    await expect(
+      page.getByRole("region", { name: "chats" }),
+      "the workbench never started, so there was no rail to sign in from",
+    ).toBeVisible({ timeout: 60_000 });
+
+    await page.getByRole("button", { name: "sign in" }).click();
+    const dialog = page.getByRole("dialog", { name: "sign in" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("relay url").fill(relayUrl);
+    await dialog.getByRole("button", { name: "Sign in" }).click();
+
+    // The device code arrived, so the panel is on the screen whose whole job is the browser hop.
+    await expect(dialog.getByText("PKGDCODE")).toBeVisible({ timeout: 30_000 });
+
+    expect(
+      await visited(before + 1, 30_000),
+      "no HTTP request reached the verification URL - the installed app still cannot hand a " +
+        "sign-in URL to a browser, which is exactly issue #47",
+    ).toBe(true);
+
+    // The fallback ships too: the address is on screen, so a hop that fails for reasons outside the
+    // app's control is an inconvenience rather than a dead end.
+    await expect(dialog.getByTestId("verification-url")).toHaveText(`${relayUrl}${VERIFY_PATH}`);
+
+    // And the guard that keeps the new command from being a general-purpose "run this" verb. A
+    // Rust-side check, exercised here through the IPC it protects.
+    const refusal = await page.evaluate(() =>
+      window
+        .__TAURI_INTERNALS__!.invoke("open_external_url", {
+          url: "file:///C:/Windows/System32/calc.exe",
+        })
+        .then(() => "resolved")
+        .catch((error: unknown) => String(error)),
+    );
+    expect(refusal, "a file: URL must never reach the OS handler").toMatch(/only http and https/);
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+  }
 });
 
 /**

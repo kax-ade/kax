@@ -16,5 +16,14 @@ export interface Platform {
   getAppVersion(): Promise<string>;
   themeReader(): ThemeFileReader | null;
   exportTheme(name: string, json: string): Promise<void>;
-  openExternal(url: string): void;
+  /**
+   * Hand `url` to the user's real browser.
+   *
+   * Asynchronous, and it **rejects** rather than returning a boolean, because the failure this
+   * signature exists for was silent: a packaged Tauri window drops `window.open(url, "_blank")` on
+   * the floor - `null` back, no request, no error, no log (#47). A caller that can recover (the
+   * sign-in panel shows the URL to copy) needs to know it failed; one that cannot must at least not
+   * pretend it worked.
+   */
+  openExternal(url: string): Promise<void>;
 }

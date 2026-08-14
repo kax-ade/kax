@@ -27,7 +27,30 @@ export const tauriPlatform: Platform = {
   async exportTheme(_name, json) {
     await exportTauriTheme(JSON.parse(json) as Theme);
   },
-  openExternal(url) {
-    if (typeof window !== "undefined") window.open(url, "_blank");
+  /**
+   * The browser hop, through the host process rather than the webview.
+   *
+   * `window.open(url, "_blank")` is what this used to be, and in a **packaged** window it does
+   * nothing at all: measured in the installed app, it returns `null`, no HTTP request reaches the
+   * URL, no window appears and nothing is logged, with and without a user gesture (#47). It works in
+   * `pnpm dev` and in the scenario harness, which is exactly why it survived - so the Tauri branch
+   * asks the Rust side, which calls the opener with the OS's default handler for the scheme.
+   *
+   * The `window.open` path below is *not* a fallback for a packaged window; it is the one this same
+   * bundle takes when it is running in an ordinary browser tab (dev server, scenarios, jsdom), where
+   * there is no `invoke` to call and popups genuinely work. `getAppVersion` above splits on the same
+   * bridge check for the same reason.
+   */
+  async openExternal(url) {
+    if (typeof window === "undefined") throw new Error("no window to open a browser from");
+    if (!("__TAURI_INTERNALS__" in window)) {
+      // `null` here means the popup was blocked. Thrown rather than ignored so the caller can say so.
+      if (window.open(url, "_blank") === null) {
+        throw new Error("the browser blocked the new tab");
+      }
+      return;
+    }
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_external_url", { url });
   },
 };
