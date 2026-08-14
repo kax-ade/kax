@@ -10,6 +10,19 @@ export interface ArchiveS3Config {
   urlTtlSeconds: number;
 }
 
+export interface ChunkObjectKeyInput {
+  workspaceId: string;
+  sessionId: string;
+  keyId: number;
+  index: number;
+  /**
+   * F1: the fence epoch of the writer the relay admitted this registration from. Omitted
+   * only where no fence resolves (see `checkWriterLease`'s fail-open paths), which keeps
+   * the pre-F1 key shape for archives that have no writer lease to be superseded by.
+   */
+  fenceEpoch?: number;
+}
+
 export interface ArchiveStorage {
   bucket: string;
   urlTtlSeconds: number;
@@ -18,7 +31,23 @@ export interface ArchiveStorage {
   deleteObject(objectKey: string): Promise<void>;
   validate(): Promise<void>;
   /** Build the canonical object key for a chunk. */
-  objectKeyFor(input: { workspaceId: string; sessionId: string; keyId: number; index: number }): string;
+  objectKeyFor(input: ChunkObjectKeyInput): string;
+}
+
+/**
+ * The one place a chunk's object key is spelled, so the two `ArchiveStorage`
+ * implementations cannot drift apart.
+ *
+ * The epoch segment is what keeps a presigned PUT inside the fence. A presigned URL stays
+ * valid for `urlTtlSeconds` whatever the lease does afterwards, so without it a superseded
+ * writer and the current holder computed the *same* key for `(sessionId, keyId, index)` and
+ * the loser's late upload landed on the object the winner's confirmed row points at -
+ * corruption the relay cannot see, because it never reads ciphertext. With it the loser
+ * addresses `...-e1-0.bin` while the holder owns `...-e2-0.bin`.
+ */
+export function chunkObjectKey(input: ChunkObjectKeyInput): string {
+  const epoch = input.fenceEpoch === undefined ? "" : `e${input.fenceEpoch}-`;
+  return `ws/${input.workspaceId}/sess/${input.sessionId}/${input.keyId}-${epoch}${input.index}.bin`;
 }
 
 export class S3ArchiveStorage implements ArchiveStorage {
@@ -53,8 +82,8 @@ export class S3ArchiveStorage implements ArchiveStorage {
     await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
   }
 
-  objectKeyFor(input: { workspaceId: string; sessionId: string; keyId: number; index: number }): string {
-    return `ws/${input.workspaceId}/sess/${input.sessionId}/${input.keyId}-${input.index}.bin`;
+  objectKeyFor(input: ChunkObjectKeyInput): string {
+    return chunkObjectKey(input);
   }
 }
 
@@ -78,7 +107,7 @@ export class NullArchiveStorage implements ArchiveStorage {
     throw new Error("archive storage disabled");
   }
 
-  objectKeyFor(input: { workspaceId: string; sessionId: string; keyId: number; index: number }): string {
-    return `ws/${input.workspaceId}/sess/${input.sessionId}/${input.keyId}-${input.index}.bin`;
+  objectKeyFor(input: ChunkObjectKeyInput): string {
+    return chunkObjectKey(input);
   }
 }

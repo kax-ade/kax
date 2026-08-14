@@ -58,6 +58,17 @@ async function archiveMachineId(store: RelayStore, row: SessionArchiveRow): Prom
 }
 
 /**
+ * The lease verdict, plus the holder's epoch when one resolved.
+ *
+ * The epoch is returned rather than re-fetched by the caller on purpose: a second
+ * `getMachineFence` could observe a *different* epoch than the one the verdict was decided
+ * against, and stamping that torn value into an object key would put the holder's own
+ * ciphertext at an address its row does not name. `fenceEpoch` is absent exactly on the two
+ * fail-open paths below, where there is no fence to stamp.
+ */
+type LeaseCheck = { verdict: "allow" | "fenced" | "unestablished"; fenceEpoch?: number };
+
+/**
  * F1 — cross-host writer lease (bundled-daemon design §15).
  *
  * `allow`        — this caller may mutate the archive.
@@ -92,17 +103,17 @@ async function checkWriterLease(
   row: SessionArchiveRow,
   presented: { fenceEpoch?: number; writerId?: string },
   mode: "strict" | "lenient",
-): Promise<"allow" | "fenced" | "unestablished"> {
+): Promise<LeaseCheck> {
   const machineId = await archiveMachineId(deps.store, row);
   // Fail open when no machine identity resolves: archives written before T4 persisted no
   // machineId and their session may be long gone. Those keep the pre-F1 behaviour (contend
   // without corrupting) rather than becoming unwritable.
-  if (machineId === undefined) return "allow";
+  if (machineId === undefined) return { verdict: "allow" };
   const fence = await deps.store.getMachineFence(machineId);
-  if (fence === null) return "allow";
+  if (fence === null) return { verdict: "allow" };
   const now = deps.now?.() ?? Date.now();
   const warn = deps.log ?? ((line: string) => console.warn(line));
-  const fenceOut = async (why: string): Promise<"fenced"> => {
+  const fenceOut = async (why: string): Promise<LeaseCheck> => {
     const updated = await deps.store.recordMachineFenceConflict(machineId, now);
     warn(
       `[relay] identity-fenced: refused archive write for session=${row.sessionId} machine=${machineId} ` +
@@ -110,19 +121,20 @@ async function checkWriterLease(
       `conflicts=${updated?.conflictCount ?? "?"}). Only the writer holding this machine's ` +
       `lease may write - check whether its state dir was copied to another host.`,
     );
-    return "fenced";
+    return { verdict: "fenced", fenceEpoch: fence.fenceEpoch };
   };
-  const notEstablished = (why: string): "unestablished" => {
+  const notEstablished = (why: string): LeaseCheck => {
     warn(
       `[relay] writer lease not established for session=${row.sessionId} machine=${machineId} ` +
       `(${why}; presented epoch=${presented.fenceEpoch ?? "none"}, holder epoch=${fence.fenceEpoch}). ` +
       `The caller may retry once its uplink has claimed the lease.`,
     );
-    return "unestablished";
+    return { verdict: "unestablished", fenceEpoch: fence.fenceEpoch };
   };
+  const allow = (): LeaseCheck => ({ verdict: "allow", fenceEpoch: fence.fenceEpoch });
 
   if (presented.fenceEpoch === undefined) {
-    if (mode === "lenient" || fence.fenceEpoch === 0) return "allow";
+    if (mode === "lenient" || fence.fenceEpoch === 0) return allow();
     // A daemon that has never reached the relay, or one predating F1. Not evidence of a
     // duplicate identity, so no conflict is recorded.
     return notEstablished("no lease presented");
@@ -152,9 +164,9 @@ async function checkWriterLease(
           `(holder epoch ${fence.fenceEpoch}, presented ${lease.fenceEpoch}, conflicts=${updated?.conflictCount ?? "?"})`,
         );
       }
-      return "allow";
+      return allow();
     case "holder":
-      return "allow";
+      return allow();
   }
 }
 
@@ -353,7 +365,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     // Lenient: a user device rotates on revocation and holds no lease. A daemon always
     // presents one, so a superseded host cannot burn epochs here.
     {
-      const refusal = leaseRefusal(await checkWriterLease(deps, archive, parsed.data, "lenient"));
+      const refusal = leaseRefusal((await checkWriterLease(deps, archive, parsed.data, "lenient")).verdict);
       if (refusal !== null) return reply.code(409).send(refusal);
     }
 
@@ -392,7 +404,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     // Lenient: the desktop may complete or fail an archive. A fenced writer marking the
     // archive failed would stall the surviving one, so a presented lease is enforced.
     {
-      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "lenient"));
+      const refusal = leaseRefusal((await checkWriterLease(deps, row, parsed.data, "lenient")).verdict);
       if (refusal !== null) return reply.code(409).send(refusal);
     }
     const updated = await deps.store.updateSessionArchiveStatus(row.id, parsed.data.status);
@@ -417,10 +429,10 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
     // Strict: only a daemon registers chunks, so once the identity has been claimed an
     // unfenced registration is a writer that is not the lease holder.
-    {
-      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "strict"));
-      if (refusal !== null) return reply.code(409).send(refusal);
-    }
+    // The verdict is kept: its epoch is the one the object key is stamped with below.
+    const lease = await checkWriterLease(deps, row, parsed.data, "strict");
+    const refusal = leaseRefusal(lease.verdict);
+    if (refusal !== null) return reply.code(409).send(refusal);
     const keyId = row.currentKeyId;
     // Fast rejection; the authoritative check is inside registerArchiveChunk, which
     // compares the epoch and writes in one transaction so a rotation cannot land
@@ -428,7 +440,20 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     if (parsed.data.expectedKeyId !== undefined && parsed.data.expectedKeyId !== keyId) {
       return reply.code(409).send(KEY_EPOCH_CHANGED);
     }
-    const objectKey = deps.archive.objectKeyFor({ workspaceId: row.workspaceId, sessionId, keyId, index: parsed.data.index });
+    // The holder's fence epoch goes into the key, from the same read the lease verdict was
+    // decided against. A presigned PUT outlives the lease it was issued under, so without
+    // this a superseded writer computed the current holder's key and its late upload
+    // replaced the ciphertext the holder's confirmed row points at - refusing that writer's
+    // `confirm` does not undo an object write, and the relay never reads ciphertext, so the
+    // damage would only surface at restore. No epoch resolves only where the lease check
+    // fails open, and there the pre-F1 key shape is kept.
+    const objectKey = deps.archive.objectKeyFor({
+      workspaceId: row.workspaceId,
+      sessionId,
+      keyId,
+      index: parsed.data.index,
+      ...(lease.fenceEpoch !== undefined ? { fenceEpoch: lease.fenceEpoch } : {}),
+    });
     const chunk = await deps.store.registerArchiveChunk({
       archiveId: row.id,
       index: parsed.data.index,
@@ -460,7 +485,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: row.workspaceId, sessionId });
     if (!canMutateArchive(principal.id, row, role)) return reply.code(403).send(FORBIDDEN);
     {
-      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "strict"));
+      const refusal = leaseRefusal((await checkWriterLease(deps, row, parsed.data, "strict")).verdict);
       if (refusal !== null) return reply.code(409).send(refusal);
     }
     const chunk = await deps.store.confirmArchiveChunk({
@@ -496,7 +521,7 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
     // Lenient: a user device re-wraps after recovery changes. A fenced daemon's wrap would
     // overwrite the surviving writer's wrap for the same epoch, so its lease is enforced.
     {
-      const refusal = leaseRefusal(await checkWriterLease(deps, row, parsed.data, "lenient"));
+      const refusal = leaseRefusal((await checkWriterLease(deps, row, parsed.data, "lenient")).verdict);
       if (refusal !== null) return reply.code(409).send(refusal);
     }
     const { fenceEpoch: _fenceEpoch, writerId: _writerId, ...wrap } = parsed.data;

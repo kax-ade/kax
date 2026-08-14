@@ -1450,6 +1450,61 @@ describe("archive routes", () => {
       expect(rotate.json()).toEqual({ newKeyId: 1 });
     });
 
+    it("stamps the holder's fence epoch into the object key a superseded writer holds a URL for", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      const fx = await createFencedFixture(ctx, "S-epoch-key");
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_A, now: 100 });
+
+      // A registers index 0 while it holds the lease and pockets a presigned PUT.
+      const a = await app.inject({
+        method: "POST", url: "/archives/S-epoch-key/chunks", headers: fx.headers,
+        payload: { index: 0, ...LEASE_A },
+      });
+      expect(a.statusCode).toBe(200);
+
+      // A loses the lease to B, which registers the same slot before A's URL expires.
+      await ctx.store.claimMachineFence({ machineId: fx.machine.id, ...LEASE_B, now: 200 });
+      const b = await app.inject({
+        method: "POST", url: "/archives/S-epoch-key/chunks", headers: fx.headers,
+        payload: { index: 0, ...LEASE_B },
+      });
+      expect(b.statusCode).toBe(200);
+
+      // A presigned PUT stays valid for the whole TTL no matter what the fence says, so
+      // if both writers resolved one key A's late upload would land on the ciphertext B's
+      // row points at - and refusing A's confirm would not undo the object write. The
+      // holder's epoch in the key is what makes the holder's object unaddressable to A.
+      expect(a.json().objectKey).not.toBe(b.json().objectKey);
+      expect(a.json().objectKey).toBe(`ws/${fx.workspace.id}/sess/S-epoch-key/0-e1-0.bin`);
+      expect(b.json().objectKey).toBe(`ws/${fx.workspace.id}/sess/S-epoch-key/0-e2-0.bin`);
+      expect(a.json().putUrl).toContain("0-e1-0.bin");
+      expect(b.json().putUrl).toContain("0-e2-0.bin");
+      // The slot references the holder's object, so A's late bytes land somewhere nothing
+      // reads. (A's *registration* racing inside the window between the lease check and
+      // this transaction is a separate, pre-existing hole: the chunk row carries no epoch,
+      // so the re-stamp cannot be compared against the fence in one transaction.)
+      expect(await ctx.store.listArchiveChunks(fx.archive.id)).toMatchObject([
+        { index: 0, keyId: 0, objectKey: `ws/${fx.workspace.id}/sess/S-epoch-key/0-e2-0.bin` },
+      ]);
+    });
+
+    it("keeps the pre-F1 key shape for an archive with no resolvable machine fence", async () => {
+      const ctx = await buildTestApp();
+      app = ctx.app;
+      // No machineId on the archive and no live session row, so the lease check fails open
+      // exactly as it did before F1. Stamping an epoch here would churn keys for archives
+      // that have no fence to be superseded by.
+      const { owner, workspace } = await createEnabledArchive(ctx, "S-legacy-key");
+      const res = await app.inject({
+        method: "POST", url: "/archives/S-legacy-key/chunks",
+        headers: { authorization: `Bearer ${await tokenFor(ctx.auth, owner.id)}` },
+        payload: { index: 4 },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().objectKey).toBe(`ws/${workspace.id}/sess/S-legacy-key/0-4.bin`);
+    });
+
     it("makes duplicate identity use visible to the machine owner", async () => {
       const ctx = await buildTestApp();
       app = ctx.app;
