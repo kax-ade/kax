@@ -71,11 +71,13 @@ MUTATIONS = [
      "            // The rest — releasing control waiters, cancelling prompts, ending the child, emitting\n            // `Closed` — is teardown's job, and teardown runs when the reader stops. Waking it is\n            // the whole of this task's remaining responsibility: doing half the teardown here was\n            // what left prompts live, the child running and `Closed` never emitted.\n            inner.request_shutdown();",
      "",
      "a_stdin_failure"),
-    ("an undelivered decision is assumed delivered",
+    # The writer no longer learns which decision a line carries, so it can never confirm one — and an
+    # answer that reached the CLI is withdrawn at teardown as though it had not.
+    ("a delivered decision is never confirmed",
      SESSION,
-     "            answer: Some((request_id, tool_use_id)),",
-     "            answer: None,",
-     "an_undelivered_permission_answer"),
+     "self.enqueue(OutFrame::Line { line, answer: Some(answer.clone()) })",
+     "self.enqueue(OutFrame::Line { line, answer: None })",
+     "a_delivered_answer_is_not_withdrawn"),
     ("an abandoned control request keeps its correlation entry",
      SESSION,
      "        let _entry = PendingControl { inner: &self.inner, request_id: &request_id };",
@@ -87,28 +89,50 @@ MUTATIONS = [
      "if false && UNGATED_PERMISSION_MODES.contains(&mode) {",
      "an_init_frame_that_reports_a_bypassed_gate"),
     # ---------------------------------------------------------------- third review round
-    # The previous round's own fix, restored verbatim: an undelivered decision handed back to the
-    # permission index. It reports the lost answer and evicts whatever live ask now holds either of
-    # its ids, which is the failure mode a bijection makes unavoidable for anything that is not a
-    # live ask.
-    ("an undelivered answer is filed in the index of live asks",
+    # The second round's own fix, restored: an unconfirmed decision handed back to the permission
+    # index. It reports the lost answer and evicts whatever live ask now holds either of its ids,
+    # which is the failure mode a bijection makes unavoidable for anything that is not a live ask.
+    ("an unconfirmed answer is filed in the index of live asks",
      SESSION,
-     "            inner\n                .undelivered_answers\n                .lock()\n                .expect(\"undelivered answers poisoned\")\n                .extend(undelivered);",
-     "            let mut index = inner.permissions.lock().expect(\"permission index poisoned\");\n            for (request_id, tool_use_id) in &undelivered {\n                let _ = index.insert(request_id, tool_use_id);\n            }",
+     "    let orphaned = inner.permissions.lock().expect(\"permission index poisoned\").drain();\n    let unconfirmed: Vec<(String, String)> =\n        std::mem::take(&mut *inner.answers_in_flight.lock().expect(\"in-flight answers poisoned\"));",
+     "    let unconfirmed: Vec<(String, String)> =\n        std::mem::take(&mut *inner.answers_in_flight.lock().expect(\"in-flight answers poisoned\"));\n    let orphaned = {\n        let mut index = inner.permissions.lock().expect(\"permission index poisoned\");\n        for (request_id, tool_use_id) in &unconfirmed {\n            let _ = index.insert(request_id, tool_use_id);\n        }\n        index.drain()\n    };\n    let unconfirmed: Vec<(String, String)> = Vec::new();",
      "an_undelivered_answer_does_not_evict"),
     # The commit moved back ahead of the queue, which is what made a refused answer erase the only
     # record teardown could withdraw the prompt with.
-    # Teardown stops waiting for the writer, so the report of an undelivered decision arrives after
-    # the drain that was supposed to carry it.
-    ("teardown races the writer's report instead of waiting for it",
+    ("a permission is committed before its answer is queued",
+     SESSION,
+     "        if let Err(refused) = self.enqueue(OutFrame::Line { line, answer: Some(answer.clone()) }) {",
+     "        index.take(&key);\n        if let Err(refused) = self.enqueue(OutFrame::Line { line, answer: Some(answer.clone()) }) {",
+     "an_answer_the_queue_refuses"),
+    # ---------------------------------------------------------------- fourth review round
+    # The whole inversion, undone: nothing is recorded before the write, so a decision that never
+    # reaches the wire leaves no trace for teardown to withdraw and the human's prompt never closes.
+    # This is the defect three rounds narrowed and this one removed.
+    ("a decision is not recorded before it is queued",
+     SESSION,
+     "        self.inner\n            .answers_in_flight\n            .lock()\n            .expect(\"in-flight answers poisoned\")\n            .push(answer.clone());",
+     "",
+     "an_undelivered_permission_answer"),
+    # Teardown stops giving the writer its chance, so answers a scheduler tick from the wire are
+    # withdrawn although they arrive. Correctness no longer rests on this wait — accuracy does.
+    ("teardown does not let the writer confirm what it delivered",
      SESSION,
      "        let _ = tokio::time::timeout(inner.close_grace, done).await;",
      "        let _ = done;",
-     "teardown_waits_for_the_writers_report"),
-    ("a permission is committed before its answer is queued",
+     "an_answer_the_writer_still_holds"),
+    # The third round's dedup, restored. `(request_id, tool_use_id)` is not an identity for an ask —
+    # the CLI reuses ids — so two prompts collapse into one withdrawal and one of them never closes.
+    ("withdrawals are deduplicated on the id pair",
      SESSION,
-     "        self.enqueue(OutFrame::Line {\n            line: serde_json::to_string(&frame)?,\n            answer: Some((request_id, tool_use_id)),\n        })?;",
-     "        index.take(&key);\n        self.enqueue(OutFrame::Line {\n            line: serde_json::to_string(&frame)?,\n            answer: Some((request_id, tool_use_id)),\n        })?;",
+     "    for (request_id, tool_use_id) in orphaned.into_iter().chain(unconfirmed) {\n        let _ = events.send(Event::PermissionCancelled {",
+     "    let mut reported: std::collections::HashSet<(String, String)> =\n        std::collections::HashSet::new();\n    for (request_id, tool_use_id) in orphaned.into_iter().chain(unconfirmed) {\n        if !reported.insert((request_id.clone(), tool_use_id.clone())) {\n            continue;\n        }\n        let _ = events.send(Event::PermissionCancelled {",
+     "two_decisions_lost_under_one_reused_id_pair"),
+    # A refusal commits nothing, so the record taken out in anticipation of queueing has to go back.
+    # Left behind, it is a second withdrawal for a question that was only ever asked once.
+    ("a refused answer leaves its in-flight record behind",
+     SESSION,
+     "            if let Some(at) = in_flight.iter().rposition(|entry| *entry == answer) {\n                in_flight.swap_remove(at);\n            }",
+     "",
      "an_answer_the_queue_refuses"),
 ]
 

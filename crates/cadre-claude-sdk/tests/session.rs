@@ -118,6 +118,8 @@ struct GatedStdin {
 #[derive(Default)]
 struct GateState {
     broken: bool,
+    open: bool,
+    written: Vec<u8>,
     waker: Option<Waker>,
 }
 
@@ -135,6 +137,27 @@ impl GatedStdin {
         }
     }
 
+    /// Stdin starts working: the parked write **succeeds**, at an instant the test chooses.
+    ///
+    /// The mirror of `break_pipe`, and it exists for the half of the contract that is about not
+    /// crying wolf: a decision is recorded as in flight before it is queued, so the only thing that
+    /// keeps a *delivered* answer from being withdrawn at teardown is the writer getting to confirm
+    /// it. Testing that needs a write that is still parked when teardown begins and completes while
+    /// it is waiting.
+    fn open(&self) {
+        let mut state = self.state.lock().expect("gate poisoned");
+        state.open = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Everything the writer got through the gate.
+    fn written(&self) -> String {
+        String::from_utf8(self.state.lock().expect("gate poisoned").written.clone())
+            .expect("the session writes UTF-8")
+    }
+
     fn poll_gate(&self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         let mut state = self.state.lock().expect("gate poisoned");
         if state.broken {
@@ -142,6 +165,9 @@ impl GatedStdin {
                 std::io::ErrorKind::BrokenPipe,
                 "gated stdin",
             )));
+        }
+        if state.open {
+            return Poll::Ready(Ok(()));
         }
         state.waker = Some(cx.waker().clone());
         Poll::Pending
@@ -154,7 +180,13 @@ impl AsyncWrite for GatedStdin {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        self.poll_gate(cx).map_ok(|()| buf.len())
+        match self.poll_gate(cx) {
+            Poll::Ready(Ok(())) => {
+                self.state.lock().expect("gate poisoned").written.extend_from_slice(buf);
+                Poll::Ready(Ok(buf.len()))
+            }
+            other => other.map_ok(|()| buf.len()),
+        }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -1504,33 +1536,38 @@ async fn an_answer_the_queue_refuses_leaves_its_prompt_cancellable() {
         "got {err:?}"
     );
 
-    // … and refusing it must not be what makes the prompt unwithdrawable.
+    // … and refusing it must not be what makes the prompt unwithdrawable — nor what withdraws it
+    // twice. A refusal commits nothing, so the ask is still in the index and *only* there: the
+    // in-flight record taken out in anticipation of queueing the line has to be put back. One
+    // question is one withdrawal, in both directions.
     let mut seen = Vec::new();
     while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
         seen.push(event);
     }
-    assert!(
-        seen.iter().any(|event| matches!(
-            event,
-            Event::PermissionCancelled { request_id, tool_use_id, reason }
-                if request_id == ASK_REQUEST_ID
-                    && tool_use_id == ASK_TOOL_USE_ID
-                    && *reason == PermissionCancelReason::SessionEnded
-        )),
-        "a refused answer must leave the ask reportable: {seen:?}"
-    );
+    let withdrawals = seen
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::PermissionCancelled { request_id, tool_use_id, reason }
+                    if request_id == ASK_REQUEST_ID
+                        && tool_use_id == ASK_TOOL_USE_ID
+                        && *reason == PermissionCancelReason::SessionEnded
+            )
+        })
+        .count();
+    assert_eq!(withdrawals, 1, "a refused answer leaves exactly one withdrawable ask: {seen:?}");
 }
 
-/// Teardown must not finish ahead of the writer's report of what it could not deliver.
+/// A decision in the writer when the *child* starts teardown is still withdrawn.
 ///
-/// The third round's own residue, found by review of the fix above: the writer files an undelivered
-/// decision on its way out, so a teardown that the *child* started — stdout closing while the writer
-/// is still parked on a write — could drain both maps and emit `Closed` a moment before the report
-/// arrived, and the decision would be lost exactly as before. Ending the writer and waiting for it
-/// is what makes the report ordered rather than lucky. Here the reader reaches teardown first by
-/// construction: closing the CLI's stdout wakes it, and only then does stdin break.
+/// The third round found this one and fixed it by making teardown wait for the writer; the fourth
+/// found the timeout in that wait and fixed it by recording the decision before it is queued
+/// instead. The scenario is worth keeping either way — it is the ordering the whole defect lives in.
+/// Here the reader reaches teardown first by construction: closing the CLI's stdout wakes it, and
+/// only then does stdin break.
 #[tokio::test(flavor = "current_thread")]
-async fn teardown_waits_for_the_writers_report_instead_of_racing_it() {
+async fn a_decision_in_the_writer_when_the_child_starts_teardown_is_still_reported() {
     let stdin = GatedStdin::new();
     let (cli, session_stdout) = tokio::io::duplex(1 << 16);
     let (session, mut events) = Session::over_streams(
@@ -1568,6 +1605,225 @@ async fn teardown_waits_for_the_writers_report_instead_of_racing_it() {
                     && *reason == PermissionCancelReason::SessionEnded
         )),
         "the lost decision must be reported even when teardown got there first: {seen:?}"
+    );
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+}
+
+// ------------------------------------------------------------------------------------------------
+// Fourth review round (Codex, 2026-08-15). Both findings are the same defect the previous three
+// rounds chased one task further out each time, and the fix is the one that removes the handoff
+// rather than narrowing it: a decision is filed as *in flight* before it is queued, and cleared only
+// when the write has actually returned. Whoever drains the list reports exactly what was unconfirmed
+// at that instant, so no ordering between the writer and teardown can lose or merge a report.
+// ------------------------------------------------------------------------------------------------
+
+/// A decision still in the writer when teardown gives up waiting must be reported anyway.
+///
+/// Finding 1. The previous round made teardown *wait* for the writer, but bounded that wait by
+/// `close_grace` — and a timeout is not the writer finishing. A writer parked on a transport that
+/// neither flushes nor fails (a half-open socket, a container exec channel wedged behind a full
+/// buffer) leaves teardown draining an empty list, emitting `Closed`, and closing the event stream;
+/// the report the writer files afterwards has nowhere to go. Reachable with no stdin failure at all,
+/// which is what makes it worse than the case it replaced: the answer here is simply *slow*.
+#[tokio::test(flavor = "current_thread")]
+async fn a_decision_still_in_flight_when_teardown_gives_up_waiting_is_still_reported() {
+    let stdin = GatedStdin::new();
+    let (cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(50),
+    );
+
+    let mut cli = cli;
+    feed(&mut cli, &recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect("the answer is accepted");
+    // The writer has the decision and is parked on the gated write.
+    tokio::task::yield_now().await;
+
+    // The child's stdout closes. The write is *never* released, so teardown's bounded wait for the
+    // writer expires and the writer is still holding the decision when `Closed` goes out.
+    drop(cli);
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    let cancelled = seen
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                Event::PermissionCancelled { request_id, tool_use_id, reason }
+                    if request_id == ASK_REQUEST_ID
+                        && tool_use_id == ASK_TOOL_USE_ID
+                        && *reason == PermissionCancelReason::SessionEnded
+            )
+        })
+        .unwrap_or_else(|| {
+            panic!("a decision the writer never confirmed must still be withdrawn: {seen:?}")
+        });
+    // And before `Closed`, which is the only place it is any use: the stream ends there.
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+    assert!(cancelled < seen.len() - 1, "{seen:?}");
+
+    // Release the writer so the task can end with the test.
+    stdin.break_pipe();
+}
+
+/// Two lost decisions are two withdrawals, even when the CLI reused both ids.
+///
+/// Finding 2. The previous round deduplicated the teardown report on `(request_id, tool_use_id)`,
+/// which is not an identity for an ask — the CLI is free to reuse a `request_id` once the ask it
+/// named is over, and the index's own eviction logic exists because it does reuse ids. Two separate
+/// asks answered under the same pair produced two accepted answers, two lost decisions, and one
+/// withdrawal: a human prompt left open with nothing to close it, which is the exact failure the
+/// report exists to prevent.
+#[tokio::test(flavor = "current_thread")]
+async fn two_decisions_lost_under_one_reused_id_pair_are_two_withdrawals() {
+    let stdin = GatedStdin::new();
+    let (mut cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(50),
+    );
+    let ask = json!({
+        "type": "control_request",
+        "request_id": "r-reused",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": {},
+            "tool_use_id": "toolu_reused"
+        }
+    });
+
+    // Answered, committed, and parked in the writer — so the index no longer holds it and the ids
+    // are free for the CLI to use again.
+    feed(&mut cli, &ask).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request("r-reused"), PermissionResult::allow())
+        .expect("the first answer is accepted");
+    tokio::task::yield_now().await;
+
+    // A second, unrelated ask that happens to carry the same two ids. Nothing collides: the first is
+    // gone from the index.
+    feed(&mut cli, &ask).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request("r-reused"), PermissionResult::allow())
+        .expect("the second answer is accepted");
+
+    // Neither answer ever reaches the wire.
+    stdin.break_pipe();
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    let withdrawals = seen
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::PermissionCancelled { request_id, tool_use_id, reason }
+                    if request_id == "r-reused"
+                        && tool_use_id == "toolu_reused"
+                        && *reason == PermissionCancelReason::SessionEnded
+            )
+        })
+        .count();
+    assert_eq!(withdrawals, 2, "two lost decisions are two withdrawals: {seen:?}");
+}
+
+/// A decision that *did* reach the wire is not withdrawn.
+///
+/// The other half of the inversion, and the one that keeps it honest: filing every answer before it
+/// is written only works if the writer clears it once the write has returned. Without that, a
+/// perfectly delivered approval would be reported as cancelled at the end of every session — the
+/// same lie as a lost one, in the opposite direction.
+#[tokio::test(flavor = "current_thread")]
+async fn a_delivered_answer_is_not_withdrawn_at_teardown() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect("the answer is accepted");
+    // Read it off the wire: the write has returned, so the decision is delivered, not in flight.
+    let frame = cli.next_frame().await;
+    assert_eq!(frame["response"]["request_id"], ASK_REQUEST_ID);
+
+    cli.die();
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    assert!(
+        !seen.iter().any(|event| matches!(event, Event::PermissionCancelled { .. })),
+        "a delivered answer must not be withdrawn: {seen:?}"
+    );
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+}
+
+/// An answer the writer is still holding when teardown begins is **written**, not withdrawn.
+///
+/// What the bounded wait for the writer is worth now that it is no longer what makes a lost decision
+/// reportable. Recording every decision before it is queued means teardown withdraws whatever the
+/// writer has not confirmed — so a teardown that does not give the writer its chance withdraws
+/// prompts whose approvals were a scheduler tick from the wire, and a consumer that closes a prompt
+/// per withdrawal loses an approval that in fact arrived.
+///
+/// Ordered without a sleep: dropping the CLI's stdout wakes the reader, opening the gate afterwards
+/// wakes the writer behind it, so teardown is entered with the write still parked and the write
+/// completes only while teardown is waiting on it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_the_writer_still_holds_at_teardown_is_written_rather_than_withdrawn() {
+    let stdin = GatedStdin::new();
+    let (cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(200),
+    );
+
+    let mut cli = cli;
+    feed(&mut cli, &recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect("the answer is accepted");
+    // Parked in the writer, mid-write.
+    tokio::task::yield_now().await;
+
+    // The child's stdout closes — the reader is woken first …
+    drop(cli);
+    // … and the write is only released behind it, so teardown starts with the answer unconfirmed.
+    stdin.open();
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    assert!(
+        stdin.written().contains(ASK_REQUEST_ID),
+        "the answer did reach the wire: {:?}",
+        stdin.written()
+    );
+    assert!(
+        !seen.iter().any(|event| matches!(event, Event::PermissionCancelled { .. })),
+        "an answer that reached the wire must not be withdrawn: {seen:?}"
     );
     assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
 }
