@@ -69,6 +69,65 @@ import type { EpochFloor, Principal } from "./auth.js";
  * agree. It exists because the in-memory map alone would lose every floor below the cursor on
  * restart — the cursor says "already consumed", so a restarted node would never re-learn them,
  * and every revocation older than the cursor would quietly lapse.
+ *
+ * # Failing closed is the tie-breaker, and it is applied in three places
+ *
+ * Everywhere this file cannot interpret what it read, the choice is between *acting as though
+ * nothing was revoked* and *refusing to proceed*. Only the second is safe, because the first is
+ * indistinguishable from the healthy case and therefore silent:
+ *
+ *   - A floor row with a NULL column is refused by {@link LifecycleOutboxConsumer.hydrate},
+ *     rather than skipped. Skipping means that principal has no floor at all on this node, so
+ *     every token its revocation was supposed to refuse verifies again. (All-NULL is different:
+ *     that is the `FULL OUTER JOIN` padding a cursor row against an empty floor table, which is
+ *     the ordinary state of a fresh deployment.)
+ *   - An `authorization.epoch.bumped` carrying no usable epoch **fails the batch**, so the
+ *     cursor stays put. `lifecycle_event_bump_has_epoch` and `lifecycle_event_epoch_positive`
+ *     make that row unreachable through the migration `cadre-api` ships — but that is a claim
+ *     about a schema this file does not own and cannot check, and it expires the moment a
+ *     migration relaxes a constraint, a restore loads data around one, or an incident repair
+ *     drops one. Logging and continuing would move the cursor past an authorization event the
+ *     relay could not interpret, and nothing re-reads a position the cursor has passed: the
+ *     revocation would be lost, permanently, on this node. The cost of failing instead is a
+ *     stalled stream — a poison pill nobody clears keeps every *later* revocation from landing —
+ *     which is why {@link LifecycleOutboxConsumer.status} exists and why `/health` reports it.
+ *     A stall is loud, recoverable and leaves the floors already learned in force; a skip is
+ *     none of those.
+ *   - A floor that is not a safe integer is installed as `NaN`, and `auth.ts` refuses a
+ *     non-integer floor. See {@link epochAsNumber}.
+ *
+ * # The cursor is a maximum too, because nothing enforces one process per identity
+ *
+ * `config.ts` documents that two relay processes must not share a `CADRE_API_OUTBOX_CONSUMER`,
+ * and documentation is not a mechanism. Sharing one splits the stream: each process consumes
+ * events the other never sees, so each ends with a floor full of holes, and a hole in a floor is
+ * a live socket that survives its own revocation.
+ *
+ * {@link LifecycleOutboxConsumer.writeCursor} therefore refuses to move the row backwards — the
+ * same `GREATEST` shape as the floor — and reports the identity as contended when its own write
+ * does not take effect, which can only happen if something else wrote a higher position under
+ * this name. That does not *repair* a split stream (nothing in one process can), but it turns a
+ * silent misconfiguration into a `/health` degradation and a log line naming the identity. A
+ * Postgres advisory lock would go further and evict the loser; it is deliberately not taken
+ * here, because a lock held by a process that is wedged rather than dead would stop the
+ * surviving relay from consuming at all — trading a detectable misconfiguration for an
+ * undetectable outage.
+ *
+ * # What is *not* bounded, and why
+ *
+ * `AuthorizationFloor` grows by one row per principal that has ever had an
+ * authorization-affecting change, and nothing prunes it. That is deliberate rather than
+ * overlooked. A floor row is safe to delete only once no token issued before its bump can still
+ * be presented — `bumpedAt + maxTokenLifetime + clockSkew` — and the relay does not know
+ * `maxTokenLifetime`: the tokens carrying `aze` are minted by `cadre-api`, which sets their
+ * `exp`, and the relay's own `accessTokenTtlSeconds` governs only the HS256 tokens this feature
+ * forbids (`config.ts` requires `RELAY_ACCEPT_HS256=false`). Compacting on a lifetime the relay
+ * cannot observe is a fail-open: delete too early and the principal has no floor, so a token
+ * with no `aze` — or a stale one — verifies again. The row is two short strings and a bigint,
+ * on the order of the user table, so the growth is affordable; retention belongs with the
+ * service that owns the token lifetime, and is left to that spec. Meanwhile
+ * {@link LifecycleOutboxConsumer.status} reports the in-memory floor count so the growth is at
+ * least visible before it is a problem.
  */
 
 /** A cursor into the outbox: `(commit_id, seq)`, matching Go's `lifecycle.Position`. */
@@ -169,6 +228,67 @@ export interface LifecycleOutboxOptions {
    * an already-issued token alive.
    */
   lagWarnMs?: number;
+  /**
+   * How long without a completed poll before {@link LifecycleOutboxConsumer.status} calls this
+   * consumer stale. Defaults to ten poll intervals, floored at 30s, so a single slow or failed
+   * poll is not an alarm but a stopped stream is.
+   */
+  staleAfterMs?: number;
+}
+
+/**
+ * The most disconnects this node will remember it owes.
+ *
+ * `pending` is keyed by principal, so it is bounded by the number of *distinct* principals
+ * revoked while the handler is broken — which is not a bound, it is the size of the user table.
+ * An unbounded map behind a permanently failing handler is an out-of-memory kill, and that drops
+ * every socket the relay holds, not only the ones it owes.
+ *
+ * Over the cap the **oldest** debt is evicted and named in the log. That is a fail-open for one
+ * principal's live socket and is chosen as the lesser evil deliberately: the debt is only ever
+ * the socket close, never the revocation. The floor was written to the durable table before the
+ * queue was touched, so that principal's *tokens* are already refused — including the one it
+ * would need to reconnect. The eviction costs the remainder of one already-authenticated
+ * session, where the alternative costs the process.
+ */
+export const MAX_PENDING_DISCONNECTS = 10_000;
+
+/**
+ * Consecutive polls in which *every* queued disconnect failed before retries start backing off.
+ *
+ * Not 1: a single failure has to retry on the very next poll, because the ordinary case is a
+ * transient one — that is what "retries a disconnect that failed" depends on, and delaying it
+ * would leave a socket alive for no reason. Backoff is for the other shape, a handler that is
+ * gone rather than busy, where retrying every principal on every poll is a hot loop that buys
+ * nothing.
+ */
+const FLUSH_FAILURES_BEFORE_BACKOFF = 3;
+/** Longest the retry of a failing handler is deferred. Well under the ~300s access-token TTL. */
+const MAX_FLUSH_BACKOFF_MS = 60_000;
+
+/** What an operator, or `GET /health`, can see about this consumer without a database round trip. */
+export interface OutboxStatus {
+  /** When a poll last completed. Undefined until the first one does. */
+  lastSuccessfulPollAt?: number;
+  /**
+   * True when neither a poll nor hydration has succeeded within the staleness budget.
+   *
+   * Advisory, never enforced: authorization deliberately does **not** fail closed on a poll
+   * outage. Failing closed would turn a Postgres blip into a total authorization outage, where
+   * stalling leaves every floor already learned in force — which is the fail-*safe* direction,
+   * since a floor is only ever raised. What the stall does cost is *new* revocations, and this
+   * flag is the only thing that says so: a stopped stream and an idle one both read as "no
+   * events" from every other angle.
+   */
+  stale: boolean;
+  /** The last poll's failure, for the operator's log. Cleared by the next success. */
+  lastPollError?: string;
+  /** Disconnects owed but not yet performed. See {@link MAX_PENDING_DISCONNECTS}. */
+  pendingDisconnects: number;
+  /** Principals this node holds a floor for. See the file header on retention. */
+  floors: number;
+  /** True once a cursor write was overtaken, i.e. another process holds this consumer identity. */
+  competingWriter: boolean;
 }
 
 /** Same bounds and same reasons as Go's `DefaultReadLimit` / `MaxReadLimit`. */
@@ -188,6 +308,17 @@ const boundedLimit = (limit: number): number =>
   Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit), MAX_READ_LIMIT)) : DEFAULT_READ_LIMIT;
 
 const EPOCH_BUMPED = "authorization.epoch.bumped";
+
+/**
+ * An event the relay must act on and cannot interpret.
+ *
+ * Distinct from a transport failure because the two want different operator responses: a poll
+ * that could not reach Postgres clears itself, and this one does not clear until somebody
+ * repairs a row. Named so `status().lastPollError` and the poll log say which it is.
+ */
+export class MalformedLifecycleEventError extends Error {
+  override readonly name = "MalformedLifecycleEventError";
+}
 
 /**
  * A schema name is interpolated into every statement because an identifier cannot be a bind
@@ -247,6 +378,17 @@ export class LifecycleOutboxConsumer {
   private hydrated = false;
   private timer?: NodeJS.Timeout;
   private draining = false;
+  private readonly staleAfterMs: number;
+  /** Serialises {@link drain}; see the guard there. */
+  private drainChain: Promise<unknown> = Promise.resolve();
+  private hydratedAt?: number;
+  private lastSuccessfulPollAt?: number;
+  private lastPollError?: string;
+  private competingWriter = false;
+  /** Consecutive polls in which every queued disconnect failed. */
+  private flushFailures = 0;
+  /** Epoch millis before which {@link flushPending} does not call the handler again. */
+  private flushNotBefore = 0;
 
   /**
    * Set by `server.ts` once socket.io exists. Unset until then, which is safe because polling
@@ -266,6 +408,7 @@ export class LifecycleOutboxConsumer {
     this.readLimit = boundedLimit(options.readLimit ?? DEFAULT_READ_LIMIT);
     this.log = options.log ?? ((line) => console.warn(line));
     this.lagWarnMs = options.lagWarnMs ?? DEFAULT_LAG_WARN_MS;
+    this.staleAfterMs = options.staleAfterMs ?? Math.max(10 * options.pollIntervalMs, 30_000);
   }
 
   private events(): string {
@@ -312,26 +455,90 @@ export class LifecycleOutboxConsumer {
    * still applies — even when `cadre-api` has not created the outbox at all.
    */
   async hydrate(): Promise<void> {
+    // `present` is a constant *inside* the joined subquery, so it is NULL on exactly the rows
+    // the FULL OUTER JOIN invented and non-NULL on every real floor row. Without it, "the floor
+    // columns are all NULL" is ambiguous between "there are no floor rows" and "there is a floor
+    // row and none of it is readable" — and those two want opposite answers, so the query has to
+    // distinguish them rather than the loop guessing from the column values.
     const rows = await this.db.$queryRawUnsafe<
-      Array<{ principalKind: string | null; principalId: string | null; epoch: string | null; position: string | null }>
+      Array<{
+        principalKind: string | null;
+        principalId: string | null;
+        epoch: string | null;
+        present: boolean | null;
+        position: string | null;
+      }>
     >(
-      `SELECT f."principalKind", f."principalId", f."epoch"::text AS "epoch", c."position"
+      `SELECT f."principalKind", f."principalId", f."epoch", f."present", c."position"
          FROM (SELECT "position" FROM "LifecycleOutboxCursor" WHERE "consumer" = $1) c
-         FULL OUTER JOIN "AuthorizationFloor" f ON true`,
+         FULL OUTER JOIN (
+           SELECT "principalKind", "principalId", "epoch"::text AS "epoch", true AS "present"
+             FROM "AuthorizationFloor"
+         ) f ON true`,
       this.consumer,
     );
-    this.floors.clear();
+    // Built aside and installed only on success, so a refusal cannot leave half a floor behind
+    // for a later `hydrate()` to find. (`hydrated` stays false either way, which is what
+    // actually keeps `floorFor` failing closed; this is belt as well as braces.)
+    const loaded = new Map<string, number>();
     let stored: string | undefined;
     for (const row of rows) {
       if (row.position !== null) stored = row.position;
-      if (row.principalKind !== null && row.principalId !== null && row.epoch !== null) {
-        this.floors.set(`${row.principalKind}:${row.principalId}`, epochAsNumber(row.epoch));
+
+      // The FULL OUTER JOIN padding its right side: a cursor row and an empty floor table, which
+      // is the ordinary state of a fresh deployment and must not be refused.
+      if (row.present === null) continue;
+
+      // Past here there really is a floor row, so every column of it has to be readable. Each is
+      // NOT NULL, so this is already impossible through Prisma — and skipping it anyway would be
+      // the one fail-*open* reading in the file, because a principal with no floor is a
+      // principal whose revoked tokens all verify again. See the file header.
+      const missing: string[] = [];
+      if (row.principalKind === null) missing.push('"principalKind"');
+      if (row.principalId === null) missing.push('"principalId"');
+      if (row.epoch === null) missing.push('"epoch"');
+      if (missing.length > 0) {
+        throw new Error(
+          `lifecycle outbox: the authorization floor row for ${String(row.principalKind)}:` +
+            `${String(row.principalId)} has NULL ${missing.join(", ")}. Refusing to hydrate: an unusable ` +
+            "floor must reject, not read as \"nothing was revoked for this principal\". Repair or delete " +
+            'the row in "AuthorizationFloor" — it can be rebuilt from the outbox stream.',
+        );
       }
+      loaded.set(`${row.principalKind!}:${row.principalId!}`, epochAsNumber(row.epoch!));
     }
     // A cursor that cannot be parsed is refused here rather than reset. Resuming from the
     // beginning would be a redelivery storm; resuming from zero *silently* would be worse.
-    this.cursor = stored === undefined ? OUTBOX_START : parsePosition(stored);
+    const resume = stored === undefined ? OUTBOX_START : parsePosition(stored);
+
+    this.floors.clear();
+    for (const [key, epoch] of loaded) this.floors.set(key, epoch);
+    this.cursor = resume;
+    this.hydratedAt = Date.now();
     this.hydrated = true;
+  }
+
+  /**
+   * What this consumer can say about itself without touching the database.
+   *
+   * Exists because a stalled consumer is otherwise invisible: nothing in the relay's behaviour
+   * distinguishes "no revocations happened" from "revocations have stopped arriving", and only
+   * the second is an incident. `server.ts` hands this to `GET /health`, and `start()` logs it.
+   *
+   * Takes the clock as an argument so the staleness window can be tested without waiting for it.
+   */
+  status(now = Date.now()): OutboxStatus {
+    // Hydration seeds the clock: it is the last moment this node is known to have read the
+    // stream's state. Without it a relay would report stale for its first poll interval.
+    const lastKnownGood = this.lastSuccessfulPollAt ?? this.hydratedAt;
+    return {
+      ...(this.lastSuccessfulPollAt === undefined ? {} : { lastSuccessfulPollAt: this.lastSuccessfulPollAt }),
+      stale: lastKnownGood === undefined || now - lastKnownGood > this.staleAfterMs,
+      ...(this.lastPollError === undefined ? {} : { lastPollError: this.lastPollError }),
+      pendingDisconnects: this.pending.size,
+      floors: this.floors.size,
+      competingWriter: this.competingWriter,
+    };
   }
 
   /** Where this consumer will resume from. Exposed for tests and for operator logging. */
@@ -392,6 +599,39 @@ export class LifecycleOutboxConsumer {
    * than one batch per interval.
    */
   async drain(): Promise<DrainResult> {
+    // Serialised here rather than only in `start()`, because `drain()` is public and `server.ts`
+    // calls it directly as its pre-listen catch-up barrier. Two calls in flight read the same
+    // cursor, do the same work twice, and persist their positions in completion order rather
+    // than stream order — the split-stream failure of the file header, inside one process.
+    //
+    // Queued rather than coalesced: a caller that asked to drain wants the stream drained *as of
+    // its call*, and handing it an already-running drain's result would answer a question it did
+    // not ask. The chain absorbs failures so one rejected drain cannot wedge every later one,
+    // while still rejecting for the caller that owns it.
+    const run = this.drainChain.then(
+      async () => await this.drainOnce(),
+      async () => await this.drainOnce(),
+    );
+    this.drainChain = run.catch(() => undefined);
+    return await run;
+  }
+
+  private async drainOnce(): Promise<DrainResult> {
+    try {
+      const result = await this.pollStream();
+      this.lastSuccessfulPollAt = Date.now();
+      this.lastPollError = undefined;
+      return result;
+    } catch (err) {
+      // Recorded, not swallowed: the caller still sees the failure, and `status()` now says the
+      // stream has stopped moving. Authorization deliberately does not fail closed on it — see
+      // `OutboxStatus.stale`.
+      this.lastPollError = String(err);
+      throw err;
+    }
+  }
+
+  private async pollStream(): Promise<DrainResult> {
     if (!this.hydrated) throw new Error("lifecycle outbox: drain() before hydrate()");
     const result: DrainResult = { applied: 0, revoked: 0 };
     // Anything a previous poll raised but could not disconnect is retried first, before this
@@ -441,6 +681,34 @@ export class LifecycleOutboxConsumer {
    *   - The disconnect is queued in the same step, so a batch that fails half way through has
    *     already recorded what it owes. Recomputing the rises after a retry would find none —
    *     the map is already raised — and the sockets would never be dropped.
+   *
+   * # Why the handshake cannot slip between the raise and the sweep
+   *
+   * `checkToken` reads this map and the sweep reads the rooms, and neither is atomic with the
+   * other, so the question is whether a handshake can read the *old* floor (and be admitted) and
+   * still not be in its room when the sweep runs. Review finding 2 says it can. It cannot, and
+   * the reason is an ordering property rather than a lock, so it is written down here — if
+   * either half is restructured, this is the argument that has to be rechecked.
+   *
+   * The map is raised on the line below, in the continuation of `await this.upsertFloor(...)` —
+   * a real Postgres round trip. Reaching that continuation means the event loop reached its I/O
+   * phase, and reaching the I/O phase means the microtask and `nextTick` queues were drained
+   * first. Now take a handshake that read the old floor: `floorFor` is a plain map lookup behind
+   * an `async`, and everything from its resolution to `socket.join("user:<id>")` is microtask and
+   * `nextTick` work with no I/O in it — the rest of `checkToken`, socket.io's middleware
+   * continuation and its one `process.nextTick`, then `attachLive`'s connection handler, which
+   * joins synchronously for both principal kinds (`live.ts`, the `user:` join and the `uplink:`
+   * join are both reached before anything is awaited). So that work has already completed by the
+   * time this line runs. The socket is in its room *before* the floor rises, let alone before
+   * `flushPending` calls `fetchSockets`.
+   *
+   * The converse ordering is the case the sweep was written for: a handshake that reads the map
+   * after it rises is refused by `checkToken` outright.
+   *
+   * Two things this does not cover, both by design. A live socket on *another* node is dropped
+   * by that node's own consumer, which applies every event to its own map and re-runs the same
+   * argument locally. And an HTTP request in flight with a stale token completes — it is one
+   * request, not standing access, and the next one is refused.
    */
   private async applyBatch(batch: readonly LifecycleEvent[]): Promise<void> {
     for (const event of batch) {
@@ -449,13 +717,18 @@ export class LifecycleOutboxConsumer {
       // refused so that a newer `cadre-api` can add one without a coordinated deploy.
       if (event.type !== EPOCH_BUMPED) continue;
       if (event.epoch === undefined || event.epoch <= 0n) {
-        // The column's CHECK makes this unreachable through `internal/lifecycle`. Reported
-        // rather than ignored, because a bump with no epoch would otherwise read as a floor of
-        // zero — a revocation that raises nothing.
-        this.log(
-          `[relay] lifecycle outbox: ignoring ${EPOCH_BUMPED} at ${formatPosition(event.position)} with no epoch`,
+        // Fails the batch, so the cursor stays behind this event and the next poll re-reads it.
+        // The column's CHECKs make it unreachable through the migration `cadre-api` ships today
+        // — but that is a claim about a schema this file neither owns nor verifies, and logging
+        // and continuing would move the cursor past an authorization event nothing re-reads.
+        // The full argument, including what the resulting stall costs, is in the file header.
+        throw new MalformedLifecycleEventError(
+          `lifecycle outbox: ${EPOCH_BUMPED} at ${formatPosition(event.position)} for ` +
+            `${event.subjectKind}:${event.subjectId} carries epoch ${String(event.epoch)}, which is not a ` +
+            "generation number. Refusing to advance the cursor past a revocation this relay cannot apply: " +
+            `inspect it with SELECT * FROM ${this.events()} WHERE seq = ${event.position.seq}, then repair ` +
+            "the row. Revocations after it are not landing until this is cleared.",
         );
-        continue;
       }
       const durable = epochAsNumber(await this.upsertFloor(event.subjectKind, event.subjectId, event.epoch));
       const key = `${event.subjectKind}:${event.subjectId}`;
@@ -479,6 +752,31 @@ export class LifecycleOutboxConsumer {
         epoch: durable,
         reason: event.reason,
       });
+      this.trimPending(key);
+    }
+  }
+
+  /**
+   * Keep {@link pending} under {@link MAX_PENDING_DISCONNECTS}, evicting the oldest debt first.
+   *
+   * `Map` iterates in insertion order and `set` on an existing key does not reorder it, so the
+   * first entry is the longest-owed — the one whose socket is most likely already gone, and the
+   * one whose principal has had the longest to notice it cannot get a new token.
+   */
+  private trimPending(justAdded: string): void {
+    while (this.pending.size > MAX_PENDING_DISCONNECTS) {
+      const oldest = this.pending.keys().next();
+      // Cannot happen while size exceeds a positive cap; the guard is here so a future cap of 0
+      // cannot turn this into an infinite loop.
+      if (oldest.done === true) return;
+      const evicted = oldest.value === justAdded ? justAdded : oldest.value;
+      this.pending.delete(evicted);
+      this.log(
+        `[relay] lifecycle outbox: more than ${MAX_PENDING_DISCONNECTS} disconnects are owed and the ` +
+          `revocation handler is not draining them, so ${evicted} will not be dropped. Its floor is ` +
+          "durable, so its tokens are still refused - only the already-open socket survives. Check why " +
+          "the handler is failing.",
+      );
     }
   }
 
@@ -493,11 +791,18 @@ export class LifecycleOutboxConsumer {
    */
   private async flushPending(): Promise<number> {
     if (this.pending.size === 0 || !this.revocationHandler) return 0;
+    // A handler that is gone rather than busy would otherwise be called once per principal per
+    // poll, forever. See FLUSH_FAILURES_BEFORE_BACKOFF for why this cannot start at the first
+    // failure.
+    if (Date.now() < this.flushNotBefore) return 0;
     let revoked = 0;
+    let failures = 0;
+    let successes = 0;
     for (const [key, event] of [...this.pending]) {
       try {
         const dropped = await this.revocationHandler(event);
         this.pending.delete(key);
+        successes += 1;
         if (dropped > 0) {
           revoked += 1;
           this.log(
@@ -508,11 +813,31 @@ export class LifecycleOutboxConsumer {
       } catch (err) {
         // Kept, not dropped: retried next poll. The floor is already durable, so the failure
         // delays the socket close rather than the revocation itself.
+        failures += 1;
         this.log(
           `[relay] lifecycle outbox: could not disconnect ${event.principalKind}:${event.principalId}, ` +
             `will retry: ${String(err)}`,
         );
       }
+    }
+    // Only a *total* failure counts. A flush where anything at all succeeded is a handler that
+    // works, and backing it off would delay the disconnects it can still perform.
+    if (failures > 0 && successes === 0) {
+      this.flushFailures += 1;
+      if (this.flushFailures >= FLUSH_FAILURES_BEFORE_BACKOFF) {
+        const delay = Math.min(
+          this.pollIntervalMs * 2 ** (this.flushFailures - FLUSH_FAILURES_BEFORE_BACKOFF + 1),
+          MAX_FLUSH_BACKOFF_MS,
+        );
+        // Measured from the moment the flush *finished*, not from when it started. A fully
+        // failed flush of a large queue can itself take longer than the delay, and scheduling
+        // from the start would leave the deadline already expired on return — defeating the
+        // backoff in exactly the case it exists for.
+        this.flushNotBefore = Date.now() + delay;
+      }
+    } else {
+      this.flushFailures = 0;
+      this.flushNotBefore = 0;
     }
     return revoked;
   }
@@ -538,14 +863,69 @@ export class LifecycleOutboxConsumer {
     return returned;
   }
 
+  /**
+   * Persist the cursor, **forward only**, and notice when the write does not take.
+   *
+   * The same `GREATEST` shape as the floor, and for a related reason: nothing stops two relay
+   * processes being configured with one `CADRE_API_OUTBOX_CONSUMER`, and an unconditional upsert
+   * lets whichever of them is *behind* stamp its lower position over the other's. See the file
+   * header for what that costs and why an advisory lock is not taken instead.
+   *
+   * The comparison is on the pair, not the text: `'400:9' < '400:2'` is false as a string only
+   * by luck of digit count, and `xid8` is unsigned 64-bit, so `numeric` is the type that holds
+   * both halves exactly. It is fed by `split_part` on a value this class is the only writer of
+   * and always writes through {@link formatPosition}; a hand-edited cursor that is not a pair of
+   * integers raises here rather than being silently reinterpreted, which is the same posture as
+   * {@link parsePosition}.
+   *
+   * `>=` rather than `>`, which matters only for the detection below: writing an equal position
+   * is a numeric no-op either way, but taking `EXCLUDED` on equality means the row ends up
+   * holding this process's canonical text. Under `>` a hand-written `00400:09` would be kept,
+   * come back differing from the `400:9` we wrote, and be reported as a competing writer — an
+   * alarm pointing at the wrong problem entirely.
+   *
+   * `RETURNING` makes the detection free: the row can only come back holding something other
+   * than what we wrote if it already held a *higher* position, and this process never writes
+   * backwards, so that is another writer under our name.
+   */
   private async writeCursor(position: OutboxPosition): Promise<void> {
-    await this.db.$executeRawUnsafe(
+    const wanted = formatPosition(position);
+    const rows = await this.db.$queryRawUnsafe<Array<{ position: string }>>(
       `INSERT INTO "LifecycleOutboxCursor" ("consumer", "position", "updatedAt")
        VALUES ($1, $2, now())
-       ON CONFLICT ("consumer") DO UPDATE SET "position" = EXCLUDED."position", "updatedAt" = now()`,
+       ON CONFLICT ("consumer") DO UPDATE
+         SET "position" = CASE
+               WHEN (split_part(EXCLUDED."position", ':', 1)::numeric,
+                     split_part(EXCLUDED."position", ':', 2)::numeric)
+                 >= (split_part("LifecycleOutboxCursor"."position", ':', 1)::numeric,
+                     split_part("LifecycleOutboxCursor"."position", ':', 2)::numeric)
+               THEN EXCLUDED."position"
+               ELSE "LifecycleOutboxCursor"."position"
+             END,
+             "updatedAt" = now()
+       RETURNING "position"`,
       this.consumer,
-      formatPosition(position),
+      wanted,
     );
+    const stored = rows[0]?.position;
+    if (stored === undefined) {
+      throw new Error(`lifecycle outbox: the cursor write for "${this.consumer}" returned nothing`);
+    }
+    if (stored === wanted) return;
+    // Rising edge only: this repeats on every poll while the clash lasts, and a line per poll
+    // would bury the rest of the log. `status()` carries the standing state, and `/health`
+    // reports it for as long as it holds.
+    const first = !this.competingWriter;
+    this.competingWriter = true;
+    if (first) {
+      this.log(
+        `[relay] lifecycle outbox: the cursor for consumer "${this.consumer}" is at ${stored}, ahead of the ` +
+          `${wanted} this process just consumed to. Another process is using the same ` +
+          "CADRE_API_OUTBOX_CONSUMER, so each is consuming events the other never sees and neither holds " +
+          "a complete authorization floor - a live socket can survive its own revocation. Give every relay " +
+          "process a distinct consumer identity.",
+      );
+    }
   }
 
   /**
@@ -557,7 +937,7 @@ export class LifecycleOutboxConsumer {
    * revocations have stopped arriving, so {@link start} warns on the age of the oldest withheld
    * event — the number `Store.Lag` in Go says to alarm on.
    */
-  async lag(): Promise<{ ready: number; withheld: number; oldestWithheldMs: number }> {
+  async lag(): Promise<{ ready: bigint; withheld: bigint; oldestWithheldMs: number }> {
     const rows = await this.db.$queryRawUnsafe<Array<{ ready: bigint; withheld: bigint; oldest: number }>>(
       `WITH mark AS (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS watermark)
        SELECT count(e.seq) FILTER (WHERE e.commit_id <  mark.watermark) AS ready,
@@ -572,10 +952,13 @@ export class LifecycleOutboxConsumer {
       this.cursor.seq.toString(),
     );
     const row = rows[0];
-    if (row === undefined) return { ready: 0, withheld: 0, oldestWithheldMs: 0 };
+    if (row === undefined) return { ready: 0n, withheld: 0n, oldestWithheldMs: 0 };
+    // `count(*)` is `bigint` and stays one: `Number()` on it rounds above 2^53, which would be a
+    // backlog reported as a slightly different backlog with nothing to say it had been rounded.
+    // The age is genuinely a float (`EXTRACT(EPOCH ...)`) and stays a number.
     return {
-      ready: Number(row.ready),
-      withheld: Number(row.withheld),
+      ready: asBigInt(row.ready),
+      withheld: asBigInt(row.withheld),
       oldestWithheldMs: Math.round(Number(row.oldest) * 1000),
     };
   }
@@ -586,10 +969,22 @@ export class LifecycleOutboxConsumer {
     const tick = (): void => {
       if (this.draining) return; // a slow drain must not overlap itself into duplicate work
       this.draining = true;
+      // A poll that has not completed for longer than the budget: said once per tick, because it
+      // is the only thing that distinguishes a stopped stream from an idle one and a single line
+      // at the moment it started would be long gone by the time anyone looked.
+      const status = this.status();
+      if (status.stale) {
+        this.log(
+          `[relay] lifecycle outbox: no poll has completed for over ${Math.round(this.staleAfterMs / 1000)}s` +
+            `${status.lastPollError === undefined ? "" : ` (last error: ${status.lastPollError})`}. ` +
+            "Floors already learned stay enforced, so nothing is being wrongly accepted that was not " +
+            "accepted before - but no *new* revocation is landing on this node until polling resumes.",
+        );
+      }
       void this.drain()
         .then(async () => {
           const { withheld, oldestWithheldMs } = await this.lag();
-          if (withheld > 0 && oldestWithheldMs >= this.lagWarnMs) {
+          if (withheld > 0n && oldestWithheldMs >= this.lagWarnMs) {
             this.log(
               `[relay] lifecycle outbox: ${withheld} committed event(s) withheld for ${Math.round(oldestWithheldMs / 1000)}s. ` +
                 `Some transaction on this Postgres instance is holding pg_snapshot_xmin back; check ` +
@@ -625,4 +1020,22 @@ export class LifecycleOutboxConsumer {
 const epochAsNumber = (text: string): number => {
   const value = Number(text);
   return Number.isSafeInteger(value) ? value : Number.NaN;
+};
+
+/**
+ * A driver's idea of a `bigint` as an actual one.
+ *
+ * Prisma hands back `BigInt` for `int8` today, but the same query through a different driver
+ * yields a string or a number, and `Number()` on any of them is where a count silently rounds.
+ *
+ * A `number` that has already lost precision is refused rather than converted: `BigInt(x)` on it
+ * produces an exact-looking bigint holding the *rounded* value, which is the same silent wrong
+ * answer wearing a type that says otherwise. Only bigint and decimal text can be trusted.
+ */
+const asBigInt = (value: bigint | string | number): bigint => {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && !Number.isSafeInteger(value)) {
+    throw new Error(`lifecycle outbox: the driver returned ${value} for a count, which is not an exact integer`);
+  }
+  return BigInt(value);
 };

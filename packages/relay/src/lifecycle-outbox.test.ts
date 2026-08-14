@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { DEFAULT_TOKEN_AUDIENCE, NO_EPOCH_FLOOR, RelayAuth } from "./auth.js";
 import {
   LifecycleOutboxConsumer,
+  MAX_PENDING_DISCONNECTS,
   OUTBOX_START,
   formatPosition,
   outboxIsPresent,
@@ -155,6 +156,408 @@ describe("with no outbox configured", () => {
         schema,
       ).toThrow();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Scripted-database cases
+//
+// These pin the consumer's *reactions to what the database says* — a malformed floor row, an
+// epoch bump the schema should never have permitted, a backlog larger than a double can count.
+// None of them is reachable through `internal/lifecycle` and the DDL it ships, which is exactly
+// why they are scripted rather than inserted: the question is not "can this row exist today",
+// it is "if one ever does — a relaxed CHECK, a restore, a psql session during an incident —
+// does the relay fail closed or fail open". A guard that is only correct while the constraint
+// that makes it unreachable stays in place is a guard with a hidden dependency.
+// ---------------------------------------------------------------------------------------
+
+interface ScriptedEventRow {
+  seq: string;
+  commit_id: string;
+  event_type: string;
+  subject_kind: string;
+  subject_id: string;
+  reason: string;
+  epoch: string | null;
+}
+
+interface ScriptedFloorRow {
+  principalKind: string | null;
+  principalId: string | null;
+  epoch: string | null;
+}
+
+/**
+ * What the hydrate query projects for a row of `AuthorizationFloor` that really exists: the
+ * marker is a constant inside the joined subquery, so it is non-NULL on every real row however
+ * unreadable the rest of it is, and NULL only on rows the FULL OUTER JOIN invented.
+ */
+const realFloorRow = (row: ScriptedFloorRow): ScriptedFloorRow & { present: boolean } => ({ ...row, present: true });
+
+const bumpRow = (seq: string, subjectId: string, epoch: string | null): ScriptedEventRow => ({
+  seq,
+  commit_id: "300",
+  event_type: "authorization.epoch.bumped",
+  subject_kind: "user",
+  subject_id: subjectId,
+  reason: "share.revoked",
+  epoch,
+});
+
+/**
+ * A database that answers the four statements this consumer issues, from a script.
+ *
+ * Dispatch is on the statement text because that is the only handle the {@link OutboxDatabase}
+ * seam offers — and it is checked against the real statements rather than a paraphrase, so a
+ * rewritten query fails these cases loudly instead of silently matching nothing.
+ */
+const scriptedDb = (script: {
+  events?: ScriptedEventRow[];
+  floors?: ScriptedFloorRow[];
+  cursor?: string;
+  counts?: { ready: bigint; withheld: bigint };
+  failReads?: () => boolean;
+}): { db: OutboxDatabase; state: { cursor?: string; cursorWrites: string[] } } => {
+  const state: { cursor?: string; cursorWrites: string[] } = { cursor: script.cursor, cursorWrites: [] };
+  const floors = new Map<string, bigint>();
+
+  const writeCursor = (wanted: string, monotonic: boolean): string => {
+    state.cursorWrites.push(wanted);
+    if (!monotonic || state.cursor === undefined || positionBefore(parsePosition(state.cursor), parsePosition(wanted))) {
+      state.cursor = wanted;
+    }
+    return state.cursor;
+  };
+
+  const db: OutboxDatabase = {
+    $queryRawUnsafe: async <T = unknown,>(query: string, ...values: unknown[]): Promise<T> => {
+      if (query.includes('FROM (SELECT "position"')) {
+        const rows = script.floors ?? [];
+        if (rows.length === 0) {
+          // What the FULL OUTER JOIN yields for a cursor row with an empty floor table: every
+          // column of the floor side NULL, including the presence marker.
+          return (
+            state.cursor === undefined
+              ? []
+              : [{ principalKind: null, principalId: null, epoch: null, present: null, position: state.cursor }]
+          ) as T;
+        }
+        return rows.map((row, index) => ({
+          ...realFloorRow(row),
+          position: index === 0 ? (state.cursor ?? null) : null,
+        })) as T;
+      }
+      if (query.includes("WITH mark AS")) {
+        return [{ ready: script.counts?.ready ?? 0n, withheld: script.counts?.withheld ?? 0n, oldest: 0 }] as T;
+      }
+      if (query.includes("pg_snapshot_xmin")) {
+        if (script.failReads?.()) throw new Error("connection reset by peer");
+        const after = { commitId: BigInt(values[0] as string), seq: BigInt(values[1] as string) };
+        return (script.events ?? []).filter((row) =>
+          positionBefore(after, { commitId: BigInt(row.commit_id), seq: BigInt(row.seq) }),
+        ) as T;
+      }
+      if (query.includes('INSERT INTO "AuthorizationFloor"')) {
+        const key = `${values[0] as string}:${values[1] as string}`;
+        const incoming = BigInt(values[2] as string);
+        const held = floors.get(key);
+        const next = held !== undefined && held > incoming ? held : incoming;
+        floors.set(key, next);
+        return [{ epoch: next.toString() }] as T;
+      }
+      if (query.includes('INSERT INTO "LifecycleOutboxCursor"')) {
+        // The monotonic write, once it exists: it returns what the row ended up holding.
+        return [{ position: writeCursor(values[1] as string, true) }] as T;
+      }
+      throw new Error(`scripted database: unexpected query ${query}`);
+    },
+    $executeRawUnsafe: async (query: string, ...values: unknown[]): Promise<number> => {
+      if (query.includes('INSERT INTO "LifecycleOutboxCursor"')) {
+        // Today's unconditional upsert.
+        writeCursor(values[1] as string, false);
+        return 1;
+      }
+      throw new Error(`scripted database: unexpected statement ${query}`);
+    },
+  };
+  return { db, state };
+};
+
+const scriptedConsumer = (
+  db: OutboxDatabase,
+  overrides: Partial<{ log: (line: string) => void; readLimit: number; staleAfterMs: number }> = {},
+): LifecycleOutboxConsumer =>
+  new LifecycleOutboxConsumer({
+    db,
+    schema: "api",
+    consumer: "cadre-relay@scripted",
+    pollIntervalMs: 10,
+    log: overrides.log ?? (() => undefined),
+    ...(overrides.readLimit === undefined ? {} : { readLimit: overrides.readLimit }),
+    ...(overrides.staleAfterMs === undefined ? {} : { staleAfterMs: overrides.staleAfterMs }),
+  });
+
+describe("hydrating the durable floor", () => {
+  /**
+   * Review finding 9. `AuthorizationFloor` declares all three columns NOT NULL, so this row
+   * cannot exist through Prisma — but the loop that skips it cannot tell a malformed row from
+   * the join padding, and skipping is the **fail-open** reading: the principal it names ends up
+   * with no floor, so every token it was revoked from verifies again. The stated rule is the
+   * other way round (`auth.ts`: "a floor that is not a number is a broken store, not 'no
+   * revocations'"), and this is the one place that rule was not applied.
+   */
+  it("refuses a floor row it cannot read, instead of reading it as 'nothing was revoked'", async () => {
+    const { db } = scriptedDb({
+      cursor: "7:1",
+      floors: [
+        { principalKind: "user", principalId: "u-readable", epoch: "3" },
+        { principalKind: "user", principalId: "u-unreadable", epoch: null },
+      ],
+    });
+    const consumer = scriptedConsumer(db);
+
+    await expect(
+      consumer.hydrate(),
+      "a floor row with a NULL epoch was skipped rather than refused. The principal it names now " +
+        "has no floor at all on this node, so every token its revocation was supposed to refuse " +
+        "verifies again - an unusable floor must reject, not read as absence of revocation.",
+    ).rejects.toThrow(/floor/i);
+
+    // ...and the relay stays fail-closed behind it: an unhydrated floor refuses to answer at all.
+    await expect(consumer.floor.floorFor({ kind: "user", id: "u-readable" })).rejects.toThrow(/hydrated/);
+  });
+
+  it("refuses a floor row missing its principal, for the same reason", async () => {
+    const { db } = scriptedDb({
+      cursor: "7:1",
+      floors: [{ principalKind: null, principalId: "u-orphan", epoch: "3" }],
+    });
+    await expect(scriptedConsumer(db).hydrate()).rejects.toThrow(/floor/i);
+  });
+
+  /**
+   * The case that makes "count the NULL columns" the wrong test, raised by the Codex pass on
+   * this fix: a floor row whose every column is unreadable projects exactly what the FULL OUTER
+   * JOIN's padding projects, and the two want opposite answers. So the query carries a presence
+   * marker from inside the joined subquery, and the loop reads that instead of guessing.
+   */
+  it("refuses a floor row that is entirely unreadable, which padding is not", async () => {
+    const { db } = scriptedDb({
+      cursor: "7:1",
+      floors: [{ principalKind: null, principalId: null, epoch: null }],
+    });
+    await expect(
+      scriptedConsumer(db).hydrate(),
+      "a floor row with every column NULL was mistaken for the join's own padding and skipped",
+    ).rejects.toThrow(/floor/i);
+  });
+
+  /**
+   * The negative control the finding turns on: the padding of a cursor row against an empty
+   * floor table is the ordinary state of a fresh deployment. Refusing *that* would make the
+   * consumer unable to start.
+   */
+  it("still reads an empty floor table as an empty floor", async () => {
+    const { db } = scriptedDb({ cursor: "7:1", floors: [] });
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+    expect(formatPosition(consumer.position())).toBe("7:1");
+    expect(consumer.floorOf({ kind: "user", id: "u-nobody" })).toBeUndefined();
+  });
+});
+
+describe("an epoch bump the consumer cannot act on", () => {
+  /**
+   * Review finding 5. `lifecycle_event_bump_has_epoch` and `lifecycle_event_epoch_positive`
+   * make this row unreachable through the migration `cadre-api` ships today — which is an
+   * argument about the *schema*, not about this consumer, and it expires the moment a future
+   * migration relaxes a constraint, a restore loads data around one, or an incident repair
+   * drops one. The consumer's own behaviour is what is tested here.
+   *
+   * Logging and continuing is the wrong default whatever the odds: the cursor moves past an
+   * `authorization.epoch.bumped` the relay could not interpret, and that revocation can then
+   * never take effect on this node - it will not be re-read. Failing the batch leaves the
+   * cursor where it is, so the event is still there to be repaired and replayed; the cost is a
+   * stalled stream, which `status()` and `/health` now surface (finding 4).
+   */
+  it("stops rather than advancing its cursor past a revocation it could not interpret", async () => {
+    const { db, state } = scriptedDb({
+      events: [bumpRow("1", "u-before", "1"), bumpRow("2", "u-unreadable", null), bumpRow("3", "u-after", "4")],
+    });
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+
+    await expect(
+      consumer.drain(),
+      "the consumer logged an uninterpretable authorization.epoch.bumped and carried on. Its " +
+        "cursor is now past that event, so the revocation it announced can never take effect " +
+        "on this node: nothing re-reads a position the cursor has passed.",
+    ).rejects.toThrow(/epoch/i);
+
+    expect(consumer.position(), "the cursor advanced past the event it could not act on").toEqual(OUTBOX_START);
+    expect(state.cursorWrites).toEqual([]);
+    // The events before it did apply, which is what makes the retry a redelivery rather than a
+    // restart - and redelivery is already proven invisible.
+    expect(consumer.floorOf({ kind: "user", id: "u-before" })).toBe(1);
+    // The one after it did not: the batch stopped where it could no longer be trusted.
+    expect(consumer.floorOf({ kind: "user", id: "u-after" })).toBeUndefined();
+  });
+
+  it("still reads past event types it does not recognise, which is the additive-evolution rule", async () => {
+    const { db, state } = scriptedDb({
+      events: [
+        { ...bumpRow("1", "u-known", "1") },
+        { ...bumpRow("2", "w-unknown", null), event_type: "resource.hibernated", subject_kind: "workspace" },
+        { ...bumpRow("3", "u-later", "2") },
+      ],
+    });
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+    await consumer.drain();
+    expect(consumer.floorOf({ kind: "user", id: "u-known" })).toBe(1);
+    expect(consumer.floorOf({ kind: "user", id: "u-later" })).toBe(2);
+    expect(state.cursor).toBe("300:3");
+  });
+});
+
+describe("the disconnects the consumer owes", () => {
+  const revocations = (count: number): ScriptedEventRow[] =>
+    Array.from({ length: count }, (_unused, index) => bumpRow(String(index + 1), `u-owed-${index}`, "1"));
+
+  /**
+   * Review finding 8. `pending` is keyed by principal, so it is bounded by the number of
+   * distinct principals revoked while the handler is broken - which is not a bound, it is the
+   * size of the user table. An unbounded map on a permanently failing handler is an OOM, and an
+   * OOM drops *every* socket including the ones already served.
+   *
+   * The bound is therefore a lesser evil chosen deliberately: over the cap, the oldest debt is
+   * evicted and named in the log. It is a fail-open for that one principal's live socket - its
+   * *token* is still refused, because the floor is durable and was written before the queue was
+   * ever touched.
+   */
+  it("bounds what it queues, and names the debt it gives up on", async () => {
+    const lines: string[] = [];
+    const { db } = scriptedDb({ events: revocations(MAX_PENDING_DISCONNECTS + 5) });
+    const consumer = scriptedConsumer(db, { log: (line) => lines.push(line) });
+    consumer.revocationHandler = () => {
+      throw new Error("socket.io is unreachable");
+    };
+    await consumer.hydrate();
+    await consumer.drain();
+
+    expect(
+      consumer.status().pendingDisconnects,
+      "the queue of owed disconnects grows without bound while the handler is broken",
+    ).toBe(MAX_PENDING_DISCONNECTS);
+    expect(lines.join("\n")).toMatch(/u-owed-0/);
+  });
+
+  /**
+   * The other half of finding 8: a handler that fails forever must not be called once per poll
+   * forever. Backoff starts only after several consecutive total failures, because a *single*
+   * failure retrying immediately is what the "retries a disconnect that failed" case relies on.
+   */
+  it("backs off a handler that keeps failing, but retries a single failure at once", async () => {
+    const { db } = scriptedDb({ events: revocations(1) });
+    let attempts = 0;
+    let failing = true;
+    const consumer = scriptedConsumer(db);
+    consumer.revocationHandler = () => {
+      attempts += 1;
+      if (failing) throw new Error("socket.io is unreachable");
+      return 1;
+    };
+    await consumer.hydrate();
+
+    // One failure, then success on the very next poll: no backoff in the way.
+    await consumer.drain();
+    expect(attempts).toBe(1);
+    failing = false;
+    await consumer.drain();
+    expect(attempts).toBe(2);
+
+    // Now a handler that never recovers. After a few consecutive total failures the retries
+    // stop landing on every poll.
+    failing = true;
+    const { db: second } = scriptedDb({ events: revocations(1).map((row) => ({ ...row, subject_id: "u-hopeless" })) });
+    const stubborn = scriptedConsumer(second);
+    let stubbornAttempts = 0;
+    stubborn.revocationHandler = () => {
+      stubbornAttempts += 1;
+      throw new Error("socket.io is unreachable");
+    };
+    await stubborn.hydrate();
+    for (let poll = 0; poll < 12; poll += 1) await stubborn.drain();
+    expect(
+      stubbornAttempts,
+      "a permanently failing handler was called on every single poll; nothing backs off",
+    ).toBeLessThan(12);
+    expect(stubbornAttempts).toBeGreaterThan(0);
+  });
+});
+
+describe("the consumer's own observability", () => {
+  /**
+   * Review finding 4. Failing closed on a poll outage would turn a Postgres blip into a total
+   * authorization outage, so the stall stays - the floors already learned remain in force, which
+   * is the fail-*safe* direction. What was missing is that nothing said the stream had stopped:
+   * an idle stream and a dead one both read as "no events".
+   */
+  it("reports when its last successful poll was, so a stalled stream is visible", async () => {
+    let broken = false;
+    const { db } = scriptedDb({ events: [bumpRow("1", "u-observed", "1")], failReads: () => broken });
+    const consumer = scriptedConsumer(db, { staleAfterMs: 60_000 });
+    await consumer.hydrate();
+
+    expect(consumer.status().lastSuccessfulPollAt).toBeUndefined();
+    await consumer.drain();
+    const healthy = consumer.status();
+    expect(healthy.lastSuccessfulPollAt).toBeTypeOf("number");
+    expect(healthy.stale).toBe(false);
+
+    // A failing poll does not move the mark, and past the budget the status says so.
+    broken = true;
+    await expect(consumer.drain()).rejects.toThrow();
+    expect(consumer.status().lastSuccessfulPollAt).toBe(healthy.lastSuccessfulPollAt);
+    expect(consumer.status(healthy.lastSuccessfulPollAt! + 59_000).stale).toBe(false);
+    expect(
+      consumer.status(healthy.lastSuccessfulPollAt! + 61_000).stale,
+      "a consumer that has not completed a poll for longer than its budget still reports healthy",
+    ).toBe(true);
+  });
+
+  /**
+   * Review finding 11. `count(*)` is `bigint`; `Number()` on it rounds above 2^53. A backlog
+   * that large is absurd, but the conversion is the only thing standing between an exact number
+   * and a silently wrong one, and it costs nothing to not do it.
+   */
+  it("counts the backlog without rounding it", async () => {
+    const { db } = scriptedDb({ counts: { ready: 9_007_199_254_740_993n, withheld: 9_007_199_254_740_995n } });
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+    const lag = await consumer.lag();
+    expect(lag.ready).toBe(9_007_199_254_740_993n);
+    expect(lag.withheld).toBe(9_007_199_254_740_995n);
+  });
+
+  /**
+   * The other half of the same point, raised by the Codex pass: a driver that hands back a
+   * `number` has already rounded, and `BigInt()` on it would mint an exact-looking value holding
+   * the wrong count. Refused rather than converted - a wrong number wearing an exact type is
+   * worse than no number.
+   */
+  it("refuses a count a driver has already rounded rather than dressing it up as exact", async () => {
+    const { db } = scriptedDb({});
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+    // Prisma returns BigInt for int8; this is what a different driver would produce.
+    const rounded = Number("9007199254740993") as unknown as bigint;
+    const original = db.$queryRawUnsafe.bind(db);
+    db.$queryRawUnsafe = (async <T,>(query: string, ...values: unknown[]): Promise<T> =>
+      query.includes("WITH mark AS")
+        ? ([{ ready: rounded, withheld: 0n, oldest: 0 }] as T)
+        : await original<T>(query, ...values)) as OutboxDatabase["$queryRawUnsafe"];
+    await expect(consumer.lag()).rejects.toThrow(/exact integer/);
   });
 });
 
@@ -577,6 +980,82 @@ const DB_URL = TEST_DB.url;
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(fresh.connected).toBe(true);
     }, 60_000);
+
+    /**
+     * Review finding 3, on the **retry** path rather than the direct one.
+     *
+     * The case above proves the rule holds when the disconnect fires inside the poll that
+     * learned the bump. A queued disconnect is a longer window by construction: it survives a
+     * failed handler and is retried on a later poll, by which time the principal has had every
+     * opportunity to reconnect at the new epoch. So the same predicate has to hold there, and
+     * the case above cannot tell you whether it does.
+     */
+    it("leaves a reconnected socket alone when a queued disconnect is retried later", async () => {
+      const key = await edKeypair();
+      const store = new InMemoryRelayStore();
+      const user = await store.createUser("pk-pending", "Pending");
+
+      const consumer = await consumerFor();
+      const auth = new RelayAuth(SECRET, 3600, 60_000, {
+        jwks: jwksFor(key),
+        issuer: ISSUER,
+        epochFloor: consumer.floor,
+      });
+
+      httpServer = createServer();
+      io = new Server(httpServer);
+      attachLive(io, {
+        store,
+        auth,
+        online: new Set(),
+        advertisements: new Map(),
+        presence: new InMemoryPresenceTracker(),
+      });
+      // Fails the first time, so the disconnect is *queued* and the cursor moves past its event.
+      let failing = true;
+      consumer.revocationHandler = async (event) => {
+        if (failing) throw new Error("socket.io is unreachable");
+        return await disconnectPrincipal(io, { kind: event.principalKind, id: event.principalId }, event.epoch, event);
+      };
+      await new Promise<void>((resolve) => httpServer.listen(0, resolve));
+      port = (httpServer.address() as { port: number }).port;
+
+      const stale = ioc(`http://127.0.0.1:${port}`, {
+        auth: { token: await apiToken(key, user.id, 0) },
+        transports: ["websocket"],
+      });
+      clients.push(stale);
+      await new Promise<void>((resolve) => stale.once("connect", () => resolve()));
+
+      await bumpEpoch(prisma, { kind: "user", id: user.id });
+      await drainUntil(consumer, () => consumer.floorOf({ kind: "user", id: user.id }) !== undefined);
+      expect(consumer.floorOf({ kind: "user", id: user.id })).toBe(1);
+      // The premise: nothing was dropped, because the handler threw. The debt is still owed.
+      expect(stale.connected).toBe(true);
+
+      // Only now does the principal reconnect, with a token the new floor accepts.
+      const fresh = ioc(`http://127.0.0.1:${port}`, {
+        auth: { token: await apiToken(key, user.id, 1) },
+        transports: ["websocket"],
+        forceNew: true,
+      });
+      clients.push(fresh);
+      await new Promise<void>((resolve) => fresh.once("connect", () => resolve()));
+
+      const staleDropped = new Promise<void>((resolve) => stale.once("disconnect", () => resolve()));
+      failing = false;
+      await consumer.drain();
+      await staleDropped;
+
+      expect(stale.connected).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(
+        fresh.connected,
+        "a retried disconnect swept a socket that had already reconnected at the new epoch. The " +
+          "queued event carries only principal + epoch, so the retry must apply checkToken's own " +
+          "predicate per socket exactly as the direct path does.",
+      ).toBe(true);
+    }, 60_000);
   });
 
   // -------------------------------------------------------------------------------------
@@ -923,6 +1402,155 @@ const DB_URL = TEST_DB.url;
 
     expect(consumer.floorOf({ kind: "user", id: "u-ahead" })).toBe(5);
     expect(await floorRow("user", "u-ahead")).toBe("5");
+  }, 60_000);
+
+  /**
+   * Review finding 6: two relay processes sharing one consumer identity.
+   *
+   * config.ts documents that they must not, and nothing enforces it. `writeCursor` was an
+   * unconditional upsert, so the process that is *behind* in the stream stamps its own lower
+   * position over the one the process ahead persisted. On the next restart both hydrate from
+   * that rewound cursor, so the events between are redelivered - which is safe - but the
+   * reverse case is not: whichever process ran last owns the row, and each one's floor is a
+   * floor with holes in it. A hole in a floor is a live socket that survives its own revocation.
+   *
+   * The cursor is therefore a monotone maximum, like the floor it feeds, and a write that does
+   * not take effect is the signal that another process holds this identity.
+   *
+   * `read` is overridden so the position each drain persists is chosen by the test rather than
+   * by the watermark: what is under test is the *write*, and how the stream happens to split
+   * into batches is not this consumer's choice.
+   */
+  it("never rewinds a shared cursor, and reports the identity as contended", async () => {
+    const lines: string[] = [];
+    class Positioned extends LifecycleOutboxConsumer {
+      rows: LifecycleEvent[] = [];
+      override async read(): Promise<LifecycleEvent[]> {
+        const batch = this.rows;
+        this.rows = [];
+        return batch;
+      }
+    }
+    const node = (): Positioned =>
+      new Positioned({
+        db: prisma,
+        schema: TEST_SCHEMA,
+        consumer: "cadre-relay@contended",
+        pollIntervalMs: 10,
+        log: (line) => lines.push(line),
+      });
+
+    const ahead = node();
+    await ahead.hydrate();
+    ahead.rows = [
+      {
+        position: { commitId: 400n, seq: 9n },
+        type: "authorization.epoch.bumped",
+        subjectKind: "user",
+        subjectId: "u-node-ahead",
+        reason: "share.revoked",
+        epoch: 4n,
+      },
+    ];
+    await ahead.drain();
+    expect(await cursorRow("cadre-relay@contended")).toBe("400:9");
+
+    // A second process on the same identity, whose own stream position is behind.
+    const behind = node();
+    await behind.hydrate();
+    behind.rows = [
+      {
+        position: { commitId: 400n, seq: 2n },
+        type: "authorization.epoch.bumped",
+        subjectKind: "user",
+        subjectId: "u-node-behind",
+        reason: "share.revoked",
+        epoch: 1n,
+      },
+    ];
+    await behind.drain();
+
+    expect(
+      await cursorRow("cadre-relay@contended"),
+      "the process that is behind rewound the shared cursor to its own position. Every event " +
+        "between the two is now the other process's alone: it consumed them, and after a restart " +
+        "neither will read them again from this row.",
+    ).toBe("400:9");
+    expect(
+      behind.status().competingWriter,
+      "nothing noticed that a second process holds this consumer identity",
+    ).toBe(true);
+    expect(lines.join("\n")).toMatch(/cadre-relay@contended/);
+    // The node that is genuinely ahead is not accused of contending with itself.
+    expect(ahead.status().competingWriter).toBe(false);
+
+    // A position equal to the stored one is not contention either - and a stored value that is
+    // numerically equal but written differently is canonicalised rather than reported, which is
+    // what `>=` in the upsert buys. Raised by the Codex pass on this fix.
+    await prisma.$executeRawUnsafe(
+      `UPDATE "LifecycleOutboxCursor" SET "position" = '0400:009' WHERE "consumer" = $1`,
+      "cadre-relay@contended",
+    );
+    const equal = node();
+    await equal.hydrate();
+    equal.rows = [
+      {
+        position: { commitId: 400n, seq: 9n },
+        type: "authorization.epoch.bumped",
+        subjectKind: "user",
+        subjectId: "u-node-level",
+        reason: "share.revoked",
+        epoch: 4n,
+      },
+    ];
+    await equal.drain();
+    expect(await cursorRow("cadre-relay@contended")).toBe("400:9");
+    expect(
+      equal.status().competingWriter,
+      "a cursor equal to the one already stored was reported as a second process holding the identity",
+    ).toBe(false);
+  }, 60_000);
+
+  /**
+   * Review finding 10. `start()` holds a `draining` guard so a slow poll cannot overlap the next
+   * tick - but `drain()` is public, and `server.ts` calls it directly as its pre-listen catch-up
+   * barrier. Two calls in flight read the same cursor, do the same work twice and persist their
+   * positions in whatever order they finish, which is the same split-stream failure as finding 6
+   * inside a single process. The guard belongs on `drain()` itself.
+   */
+  it("serialises concurrent drains instead of reading one cursor twice", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    class Overlapping extends LifecycleOutboxConsumer {
+      override async read(after: OutboxPosition, limit?: number): Promise<LifecycleEvent[]> {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        try {
+          // Wide enough that an unserialised second call is certain to overlap the first.
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return await super.read(after, limit);
+        } finally {
+          inFlight -= 1;
+        }
+      }
+    }
+    const consumer = new Overlapping({
+      db: prisma,
+      schema: TEST_SCHEMA,
+      consumer: "cadre-relay@concurrent",
+      pollIntervalMs: 10,
+      log: () => undefined,
+    });
+    await consumer.hydrate();
+    await bumpEpoch(prisma, { kind: "user", id: "u-concurrent" });
+
+    await Promise.all([consumer.drain(), consumer.drain()]);
+
+    expect(
+      peak,
+      "two drains ran at once and read the same cursor concurrently, so the same events were " +
+        "applied twice and the two cursor writes landed in completion order rather than stream order",
+    ).toBe(1);
   }, 60_000);
 
   // -------------------------------------------------------------------------------------
