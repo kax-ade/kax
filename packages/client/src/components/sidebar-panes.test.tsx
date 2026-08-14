@@ -37,7 +37,7 @@ function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) =>
       <div className="flex min-h-0 flex-1 flex-col">
         {anyVisible ? null : (
           <p className="p-3 text-xs text-muted-foreground">
-            Every section is hidden. Use the icons at the top of the rail to bring one back.
+            Every section is hidden. Right-click the sidebar to bring one back.
           </p>
         )}
         {sections.chat ? <ChatList onOpenSession={onOpenSession} /> : null}
@@ -135,21 +135,23 @@ describe("sidebar sections", () => {
     expect(screen.queryByLabelText("explorer")).toBeNull();
   });
 
-  it("offers no Projects toggle on the rail", () => {
+  // The rail is a workspace switcher again (§4.1/D4): every icon in it is somewhere to go, so no
+  // pane toggle of any kind belongs there. Showing and hiding Chats is VS Code's own view menu's
+  // job, which is what `canToggleVisibility: true` on the registration buys.
+  it("offers no section toggles on the rail", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
+    expect(screen.queryByLabelText("toggle chats")).toBeNull();
     expect(screen.queryByLabelText("toggle projects")).toBeNull();
     expect(screen.queryByLabelText("toggle explorer")).toBeNull();
-    expect(screen.getByLabelText("toggle chats")).toBeDefined();
   });
 
   // The `explorer` id is a persisted settings key. Nothing toggles it any more, but dropping it
   // from the record would rewrite every existing user's stored preferences on the next save, and
   // a settings file that loses keys silently is not a settings file anyone can trust.
-  it("keeps a persisted explorer preference intact though nothing reads it", async () => {
-    const user = userEvent.setup();
+  it("keeps a persisted explorer preference intact though nothing reads it", () => {
     localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: true, explorer: false } }));
     const store = createSessionStore();
     seed(store);
@@ -158,7 +160,7 @@ describe("sidebar sections", () => {
     expect(screen.getByLabelText("chats")).toBeDefined();
     expect(store.getState().sidebarSections.explorer).toBe(false);
 
-    await user.click(screen.getByLabelText("toggle chats"));
+    act(() => { store.getState().setSidebarSection("chat", false); });
 
     expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: false });
   });
@@ -179,19 +181,23 @@ describe("sidebar sections", () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("the rail toggles a section off and on, and persists the choice", async () => {
-    const user = userEvent.setup();
+  /**
+   * The contract this file exists for, unchanged by the rail losing its toggle: a section the
+   * *store* says is hidden is not on screen, and the choice survives a reload. What changed is
+   * only who writes that flag - `AppShell`'s `onDidChangeViewVisibility` subscription now, from
+   * VS Code's own show/hide, rather than a rail button.
+   */
+  it("hides a section the store turns off, and persists the choice", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
-    await user.click(screen.getByLabelText("toggle chats"));
+    act(() => { store.getState().setSidebarSection("chat", false); });
     expect(screen.queryByLabelText("chats")).toBeNull();
-    expect(store.getState().sidebarSections.chat).toBe(false);
     expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: true });
     expect(screen.getByText(/Every section is hidden/)).toBeDefined();
 
-    await user.click(screen.getByLabelText("toggle chats"));
+    act(() => { store.getState().setSidebarSection("chat", true); });
     expect(screen.getByLabelText("chats")).toBeDefined();
   });
 

@@ -1,11 +1,11 @@
 /**
- * The rail's side of `IViewsService`.
+ * The React shell's side of `IViewsService`.
  *
  * Kept apart from `views.tsx` (which registers the views and therefore imports
- * React components) so that `WorkspaceRail` - a component with jsdom unit tests -
- * pulls in nothing but this file. Every VS Code import below is dynamic *and*
- * gated on {@link isWorkbenchStarted}, so a rail rendered in jsdom never reaches
- * the service graph at all.
+ * React components) so that a plain component with jsdom unit tests pulls in
+ * nothing but this file. Every VS Code import below is dynamic *and* gated on
+ * {@link isWorkbenchStarted}, so a component rendered in jsdom never reaches the
+ * service graph at all.
  */
 
 import { isWorkbenchStarted } from "./host.js";
@@ -32,13 +32,17 @@ export interface ToggleableView {
 }
 
 /**
- * The views the rail toggles, in sidebar order.
+ * The views whose visibility is persisted, in sidebar order.
+ *
+ * Nothing in the app *drives* a toggle any more - the rail went back to being a
+ * workspace switcher and VS Code's own view menu is the show/hide route - so this
+ * list is now read in one direction: `AppShell` mirrors what the menu did into
+ * the stored preference.
  *
  * One entry, since the Projects pane was retired: the file tree is VS Code's own
  * view, registered with `canToggleVisibility: false` by
- * `ExplorerViewletViewsContribution`, so the rail cannot offer a toggle for it
- * that would work. `SidebarSectionId` still carries `"explorer"` because it is a
- * persisted key (`cadre.settings` -> `sidebarSections`) that existing installs
+ * `ExplorerViewletViewsContribution`, so its visibility is not ours to record.
+ * `SidebarSectionId` still carries `"explorer"` because it is a persisted key (`cadre.settings` -> `sidebarSections`) that existing installs
  * have written; dropping it from the type would not delete the stored value, it
  * would only stop anything reading it.
  */
@@ -78,9 +82,9 @@ export async function isViewVisible(viewId: string): Promise<boolean> {
 }
 
 /**
- * Subscribe to visibility changes so a pane collapsed from VS Code's own menu is
- * reflected back into the rail (and persisted). Safe to call before the service
- * exists: the listener is simply never attached.
+ * Subscribe to visibility changes so a pane hidden or restored from VS Code's own
+ * view menu is persisted. Safe to call before the service exists: the listener is
+ * simply never attached.
  */
 export function onViewVisibilityChange(
   listener: (event: { id: string; visible: boolean }) => void,
