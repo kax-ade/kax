@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { SignJWT } from "jose";
 import { Server } from "socket.io";
 import { io as ioc, type Socket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,6 +67,41 @@ describe("relay live layer", () => {
     sockets.push(sock);
     const err = await new Promise<Error>((resolve) => sock.once("connect_error", resolve));
     expect(err.message).toBe("unauthorized");
+  });
+
+  /**
+   * "garbage" above only proves the handshake checks the *signature*. The middleware hands whatever
+   * `checkToken` returns straight to `socket.data.principal`, and everything downstream branches on
+   * `principal.kind`, so a correctly signed token with a missing or bogus `kind` must not get past
+   * the handshake either. Forged with the relay's own secret rather than `issueToken`, which cannot
+   * produce these shapes.
+   */
+  it("rejects a correctly signed token whose kind claim is absent or unrecognised", async () => {
+    const forge = async (claims: Record<string, unknown>, subject: string): Promise<string> =>
+      await new SignJWT(claims)
+        .setProtectedHeader({ alg: "HS256" })
+        .setSubject(subject)
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(SECRET);
+    // Racing `connect` against `connect_error` so an accepted token fails immediately and says so,
+    // rather than hanging until the suite timeout with no indication of what happened.
+    const outcome = async (token: string): Promise<string> => {
+      const sock = connect(token);
+      return await new Promise<string>((resolve) => {
+        sock.once("connect", () => resolve("connected"));
+        sock.once("connect_error", (err: Error) => resolve(`refused:${err.message}`));
+      });
+    };
+
+    for (const claims of [{}, { kind: null }, { kind: "admin" }, { kind: "User" }, { kind: 1 }]) {
+      expect(await outcome(await forge(claims, adminId)), JSON.stringify(claims)).toBe("refused:unauthorized");
+      expect(await outcome(await forge(claims, machineId)), JSON.stringify(claims)).toBe("refused:unauthorized");
+    }
+
+    // Control: the same forging with a valid kind connects, so the refusals are the kind guard.
+    expect(await outcome(await forge({ kind: "user" }, adminId))).toBe("connected");
+    expect(await outcome(await forge({ kind: "machine" }, machineId))).toBe("connected");
   });
 
   it("marks a machine online, ingests its hello snapshot, and notifies clients", async () => {
