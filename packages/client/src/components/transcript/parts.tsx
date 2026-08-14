@@ -72,11 +72,40 @@ const DETAIL_THRESHOLD = 200;
 /**
  * The measure a bubble wraps at.
  *
- * Two limits, whichever is smaller: `75ch` so a bubble never runs past a comfortable reading
- * measure in a wide editor pane, and `80%` so it still leaves the gutter that makes a
- * left/right conversation legible in a narrow one.
+ * Two limits, whichever is smaller: about 75 characters, so a bubble never runs past a
+ * comfortable reading measure in a wide editor pane, and `80%`, so it still leaves the gutter
+ * that makes a left/right conversation legible in a narrow one.
+ *
+ * **The 75 characters are arithmetic done here, not a `75ch` the browser redoes** (#38). `ch` is
+ * not a font-*size* unit, it is a glyph-*metric* one: the advance of "0" in whichever font the
+ * element is painting with *at that moment*. Webfonts arrive after first paint, so that font
+ * changes underfoot - hold the font files back and the same declaration on the same element
+ * measures 525px in the fallback face and 588px once `Hanken Grotesk` lands. Every bubble in the
+ * transcript therefore widened by 63px when the fonts settled, and a prompt expanded across that
+ * boundary opened wider than the preview it replaced, which is what `windows-latest` reported as
+ * 525 collapsed against 588 expanded. Measured, not inferred: the element and its computed font
+ * are identical in both states, so nothing about plain text versus markdown is involved.
+ *
+ * `rem` keeps what made `ch` attractive - the measure still scales with the reader's text size -
+ * and drops what made it wrong, because the root font's *size* is settled before first paint
+ * while its *metrics* are not. The number is that measure resolved once, in one typographic
+ * context: 75 characters of body text is 75 x 7.84px = 588px in the loaded face, i.e. 36.75rem,
+ * so a settled transcript is pixel-identical to what it has always been.
  */
-const MEASURE = "max-w-[min(75ch,80%)]";
+const MEASURE = "max-w-[min(36.75rem,80%)]";
+
+/**
+ * The same measure for a box that is indented under one.
+ *
+ * The tool block sits `ml-2` in from the agent's bubble, so the plain measure would let it end
+ * half a rem *past* the speech it belongs to - machinery outdenting its own turn. Under `75ch`
+ * that never showed, but only by accident: the block is monospace at `text-xs`, where 75 zeros
+ * happened to be 540px against the bubble's 588, so it stopped 40px short. That coincidence is
+ * gone with the metrics, and the indent is what has to come out of the measure instead. Written
+ * as one literal rather than composed from `MEASURE`, because Tailwind extracts class names from
+ * the source text and never sees an interpolated one.
+ */
+const INDENTED_MEASURE = "max-w-[calc(min(36.75rem,80%)-0.5rem)]";
 
 const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg border px-3 py-2 text-sm leading-relaxed`;
 
@@ -253,7 +282,7 @@ const selectSentInjectedChars = (state: TurnState): number =>
  * material is stripped are 499, 427, 358, 338 and 290 characters - every one of them genuinely
  * typed, so none carries the payload disclosure below, and every one of them buries the agent's
  * reply the reader is actually scrolling for. 290 is already too long, so the cutoff has to sit
- * under it; 240 is also about three lines at the bubble's own `75ch` measure, which is what makes
+ * under it; 240 is also about three lines at the bubble's own 75-character `MEASURE`, which makes
  * the collapsed form read as a preview rather than as a truncation artefact.
  *
  * Only human turns are clamped. Agent output is the thing people are here to read, and hiding it
@@ -388,7 +417,8 @@ export function TranscriptToolCall({
   return (
     <div
       className={cn(
-        MEASURE,
+        // Indented, so the measure has the indent taken out of it - see `INDENTED_MEASURE`.
+        INDENTED_MEASURE,
         // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
         // multi-line, and the viewport used to supply both. Dropping them here would silently
         // reflow every short result onto one line.
