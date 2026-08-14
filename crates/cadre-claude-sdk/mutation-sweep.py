@@ -86,6 +86,30 @@ MUTATIONS = [
      "if UNGATED_PERMISSION_MODES.contains(&mode) {",
      "if false && UNGATED_PERMISSION_MODES.contains(&mode) {",
      "an_init_frame_that_reports_a_bypassed_gate"),
+    # ---------------------------------------------------------------- third review round
+    # The previous round's own fix, restored verbatim: an undelivered decision handed back to the
+    # permission index. It reports the lost answer and evicts whatever live ask now holds either of
+    # its ids, which is the failure mode a bijection makes unavoidable for anything that is not a
+    # live ask.
+    ("an undelivered answer is filed in the index of live asks",
+     SESSION,
+     "            inner\n                .undelivered_answers\n                .lock()\n                .expect(\"undelivered answers poisoned\")\n                .extend(undelivered);",
+     "            let mut index = inner.permissions.lock().expect(\"permission index poisoned\");\n            for (request_id, tool_use_id) in &undelivered {\n                let _ = index.insert(request_id, tool_use_id);\n            }",
+     "an_undelivered_answer_does_not_evict"),
+    # The commit moved back ahead of the queue, which is what made a refused answer erase the only
+    # record teardown could withdraw the prompt with.
+    # Teardown stops waiting for the writer, so the report of an undelivered decision arrives after
+    # the drain that was supposed to carry it.
+    ("teardown races the writer's report instead of waiting for it",
+     SESSION,
+     "        let _ = tokio::time::timeout(inner.close_grace, done).await;",
+     "        let _ = done;",
+     "teardown_waits_for_the_writers_report"),
+    ("a permission is committed before its answer is queued",
+     SESSION,
+     "        self.enqueue(OutFrame::Line {\n            line: serde_json::to_string(&frame)?,\n            answer: Some((request_id, tool_use_id)),\n        })?;",
+     "        index.take(&key);\n        self.enqueue(OutFrame::Line {\n            line: serde_json::to_string(&frame)?,\n            answer: Some((request_id, tool_use_id)),\n        })?;",
+     "an_answer_the_queue_refuses"),
 ]
 
 
