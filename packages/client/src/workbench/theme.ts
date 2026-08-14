@@ -60,7 +60,16 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--popover-foreground", "menu.foreground"],
   ["--popover-foreground", "quickInput.foreground"],
   ["--border", "editorWidget.border"],
-  ["--border", "sideBar.border"],
+  // `sideBar.border` is deliberately absent, and absent rather than overridden in CSS because VS
+  // Code writes it **inline** (`border-right: 1px solid ...` on `.part.sidebar`) whenever the id
+  // resolves, so a stylesheet could only win it back with `!important`. Undefined, it paints no
+  // edge at all - which is what the shell wants: `AppShell` gives the sidebar a `bg-card` panel
+  // with a radius and a 6px gap, and this border landed *inside* that rounded corner as a
+  // hairline, the same defect `WorkspaceRail`'s `border-r-0` fixes one column over. One other part
+  // reads this id - `auxiliaryBarPart.js:99,157` takes it for the secondary side bar's edge - but
+  // CADRE never mounts that part, so today it costs no other surface. Restoring the id if the
+  // auxiliary bar is ever contributed would put the sidebar hairline straight back, so give it its
+  // own token instead. The other `--border` ids below still draw the edges that should be drawn.
   ["--border", "sideBarSectionHeader.border"],
   ["--border", "editorGroupHeader.tabsBorder"],
   ["--border", "editorGroup.border"],

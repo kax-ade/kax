@@ -2069,4 +2069,176 @@ test.describe("buddy mode", () => {
     expect(after).toHaveLength(1);
     expect(after[0]!.typeIds).toHaveLength(4);
   });
+
+  /**
+   * The two columns are told apart by **fill**, not by a ring: the conversation is a surface
+   * (`--card`) sitting on the page, the files are the page (`--background`). Three things have
+   * to hold at once for that to render, and each of them failed silently at least once while it
+   * was being built - which is the whole reason this is a test and not a screenshot review:
+   *
+   *  1. The tint rule in `styles.css` has to *match*. It hangs off `.monaco-workbench
+   *     [data-layout-mode="buddy"] ... :has(.cadre-session-pane)`, and a selector that matches
+   *     nothing looks exactly like a selector that matches everything it should - the column
+   *     just stays the colour it already was. Written the other way round (`[data-layout-mode]
+   *     .monaco-workbench`) it matched nothing at all, because `host.ts` mounts React *inside*
+   *     `.monaco-workbench`, not beside it.
+   *  2. It has to reach the pane's **children**. `SessionPanel` paints its own `bg-background`
+   *     root, so tinting only the host left an opaque white sheet over the top of it.
+   *  3. Nothing may paint the ring back. `--border` is the text-field edge, held to 3:1 by
+   *     `theme/contrast.ts`, and drawn round a full-height panel it reads as a black box.
+   *
+   * Resolved against the tokens rather than against literal greys: the palette is a user
+   * setting, and `--card`/`--background` invert in dark mode (#16161c on #0e0e12), so an
+   * assertion on `rgb(247, 247, 248)` would only ever have described the default light theme.
+   *
+   * What it does *not* measure is pixels. `getComputedStyle` reports what an element declares,
+   * not what the user ends up seeing, so a descendant or overlay painting over the top of a
+   * correct background would still read as correct here - which is precisely how failure (2)
+   * hid. `portal` is checked for that reason: it is the element that did the covering. A general
+   * guarantee needs the screenshots, and this is the part of it a test can hold.
+   */
+  const columnPaint = async (page: Page) =>
+    page.evaluate(() => {
+      /**
+       * A token's *computed* value, so the assertions can be written in tokens: `--card` may be
+       * authored in any colour syntax while `backgroundColor` always reads back as rgb.
+       *
+       * Mounted inside the shell root rather than on `<body>` deliberately - custom properties
+       * inherit, and the theme switch sets them on an element below `<body>`. A probe parked on
+       * the body would resolve the light palette while the columns underneath it were painted in
+       * the dark one, and the dark run below would then be comparing two different themes.
+       */
+      const token = (name: string): string => {
+        const probe = document.createElement("div");
+        probe.style.background = `var(${name})`;
+        (document.querySelector("[data-layout-mode]") ?? document.body).append(probe);
+        const painted = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return painted;
+      };
+      // "missing" rather than a throw or a null: an element that stopped existing is a different
+      // failure from one that is the wrong colour, and the diff should say which.
+      const fill = (element: Element | null | undefined): string =>
+        element ? getComputedStyle(element).backgroundColor : "missing";
+
+      const groups = Array.from(document.querySelectorAll(".part.editor > .content .editor-group-container"));
+      // By role, not by position - the same way the stylesheet picks it. Buddy can degrade, and
+      // when it does the session is still the session wherever it ended up.
+      const session = groups.find((group) => group.querySelector(".cadre-session-pane"));
+      const files = groups.find((group) => !group.querySelector(".cadre-session-pane"));
+      const pane = session?.querySelector(".cadre-session-pane");
+
+      return {
+        card: token("--card"),
+        background: token("--background"),
+        groups: groups.length,
+        session: {
+          title: fill(session?.querySelector(":scope > .title")),
+          tab: fill(session?.querySelector(":scope > .title .tabs-container > .tab")),
+          pane: fill(pane),
+          // The panel React portals in, which is what actually covers the host.
+          portal: fill(pane?.firstElementChild),
+        },
+        files: {
+          title: fill(files?.querySelector(":scope > .title")),
+          tab: fill(files?.querySelector(":scope > .title .tabs-container > .tab.active")),
+        },
+      };
+    });
+
+  // Both themes, because the whole point of asserting in tokens is that the columns are not two
+  // fixed greys: `--card` is lighter than `--background` in the light palette and *darker* in the
+  // dark one (#16161c on #0e0e12). A rule that hard-coded the sampled light values, or a dark-only
+  // override further down the cascade, passes the light run and inverts the columns in the dark one.
+  for (const scenario of ["buddy-split", "buddy-split-dark"] as const) {
+    test(`buddy columns separate by fill: the chat is a surface, the files are the page (${scenario})`, async ({
+      page,
+    }) => {
+      await gotoScenario(page, scenario);
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+      const paint = await columnPaint(page);
+      expect(paint.groups).toBe(2);
+      expect(paint.card).not.toBe(paint.background);
+
+      // Every surface of the left column, not just the pane: the tab strip is part of the column,
+      // and a title bar left on `editorGroupHeader.tabsBackground` cuts a band across the top of it.
+      expect(paint.session).toEqual({
+        title: paint.card,
+        tab: paint.card,
+        pane: paint.card,
+        portal: paint.card,
+      });
+      expect(paint.files.tab).toBe(paint.background);
+    });
+  }
+
+  test("buddy panels draw no ring, including the one VS Code paints inline", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const edges = await page.evaluate(() => {
+      const widths = (element: Element | null) =>
+        element
+          ? (["Top", "Right", "Bottom", "Left"] as const).map(
+              (side) => getComputedStyle(element)[`border${side}Width` as "borderTopWidth"],
+            )
+          : ["missing"];
+      return {
+        // The shell's own panels, found through the part they wrap rather than by their classes.
+        sidebarPanel: widths(document.querySelector('div:has(> div > [data-workbench-part="sidebar"])')),
+        editorPanel: widths(document.querySelector('div:has(> [data-workbench-part="editor"])')),
+        // And the one that survived removing those: VS Code writes `sideBar.border` as an inline
+        // `border-right` on the part itself, so the only fix that holds is leaving the colour id
+        // undefined in `workbench/theme.ts`. A stylesheet could only have won this with
+        // `!important`, and the mapping coming back would put the hairline straight back.
+        sidebarPart: widths(document.querySelector(".part.sidebar")),
+      };
+    });
+
+    expect(edges).toEqual({
+      sidebarPanel: ["0px", "0px", "0px", "0px"],
+      editorPanel: ["0px", "0px", "0px", "0px"],
+      sidebarPart: ["0px", "0px", "0px", "0px"],
+    });
+
+    // The fourth ring, which is neither a border nor ours: `--border` is still mapped to
+    // `editorGroup.border`, and VS Code spends that on `--separator-border`, painted as a
+    // `::before` down the left edge of every split view after the first. Between buddy's two
+    // columns that is a 1px #8f8f94 hairline in exactly the place the panel rings used to be.
+    // It is already covered - the seam rules above in `styles.css` repaint that pseudo-element in
+    // `--background` to open the 6px gap - but nothing had ever asserted it, and a narrowing of
+    // those selectors would restore the line without touching anything this diff changed.
+    const seam = await page.evaluate(() => {
+      const view = document.querySelector(
+        ".part.editor > .content .monaco-grid-branch-node > .monaco-split-view2.horizontal"
+          + " > .monaco-scrollable-element > .split-view-container > .split-view-view:not(:first-child)",
+      );
+      const probe = document.createElement("div");
+      probe.style.background = "var(--background)";
+      (document.querySelector("[data-layout-mode]") ?? document.body).append(probe);
+      const background = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { separator: view ? getComputedStyle(view, "::before").backgroundColor : "missing", background };
+    });
+    expect(seam.separator).toBe(seam.background);
+  });
+
+  test("workbench mode keeps its own colours: the tint is buddy's, not the session's", async ({ page }) => {
+    await gotoScenario(page, "workbench-mode-tabs");
+    // The fixture opens the file last, so the file is the visible editor and the session panes are
+    // not in the DOM at all. Bring one to the front first - a colour assertion against an editor
+    // that was never rendered passes for the wrong reason.
+    await page.locator(".tabs-container > .tab").first().click();
+    await expect(page.locator(".cadre-session-pane")).toHaveCount(1);
+
+    // Same session editors, one group, no `data-layout-mode="buddy"` above them - so the rule must
+    // not reach them. Transparent, not "some colour that isn't card": untinted is what the host
+    // looks like when nothing has painted it, and `SessionPanel`'s own root is what fills it.
+    // Pinning both is what distinguishes the rule being scoped from the rule being broken.
+    const paint = await columnPaint(page);
+    expect(paint.groups).toBe(1);
+    expect(paint.session.pane).toBe("rgba(0, 0, 0, 0)");
+    expect(paint.session.portal).toBe(paint.background);
+  });
 });

@@ -303,7 +303,11 @@ export function AppShell() {
   const everySectionHidden = TOGGLEABLE_VIEWS.every((view) => !sidebarSections[view.id]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+    // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute
+    // rather than a class because it is a mode, not a modifier: exactly one value is true at a
+    // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
+    // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
+    <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
       <ConnectionBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
@@ -329,7 +333,17 @@ export function AppShell() {
           <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
         </div>
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
-        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-sm">
+        {/*
+          No ring. `--border` is the *text field* edge - `theme/contrast.ts` holds it to a 3:1
+          floor against both `bg` and `surface` ("the only edge a text field on the window has"),
+          which in the light palettes makes it #8f8f94: right for a 1px input outline, far too
+          heavy drawn all the way round a full-height panel, where it read as a black box.
+          Lightening the token was the wrong fix - it would take the affordance off every input in
+          the app to solve a problem only the panels have. So the panels stop using it instead and
+          separate the way the reference does, by fill: `bg-card` against the shell's `bg-background`,
+          with the 6px gap and the radius doing the rest.
+        */}
+        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />
           <SpawnFailureNotice />
           <div className="relative min-h-0 flex-1">
@@ -341,7 +355,8 @@ export function AppShell() {
             ) : null}
           </div>
         </div>
-        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
+        {/* Same, and for the same reason - see the sidebar above. */}
+        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {showLoginPanel ? (
             <div className="absolute inset-0 z-10 bg-background/95">
