@@ -16,9 +16,12 @@
 //
 // # The DSN is a credential
 //
-// Every error returned from this package passes through redactError. pgx's own errors quote
-// the connection string they failed to dial -- password included -- and the natural place to
-// print a startup error is a log line, which is how a database password gets published.
+// Every error this package returns that could be carrying the connection string passes through
+// redactError: a parse, a dial, a migration, a query. Two do not, because they cannot carry it
+// -- Open's own schema-validation refusal, and the pool-close errors Close joins. pgx's own
+// errors quote the connection string they failed to dial -- password included -- and the
+// natural place to print a startup error is a log line, which is how a database password gets
+// published.
 // Spec 2a shipped exactly that defect and review caught it. So the rule here is not "remember
 // not to log the DSN"; it is that no error carrying it can escape this package.
 package db
