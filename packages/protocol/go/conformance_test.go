@@ -306,6 +306,23 @@ func TestConformanceVectors(t *testing.T) {
 		t.Errorf("no vectors were skipped, but %v are transform-dependent: the skip list is stale",
 			keys(transformDependent))
 	}
+
+	// `ran > 0` and `skipped > 0` together still admit 1 ran / 34 skipped, which would be a
+	// green run that validates almost nothing. The TypeScript runner pins its own per-file
+	// counts, but it cannot observe how many vectors reach *this* validator: a schema-name
+	// typo in the skip map, or a genuine port of the transform, changes the split here and
+	// nowhere else. So the split is pinned on this side too — deliberately as friction, so
+	// that moving a vector across the boundary is an edit someone has to justify.
+	const (
+		wantRan     = 20
+		wantSkipped = 15
+	)
+	if ran != wantRan || skipped != wantSkipped {
+		t.Errorf("vector split changed: ran %d want %d, skipped %d want %d. "+
+			"If this is intended — a vector was added, or the transform was ported so its "+
+			"vectors now execute — update these constants in the same commit.",
+			ran, wantRan, skipped, wantSkipped)
+	}
 }
 
 func keys(m map[string]string) []string {
