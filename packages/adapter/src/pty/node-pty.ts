@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type { PtyChannel } from "../types.js";
-import { withoutConptyConsoleNoise } from "./conpty-noise.js";
+import { filterConptyConsoleNoise } from "./conpty-noise.js";
 
 /**
  * The one native dependency of `pty` mode (design §8.3), behind a loader and a structural type.
@@ -100,6 +100,10 @@ export function loadNodePty(load: (specifier: string) => unknown = createRequire
   if (cached !== undefined) return cached;
   try {
     cached = load("node-pty") as NodePtyModule;
+    // Here rather than at each `kill()`, because node-pty's win32 `kill` *defers* the fork this
+    // filters until the pseudoconsole's first data event — so there is no synchronous window of ours
+    // to scope it to. See `conpty-noise.ts`. Idempotent, and a no-op off win32.
+    filterConptyConsoleNoise();
   } catch (err) {
     // Wrapped, because the raw `Cannot find module 'node-pty'` reaches a user as a broken daemon
     // rather than as "this installation has no terminal mode; use sdk".
@@ -236,19 +240,16 @@ export function spawnPty(options: SpawnPtyOptions): PtyHandle {
       // A dead PTY's `kill` throws on some platforms, and stopping a session that already ended is
       // the normal path, not a failure.
       //
-      // Wrapped because node-pty's win32 kill forks `conpty_console_list_agent.js` with inherited
-      // stdio, and that helper prints `Error: AttachConsole failed` when the console has already
-      // gone — the helper's stderr, not a CADRE fault, and the PTY is killed either way. It polluted
-      // every Windows run; `withoutConptyConsoleNoise` drops that one report and forwards anything
-      // else the helper says.
+      // The `AttachConsole failed` report this used to wrap is filtered from `loadNodePty` instead:
+      // node-pty's win32 kill can defer the fork that prints it until the pseudoconsole's first data
+      // event, so a wrapper around this call catches it only when the terminal happened to be ready.
+      // See `conpty-noise.ts`.
       if (exited) return;
-      withoutConptyConsoleNoise(() => {
-        try {
-          child.kill();
-        } catch {
-          // already gone
-        }
-      });
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
     },
   };
 }

@@ -8,7 +8,7 @@
  * registered against that would be silently inert and this file is what catches it), and the failure
  * card is the app's own surface over two genuinely empty part boxes.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**

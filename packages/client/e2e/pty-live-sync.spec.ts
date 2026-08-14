@@ -28,7 +28,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { AdapterRegistry, SessionManager } from "cadred";
 import { ClaudePtyAdapter } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, SpawnOptions } from "@cadre/adapter";

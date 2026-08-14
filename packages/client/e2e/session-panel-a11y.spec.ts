@@ -11,7 +11,8 @@
  * Both are asserted against **what the page did**: where focus went, and how many commands reached
  * the transport. Neither can be satisfied by an attribute being present.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /** Commands of one type the page put on the wire - the only place a duplicate send is visible. */

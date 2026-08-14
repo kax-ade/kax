@@ -28,7 +28,8 @@
  * between it and the pixels - binding split, summary flattening, roster broadcast, the socket, the
  * store, the workbench - is the shipping code.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { AdapterRegistry, SessionManager } from "cadred";
 import { AsyncEventQueue } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, NormalizedEvent } from "@cadre/adapter";

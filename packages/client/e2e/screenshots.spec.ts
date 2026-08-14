@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { test } from "@playwright/test";
+import { test } from "./_fixtures.js";
 import { SCENARIO_IDS } from "../src/scenarios/registry";
 import { gotoScenario } from "./_ready";
 

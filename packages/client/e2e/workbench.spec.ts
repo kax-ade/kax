@@ -14,7 +14,8 @@
  * session" - are now VS Code's, and this is where they are re-asserted against
  * the real services rather than against a fake dock.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_ready";
 
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
