@@ -43,6 +43,15 @@
 //! that, on the same principle and with the same refusal — including the case where a string
 //! literal contradicts its own sibling `type`, which describes a schema no message can satisfy.
 //!
+//! # A `default` is checked against the field it defaults
+//!
+//! A generated default is *parsed* from the artifact's own bytes rather than transcribed into a
+//! Rust literal, which is what keeps `"dead"` from being retyped as `"deed"` — and it also means
+//! the compiler never sees the value. `{"type": "integer", "default": "unknown"}` emitted a
+//! `fn default_x() -> i64` that builds cleanly and panics when serde reaches for it.
+//! [`check_default`] refuses that at generation time instead; the emitted `default_selfcheck`
+//! module remains as the second gate.
+//!
 //! # Names are the other silent failure
 //!
 //! Every Rust identifier here is derived from schema text by [`pascal`] or [`snake`], and neither
@@ -161,10 +170,11 @@ type Result<T> = std::result::Result<T, String>;
 ///
 /// Returns a message describing the first construct the generator refuses to guess at: an
 /// unknown keyword, a non-string `enum` or `const`, a union with no usable discriminant, a
-/// declaration- or variant-name collision, a property named after one of the four unrescuable
-/// Rust keywords, or a structural difference between the two artifacts. Every one of these is a
-/// case where emitting *something* would be worse than emitting nothing, because the something
-/// would compile — or, in the variant-collision case, because it would not.
+/// declaration- or variant-name collision, a `default` the field's own type cannot hold, a
+/// property named after one of the four unrescuable Rust keywords, or a structural difference
+/// between the two artifacts. Every one of these is a case where emitting *something* would be
+/// worse than emitting nothing, because the something would compile — or, in the
+/// variant-collision case, because it would not.
 pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
     let codegen_defs = defs_of(codegen, CODEGEN_LABEL)?;
     let permissive_defs = defs_of(permissive, PERMISSIVE_LABEL)?;
@@ -215,8 +225,45 @@ struct Generator<'a> {
     /// things (so adding a `$def` cannot churn the whole file), and a synthetic name colliding
     /// with a real one is caught at insert instead of producing two `pub struct Foo`s.
     decls: BTreeMap<String, String>,
-    /// `fn` name -> rendered default function.
-    defaults: BTreeMap<String, String>,
+    /// `fn` name -> the default function it names.
+    defaults: BTreeMap<String, DefaultFn>,
+}
+
+/// One generated `default_*` function, kept as parts rather than as rendered text.
+///
+/// The fence over these is a *comparison* — two fields whose names collide may share a function
+/// only if it would return the same thing for both — and the rendered text is the wrong thing to
+/// compare, because it carries a doc comment naming the schema path. Two genuinely identical
+/// defaults differ there and nowhere else, and comparing bodies refused them for their
+/// provenance alone. So the comparison is over the executable part, [`Self::ty`] and
+/// [`Self::literal`], and provenance is a set.
+struct DefaultFn {
+    /// The return type: the field's own Rust type.
+    ty: String,
+    /// The artifact's literal, verbatim, as it is handed to `serde_json::from_str`.
+    literal: String,
+    /// Every field this one function is the `#[serde(default = ...)]` for.
+    paths: BTreeSet<String>,
+}
+
+impl DefaultFn {
+    fn render(&self, name: &str) -> String {
+        let Self { ty, literal, paths } = self;
+        let mut out = match paths.iter().collect::<Vec<_>>().as_slice() {
+            [only] => format!("/// `{only}`'s `default` in the artifact: `{literal}`.\n"),
+            // Shared, so both fields stay traceable from the generated file alone.
+            _ => format!(
+                "/// The `default` in the artifact for {}, which is the same value for each: `{literal}`.\n",
+                backticked(&paths.iter().cloned().collect::<Vec<_>>())
+            ),
+        };
+        let _ = write!(
+            out,
+            "fn {name}() -> {ty} {{\n    \
+             serde_json::from_str({literal:?}).expect(\"artifact default parses as its own field type\")\n}}\n"
+        );
+        out
+    }
 }
 
 impl Generator<'_> {
@@ -229,8 +276,8 @@ impl Generator<'_> {
         }
         if !self.defaults.is_empty() {
             out.push_str(DEFAULTS_HEADER);
-            for body in self.defaults.values() {
-                out.push_str(body);
+            for (name, default) in &self.defaults {
+                out.push_str(&default.render(name));
                 out.push('\n');
             }
             out.push_str("#[cfg(test)]\nmod default_selfcheck {\n");
@@ -577,30 +624,43 @@ impl Generator<'_> {
             if nullable {
                 return Err(format!("{path}: nullable with a `default` is not modelled"));
             }
+            check_default(self.codegen, &stripped, default, path)?;
             let function = default_fn_name(parent, property);
             let literal = serde_json::to_string(default)
                 .map_err(|e| format!("{path}: default is not serialisable: {e}"))?;
-            let body = format!(
-                "/// `{path}`'s `default` in the artifact: `{literal}`.\nfn {function}() -> {ty} {{\n    \
-                 serde_json::from_str({literal:?}).expect(\"artifact default parses as its own field type\")\n}}\n"
-            );
             // The name is `default_{snake(parent)}_{snake(property)}` and that join is not
             // injective: `Foo.barBaz` and `FooBar.baz` both give `default_foo_bar_baz`. A plain
             // `insert` let the second silently overwrite the first, so one field kept its
             // attribute and got the *other* field's default value — output that compiles, passes
             // the freshness gate, and is wrong, which is the failure this crate exists to make
-            // impossible. Two sites cannot produce identical bodies (the doc line carries the
-            // path), so any collision is a real one.
-            if let Some(existing) = self.defaults.get(&function) {
-                if *existing != body {
+            // impossible. What makes a collision *harmful* is the two sites disagreeing about
+            // what the function returns, so that is what is compared; when they agree, one
+            // function serves both and its doc names both fields. Comparing the rendered bodies
+            // instead refused the agreeing case too, on the schema path in the doc comment alone.
+            match self.defaults.get_mut(&function) {
+                Some(existing) if existing.ty == ty && existing.literal == literal => {
+                    existing.paths.insert(path.to_owned());
+                }
+                Some(existing) => {
                     return Err(format!(
                         "{path}: two fields would both need the default function `{function}`, and \
-                         one would silently take the other's value. The name is derived from the \
-                         type and property names, so one of the two needs a different one."
+                         one would silently take the other's value: it already returns `{}` from \
+                         `{}`, and this field needs `{ty}` from `{literal}`. The name is derived \
+                         from the type and property names, so one of the two needs a different one.",
+                        existing.ty, existing.literal
                     ));
                 }
+                None => {
+                    self.defaults.insert(
+                        function.clone(),
+                        DefaultFn {
+                            ty: ty.clone(),
+                            literal,
+                            paths: std::iter::once(path.to_owned()).collect(),
+                        },
+                    );
+                }
             }
-            self.defaults.insert(function.clone(), body);
             attrs.push(format!("default = {function:?}"));
             declared = ty;
         } else if required && nullable {
@@ -1062,6 +1122,211 @@ fn incompatible_string_type(object: &Map<String, Value>) -> Option<&Value> {
         _ => false,
     };
     (!compatible).then_some(ty)
+}
+
+/// A `default` has to be a value of the field's own type, and nothing else checked that.
+///
+/// This is the one member of the "compiles and is wrong" family that *compiles*. A generated
+/// default is not transcribed into a Rust literal, it is parsed from the artifact's own bytes by
+/// the field's own `Deserialize` impl — which is the right call, and which means the compiler
+/// sees `serde_json::from_str("\"unknown\"")` returning `i64` and has no complaint. So
+/// `{"type": "integer", "default": "unknown"}` generated a `fn default_probe_count() -> i64`
+/// that builds cleanly and panics the first time a peer omits the key, and the freshness gate is
+/// structurally blind to it: it byte-compares the output against a fresh run of the same
+/// generator, and a deterministic generator reproduces the bad function exactly.
+///
+/// The emitted `default_selfcheck` module calls every one of these functions, so in *this* crate
+/// the panic is already a named test failure. That is a second gate, not a first one — `cargo run
+/// --bin generate` still reported success and still wrote the file — and the generator's whole
+/// stance is that a construct it cannot render stops it. Four shapes reach it: a default of the
+/// wrong JSON type, an integer too large for the `i64` an `integer` renders as, a `null` on a
+/// field that is not `.nullable()` (the value [`crate::serde_support::optional_non_null`] exists
+/// to refuse from the wire), and a string that is not one of its enum's values.
+///
+/// Measured against the real artifact: 20 `default` keywords, all 20 accepted.
+fn check_default(defs: &Map<String, Value>, schema: &Value, value: &Value, path: &str) -> Result<()> {
+    fits(defs, schema, value, &mut BTreeSet::new()).map_err(|reason| {
+        let literal = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
+        format!(
+            "{path}: the `default` {literal} is not a value this field's own type can hold — \
+             {reason}. The generated `default_*` function parses that literal with the field's \
+             `Deserialize` impl, so it would compile and panic the first time a peer omits the key."
+        )
+    })
+}
+
+/// Whether `value` deserialises as the Rust type [`Generator::type_of`] renders for `schema`.
+///
+/// Deliberately **no stricter** than that type, because a fence that refuses valid input is
+/// worse than the hole it closes. Two consequences worth stating, since both look like
+/// omissions:
+///
+/// - an unknown key in an object default is *accepted*, because the generated struct's
+///   unknown-key policy comes from the pair of artifacts and is [`UnknownPolicy::Strip`] at 219
+///   of 222 sites — the codegen artifact's `additionalProperties: false` alone does not mean the
+///   type rejects it;
+/// - `minLength`, `minimum` and the rest are not consulted, for the reason the crate
+///   documentation gives everywhere else: the types carry shape, the artifact carries
+///   constraints, and a default that violates one is caught by validating the artifact.
+///
+/// The one check that is not about the Rust type is `const`: a default that contradicts its own
+/// sibling literal describes a value the artifact rejects, which is [`check_literals`]'s
+/// uninhabited-schema case wearing a different hat, and no message can ever carry it.
+fn fits(
+    defs: &Map<String, Value>,
+    schema: &Value,
+    value: &Value,
+    refs: &mut BTreeSet<String>,
+) -> Result<()> {
+    let (schema, nullable) = strip_null(schema);
+    // `Option<T>`, and `None` is what a `null` becomes. The *top-level* nullable-with-a-default
+    // case is refused before this is ever called; this arm is for a nullable property inside an
+    // object default.
+    if nullable && value.is_null() {
+        return Ok(());
+    }
+
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let target = reference
+            .strip_prefix("#/$defs/")
+            .ok_or_else(|| format!("`{reference}` is not a local `#/$defs/...` ref"))?;
+        let resolved = defs
+            .get(target)
+            .ok_or_else(|| format!("it refs a $def that does not exist: `{target}`"))?;
+        // A `$ref` does not consume any of the value, so a cycle of them would not terminate.
+        // The set is reset at every step that *does* consume one, below.
+        if !refs.insert(target.to_owned()) {
+            return Err(format!(
+                "`{target}` refers to itself without consuming any of the value, so whether the \
+                 default fits it cannot be decided here"
+            ));
+        }
+        return fits(defs, resolved, value, refs);
+    }
+
+    if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
+        let live = live_arms(arms);
+        // `anyOf` is a union, so one arm accepting the value is enough — which is also what the
+        // generated dispatcher does, modulo the discriminant the arms themselves pin.
+        let mut reasons = Vec::new();
+        for (index, arm) in &live {
+            match fits(defs, arm, value, &mut refs.clone()) {
+                Ok(()) => return Ok(()),
+                Err(reason) => reasons.push(format!("arm {}: {reason}", index + 1)),
+            }
+        }
+        return Err(format!("no arm of the union accepts it ({})", reasons.join("; ")));
+    }
+
+    if let Some(values) = string_enum(&schema) {
+        let Some(text) = value.as_str() else {
+            return Err(format!("the field is a string enum and this is {}", json_kind(value)));
+        };
+        return if values.iter().any(|v| v == text) {
+            Ok(())
+        } else {
+            Err(format!("it is not one of the enum's values {values:?}"))
+        };
+    }
+
+    if let Some(literal) = schema.get("const") {
+        return if value == literal {
+            Ok(())
+        } else {
+            Err(format!(
+                "the artifact pins this field to the `const` {literal}, so no message can carry \
+                 the default either"
+            ))
+        };
+    }
+
+    let Some(ty) = schema.get("type") else {
+        // `{}` — `serde_json::Value`, which holds anything.
+        return Ok(());
+    };
+    let Some(ty) = ty.as_str() else {
+        return Err(format!("its `type` is not a string ({ty})"));
+    };
+    match ty {
+        "string" if value.is_string() => Ok(()),
+        "boolean" if value.is_boolean() => Ok(()),
+        "null" if value.is_null() => Ok(()),
+        "number" if value.is_number() => Ok(()),
+        // `integer` renders as `i64`, so JSON's wider numbers do not all fit: `1.5` is not one,
+        // and neither is 2^63, which is a perfectly good JSON integer.
+        "integer" if value.as_i64().is_some() => Ok(()),
+        "integer" if value.is_number() => Err(format!(
+            "{value} is an `integer` in the artifact and does not fit the `i64` that renders as"
+        )),
+        "array" => {
+            let Some(items) = value.as_array() else {
+                return Err(format!("the field is an array and this is {}", json_kind(value)));
+            };
+            let Some(item_schema) = schema.get("items") else { return Ok(()) };
+            for (index, item) in items.iter().enumerate() {
+                fits(defs, item_schema, item, &mut BTreeSet::new())
+                    .map_err(|reason| format!("at index {index}: {reason}"))?;
+            }
+            Ok(())
+        }
+        "object" => fits_object(defs, &schema, value),
+        // The remaining scalars, and the mismatches for them. An unsupported `type` cannot reach
+        // here: `type_of` has already refused it.
+        "string" | "boolean" | "null" | "number" | "integer" => Err(format!(
+            "the field is {}`{ty}` and this is {}",
+            if ty == "integer" { "an " } else { "a " },
+            json_kind(value)
+        )),
+        other => Err(format!("this generator has no rendering for `type: {other}`")),
+    }
+}
+
+/// [`fits`] for an `object`, which is a struct when it has `properties` and a record otherwise.
+fn fits_object(defs: &Map<String, Value>, schema: &Value, value: &Value) -> Result<()> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("the field is an object and this is {}", json_kind(value)));
+    };
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        let required: BTreeSet<&str> = schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for name in &required {
+            // A `required` name with no `properties` entry generates no field, so the type does
+            // not miss it and neither does this.
+            if properties.contains_key(*name) && !object.contains_key(*name) {
+                return Err(format!("the required property `{name}` is missing"));
+            }
+        }
+        for (name, sub) in properties {
+            if let Some(child) = object.get(name) {
+                fits(defs, sub, child, &mut BTreeSet::new())
+                    .map_err(|reason| format!("at `{name}`: {reason}"))?;
+            }
+        }
+        return Ok(());
+    }
+    // `z.record(V)`: every value is a `V`. Anything else is a
+    // `serde_json::Map<String, serde_json::Value>`, which holds any object at all.
+    if let Some(value_schema @ Value::Object(_)) = schema.get("additionalProperties") {
+        for (name, child) in object {
+            fits(defs, value_schema, child, &mut BTreeSet::new())
+                .map_err(|reason| format!("at `{name}`: {reason}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "`null`",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// Determine the unknown-key policy for one object node. See [`UnknownPolicy`].
@@ -1653,8 +1918,22 @@ mod tests {
             "FooBar": {"type": "object", "additionalProperties": false,
                        "properties": {"baz": {"type": "string", "default": "x"}}},
         }))
-        .expect_err("both fields want `default_foo_bar_baz`");
+        .expect_err("both fields want `default_foo_bar_baz`, with different values");
         assert!(error.contains("default_foo_bar_baz"), "{error}");
+
+        // The same *literal* under two types, which is the case a literal-only comparison would
+        // wave through: `1` is both an `f64` and an `i64`, the two fields are declared
+        // differently, and whichever function survived would be the wrong return type for one of
+        // them — a `generated.rs` that does not compile.
+        let error = generate_defs(&json!({
+            "Foo": {"type": "object", "additionalProperties": false,
+                    "properties": {"barBaz": {"type": "number", "default": 1}}},
+            "FooBar": {"type": "object", "additionalProperties": false,
+                       "properties": {"baz": {"type": "integer", "default": 1}}},
+        }))
+        .expect_err("`f64` and `i64` cannot share one function");
+        assert!(error.contains("default_foo_bar_baz"), "{error}");
+        assert!(error.contains("f64"), "the message must name the disagreement: {error}");
 
         // Two defaults that do not collide still generate one function each.
         let ok = generate_defs(&json!({
@@ -1666,6 +1945,41 @@ mod tests {
         .expect("distinct default functions are fine");
         assert!(ok.contains("fn default_foo_bar_baz() -> String"), "{ok}");
         assert!(ok.contains("fn default_qux_baz() -> String"), "{ok}");
+    }
+
+    /// Two fields whose default functions collide but whose *defaults are the same* share one.
+    ///
+    /// The collision check above is about a field silently acquiring another field's value, and
+    /// that cannot happen when the two values and the two types are identical: `Foo.bar_baz` and
+    /// `FooBar.baz` both want `fn default_foo_bar_baz() -> String` returning `"same"`, and one
+    /// function serves both correctly. Comparing the whole rendered body refused it anyway,
+    /// because the body carries the schema path in its doc comment and the two paths differ — a
+    /// fence firing on output that was already right. The comparison is therefore over the
+    /// executable part (return type and literal) and provenance is a *set*, so the emitted doc
+    /// names both fields.
+    #[test]
+    fn two_identical_defaults_share_one_function() {
+        let ok = generate_defs(&json!({
+            "Foo": {"type": "object", "additionalProperties": false,
+                    "properties": {"barBaz": {"type": "string", "default": "same"}}},
+            "FooBar": {"type": "object", "additionalProperties": false,
+                       "properties": {"baz": {"type": "string", "default": "same"}}},
+        }))
+        .expect("one function serves both fields correctly");
+        assert_eq!(
+            ok.matches("fn default_foo_bar_baz() -> String").count(),
+            1,
+            "exactly one function, not two: {ok}"
+        );
+        assert_eq!(
+            ok.matches("default = \"default_foo_bar_baz\"").count(),
+            2,
+            "both fields point at it: {ok}"
+        );
+        // Provenance is not lost to the merge: the doc names both fields, so the function is
+        // still traceable to the artifact from the generated file alone.
+        assert!(ok.contains("`Foo.barBaz`"), "{ok}");
+        assert!(ok.contains("`FooBar.baz`"), "{ok}");
     }
 
     /// A nested `anyOf` stops the generator, and says why.
@@ -1693,6 +2007,105 @@ mod tests {
         .expect_err("the generator does not flatten a nested anyOf");
         assert!(error.contains("anyOf"), "{error}");
         assert!(error.contains("flatten"), "the message must name the cause: {error}");
+    }
+
+    /// A `default` the field's own type cannot hold stops the generator.
+    ///
+    /// The one member of the collision/rendering family that *compiles*: `default_probe_count`
+    /// is emitted with the right signature and a body that `expect`s a parse which can never
+    /// succeed, so `cargo build` is green and the panic waits for the first message that omits
+    /// the field. The freshness gate is structurally blind to it — it byte-compares the output
+    /// against a fresh run of the same generator, and a deterministic generator reproduces the
+    /// bad function exactly. The emitted `default_selfcheck` module turns the panic into a named
+    /// test failure *in this crate*, which is a second gate rather than a first one: `cargo run
+    /// --bin generate` still reports success and still writes the file. Refusing at generation
+    /// time is the same decision as everywhere else here.
+    #[test]
+    fn a_default_that_cannot_be_its_field_type_stops_the_generator() {
+        let probe = |property: Value| {
+            json!({
+                "Role": {"type": "string", "enum": ["admin", "member"]},
+                "Probe": {"type": "object", "additionalProperties": false, "properties": property},
+            })
+        };
+
+        // The wrong JSON type entirely: `serde_json::from_str::<i64>("\"unknown\"")` fails.
+        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": "unknown"}})))
+            .expect_err("a string is not an integer");
+        assert!(error.contains("Probe.count"), "the message must name the field: {error}");
+        assert!(error.contains("\"unknown\""), "the message must show the default: {error}");
+
+        // In range for JSON, out of range for the `i64` the generator picked for `integer`.
+        let error = generate_defs(&probe(
+            json!({"count": {"type": "integer", "default": 9_223_372_036_854_775_808_u64}}),
+        ))
+        .expect_err("2^63 does not fit the i64 this field generates");
+        assert!(error.contains("Probe.count"), "{error}");
+
+        // `null` on a field that is not `.nullable()`. The declared type is `i64`, not
+        // `Option<i64>`, so the default is unparseable — and `null` is exactly the value
+        // `optional_non_null` exists to refuse from the wire.
+        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": null}})))
+            .expect_err("a non-nullable field has no null default");
+        assert!(error.contains("Probe.count"), "{error}");
+
+        // A `1.5` for an `integer`, which JSON allows and `i64` does not.
+        let error = generate_defs(&probe(json!({"count": {"type": "integer", "default": 1.5}})))
+            .expect_err("1.5 is not an i64");
+        assert!(error.contains("Probe.count"), "{error}");
+
+        // An enum default that is not one of the enum's values. The generated `Role` refuses
+        // `"nope"` on the wire and refuses it here too, but only at run time.
+        let error = generate_defs(&probe(json!({"role": {"$ref": "#/$defs/Role", "default": "nope"}})))
+            .expect_err("`nope` is not an `admin` or a `member`");
+        assert!(error.contains("Probe.role"), "{error}");
+        assert!(error.contains("admin"), "the message must show the permitted values: {error}");
+
+        // A nested object default missing a required property of the type it defaults.
+        let error = generate_defs(&json!({
+            "Inner": {"type": "object", "additionalProperties": false, "required": ["a"],
+                      "properties": {"a": {"type": "string"}}},
+            "Probe": {"type": "object", "additionalProperties": false,
+                      "properties": {"inner": {"$ref": "#/$defs/Inner", "default": {}}}},
+        }))
+        .expect_err("`Inner` requires `a`, so `{}` is not an `Inner`");
+        assert!(error.contains("Probe.inner"), "{error}");
+
+        // An array default whose element is the wrong type.
+        let error = generate_defs(&probe(
+            json!({"tags": {"type": "array", "items": {"type": "string"}, "default": [1]}}),
+        ))
+        .expect_err("`[1]` is not a `Vec<String>`");
+        assert!(error.contains("Probe.tags"), "{error}");
+    }
+
+    /// Every shape of `default` the real artifact uses still generates.
+    ///
+    /// The fence above is only worth having if it is not also a refusal of the 20 defaults the
+    /// protocol actually carries, so each of their shapes is pinned here: a scalar, a `number`
+    /// holding an integer literal, an empty array, a `$ref` to a string enum, and a `$ref` to an
+    /// object with no required properties.
+    #[test]
+    fn the_shapes_of_default_the_artifact_uses_still_generate() {
+        let ok = generate_defs(&json!({
+            "Role": {"type": "string", "enum": ["admin", "member"]},
+            "Args": {"type": "object", "additionalProperties": true,
+                     "properties": {"model": {"type": "string"}}},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "name": {"type": "string", "default": ""},
+                "fromSeq": {"type": "integer", "default": 0},
+                "currentKeyId": {"type": "number", "default": 0},
+                "truncated": {"type": "boolean", "default": false},
+                "lost": {"type": "array", "items": {"type": "string"}, "default": []},
+                "role": {"$ref": "#/$defs/Role", "default": "member"},
+                "args": {"$ref": "#/$defs/Args", "default": {}},
+            }},
+        }))
+        .expect("these are the artifact's own default shapes");
+        assert!(ok.contains("fn default_probe_name() -> String"), "{ok}");
+        assert!(ok.contains("fn default_probe_current_key_id() -> f64"), "{ok}");
+        assert!(ok.contains("fn default_probe_role() -> Role"), "{ok}");
+        assert!(ok.contains("fn default_probe_args() -> Args"), "{ok}");
     }
 
     #[test]
