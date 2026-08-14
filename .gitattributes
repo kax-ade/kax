@@ -6,3 +6,13 @@
 # The repository blob is already LF (autocrlf converts on commit); this is about what a
 # Windows working copy gets, since a bind mount hands that copy straight to Linux.
 *.sh text eol=lf
+
+# The generated protocol artifacts are byte-compared against a fresh build
+# (packages/protocol/schema/generated.test.ts), and the builder writes LF.
+#
+# Without this, core.autocrlf=true hands a Windows checkout 6498 CRLF endings and both
+# freshness tests fail on a clean clone with a diff that renders identical on screen,
+# since the only differing bytes are invisible. Pinned here rather than by normalising
+# line endings in the test: these files are a language-neutral contract a Go consumer
+# reads, and "the committed bytes are exactly the emitted bytes" is the guarantee.
+packages/protocol/schema/generated/*.json text eol=lf
