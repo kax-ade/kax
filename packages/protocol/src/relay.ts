@@ -448,8 +448,20 @@ export const WorkspaceMemberRequest = z.object({
 });
 export type WorkspaceMemberRequest = z.infer<typeof WorkspaceMemberRequest>;
 
+/**
+ * The roles a *redeemable* credential may carry — `WorkspaceRole` minus `owner`.
+ *
+ * A workspace has one owner and ownership is not something a bearer token pasted into a chat window
+ * should be able to claim. The bound has to be here rather than in the CLI: a client-side refusal is
+ * a nicety, and both `POST /workspaces/:id/auth-keys` and `POST /workspaces/:id/invites` are
+ * reachable with any workspace `admin`'s token — so without this bound an admin could mint an
+ * `owner`-roled credential and redeem it themselves, which is a one-request escalation.
+ */
+export const RedeemableRole = WorkspaceRole.exclude(["owner"]);
+export type RedeemableRole = z.infer<typeof RedeemableRole>;
+
 export const WorkspaceInviteRequest = z.object({
-  role: WorkspaceRole.default("member"),
+  role: RedeemableRole.default("member"),
 });
 export type WorkspaceInviteRequest = z.infer<typeof WorkspaceInviteRequest>;
 
@@ -503,15 +515,9 @@ export type AuthKeyInfo = z.infer<typeof AuthKeyInfo>;
  */
 export const AUTH_KEY_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
 
-/**
- * The roles an auth key may carry — `WorkspaceRole` minus `owner`.
- *
- * A workspace has one owner and ownership is not something a bearer token pasted into a chat window
- * should be able to claim. The bound has to be here rather than in the CLI: a client-side refusal is
- * a nicety, and `POST /workspaces/:id/auth-keys` is reachable with any workspace `admin`'s token.
- */
-export const AuthKeyRole = WorkspaceRole.exclude(["owner"]);
-export type AuthKeyRole = z.infer<typeof AuthKeyRole>;
+/** The roles an auth key may carry. Alias of {@link RedeemableRole}; kept for its callers. */
+export const AuthKeyRole = RedeemableRole;
+export type AuthKeyRole = RedeemableRole;
 
 /** Postgres `Int`, which is what `AuthKey.maxUses` is. Past this the insert 500s instead of 400ing. */
 const INT32_MAX = 2_147_483_647;
@@ -537,10 +543,26 @@ export const EnrollMachineWithKeyRequest = z.object({
 });
 export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyRequest>;
 
+/**
+ * What `POST /enroll/machine` reports back.
+ *
+ * `membership` is the answer to issue #51: the same credential that puts the machine in the
+ * workspace puts the *person* who redeemed it there too, when the request carries their bearer
+ * token. `null` means the request was anonymous (a headless machine nobody signs in on), so the
+ * machine joined and no human did — the state the CLI has to tell the user about rather than let
+ * them discover through an empty `cadre ps`.
+ *
+ * `role` is still the key's role, which is what membership is granted at; `membership.role` is the
+ * role the redeemer *actually holds* afterwards, and the two differ when they were already a member
+ * — redemption never rewrites an existing role in either direction.
+ */
 export const EnrollMachineWithKeyResponse = z.object({
   machineId: MachineId,
   workspaceId: z.string(),
   role: WorkspaceRole,
+  /** Who the machine is attributed to: the redeemer when authenticated, else the key's minter. */
+  ownerUserId: UserId.optional(),
+  membership: z.object({ userId: UserId, role: WorkspaceRole }).nullable().optional(),
 });
 export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyResponse>;
 

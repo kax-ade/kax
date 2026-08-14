@@ -56,6 +56,7 @@ import { buildLoggerOptions, generateRequestId, LOG_LEVEL_ENV, resolveLogLevel, 
 import { hashPassword, verifyPassword } from "./password.js";
 import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
 import { registerRecoveryShareRoutes } from "./recovery.routes.js";
+import { isRedeemableRole } from "./store.js";
 import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
@@ -1387,10 +1388,46 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.code(410).send(MACHINE_INVITES_REPLACED);
   });
 
+  /**
+   * Redeem a workspace auth key: the machine joins the workspace, and so does the person who ran
+   * the command — when they say who they are.
+   *
+   * The route stays reachable without a bearer token, because a machine has no identity until this
+   * call gives it one and a headless box has no human on it at all. But when the caller *does* send
+   * a user token (issue #51), the credential the admin minted for a teammate does what it looks
+   * like it does:
+   *
+   * - the machine is attributed to the **redeemer**, not to whoever minted the key. `effectiveRole`
+   *   grants machine owners `owner` over their own machine, so this alone is what makes the
+   *   teammate's `cadre ps` show the laptop they just enrolled;
+   * - the redeemer becomes a member of the key's workspace **at the key's role**, so they can also
+   *   see the rest of the workspace and be seen by it.
+   *
+   * Three bounds hold that open door narrow:
+   *
+   * 1. The role is the key's, and `RedeemableRole` refuses `owner` at mint time. A key that carries
+   *    `owner` anyway (a row from before that bound, or one written straight into the database)
+   *    grants **no** membership rather than an owner one — the machine still enrols, and the
+   *    `membership: null` in the response is how the caller learns it. `consumeWorkspaceInvite`
+   *    re-checks the same way; a mint-time bound alone is not one.
+   * 2. An existing membership is never rewritten, in either direction. A `member` key cannot make
+   *    an admin out of anyone, a stale `admin` key cannot re-promote someone who was demoted, and a
+   *    `viewer` key handed to the workspace owner cannot demote them.
+   * 3. A request that carries an `authorization` header which is not a valid *user* token is
+   *    refused outright rather than quietly degraded to an anonymous enrolment: a machine token or
+   *    an expired one silently spending a single-use key is exactly the failure this issue is
+   *    about, and it is unrecoverable once the key is spent.
+   */
   app.post("/enroll/machine", async (request, reply) => {
     const parsed = EnrollMachineWithKeyRequest.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send(BAD_REQUEST);
+    }
+
+    const authenticated = request.headers.authorization !== undefined;
+    const redeemer = authenticated ? await readUserPrincipal(request, deps.auth) : null;
+    if (authenticated && redeemer === null) {
+      return sendUnauthorized(reply);
     }
 
     const tokenHash = hashAuthKey(parsed.data.authKey);
@@ -1415,8 +1452,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(400).send(INVALID_AUTH_KEY);
     }
 
-    const machine = await deps.store.createMachine(parsed.data.publicKey, parsed.data.name, authKey.createdByUserId, authKey.workspaceId);
-    return { machineId: machine.id, workspaceId: authKey.workspaceId, role: authKey.role };
+    const ownerUserId = redeemer?.id ?? authKey.createdByUserId;
+    const machine = await deps.store.createMachine(parsed.data.publicKey, parsed.data.name, ownerUserId, authKey.workspaceId);
+
+    let membership: { userId: string; role: WorkspaceRole } | null = null;
+    if (redeemer !== null && isRedeemableRole(authKey.role)) {
+      const member = await deps.store.addWorkspaceMemberIfAbsent({
+        workspaceId: authKey.workspaceId,
+        userId: redeemer.id,
+        role: authKey.role,
+      });
+      membership = { userId: member.userId, role: member.role };
+    }
+
+    return { machineId: machine.id, workspaceId: authKey.workspaceId, role: authKey.role, ownerUserId, membership };
   });
 
   /**

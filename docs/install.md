@@ -284,48 +284,25 @@ codicons, webfonts, web workers and `onig.wasm` all loading over `tauri://`. Win
 Everything above is one machine talking to itself. A relay is what lets other people see
 your sessions and lets you see theirs.
 
-There are two enrolments, they are independent, and you probably need both:
+There are two enrolments, you need both, and they go in this order:
 
 | | Command | What it enrols | Where it writes |
 | --- | --- | --- | --- |
-| **Machine** | `cadre login <relay-url> --key <auth-key>` | this box, so its daemon can be reached | `~/.cadre/bindings/<id>.json` |
-| **Human** | `cadre login <relay-url>` | you, so you can list and attach to machines | `~/.cadre/user.json` |
+| **1. Human** | `cadre login <relay-url>` | you, so you can list and attach to machines | `~/.cadre/user.json` |
+| **2. Machine** | `cadre login <relay-url> --key <auth-key>` | this box, so its daemon can be reached | `~/.cadre/bindings/<id>.json` |
+
+The order is enforced, not advisory. Redeeming the auth key is what makes *you* a member of
+its workspace, so a machine enrolled before anyone signs in joins a workspace its owner
+cannot see — and the key is single-use by default, so there is no second try. `cadre login
+--key` refuses in that state rather than spending the key; `--machine-only` is how you say a
+headless box is meant to be enrolled with nobody on it.
 
 > Those two are the whole list. **`cadre login <relay-url> <code>` is retired** — user
 > invite codes went with the `/enroll/user` route — and so is **`cadre pair`**. Both verbs
 > are still recognised, and both print the working command instead of dialling a relay
 > that would only refuse them.
 
-### 6a. Enrol this machine
-
-Ask whoever runs your relay for a **workspace auth key** (§7 tells them how to mint one).
-Then:
-
-```sh
-$ cadre login https://relay.example.com --key <auth-key> --name my-desktop
-paired as machine cmsromrv60005qz6t38qu4qvz in workspace cmsromksu0001qz6tuzbxo1jw; config written to ...\bindings\7d701e0c975e.json
-```
-
-Verified against a relay on `http://127.0.0.1:8787`. `--name` defaults to your hostname.
-
-Confirm, then restart the daemon so it picks the binding up:
-
-```sh
-$ cadre bindings
-7d701e0c975e  http://127.0.0.1:8787  cmsromksu0001qz6t...  cmsromrv60005qz6t...
-
-$ cadre daemon restart
-running  ws://127.0.0.1:7878  pid 90012  port 7878
-  ...
-  bindings   cmsromrv60005qz6t38qu4qvz@http://127.0.0.1:8787
-```
-
-A `bindings` line naming your relay means the daemon is dialling out to it. It does **not**
-mean the relay answered — see
-[troubleshooting](./troubleshooting.md#the-relay-is-unreachable). `cadre logout --relay <url>`
-removes bindings again.
-
-### 6b. Sign in as a human
+### 6a. Sign in as a human
 
 **First, have an account on that relay.** Registration is self-serve: the relay's
 `/register` page, or `POST /auth/register` (§7 shows the request). Signing in below
@@ -356,9 +333,60 @@ $ cadre ps
 error: not logged in - run `cadre login <relay-url>` first
 ```
 
+### 6b. Enrol this machine
+
+Ask whoever runs your relay for a **workspace auth key** (§7 tells them how to mint one).
+Then, with 6a already done:
+
+```sh
+$ cadre login https://relay.example.com --key <auth-key> --name my-desktop
+paired as machine 612760a2-3a25-46fc-9976-7438bb8400f5 in workspace 96a0606f-73d5-42a9-89fa-110ff796fff8; config written to ...\bindings\88e2cb68e654.json
+you are a member of workspace 96a0606f-73d5-42a9-89fa-110ff796fff8 as member; `cadre ps` should now show this machine
+```
+
+Verified against a relay on `127.0.0.1`, driven through the same `main()` the `cadre` binary
+calls. `--name` defaults to your hostname. The second line is the membership half: without it
+— after `--machine-only`, or on a relay you are not signed in to — the machine joins and you
+do not. And it is not a claim about a future state; `cadre ps` answers straight away:
+
+```sh
+$ cadre ps
+my-desktop  612760a2-3a25-46fc-9976-7438bb8400f5  offline
+```
+
+(`offline` because the daemon has not been restarted onto the new binding yet — that is the
+next step.)
+
+Run it without signing in first and it refuses, keeping the key spendable:
+
+```
+$ cadre login https://relay.example.com --key <auth-key>
+error: no human is signed in on this machine, so enrolling would add the machine to the workspace and not you
+  sign in first:  cadre login https://relay.example.com
+  then re-run this command - the key has not been spent
+  enrolling a headless machine nobody signs in on? add --machine-only
+```
+
+Confirm, then restart the daemon so it picks the binding up:
+
+```sh
+$ cadre bindings
+7d701e0c975e  http://127.0.0.1:8787  cmsromksu0001qz6t...  cmsromrv60005qz6t...
+
+$ cadre daemon restart
+running  ws://127.0.0.1:7878  pid 90012  port 7878
+  ...
+  bindings   cmsromrv60005qz6t38qu4qvz@http://127.0.0.1:8787
+```
+
+A `bindings` line naming your relay means the daemon is dialling out to it. It does **not**
+mean the relay answered — see
+[troubleshooting](./troubleshooting.md#the-relay-is-unreachable). `cadre logout --relay <url>`
+removes bindings again.
+
 ### 6c. Work across machines
 
-**`[unverified]`** — these need a completed human sign-in, which 6b could not finish here.
+**`[unverified]`** — these need a completed human sign-in, which 6a could not finish here.
 The surface, from the CLI's own usage text:
 
 ```sh
@@ -392,10 +420,10 @@ Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's
 `@cadre/relay-web`, or `/device` 404s.
 
 Adding a person is self-serve: they register at the relay's `/register` page (or
-`POST /auth/register`) and sign in with 6b.
+`POST /auth/register`) and sign in with 6a.
 
 Adding a *machine* needs a workspace auth key, and you mint one with `cadre invite`. Sign
-in as a human first (6b) — that is what gives the CLI the identity it mints with — then,
+in as a human first (6a) — that is what gives the CLI the identity it mints with — then,
 once per workspace, make one:
 
 ```sh
@@ -410,12 +438,16 @@ Then, once per machine:
 $ cadre invite --name bob-laptop
 minted an enrollment key for workspace Dev (c70617e5-8236-4e8a-babc-834f643c5575)
   role member   single use   expires 2026-08-13T22:33:59.018Z
-run this on the machine being enrolled - the key is shown once and is not stored anywhere else:
+run these on the machine being enrolled - the relay keeps only a hash, so this is the only time the key is shown:
+  cadre login http://127.0.0.1:8799
   cadre login http://127.0.0.1:8799 --key cZqAoU3JlsPt0qC2kOqs90z5UoatWvxGvThQW8enDnk --name <machine-name>
 treat it like a password. If it reaches the wrong person: cadre invite revoke 36bcc125-5a16-4fc6-ac0f-c7bf16c54ded
+  (that stops further enrolments; a machine already enrolled with it stays enrolled)
 ```
 
-Hand the last-but-one line to the teammate; it is step 6a with the key already in it. If
+Hand the two indented lines to the teammate; they are steps 6a and 6b with the key already
+in the second. The order is not decoration — redeeming the key is what makes them a member
+of the workspace, and `cadre login --key` refuses to spend it before they have signed in. If
 you manage more than one workspace, name which with `--workspace <id|name>` — `cadre invite`
 refuses to guess, because the workspace is the credential's scope.
 
@@ -430,17 +462,19 @@ a machine into that workspace, at that role, until it is used or expires. So:
 | **Revocable** | `cadre invite revoke <keyId>` stops any further enrolment at once, including with a key already handed out. `cadre invite list` shows every key in the workspace, its state (live / spent / expired / revoked), who minted it and when. |
 | **Not recoverable** | The relay stores only the key's SHA-256 and the minting CLI writes it to no file. Lose it between here and the recipient and you mint another. |
 
-Three things it is **not**, all worth knowing before you paste one into chat: revoking a key
-that was already redeemed does not un-enrol the machine (and the relay has no way to remove a
-machine); the machine is attributed to whoever *minted* the key, not to whoever ran the
-command; and `cadre login --key` puts the key in the recipient's shell history. A short
+**Redeeming it also adds the teammate to the workspace,** at the key's role, and makes the
+machine theirs — that is the whole reason the sign-in line comes first. Three bounds keep
+that from being a way to change anyone's role: the role can never be `owner`, an existing
+role is never rewritten in either direction (that is
+`PATCH /workspaces/<id>/members/<userId>`, and only that), and a request carrying a bad
+bearer token is refused rather than quietly enrolling the machine and nobody else.
+
+Three things the key is **not**, all worth knowing before you paste one into chat: revoking a
+key that was already redeemed does not un-enrol the machine (and the relay has no way to
+remove a machine); a leaked key now buys the finder a workspace *membership*, not just a
+machine; and `cadre login --key` puts the key in the recipient's shell history. A short
 `--ttl` is what bounds all three. `deploy/README.md` has the longer version, including why
 a relay you hand keys out for needs TLS.
-
-One more step you will need, until [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51)
-lands: enrolling someone's machine does **not** make them a member of the workspace, so they
-sign in and see nothing. An owner has to add them —
-`POST /workspaces/<id>/members {"userId":"…","role":"member"}`.
 
 The four `curl`s this replaces are gone from the docs; `POST /workspaces/<id>/auth-keys` is
 still there for scripts, and `cadre invite --json` prints that route's `{ authKey, info }`
@@ -451,7 +485,6 @@ plus an `enrollCommand` string.
 | Symptom | Status |
 | --- | --- |
 | Installers build ([§5a](#5a-building-an-installer)) but none is published, none is signed, and only Windows has ever been built | [#8](https://github.com/AlayaCapybara/gear-cadre/issues/8) |
-| A teammate whose machine you enrol is not made a member of the workspace, so they cannot see it until an owner adds them (`POST /workspaces/<id>/members`) | [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51) |
 | `pnpm test` is not serialised by default | [#26](https://github.com/AlayaCapybara/gear-cadre/pull/26) |
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md).

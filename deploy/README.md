@@ -237,11 +237,19 @@ cadre invite --name dev-machine             # once per machine
 Name the key (`--name`) if you want to be able to find it again: revocation is by key id, and
 `cadre invite list` is where you look one up.
 
-`cadre invite` prints the line the machine's owner runs:
+`cadre invite` prints the two lines the machine's owner runs, in this order:
 
 ```
-cadre login http://<host>:8787 --key <authKey> --name <machine-name>
+cadre login http://<host>:8787                                        # sign in as a human
+cadre login http://<host>:8787 --key <authKey> --name <machine-name>  # redeem the key
 ```
+
+The order matters and the CLI enforces it. Redeeming the key is what makes the *person* a
+member of the workspace: the relay reads the bearer token on `POST /enroll/machine`, attributes
+the machine to whoever redeemed it and adds them to the key's workspace at the key's role. Run
+the second line before the first and the machine would join a workspace its owner cannot see —
+so `cadre login --key` refuses rather than spending a single-use key on that outcome. A headless
+machine that nobody signs in on is the legitimate version of that, and says so: `--machine-only`.
 
 This used to be four hand-run `curl`s (register, login, create workspace, mint key) and a
 `jq` most machines do not have. The route those curls used, `POST /workspaces/<id>/auth-keys`,
@@ -274,6 +282,26 @@ at that role. The defaults and the bounds follow from that, and the ones marked
 Use `--uses`/`--ttl` in *both* directions: a long-lived fleet key is a legitimate thing to
 want, and it is also the thing worth revoking first if a laptop is lost.
 
+### What redemption grants
+
+Redeeming a key with a signed-in identity does two things beyond enrolling the machine, and
+three bounds keep them from being a way to change anyone's role. All are *relay-enforced*.
+
+- **The machine belongs to the redeemer,** not to the minter. That is what makes a teammate's
+  `cadre ps` show the laptop they just enrolled; the minting admin keeps their view of it
+  through workspace membership rather than through owning someone else's machine.
+- **The redeemer joins the workspace at the key's role** — which is `member` by default,
+  and can never be `owner`: `POST /workspaces/<id>/auth-keys` refuses that role, and a key
+  that carries it anyway (a row predating that bound, say) grants no membership at all rather
+  than an owner one.
+- **An existing role is never rewritten,** in either direction. A `member` key cannot promote
+  anyone, a stale `admin` key cannot undo a demotion, and a `viewer` key handed to the owner
+  cannot demote them. Changing a role is `PATCH /workspaces/<id>/members/<userId>` and only
+  that.
+- **A bad token is refused, not ignored.** A request carrying an `authorization` header that
+  is not a live user token gets a 401 and the key stays unspent, rather than silently
+  degrading to an anonymous enrolment nobody can undo.
+
 ### What the credential is *not*
 
 Four limits worth knowing before you paste one into a chat window.
@@ -282,16 +310,13 @@ Four limits worth knowing before you paste one into a chat window.
   enrolment and nothing else: the machine stays in the workspace, and the relay has no
   `DELETE /machines/:id` to remove it with. Treat a redeemed leak as a compromised machine, not
   as a compromised key.
-- **A redeemed machine is attributed to whoever minted the key,** because `POST /enroll/machine`
-  sets `ownerUserId` from the key. A machine enrolled by the wrong person shows up as yours.
+- **A redeemed machine is attributed to whoever *redeems* it** — and to the minter only when the
+  redemption was anonymous (`--machine-only`, or a raw `POST /enroll/machine` with no bearer
+  token). So a leaked key does not merely add a machine you own: it adds a workspace member.
 - **The key is exposed by the command that redeems it.** `cadre login --key <key>` puts it in the
   recipient's argv and shell history, and it is in the minting terminal's scrollback. Nothing in
   this flow can retract those; a short `--ttl` and a `revoke` are what bound the damage.
-- **It travels in a request body, so it needs TLS.** `POST /enroll/machine` is unauthenticated by
-  design — the key *is* the credential — so on an `http://` relay anyone on the path can read it
-  and redeem it first. The compose stack listens on plain `:8787` for local use; put a TLS
-  terminator in front of any relay you hand keys out for.
-- **It does not make the teammate a workspace member.** The machine joins the workspace; the human
-  does not, so they sign in and see nothing until an owner runs
-  `POST /workspaces/<id>/members`. See
-  [#51](https://github.com/AlayaCapybara/gear-cadre/issues/51).
+- **It travels in a request body, so it needs TLS.** `POST /enroll/machine` accepts an
+  unauthenticated request by design — the key *is* the credential for the machine half — so on an
+  `http://` relay anyone on the path can read it and redeem it first. The compose stack listens on
+  plain `:8787` for local use; put a TLS terminator in front of any relay you hand keys out for.
