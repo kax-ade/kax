@@ -1087,6 +1087,13 @@ function WorkbenchBoot({
         // The pane resolves its text model asynchronously, so "the tab is open" is not "the
         // document is on screen". Bounded, so a broken registration settles the scenario and
         // fails its assertions rather than hanging the whole screenshot run.
+        //
+        // TODO(#69): this loop and the ones below it settle *whether or not* the condition held,
+        // which is the escape hatch #67 removed from `MarkdownDocumentBoot` - on a slow runner the
+        // page then reports ready over a document that never finished, and the spec's failure
+        // blames the renderer. Not fixed here because, unlike that component's three conditions,
+        // these are only reachable for some scenarios (`paintedTokenClasses() < 4` needs a fixture
+        // with four token classes), so refusing to settle needs a per-scenario answer first.
         for (let attempts = 0; attempts < 400 && !markdownPaneBody(); attempts += 1) await sleep(25);
         // The local image is read through the provider and painted from a `data:` URL, all of it
         // after first paint - a shot taken before it lands shows a placeholder chip and looks
@@ -2210,8 +2217,26 @@ function markdownDocumentScenario(themeMode: "light" | "dark"): ReactElement {
  * first commit catches raw TeX, grey code and two placeholder chips, and looks exactly like this
  * feature not working. That happened; this is the fix.
  *
- * Bounded, so a genuinely broken build settles and *fails its assertions* rather than hanging the
- * whole screenshot run.
+ * ## Why it no longer gives up
+ *
+ * This wait used to be `if (painted() || attempts > 400) setSettled(true)` - 400 polls of 25 ms,
+ * and then it settled *anyway*. Past ten seconds the marker came down whether or not the fence had
+ * tokenized, so the page declared itself ready over a document that was still loading and
+ * `e2e/scenarios.spec.ts` asserted against `data-markdown-fence="plain"`. On a loaded
+ * `windows-latest` runner - a TextMate grammar fetch, an `onig.wasm` compile and a theme
+ * resolution, all cold - ten seconds is not a generous margin, and the failure it produced
+ * ("expected 1 fence, received 0") pointed at the renderer rather than at this line (issue #67).
+ *
+ * That is the shape #56 removed from `markReady`: a bounded wait whose expiry reports *success*
+ * cannot distinguish finished from not-started. So the escape hatch is gone. This settles when the
+ * three things have happened and not otherwise, and the page's own frame budget in
+ * `scenarios/main.tsx` is the single bound - one that stretches with the machine, and whose expiry
+ * publishes `data-scenario-ready=failed` with a reason rather than a green light. The marker
+ * carries what is still outstanding so that reason names it.
+ *
+ * Frames, not a 25 ms timer, for the same reason that budget counts frames: a runner slow enough
+ * to need the extra time is slow at painting too, and polling faster than the browser can paint
+ * only spends CPU the page needs.
  */
 function MarkdownDocumentBoot({
   loadImage,
@@ -2221,24 +2246,36 @@ function MarkdownDocumentBoot({
   themeMode: "light" | "dark";
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const marker = useRef<HTMLSpanElement>(null);
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     let alive = true;
-    let attempts = 0;
-    const painted = () => {
+    /** What has not landed yet, in the words the failure should use. Empty means painted. */
+    const outstanding = () => {
       const element = host.current;
-      if (!element) return false;
-      return (
-        element.querySelector(".katex") !== null &&
-        element.querySelector('[data-markdown-fence="tokenized"]') !== null &&
-        element.querySelectorAll('img[data-markdown-image="painted"]').length === 2
-      );
+      if (!element) return ["the document to mount"];
+      const missing: string[] = [];
+      if (element.querySelector(".katex") === null) missing.push("KaTeX to typeset the maths");
+      if (element.querySelector('[data-markdown-fence="tokenized"]') === null) {
+        missing.push("the fence to tokenize");
+      }
+      if (element.querySelectorAll('img[data-markdown-image="painted"]').length !== 2) {
+        missing.push("both images to paint");
+      }
+      return missing;
     };
     const tick = () => {
       if (!alive) return;
-      attempts += 1;
-      if (painted() || attempts > 400) setSettled(true);
-      else setTimeout(tick, 25);
+      const missing = outstanding();
+      if (missing.length === 0) {
+        setSettled(true);
+        return;
+      }
+      // Written straight onto the node rather than held in state: this changes on most frames
+      // early on, and re-rendering the document to relabel its own loading marker would be work
+      // taken from the very tokenization being waited for.
+      marker.current?.setAttribute("data-scenario-loading", missing.join(", "));
+      requestAnimationFrame(tick);
     };
     /**
      * The `.mtk*` colours come from the workbench's **active colour theme**, and the only thing
@@ -2256,7 +2293,7 @@ function MarkdownDocumentBoot({
   }, [themeMode]);
   return (
     <div ref={host} className="h-full overflow-y-auto px-6 py-4">
-      {settled ? null : <span data-scenario-loading />}
+      {settled ? null : <span ref={marker} data-scenario-loading="" />}
       <MarkdownContent
         variant="document"
         text={MARKDOWN_DOCUMENT_SOURCE}

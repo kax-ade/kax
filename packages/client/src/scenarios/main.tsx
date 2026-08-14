@@ -109,7 +109,7 @@ async function markReady(bootsWorkbench: boolean): Promise<void> {
   // whole service graph to initialize, the parts to attach and a file to open,
   // which is comfortably more than the four seconds 240 frames allowed.
   step("a [data-scenario-loading] marker to clear");
-  if (!(await bounded(() => !document.querySelector("[data-scenario-loading]")))) return fail();
+  if (!(await bounded(markersCleared))) return fail();
   step("a workbench part to mount");
   if (!(await workbenchParts(bootsWorkbench))) return fail();
   step("the workbench handle to be published");
@@ -169,6 +169,31 @@ function fail(): void {
   console.error(`[cadre] the scenario page never became ready: it ${reason}`);
   document.documentElement.setAttribute("data-scenario-error", reason);
   document.documentElement.setAttribute("data-scenario-ready", "failed");
+}
+
+/**
+ * Whether every loading marker is gone - and, while any remains, what it says it is waiting for.
+ *
+ * "A `[data-scenario-loading]` marker never cleared" names the symptom, not the cause: the markers
+ * come from a dozen different components and why one is up is known only to the component holding
+ * it. So a marker may carry its reason as the attribute's **value**
+ * (`data-scenario-loading="the fence to tokenize"`, see `MarkdownDocumentBoot`), and this folds
+ * whatever is present into the published step. Markers with no value, which is most of them,
+ * contribute nothing and read exactly as before.
+ *
+ * Republished on every poll rather than only on expiry, for the reason {@link step} exists: the
+ * frame budget can outlast the spec's own timeout, and in that case the page never reaches
+ * {@link fail} to say anything. `e2e/_ready.ts` reads the step on its way out.
+ */
+function markersCleared(): boolean {
+  const markers = [...document.querySelectorAll<HTMLElement>("[data-scenario-loading]")];
+  if (markers.length === 0) return true;
+  const reasons = markers
+    .map((node) => node.dataset.scenarioLoading)
+    .filter((value): value is string => value !== undefined && value !== "");
+  const detail = reasons.length === 0 ? "" : `, still waiting for ${reasons.join("; ")}`;
+  step(`a [data-scenario-loading] marker to clear${detail}`);
+  return false;
 }
 
 /**

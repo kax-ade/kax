@@ -12,10 +12,16 @@ import { FsManager, isFsCommand } from "./fs-manager.js";
  * saving is observable: everything above measures encode/decode.
  *
  * §3.2 of the decisions doc measured 10 MiB at **12.8 ms** as a raw binary frame against 31.7 ms as
- * base64-in-JSON, on this machine, against the shipped framing rather than a spike. The timing case
- * below reads the same 10 MiB through `fs.readFile` and prints what it cost; it asserts only a
- * generous ceiling, because a wall-clock number is evidence, not a contract, and a CI box that is
- * slower than this one is not a regression.
+ * base64-in-JSON, on this machine, against the shipped framing rather than a spike. The timing
+ * cases below read the same 10 MiB through `fs.readFile` and print what it cost, because a
+ * wall-clock number is evidence, not a contract, and a CI box that is slower than this one is not
+ * a regression.
+ *
+ * They **assert the framing instead of the clock** (issue #53). What the timing was ever standing
+ * in for is "the content did not go out as base64 inside a JSON event", and that is directly
+ * observable: base64 arrives as text on `onEvent`, raw bytes arrive on `onBinary` and weigh
+ * exactly what the file weighs, with no 4/3 expansion. Asserting the frames says it exactly; a
+ * `< 2000 ms` ceiling said it only by implication, and only on hardware nobody controls.
  */
 
 /** The composition a daemon does: route the fs commands to the FsManager, ignore the rest. */
@@ -106,7 +112,7 @@ describe("fs.readFile over a real WebSocket", () => {
     expect(frames.at(-1)?.header.final).toBe(true);
   }, 60_000);
 
-  it("moves 10 MiB in the time a binary frame costs, not the time base64 costs", async () => {
+  it("moves 10 MiB as one raw binary frame, not as base64 in a JSON event", async () => {
     const size = 10 * 1024 * 1024;
     // One frame, so the figure is comparable with §3.2's single-frame 12.8 ms.
     const { path, client: c, frames, events } = await connected(size, size);
@@ -117,14 +123,16 @@ describe("fs.readFile over a real WebSocket", () => {
 
     expect(frames).toHaveLength(1);
     expect(frames[0]?.payload.byteLength).toBe(size);
+    // The base64 path is what this test exists to rule out, so rule it out by looking: the text
+    // channel carried the result event and nothing else. Base64-in-JSON would put 13.3 MiB of
+    // payload through here (4/3 of the file), so the ceiling is three orders of magnitude below
+    // the thing it excludes - a distinction no runner's load can blur.
+    expect(JSON.stringify(events).length).toBeLessThan(1_000);
     console.log(`[fs.readFile] 10 MiB over a direct WebSocket: ${elapsed.toFixed(1)} ms ` +
-      `(§3.2 measured the raw frame at 12.8 ms and base64-in-JSON at 31.7 ms)`);
-    // Deliberately loose: this asserts "we did not accidentally take the base64 path", not a
-    // benchmark. base64-in-JSON was 31.7 ms here and the relay seal 883 ms.
-    expect(elapsed).toBeLessThan(2_000);
+      `(§3.2 measured the raw frame at 12.8 ms and base64-in-JSON at 31.7 ms; reported, not asserted)`);
   }, 60_000);
 
-  it("costs about the same chunked at the default 1 MiB as it does in one frame", async () => {
+  it("keeps the same framing chunked at the default 1 MiB as it does in one frame", async () => {
     // Chunking is what makes the payload survive a transport with a message ceiling (SCTP refuses
     // a data-channel message over ~256 KiB). It would not be worth having if it undid the saving.
     const size = 10 * 1024 * 1024;
@@ -134,8 +142,12 @@ describe("fs.readFile over a real WebSocket", () => {
     await awaitResult(events);
     const elapsed = performance.now() - started;
     expect(frames).toHaveLength(10);
-    console.log(`[fs.readFile] 10 MiB over a direct WebSocket, ${frames.length} x 1 MiB frames: ${elapsed.toFixed(1)} ms`);
-    expect(elapsed).toBeLessThan(2_000);
+    // Chunking must not smuggle the payload back into the text channel either, and every byte has
+    // to be accounted for across the ten frames rather than only the count of them.
+    expect(frames.reduce((total, frame) => total + frame.payload.byteLength, 0)).toBe(size);
+    expect(JSON.stringify(events).length).toBeLessThan(1_000);
+    console.log(`[fs.readFile] 10 MiB over a direct WebSocket, ${frames.length} x 1 MiB frames: ` +
+      `${elapsed.toFixed(1)} ms (reported, not asserted)`);
   }, 60_000);
 
   it("writes a multi-MiB payload back through the same framing", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp, type AppDeps } from "./app.js";
 import { RelayAuth } from "./auth.js";
@@ -28,7 +28,35 @@ const down = (message: string) => async (): Promise<void> => {
   throw new Error(message);
 };
 
+/**
+ * A probe that never answers, plus a promise that settles the moment it is *called*.
+ *
+ * The handshake is what makes driving the clock sound. `health.ts` builds the timeout inside the
+ * same `Promise.race([check(), ...])` expression, so the timer is installed synchronously right
+ * after this function returns - but `inject` dispatches the request asynchronously, and advancing
+ * virtual time before that dispatch would anchor the budget at the wrong instant and leave the
+ * reply waiting past the point the test claims it lands. Awaiting `entered` removes the guess.
+ */
+function hangingProbe(): { probe: () => Promise<void>; entered: Promise<void> } {
+  let called: () => void;
+  const entered = new Promise<void>((resolve) => {
+    called = resolve;
+  });
+  return {
+    probe: () => {
+      called();
+      return new Promise<void>(() => {});
+    },
+    entered,
+  };
+}
+
 afterEach(async () => {
+  // First, and here rather than in a `finally` inside the two budget tests: if one of those ever
+  // fails by hanging, its `finally` runs whenever the aborted test resumes - which is during the
+  // *next* test, tearing that one's fake timers out from under it and burying the real failure
+  // under "Timers are not mocked". A hook cannot land in the middle of another test.
+  vi.useRealTimers();
   await app?.close();
   app = undefined;
 });
@@ -72,24 +100,73 @@ describe("GET /health", () => {
    * its own, so an unbounded probe would hang the reply - and a healthcheck that times
    * out reads as "this process is dead", which is exactly the wrong answer.
    *
-   * The elapsed bound is deliberately well below DEFAULT_PROBE_TIMEOUT_MS: at 2s this
-   * passed just as happily against an implementation that ignored `timeoutMs` and always
-   * used the 1s default, so it proved only that *some* timeout existed.
+   * ## Virtual time, not measured time
+   *
+   * This used to read the wall clock and assert `elapsed < DEFAULT_PROBE_TIMEOUT_MS / 2`,
+   * which is 500 ms of headroom on hardware nobody controls (issue #53). Two problems, and
+   * the flake was the smaller one: a bound *below* the default is the only way a wall-clock
+   * assertion can tell the configured 25 ms from the 1 s default at all, and even then it
+   * only says "somewhere under 500", so it passes for a probe with no budget of its own.
+   *
+   * Driving the timer instead states the thing exactly. The reply is still outstanding one
+   * millisecond before the configured budget and lands on the millisecond it expires, so
+   * the assertion is that `timeoutMs` **is** what releases the reply - a claim the default
+   * would fail 975 ms later, and one no runner's load can shift, because no time passes.
    */
-  it("bounds a dependency that never answers instead of hanging the reply", async () => {
-    const server = await build({
-      postgres: () => new Promise<void>(() => {}),
-      redis: up,
-      timeoutMs: 25,
+  it("releases the reply exactly when the configured probe budget expires", async () => {
+    // Built under real timers: fastify's own startup should not be tangled up in the clock
+    // under test, and only the probe's `setTimeout` is the subject here.
+    const postgres = hangingProbe();
+    const server = await build({ postgres: postgres.probe, redis: up, timeoutMs: 25 });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answered = false;
+    const reply = server.inject({ method: "GET", url: "/health" }).then((res) => {
+      answered = true;
+      return res;
     });
+    await postgres.entered;
 
-    const started = Date.now();
-    const res = await server.inject({ method: "GET", url: "/health" });
-    const elapsed = Date.now() - started;
+    await vi.advanceTimersByTimeAsync(24);
+    // Still waiting: the probe never resolves, so nothing but the budget can end this.
+    expect(answered).toBe(false);
 
+    await vi.advanceTimersByTimeAsync(1);
+    // Before awaiting it, so a probe that ignores its budget fails *here*, naming the claim,
+    // rather than hanging on `await reply` until vitest reports a bare test timeout.
+    expect(answered).toBe(true);
+    const res = await reply;
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "down", redis: "up" } });
-    expect(elapsed).toBeLessThan(DEFAULT_PROBE_TIMEOUT_MS / 2);
+  });
+
+  /**
+   * The other half of the same claim: a deployment that configures nothing still gets a bounded
+   * reply, and gets it at {@link DEFAULT_PROBE_TIMEOUT_MS} rather than whenever. Together with the
+   * test above this pins both ends - a probe budget that was silently ignored would have to be
+   * ignored differently in each case to pass both.
+   */
+  it("falls back to the default probe budget when none is configured", async () => {
+    const postgres = hangingProbe();
+    const server = await build({ postgres: postgres.probe, redis: up });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answered = false;
+    const reply = server.inject({ method: "GET", url: "/health" }).then((res) => {
+      answered = true;
+      return res;
+    });
+    await postgres.entered;
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_PROBE_TIMEOUT_MS - 1);
+    expect(answered).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answered).toBe(true);
+    expect((await reply).json()).toEqual({
+      status: "degraded",
+      checks: { postgres: "down", redis: "up" },
+    });
   });
 
   /**
