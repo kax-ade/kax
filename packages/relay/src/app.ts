@@ -99,6 +99,12 @@ export interface AppDeps {
    */
   webRoot?: string;
   /**
+   * Whether `X-Forwarded-For` may be believed, and how far (issue #5). Defaults to
+   * `false`. Set it only when a proxy is the sole way in - it decides what `request.ip`
+   * is, which is the rate limiter's key and the address in every request log record.
+   */
+  trustProxy?: boolean | number | string[];
+  /**
    * Pino level for request logging. Defaults to `RELAY_LOG_LEVEL`, then `info` - the
    * relay is a server, and a server that logs nothing cannot be debugged in the field.
    */
@@ -279,6 +285,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     // always safe to put in a log line and in the `x-request-id` response header.
     requestIdHeader: false,
     genReqId: generateRequestId,
+    // Off unless a deployment says otherwise. It is what makes `request.ip` the address
+    // in X-Forwarded-For rather than the socket's peer, so behind the compose stack's
+    // TLS terminator it is the difference between a per-client rate limit and one
+    // 100/minute bucket shared by everyone; in front of no proxy at all it would be a
+    // way for any caller to name its own rate-limit key. See config.ts.
+    trustProxy: deps.trustProxy ?? false,
   });
   if (resolved.rejected !== undefined) {
     app.log.warn(`${LOG_LEVEL_ENV}="${resolved.rejected}" is not a pino level; using "${resolved.level}"`);
