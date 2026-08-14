@@ -10,8 +10,9 @@ import type { HealthProbe } from "./health.js";
 import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
-import { createJwksResolver, RelayAuth } from "./auth.js";
-import { attachLive, RELAY_SOCKET_OPTIONS } from "./live.js";
+import { createJwksResolver, NO_EPOCH_FLOOR, RelayAuth } from "./auth.js";
+import { LifecycleOutboxConsumer, outboxIsPresent } from "./lifecycle-outbox.js";
+import { attachLive, disconnectPrincipal, RELAY_SOCKET_OPTIONS } from "./live.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
@@ -59,6 +60,69 @@ if (config.archive) {
 // reach. Configured, it opens a second pinned path while HS256 keeps working, which is the
 // order that avoids rejecting every token the moment `cadre-api` starts signing.
 const jwks = config.tokens.jwksUrl ? createJwksResolver({ url: config.tokens.jwksUrl }) : undefined;
+
+// Revocation (architecture §4.3).
+//
+// Unset `CADRE_API_OUTBOX_SCHEMA` and `outbox` stays undefined: the relay verifies tokens
+// exactly as it did before this file learned the word "epoch", and nothing here runs.
+//
+// Set, there are two states, and the difference between them is *polling*, not the floor:
+//
+//   - The outbox table is there. The consumer hydrates its floor and its cursor, catches up on
+//     the backlog before the server listens, and then polls.
+//   - The outbox table is not there — a `cadre-api` that has not migrated, or a schema typo.
+//     The consumer still hydrates and the floor it already learned **stays in force**; it just
+//     never polls. On a fresh deployment the floor table is empty, so this is byte for byte
+//     today's behaviour, which is what "ships dormant" asks for. On a relay that had been
+//     consuming, discarding the floor instead would silently re-admit every principal revoked
+//     before the restart, which is the one outcome this whole spec exists to prevent.
+//
+// A probe that *errors* is neither state: that is a database the relay cannot read, and
+// starting anyway would mean either refusing every token or silently enforcing nothing. It
+// refuses to start, in the same spirit as config validation.
+let outbox: LifecycleOutboxConsumer | undefined;
+let outboxPolls = false;
+if (config.apiOutbox) {
+  const { schema, consumer, pollIntervalMs } = config.apiOutbox;
+  try {
+    outboxPolls = await outboxIsPresent(prisma, schema);
+  } catch (err) {
+    console.error(
+      `[relay] cannot probe the lifecycle outbox in schema "${schema}": ${String(err)}. ` +
+        "Revocation would be silently inert, so the relay is refusing to start.",
+    );
+    process.exit(1);
+  }
+  outbox = new LifecycleOutboxConsumer({
+    db: prisma,
+    schema,
+    consumer,
+    pollIntervalMs,
+    log: (line) => console.warn(line),
+  });
+  // Before anything is served. The floor throws until it is hydrated and `checkToken` turns a
+  // throw into a rejection, so serving first would refuse every token for as long as the load
+  // took.
+  try {
+    await outbox.hydrate();
+  } catch (err) {
+    console.error(`[relay] cannot hydrate the authorization floor from schema "${schema}": ${String(err)}`);
+    process.exit(1);
+  }
+  if (outboxPolls) {
+    console.log(
+      `[relay] lifecycle outbox consumer enabled (schema=${schema}, consumer=${consumer}, ` +
+        `poll=${pollIntervalMs}ms, resuming after ${outbox.position().commitId}:${outbox.position().seq})`,
+    );
+  } else {
+    console.warn(
+      `[relay] lifecycle outbox: "${schema}".lifecycle_event does not exist, so no new revocations will be ` +
+        "learned. The floor already recorded stays enforced. Run cadre-api's migrations, or unset " +
+        "CADRE_API_OUTBOX_SCHEMA.",
+    );
+  }
+}
+
 // (the `undefined` is challengeTtlMs, left at the class default)
 const auth = new RelayAuth(new TextEncoder().encode(config.jwtSecret), config.accessTokenTtlSeconds, undefined, {
   jwks,
@@ -66,6 +130,9 @@ const auth = new RelayAuth(new TextEncoder().encode(config.jwtSecret), config.ac
   userAudience: config.tokens.userAudience,
   machineAudience: config.tokens.uplinkAudience,
   acceptHs256: config.tokens.acceptHs256,
+  // NO_EPOCH_FLOOR is the same object `RelayAuth` defaults to, named here so the dormant case
+  // is visible at the call site rather than implied by an absent option.
+  epochFloor: outbox?.floor ?? NO_EPOCH_FLOOR,
 });
 if (jwks) {
   console.log(
@@ -125,6 +192,27 @@ await app.ready();
 const io = new Server(app.server, RELAY_SOCKET_OPTIONS);
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
 attachLive(io, { store, auth, online, advertisements, presence, shareEvents, orgEvents });
+
+// The second half of §4.3: a raised floor drops the principal's live sockets. Installed after
+// socket.io exists and before the first poll, which is why this is here and not next to
+// `hydrate()` - a consumer that polled before the handler was set would advance its cursor past
+// a revocation whose sockets nobody dropped.
+if (outbox && outboxPolls) {
+  const consumer = outbox;
+  consumer.revocationHandler = (event) =>
+    disconnectPrincipal(io, { kind: event.principalKind, id: event.principalId }, event.epoch, event);
+  // A readiness barrier, and the reason it is awaited rather than left to the first tick:
+  // hydration restores the floor as of the *cursor*, not as of now. Every bump written while
+  // this relay was down is still in the backlog, so listening first means accepting tokens -
+  // and completing handshakes - that a poll one second later would refuse. A failure here is
+  // logged rather than fatal: the floor is already hydrated and enforced, and the poll retries.
+  try {
+    await consumer.drain();
+  } catch (err) {
+    console.warn(`[relay] lifecycle outbox: could not catch up before listening: ${String(err)}`);
+  }
+  consumer.start();
+}
 
 // Archive GC. Neither sweep had a caller, so unconfirmed chunks accumulated forever
 // and archiveRetentionDays was inert however it was configured.

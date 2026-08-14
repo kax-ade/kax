@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
 // The audience names live with the verifier that pins them, so a default cannot drift
 // between the two files.
@@ -65,6 +66,25 @@ export interface TokenVerificationConfig {
   acceptHs256: boolean;
 }
 
+/**
+ * The relay's consumer of `cadre-api`'s lifecycle outbox (architecture §4.3).
+ *
+ * Dormant as a group, like {@link TokenVerificationConfig} above and for the same reason: with
+ * no `CADRE_API_OUTBOX_SCHEMA` there is no consumer, no polling, and no floor, which is exactly
+ * the relay's behaviour before this existed. The outbox lives in a schema of the database the
+ * relay is already connected to, so the schema name is the only fact the relay does not already
+ * have — a second DSN would be a second way to point at the wrong database, and would let the
+ * consumer read an outbox from one cluster while the cursor it derives lives in another, which
+ * is a cursor that means nothing (a `commit_id` is one cluster's history).
+ */
+export interface ApiOutboxConfig {
+  /** The schema `cadre-api` owns, e.g. `api`. Validated as a bare identifier. */
+  schema: string;
+  /** Which cursor row is this process's own. Defaults to `cadre-relay@<hostname>`. */
+  consumer: string;
+  pollIntervalMs: number;
+}
+
 export interface RelayConfig {
   port: number;
   jwtSecret: string;
@@ -101,6 +121,8 @@ export interface RelayConfig {
   accessTokenTtlSeconds: number;
   refreshTokenTtlSeconds: number;
   tokens: TokenVerificationConfig;
+  /** Absent unless `CADRE_API_OUTBOX_SCHEMA` is set; absent means no revocation consumer. */
+  apiOutbox?: ApiOutboxConfig;
   bootstrapAdminPublicKey?: string;
   ice: IceConfig;
   archive?: ArchiveConfig;
@@ -150,6 +172,13 @@ const BASE64_ED25519_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
 const MAX_TRUST_PROXY_HOPS = 10;
 /** Hosts a plaintext JWKS fetch cannot be intercepted on. `URL` keeps IPv6 brackets. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** One second: the outbox is polled, and a revocation should land well inside the token TTL. */
+const DEFAULT_OUTBOX_POLL_MS = 1_000;
+/** What may be interpolated into a statement as a schema name. Postgres's own identifier limit. */
+const BARE_SQL_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+const MAX_SQL_IDENTIFIER_LENGTH = 63;
+/** Bounded only so a stray value cannot become an unbounded primary key. */
+const MAX_CONSUMER_NAME_LENGTH = 128;
 
 /**
  * Compose expands an unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose
@@ -409,6 +438,75 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     );
   }
 
+  // --- the lifecycle outbox consumer (architecture §4.3) -----------------------------
+
+  // Dormant as a group, exactly like the block above: unset, the relay keeps no floor, polls
+  // nothing, and `checkToken` behaves as it did before the consumer existed.
+  const outboxSchema = read(env, "CADRE_API_OUTBOX_SCHEMA")?.trim();
+  const outboxConsumerRaw = read(env, "CADRE_API_OUTBOX_CONSUMER")?.trim();
+  const outboxPollRaw = read(env, "CADRE_API_OUTBOX_POLL_MS");
+  const outboxPollIntervalMs = integer("CADRE_API_OUTBOX_POLL_MS", DEFAULT_OUTBOX_POLL_MS, { max: MAX_TIMER_MS });
+  if (outboxSchema !== undefined) {
+    // The schema name is interpolated into every statement the consumer runs, because an
+    // identifier cannot be a bind parameter. This is the whole injection defence, so it is the
+    // same rule `cadre-api`'s own config applies to the same value.
+    if (!BARE_SQL_IDENTIFIER.test(outboxSchema) || outboxSchema.length > MAX_SQL_IDENTIFIER_LENGTH) {
+      problems.push(
+        `CADRE_API_OUTBOX_SCHEMA="${outboxSchema}" must be a lower-case bare identifier ` +
+          `([a-z_][a-z0-9_]*, at most ${MAX_SQL_IDENTIFIER_LENGTH} chars): it is interpolated into every ` +
+          "statement the consumer runs, since a schema name cannot be a bind parameter",
+      );
+    } else if (outboxSchema === "public") {
+      // `public` is the schema Prisma manages. Pointing the consumer at it would either find no
+      // outbox and go silently dormant, or find something else's table of that name.
+      problems.push(
+        'CADRE_API_OUTBOX_SCHEMA must not be "public": that is the relay\'s own Prisma-managed ' +
+          "schema, and the outbox lives in the separate schema cadre-api migrates (e.g. \"api\")",
+      );
+    }
+    // Without an issuer that stamps `aze`, enabling the floor is a lockout rather than a
+    // revocation: the relay's own tokens carry no epoch, and §4.3 requires a token with no `aze`
+    // to be **refused** once a floor exists (otherwise omitting the claim would walk around
+    // revocation). So the first authorization change for any principal - a role change, not
+    // only a revocation - would permanently refuse every token the relay can mint for them.
+    // Refused here rather than documented, because the failure appears one bump later and looks
+    // like a broken login.
+    if (jwksUrl === undefined) {
+      problems.push(
+        "CADRE_API_OUTBOX_SCHEMA requires CADRE_API_JWKS_URL: the floor refuses a token that " +
+          "carries no `aze`, and only cadre-api stamps one, so enabling the consumer against " +
+          "relay-minted tokens locks a principal out at its first authorization change",
+      );
+    }
+    if (acceptHs256) {
+      problems.push(
+        "CADRE_API_OUTBOX_SCHEMA requires RELAY_ACCEPT_HS256=false: the relay's own HS256 tokens " +
+          "carry no `aze`, so every one it mints for a principal with a floor is refused. Retire " +
+          "the symmetric path before turning revocation on, or leave the consumer unconfigured",
+      );
+    }
+  } else {
+    // Set-but-unused is a configuration that reads as "revocation is on" and is not. Same rule
+    // as TURN_SECRET without TURN_URL below.
+    for (const [name, value] of [
+      ["CADRE_API_OUTBOX_CONSUMER", outboxConsumerRaw],
+      ["CADRE_API_OUTBOX_POLL_MS", outboxPollRaw],
+    ] as const) {
+      if (value !== undefined) {
+        problems.push(`CADRE_API_OUTBOX_SCHEMA is required when ${name} is set, or nothing consumes the outbox`);
+      }
+    }
+  }
+  // Per process, not per deployment. Two relay processes sharing one cursor would each consume
+  // events the other never sees, so each would hold a floor with holes in it - and a hole in a
+  // floor is a live socket that survives its own revocation.
+  const outboxConsumer = outboxConsumerRaw ?? `cadre-relay@${hostname()}`;
+  if (outboxConsumer.length > MAX_CONSUMER_NAME_LENGTH) {
+    problems.push(
+      `CADRE_API_OUTBOX_CONSUMER is ${outboxConsumer.length} chars; at most ${MAX_CONSUMER_NAME_LENGTH} are allowed`,
+    );
+  }
+
   // --- email: mode-conditional -------------------------------------------------------
 
   const requireVerificationRaw = read(env, "REQUIRE_EMAIL_VERIFICATION");
@@ -554,6 +652,10 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     accessTokenTtlSeconds,
     refreshTokenTtlSeconds,
     tokens: { jwksUrl, issuer: apiIssuer, userAudience, uplinkAudience, acceptHs256 },
+    apiOutbox:
+      outboxSchema === undefined
+        ? undefined
+        : { schema: outboxSchema, consumer: outboxConsumer, pollIntervalMs: outboxPollIntervalMs },
     bootstrapAdminPublicKey,
     ice: { stunUrl, turnUrl, turnTlsUrl, turnSecret, turnTtlSeconds },
     archive: archiveConfigured

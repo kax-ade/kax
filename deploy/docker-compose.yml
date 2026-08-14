@@ -74,6 +74,11 @@ services:
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
       RELAY_ACCEPT_HS256: ${RELAY_ACCEPT_HS256}
+      # Revocation (architecture §4.3). Unset until `cadre-api` owns the epochs and issues
+      # the tokens carrying them; with no schema named the relay keeps no floor at all.
+      CADRE_API_OUTBOX_SCHEMA: ${CADRE_API_OUTBOX_SCHEMA}
+      CADRE_API_OUTBOX_CONSUMER: ${CADRE_API_OUTBOX_CONSUMER}
+      CADRE_API_OUTBOX_POLL_MS: ${CADRE_API_OUTBOX_POLL_MS}
       REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
