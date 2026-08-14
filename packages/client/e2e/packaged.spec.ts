@@ -39,6 +39,7 @@
  * further out.
  */
 import { test, expect, chromium, type Browser, type Page } from "@playwright/test";
+import { gotoScenario } from "./_ready";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer } from "node:net";
@@ -782,8 +783,7 @@ test("Tauri serves the configured policy, with only its own script sources added
  * the absence of `'wasm-unsafe-eval'` fails here rather than in production.
  */
 test("codicons, webfonts, workers and the TextMate wasm all survive packaging", async () => {
-  await page.goto("http://tauri.localhost/scenarios.html?scenario=editor-file");
-  await page.waitForSelector("html[data-scenario-ready=true]", { timeout: 60_000 });
+  await gotoScenario(page, "editor-file", { base: "http://tauri.localhost", timeout: 60_000 });
   // Tokenization, theme resolution and worker startup are all async, and nothing here is asserting
   // a deadline - only that the packaged app reaches the same place the browser harness does.
   await page.waitForTimeout(4_000);

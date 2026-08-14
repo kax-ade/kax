@@ -1329,7 +1329,15 @@ function WorkbenchBoot({
     return () => { cancelled = true; };
   }, [machineId, openPath, dirty, buddy, openSecondSession]);
 
-  return ready ? null : <div data-scenario-loading className="sr-only" />;
+  // `data-workbench-boot` is rendered in *both* states, and that is the point: it is how
+  // `markReady` knows this scenario has a `window.__cadreWorkbench` coming and must not call the
+  // page ready until it arrives. A marker that only existed while loading would vanish at exactly
+  // the moment the question is asked. See `main.tsx`'s `workbenchHandle`.
+  return ready ? (
+    <div data-workbench-boot="settled" className="sr-only" />
+  ) : (
+    <div data-workbench-boot="pending" data-scenario-loading className="sr-only" />
+  );
 }
 
 /**

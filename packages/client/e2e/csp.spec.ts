@@ -73,6 +73,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, expect, type Page } from "@playwright/test";
+import { gotoScenario } from "./_ready";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const DIST = resolve(here, "..", "dist");
@@ -162,8 +163,7 @@ async function loadScenario(page: Page, base: string, id: string) {
       });
     });
   });
-  await page.goto(`${base}/scenarios.html?scenario=${encodeURIComponent(id)}`);
-  await page.waitForSelector("html[data-scenario-ready=true]");
+  await gotoScenario(page, id, { base });
   // Tokenization, theme resolution and worker startup are all async; nothing here
   // asserts a deadline, only that enforcement changes nothing.
   await page.waitForTimeout(2500);

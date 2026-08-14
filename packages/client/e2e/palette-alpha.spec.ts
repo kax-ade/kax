@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { gotoScenario } from "./_ready";
 
 /**
  * The palette's translucent states, measured in a real browser.
@@ -25,8 +26,7 @@ test.beforeAll(() => {
 const MODES = ["light", "dark"] as const;
 
 async function gotoScenarioInMode(page: Page, id: string, mode: (typeof MODES)[number]): Promise<void> {
-  await page.goto(`/scenarios.html?scenario=${encodeURIComponent(id)}&mode=${mode}`);
-  await page.waitForSelector("html[data-scenario-ready=true]");
+  await gotoScenario(page, id, { query: { mode } });
 }
 
 interface Paint {
