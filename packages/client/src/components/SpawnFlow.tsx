@@ -8,9 +8,14 @@ import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import { PathPicker } from "./PathPicker.js";
 import {
+  SPAWN_UNAVAILABLE_NOTE_ID,
   SpawnModeChoice,
+  UNSUPPORTED_NOTE_ID,
+  VendorUnavailableNote,
   effectiveSpawnInterface,
   spawnModeArgs,
+  terminalAvailability,
+  vendorAvailability,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
 
@@ -96,6 +101,50 @@ export function SpawnFlow({
   const [browseOpen, setBrowseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  /**
+   * Whether the target machine can launch the **selected** vendor at all - the question every button
+   * below sends a spawn without asking.
+   *
+   * `SpawnModeChoice` has asked it since #49, which is why the Terminal radio disables itself and a
+   * note above states the reason in the daemon's own words. Spawn did not: it was gated on `busy`
+   * alone, so the dialog said "This machine cannot run Claude at all - not in a terminal, and not in
+   * a chat" and left the button that sends exactly that spawn enabled. Clicking it produced a
+   * daemon refusal, which is the same answer several seconds later and with none of the words.
+   *
+   * Asked per vendor rather than per machine, because the vendor select above can move: a machine
+   * with Codex and no Claude Code is a perfectly ordinary machine, and it is the *pair* that is
+   * refused. The vendor select is deliberately left showing both - see the note on the button.
+   */
+  const availability = vendorAvailability(machine, vendor);
+  const canSpawn = !busy && availability.available;
+  /**
+   * Whether the Interface note above has already said *why*, so the note at the button does not say
+   * it again.
+   *
+   * True for exactly one pair - a terminal-capable vendor on a machine that cannot launch it - where
+   * `SpawnModeChoice` draws its `cli-missing` arm and carries the daemon's whole sentence. The first
+   * screenshot of this fix printed those five lines twice inside one small dialog, which reads as a
+   * bug in the app rather than a fact about the machine.
+   *
+   * False for `codex`, whose interface note is the *vendor* sentence about terminals and says
+   * nothing about whether this machine has the CLI - so the reader who got here by switching the
+   * select is the one who needs the full reason, and gets it.
+   */
+  const reasonShownAbove = terminalAvailability(machine, vendor).reason === "cli-missing";
+  /**
+   * What a disabled button is described by - **both** notes when the cause is in the other one.
+   *
+   * `aria-describedby` takes a list, and this is the case that needs one: the note at the button
+   * carries the consequence and the note under Interface carries the daemon's sentence, so a reader
+   * who follows only the button would hear that the spawn would be refused and nothing about the
+   * install that would fix it. A sighted reader gets both by looking up; this is how a screen reader
+   * gets the same, without the two paragraphs a single note would have to repeat.
+   */
+  const describedBy = availability.available
+    ? undefined
+    : reasonShownAbove
+      ? `${SPAWN_UNAVAILABLE_NOTE_ID} ${UNSUPPORTED_NOTE_ID}`
+      : SPAWN_UNAVAILABLE_NOTE_ID;
 
   function daemonProjectId(): string {
     return checkout?.daemonProjectId ?? project.projectId;
@@ -142,7 +191,17 @@ export function SpawnFlow({
   }
 
   async function addCheckoutAndSpawn(path: string) {
-    if (!orgProject) return;
+    /*
+      Re-asked here, not only on the button that opens the picker. Between the click and the Select
+      the roster can move - a machine going offline and coming back, a `daemon.info.result` landing
+      on a row that had said nothing yet - and this path *writes* before it spawns: a daemon project
+      and a checkout, neither of which is undone by the refusal that follows. The picker is unmounted
+      on the same condition below, so this is the guard for the frame in between.
+    */
+    if (!orgProject || !availability.available) {
+      setBrowseOpen(false);
+      return;
+    }
     const machineId = targetMachineId;
     setBusy(true);
     setError(undefined);
@@ -212,18 +271,60 @@ export function SpawnFlow({
               </>
             ) : null}
             {orgProject ? (
-              <Button variant="outline" disabled={busy} onClick={() => setBrowseOpen(true)}>
+              /*
+                Disabled by the same answer, because this button spawns too - it registers a daemon
+                project and a checkout on the way, and then calls `spawnTo` with the vendor the
+                select above is showing. Left enabled it would be the same refusal, reached after
+                two writes that cannot be taken back.
+              */
+              <Button
+                variant="outline"
+                disabled={!canSpawn}
+                {...(describedBy === undefined ? {} : { "aria-describedby": describedBy })}
+                onClick={() => setBrowseOpen(true)}
+              >
                 Browse new path...
               </Button>
             ) : null}
             {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
             {/*
+              The reason the button below is dead, next to the button rather than only three rows up.
+
+              Rendered here even when the interface note already says it - which it does for `claude`
+              on a machine with no CLI, and *not* for `codex`, whose interface note is the vendor
+              sentence about terminals and says nothing about whether this machine can run it. So the
+              case with no other explanation on screen is exactly the one a reader hits after
+              switching vendor, and a note that appeared only for the other vendor would be missing
+              precisely where it was needed.
+            */}
+            {availability.available ? null : (
+              <VendorUnavailableNote
+                vendor={vendor}
+                machineName={machine?.name}
+                detail={availability.detail}
+                reasonShownAbove={reasonShownAbove}
+              />
+            )}
+            {/*
               The button used to name the size ("Spawn in a terminal at 120 x 36") because the size
               was fixed for the session's life and this was the last chance to notice it. There is no
               size to name any more - the terminal fits the pane it opens in - so it says what it
               opens instead.
+
+              **The vendor select above still offers both vendors, deliberately.** Filtering it to
+              `capabilities` would answer "why can I not spawn Codex here?" by removing Codex, and a
+              control that is simply absent for a reason nobody states is indistinguishable from one
+              that is broken - the same argument `SpawnModeChoice` makes for keeping the Terminal
+              radio visible and disabled. It would also mis-fire on silence: `capabilities` is `[]`
+              for a daemon older than the probe and for the local row until `daemon.info.result`
+              lands, so a filtered select would briefly offer nothing at all on a perfectly healthy
+              machine. Offered, refused, and explained beats vanished.
             */}
-            <Button disabled={busy} onClick={spawnCurrent}>
+            <Button
+              disabled={!canSpawn}
+              {...(describedBy === undefined ? {} : { "aria-describedby": describedBy })}
+              onClick={spawnCurrent}
+            >
               {effectiveSpawnInterface(vendor, spawnInterface, machine) === "terminal"
                 ? "Spawn in a terminal"
                 : "Spawn"}
@@ -231,7 +332,15 @@ export function SpawnFlow({
           </div>
         </DialogContent>
       </Dialog>
-      {browseOpen ? (
+      {/*
+        Unmounted the moment the target stops being able to run the vendor, not merely opened from a
+        button that is disabled by then. The picker outlives the click that opened it, and the Select
+        inside it registers a daemon project and a checkout before it spawns - so a roster update
+        arriving while it is open (a machine reconnecting, a `daemon.info.result` landing on a row
+        that had said nothing) would otherwise leave a live path to two writes and a refusal. The
+        note explaining it is already on the dialog behind this.
+      */}
+      {browseOpen && availability.available ? (
         <PathPicker
           machineId={targetMachineId}
           select="directory"
