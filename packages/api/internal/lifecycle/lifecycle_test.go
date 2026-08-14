@@ -451,3 +451,23 @@ func TestAnEpochBeyondTheConsumersRangeIsRefused(t *testing.T) {
 		t.Errorf("the largest representable epoch was refused: %v", err)
 	}
 }
+
+// The constructor validates the schema for the same reason internal/writergen's does: it is
+// interpolated into every statement, and an empty-string check is not that validation.
+func TestNewStoreRefusesASchemaItCannotSafelyInterpolate(t *testing.T) {
+	for _, name := range []string{
+		"", "public", "information_schema", "pg_catalog", `api; DROP TABLE "User"`, `api"`, "API",
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewStore accepted schema %q", name)
+				}
+			}()
+			_ = NewStore(name)
+		})
+	}
+	if NewStore("api") == nil {
+		t.Error("NewStore rejected a valid schema")
+	}
+}

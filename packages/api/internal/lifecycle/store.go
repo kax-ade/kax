@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
 // DefaultReadLimit bounds one Read call.
@@ -39,19 +41,17 @@ type Querier interface {
 // Store reads and writes the lifecycle tables in the schema `cadre-api` owns.
 //
 // The schema name is interpolated into every statement because an identifier cannot be a bind
-// parameter. It arrives already validated as `[a-z_][a-z0-9_]*` by internal/config and again by
-// internal/db, which is the entire injection defence -- the same arrangement, and the same
+// parameter, which is the entire injection defence -- the same arrangement, and the same
 // reasoning, as internal/writergen.Store.
 type Store struct {
 	schema string
 }
 
-// NewStore builds a Store for a schema. The schema must be a validated bare identifier.
-func NewStore(schema string) *Store {
-	if schema == "" {
-		panic("lifecycle.NewStore: schema is required")
-	}
-	return &Store{schema: schema}
+// NewStore builds a Store for a schema, validating it here rather than trusting the caller.
+// See internal/writergen.NewStore for why the previous empty-string check was not enough.
+func NewStore(schemaName string) *Store {
+	schema.MustBeUsable("lifecycle.NewStore", schemaName)
+	return &Store{schema: schemaName}
 }
 
 func (s *Store) events() string        { return s.schema + ".lifecycle_event" }

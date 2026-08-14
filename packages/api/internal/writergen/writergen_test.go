@@ -122,3 +122,37 @@ func TestRefusalNamesBothSidesOfTheComparison(t *testing.T) {
 		}
 	}
 }
+
+// The schema is interpolated into every statement this Store builds, so the constructor
+// validates it rather than trusting that it arrived through internal/config.
+//
+// It used to check only for the empty string, which left `NewStore("public")` and
+// `NewStore("information_schema")` accepted: a Store whose every statement names a schema Prisma
+// or Postgres owns. The main path validates first, so this is defence in depth -- but it is the
+// injection boundary, and one that rests on the caller having come through the right door.
+func TestNewStoreRefusesASchemaItCannotSafelyInterpolate(t *testing.T) {
+	for _, name := range []string{
+		"",
+		"public",
+		"information_schema",
+		"pg_catalog",
+		`api; DROP TABLE "User"`,
+		`api"`,
+		"API",
+		"api-two",
+		"2api",
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewStore accepted schema %q", name)
+				}
+			}()
+			_ = NewStore(name)
+		})
+	}
+	// The control: a name that is safe must still build one.
+	if NewStore("api") == nil {
+		t.Error("NewStore rejected a valid schema")
+	}
+}

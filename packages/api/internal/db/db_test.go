@@ -95,7 +95,7 @@ func TestOpenRefusesAnEmptySchema(t *testing.T) {
 	if err == nil {
 		t.Fatal("Open accepted an empty Schema; migrations would land in public")
 	}
-	if !strings.Contains(err.Error(), "Schema is required") {
+	if !strings.Contains(err.Error(), "search_path") {
 		t.Errorf("error does not say what is wrong: %v", err)
 	}
 }
@@ -350,7 +350,9 @@ func TestOpenRefusesThePublicSchema(t *testing.T) {
 // The schema is interpolated into DDL, so Open re-validates it rather than trusting that the
 // value came through internal/config.
 func TestOpenRefusesAnUnsafeSchemaIdentifier(t *testing.T) {
-	for _, schema := range []string{`api; DROP TABLE "User"`, `api"`, "API", "api-two", "pg_temp"} {
+	for _, schema := range []string{
+		`api; DROP TABLE "User"`, `api"`, "API", "api-two", "pg_temp", "information_schema",
+	} {
 		t.Run(schema, func(t *testing.T) {
 			_, err := Open(context.Background(), Config{URL: "postgresql://u:p@h:5432/d", Schema: schema})
 			if err == nil {
