@@ -24,22 +24,46 @@ import childProcess from "node:child_process";
  * it: a separate process holds the same OS handle. The only interception point is the moment the
  * handle is handed over — i.e. the `fork` call itself.
  *
- * ## What this does, and the two properties that make it safe
+ * ## Why the filter is installed once and left on
  *
- * Replaces `child_process.fork` for the duration of one **synchronous** call, and only for a module
- * path spelled `conpty_console_list_agent`. Everything else forks exactly as before.
+ * It used to wrap one **synchronous** call — `child.kill()` — on the argument that node-pty forks
+ * inside it, so the patch could be removed again before the turn ended and could never observe an
+ * unrelated fork. **That argument is wrong on a PTY that has not produced output yet**, and the
+ * gap is exactly where the noise came from:
+ *
+ * ```js
+ * // node-pty 1.1.0, windowsTerminal.js
+ * WindowsTerminal.prototype.kill = function (signal) {
+ *   this._deferNoArgs(function () { … this._agent.kill(); });   // queued unless `_isReady`
+ * };
+ * ```
+ *
+ * `_isReady` only becomes true on the pseudoconsole's **first data event**. A terminal closed
+ * before then — a `shell.open` the user abandons, a test's `afterEach`, `stopAll()` on a daemon
+ * shutting down seconds after it started — has its `kill` queued and run later, from a socket
+ * handler, long after any synchronous window has closed. The fork then inherits the real stderr and
+ * prints the report.
+ *
+ * Measured, on this repo's node-pty, spawning `cmd.exe` through `spawnShell`: closing before the
+ * first data event printed the report **5 times out of 5**; closing after it printed it **0 times
+ * out of 5**. That is also why the report shows up on the windows CI runner and not on a developer's
+ * machine — a loaded runner reaches `close()` before the shell has echoed anything, and a fast one
+ * does not.
+ *
+ * So the patch goes on when node-pty is loaded and stays on. The property that used to come from the
+ * narrow window comes from the **module path** instead, which is the honest guard: everything whose
+ * path is not spelled `conpty_console_list_agent` is forwarded to the original `fork` with its own
+ * arguments, untouched, and nothing else in this process forks that module.
+ *
+ * ## What this does, and the property that makes it safe
  *
  * - **Nothing is swallowed.** The helper's stderr is piped rather than ignored, accumulated, and on
  *   close *forwarded verbatim* to `process.stderr` unless **every line of it** belongs to the known
  *   `AttachConsole failed` report ({@link isKnownNoise}). A helper that fails some other way — a
  *   missing addon, a load error — still reaches the log with its stack, and so does a stream that
  *   merely *contains* the known report alongside something else.
- * - **The window cannot leak.** `run()` is synchronous and node-pty's `fork` call is synchronous
- *   inside it, so no unrelated `fork` in this process can be observed by the patch: JavaScript runs
- *   one turn at a time and the original is restored in a `finally` before the turn ends. That is why
- *   this is a scoped patch and not an install-once shim.
  *
- * Win32-only, because the helper is: on every other platform this is a straight call.
+ * Win32-only, because the helper is: on every other platform installing this is a no-op.
  */
 
 /**
@@ -91,28 +115,30 @@ function isKnownNoise(text: string): boolean {
 type ForkFn = typeof childProcess.fork;
 
 /**
- * True while the patch is installed.
+ * The uninstall for the patch currently in place, or `undefined` when there is none.
  *
- * Nesting is not reachable from the two callers (`PtyHandle.kill`, `ShellHandle.close`, both of which
- * wrap one synchronous `child.kill()`), but without this a nested call would record the *outer*
- * wrapper as its `original` — so a matching fork would pass through two wrappers, attach two close
- * handlers to one stream, and print any real diagnostic twice. A boolean makes the property
- * structural instead of a fact about today's call sites.
+ * Installing twice would wrap the wrapper: a matching fork would pass through both, attach two close
+ * handlers to one stream, and print any genuine diagnostic twice. `loadNodePty` is already
+ * idempotent, but this makes the property structural rather than a fact about one caller.
  */
-let patchInstalled = false;
+let uninstall: (() => void) | undefined;
 
 /**
- * Run `fn` with the console-list helper's stderr filtered. Returns whatever `fn` returns.
+ * Install the filter, once, and hand back the uninstall.
  *
- * `fn` **must be synchronous** — see the window argument above. Callers are `PtyHandle.kill` and
- * `ShellHandle.close`, both of which are.
+ * Called from `loadNodePty` — the single point where node-pty enters this process — and never
+ * uninstalled in production: the fork it intercepts happens whenever node-pty gets round to killing
+ * a pseudoconsole, which is not necessarily inside any call of ours (see the deferral above). The
+ * returned function exists for tests, which have to put `child_process.fork` back.
+ *
+ * A no-op off win32, and on a second call: the same uninstall comes back both times.
  */
-export function withoutConptyConsoleNoise<T>(fn: () => T): T {
-  if (process.platform !== "win32" || patchInstalled) return fn();
+export function filterConptyConsoleNoise(): () => void {
+  if (process.platform !== "win32") return () => {};
+  if (uninstall !== undefined) return uninstall;
   const patchable = childProcess as { fork: ForkFn };
   const original = patchable.fork;
-  patchInstalled = true;
-  patchable.fork = function forkFilteringConsoleListNoise(
+  const wrapper = function forkFilteringConsoleListNoise(
     this: unknown,
     modulePath: string | URL,
     ...rest: unknown[]
@@ -142,10 +168,16 @@ export function withoutConptyConsoleNoise<T>(fn: () => T): T {
     child.stderr?.on("error", () => {});
     return child;
   } as ForkFn;
-  try {
-    return fn();
-  } finally {
+  patchable.fork = wrapper;
+  uninstall = () => {
+    // Only if ours is still the one installed. Something that patched `fork` after us owns it now,
+    // and restoring `original` over the top would silently drop that wrapper — so this becomes a
+    // no-op *and leaves the flag set*, because our wrapper really is still in the chain underneath
+    // theirs. Clearing it there would let a later install wrap it a second time, which is how a
+    // genuine diagnostic gets printed twice.
+    if (patchable.fork !== wrapper) return;
     patchable.fork = original;
-    patchInstalled = false;
-  }
+    uninstall = undefined;
+  };
+  return uninstall;
 }

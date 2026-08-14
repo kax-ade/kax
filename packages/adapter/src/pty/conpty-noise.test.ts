@@ -2,7 +2,7 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withoutConptyConsoleNoise } from "./conpty-noise.js";
+import { filterConptyConsoleNoise } from "./conpty-noise.js";
 
 /**
  * The filter around node-pty's ConPTY console-list helper.
@@ -15,7 +15,8 @@ import { withoutConptyConsoleNoise } from "./conpty-noise.js";
  *
  * These tests drive the patch with a fake `fork` rather than a real PTY, because what has to hold is
  * the filtering policy: the right stream is captured, the known report is dropped, everything else is
- * forwarded, and the patch does not outlive the call.
+ * forwarded, and **a fork that happens in a later turn is still covered** — which is the property the
+ * first version did not have, and the reason the report survived on CI (see `conpty-noise.ts`).
  */
 
 const HELPER = "C:/x/node_modules/node-pty/lib/conpty_console_list_agent";
@@ -56,13 +57,21 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => { setImmediate(resolve); });
 }
 
-function withFakeFork<T>(spy: unknown, run: () => T): T {
+/**
+ * Install the filter over a fake `fork`, run `body`, and put everything back.
+ *
+ * `body` is awaited rather than called: the change under test is precisely that the fork does **not**
+ * have to happen inside a synchronous window, so the harness must not impose one.
+ */
+async function withFilterOver(spy: unknown, body: () => unknown): Promise<void> {
   const patchable = childProcess as unknown as { fork: unknown };
   const original = patchable.fork;
   patchable.fork = spy;
+  const uninstall = filterConptyConsoleNoise();
   try {
-    return run();
+    await body();
   } finally {
+    uninstall();
     patchable.fork = original;
   }
 }
@@ -80,16 +89,31 @@ function captureStderr(): { written: () => string; restore: () => void } {
 
 const isWin32 = process.platform === "win32";
 
-describe("withoutConptyConsoleNoise", () => {
+/** `fork` as it stands right now, i.e. through whatever wrapper is installed. */
+function forkNow(modulePath: string, args: string[]): void {
+  (childProcess.fork as unknown as (path: string, args: string[]) => unknown)(modulePath, args);
+}
+
+describe("filterConptyConsoleNoise", () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it("returns what the wrapped call returns, and restores fork afterwards", () => {
+  it.skipIf(!isWin32)("installs once, and uninstalls back to the original fork", () => {
     const before = childProcess.fork;
-    expect(withoutConptyConsoleNoise(() => "killed")).toBe("killed");
+    const uninstall = filterConptyConsoleNoise();
+    expect(childProcess.fork).not.toBe(before);
+    // The same uninstall for a second install: two wrappers over one `fork` would put two close
+    // handlers on one stream and print every genuine diagnostic twice.
+    expect(filterConptyConsoleNoise()).toBe(uninstall);
+    uninstall();
     expect(childProcess.fork).toBe(before);
-    // ...including when the wrapped call throws, or a failing kill would leave the patch installed
-    // for the rest of the process — the one way this could ever observe an unrelated fork.
-    expect(() => withoutConptyConsoleNoise(() => { throw new Error("kill failed"); })).toThrow("kill failed");
+    // Uninstalling twice is not a way to clobber whatever is installed by then.
+    uninstall();
+    expect(childProcess.fork).toBe(before);
+  });
+
+  it.skipIf(isWin32)("is a no-op off win32, because the helper is win32's", () => {
+    const before = childProcess.fork;
+    filterConptyConsoleNoise()();
     expect(childProcess.fork).toBe(before);
   });
 
@@ -97,15 +121,36 @@ describe("withoutConptyConsoleNoise", () => {
     const { spy, children } = fakeFork();
     const captured = captureStderr();
     try {
-      withFakeFork(spy, () => {
-        withoutConptyConsoleNoise(() => { (childProcess.fork as unknown as typeof spy)(HELPER as never, ["4242"] as never); });
+      await withFilterOver(spy, async () => {
+        forkNow(HELPER, ["4242"]);
+        const entry = children[0];
+        expect(entry).toBeDefined();
+        // stderr is piped rather than inherited, and the IPC channel the helper answers on is kept.
+        expect((entry?.options as { stdio: unknown[] }).stdio).toEqual(["ignore", "ignore", "pipe", "ipc"]);
+        entry?.child.stderr.end(REAL_REPORT);
+        await settle();
       });
-      const entry = children[0];
-      expect(entry).toBeDefined();
-      // stderr is piped rather than inherited, and the IPC channel the helper answers on is kept.
-      expect((entry?.options as { stdio: unknown[] }).stdio).toEqual(["ignore", "ignore", "pipe", "ipc"]);
-      entry?.child.stderr.end(REAL_REPORT);
-      await settle();
+      expect(captured.written()).toBe("");
+    } finally {
+      captured.restore();
+    }
+  });
+
+  it.skipIf(!isWin32)("covers a fork node-pty defers to a later turn", async () => {
+    // The regression. `WindowsTerminal.kill` queues `_agent.kill()` — and the fork inside it — until
+    // the pseudoconsole's first data event, so a terminal closed before it has produced any output
+    // forks from a socket handler some turns later. The previous filter was scoped to one
+    // synchronous call and missed exactly that, which is why the report kept appearing on the
+    // windows CI runner and not on a developer's machine.
+    const { spy, children } = fakeFork();
+    const captured = captureStderr();
+    try {
+      await withFilterOver(spy, async () => {
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        forkNow(HELPER, ["4242"]);
+        children[0]?.child.stderr.end(REAL_REPORT);
+        await settle();
+      });
       expect(captured.written()).toBe("");
     } finally {
       captured.restore();
@@ -119,11 +164,11 @@ describe("withoutConptyConsoleNoise", () => {
     const { spy, children } = fakeFork();
     const captured = captureStderr();
     try {
-      withFakeFork(spy, () => {
-        withoutConptyConsoleNoise(() => { (childProcess.fork as unknown as typeof spy)(HELPER as never, ["4242"] as never); });
+      await withFilterOver(spy, async () => {
+        forkNow(HELPER, ["4242"]);
+        children[0]?.child.stderr.end(other);
+        await settle();
       });
-      children[0]?.child.stderr.end(other);
-      await settle();
       expect(captured.written()).toBe(other);
     } finally {
       captured.restore();
@@ -137,11 +182,11 @@ describe("withoutConptyConsoleNoise", () => {
     const { spy, children } = fakeFork();
     const captured = captureStderr();
     try {
-      withFakeFork(spy, () => {
-        withoutConptyConsoleNoise(() => { (childProcess.fork as unknown as typeof spy)(HELPER as never, ["4242"] as never); });
+      await withFilterOver(spy, async () => {
+        forkNow(HELPER, ["4242"]);
+        children[0]?.child.stderr.end(lookalike);
+        await settle();
       });
-      children[0]?.child.stderr.end(lookalike);
-      await settle();
       expect(captured.written()).toBe(lookalike);
     } finally {
       captured.restore();
@@ -157,47 +202,39 @@ describe("withoutConptyConsoleNoise", () => {
     const { spy, children } = fakeFork();
     const captured = captureStderr();
     try {
-      withFakeFork(spy, () => {
-        withoutConptyConsoleNoise(() => { (childProcess.fork as unknown as typeof spy)(HELPER as never, ["4242"] as never); });
+      await withFilterOver(spy, async () => {
+        forkNow(HELPER, ["4242"]);
+        children[0]?.child.stderr.end(mixed);
+        await settle();
       });
-      children[0]?.child.stderr.end(mixed);
-      await settle();
       expect(captured.written()).toBe(mixed);
     } finally {
       captured.restore();
     }
   });
 
-  it.skipIf(!isWin32)("does not stack when nested, so a real error is never printed twice", async () => {
-    // Unreachable from today's callers — each wraps one synchronous `child.kill()` — but a nested
-    // call would otherwise record the outer wrapper as its `original`, put two close handlers on one
-    // stream, and forward every genuine diagnostic twice.
+  it.skipIf(!isWin32)("does not stack when installed twice, so a real error is never printed twice", async () => {
     const other = "Error: Cannot find module 'conpty_console_list'\n";
     const { spy, children } = fakeFork();
     const captured = captureStderr();
     try {
-      withFakeFork(spy, () => {
-        withoutConptyConsoleNoise(() => {
-          withoutConptyConsoleNoise(() => {
-            (childProcess.fork as unknown as typeof spy)(HELPER as never, ["4242"] as never);
-          });
-        });
+      await withFilterOver(spy, async () => {
+        filterConptyConsoleNoise();
+        forkNow(HELPER, ["4242"]);
+        expect(children).toHaveLength(1);
+        children[0]?.child.stderr.end(other);
+        await settle();
       });
-      expect(children).toHaveLength(1);
-      children[0]?.child.stderr.end(other);
-      await settle();
       expect(captured.written()).toBe(other);
     } finally {
       captured.restore();
     }
   });
 
-  it.skipIf(!isWin32)("leaves every other fork exactly as it was", () => {
+  it.skipIf(!isWin32)("leaves every other fork exactly as it was", async () => {
     const { spy, children } = fakeFork();
-    withFakeFork(spy, () => {
-      withoutConptyConsoleNoise(() => {
-        (childProcess.fork as unknown as typeof spy)("./some/other/worker.js" as never, ["arg"] as never);
-      });
+    await withFilterOver(spy, () => {
+      forkNow("./some/other/worker.js", ["arg"]);
     });
     expect(spy).toHaveBeenCalledWith("./some/other/worker.js", ["arg"]);
     // No stdio was imposed: the caller's own options reached `fork` untouched.
