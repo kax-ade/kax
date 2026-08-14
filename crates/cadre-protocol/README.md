@@ -11,7 +11,7 @@ foreign consumer can agree with an artifact by accident — the same misreading 
 emitter and the reader — and only a second, independently written one makes that unlikely.
 
 ```sh
-cargo test -p cadre-protocol                        # 28 tests: conformance, freshness, types, unit
+cargo test -p cadre-protocol                        # 36 tests: conformance, freshness, types, unit
 cargo clippy -p cadre-protocol --all-targets        # clean, including -W clippy::pedantic
 cargo run  -p cadre-protocol --bin generate         # rewrites src/generated.rs
 ```
@@ -35,7 +35,7 @@ Hand-written by necessity, and only here:
 |---|---|
 | `src/codegen.rs` | the generator |
 | `src/legacy.rs` | the `z.preprocess` transform; **no** JSON Schema construct expresses it |
-| `src/serde_support.rs` | two serde helpers for the two spellings of nullable |
+| `src/serde_support.rs` | three serde helpers; `Option<T>` gets three of the four presence x nullness cells wrong |
 | `tests/*` | the runners |
 
 **Not `typify`/`schemafy`.** Two artifact-specific reasons. The unknown-key policy needs *both*
@@ -120,23 +120,32 @@ Things measured while building this that are worth someone else's attention.
    `Deserialize` rejects `{"x":1,"x":2}` with `duplicate field`. So a peer that duplicates a key
    is accepted by TypeScript and refused by Rust. It is in the safe direction (Rust refuses
    rather than misreads) and no vector covers it.
-3. **Nullability needs more than `Option<T>`, in both directions.** serde treats a missing
-   `Option` field as `None` and an explicit `null` as `None` too, so the obvious mapping loses
-   information at both ends. Required-and-nullable (`AuthKeyInfo.revokedAt`,
-   `DeviceInfo.revokedAt`, `Turn.holder`, `Turn.expiresAt`) would stop being required — a peer
-   that omits `revokedAt` is not saying "not revoked". Optional-and-nullable
-   (`EnrollMachineWithKeyResponse.membership`, `WorkspaceArchiveSettingsRequest.orgRecoveryPublicKey`,
-   both `.nullable().optional()`) would collapse `null` into absent, and zod keeps those apart in
-   its parse output — so a Rust peer would rewrite a peer's explicit `null` into an omitted key on
-   the way back out. Handled with two `deserialize_with` helpers and `Option<Option<T>>`; the
-   behaviour of every spelling is pinned in `src/serde_support.rs`.
-   *Found by the Codex review pass, not by a test.*
-4. **The types are looser than the schema about `null` for optional fields, deliberately.** A
-   non-nullable optional field is `Option<T>`, and serde reads `"field": null` as `None` where
-   both zod and the artifact reject a present-but-null value. This is the same class as
-   `minLength` not being enforced by `String`: the artifact is the validator, and the documented
-   order is validate-then-deserialise. It is worth knowing about for code that deserialises
-   without validating first, which this crate's own runner never does.
+3. **`Option<T>` is wrong for three of the four presence x nullness cells.** serde treats a
+   missing `Option` field as `None` and an explicit `null` as `None` too, so the obvious mapping
+   loses information at both ends, and each cell loses something different:
+
+   | in `required` | `.nullable()` | sites | what `Option<T>` alone does | fix |
+   |---|---|---|---|---|
+   | yes | no | most | correct | `T` |
+   | yes | yes | 9 | stops being required | `required_nullable` |
+   | no | yes | 2 | collapses `null` into absent | `nullable_optional`, `Option<Option<T>>` |
+   | no | no | 186 | accepts a `null` both zod and the artifact reject | `optional_non_null` |
+
+   A peer that omits `revokedAt` is not saying "not revoked"; zod keeps an explicit `null` and an
+   absent key apart in its parse output, so collapsing them rewrites a peer's message on the way
+   back out. The behaviour of every spelling is pinned in `src/serde_support.rs` and measured on
+   real generated types in `tests/generated_types.rs`.
+   *Rows 2 and 3 found by the first Codex review pass, row 4 by the second.*
+4. **"Validate first" does not contain a type that is looser than the schema.** Row 4 above was
+   documented as a deliberate gap of the same class as `minLength` not being enforced by
+   `String`. It is not that class. The type system here already rejects `{"model": 7}` for a
+   string field, so `null` was the one *wrong type* that got through — an accident of `Option`'s
+   serde semantics, not a decision to leave constraints to the validator. And the containment
+   argument had no floor under it: `jsonschema` is a dev-dependency, so a consumer of this crate
+   has no validator to run *from this crate* and will reach for `from_value` directly. Closed
+   with `optional_non_null`, at a cost of one attribute on 186 fields.
+   The two `z.unknown()` sites keep accepting `null`, because for a `{}` schema `null` is a value
+   — which is the difference between "reject null" and "deserialise the declared type".
 5. **A non-string discriminant must not be read as an absent one.** `McpServerConfig`'s `stdio`
    arm does not require `type`, so it is the fallback for an untagged value; folding
    `"type": null` into the same "no tag" case dispatched a value *both* schema arms reject into a
@@ -156,6 +165,31 @@ Things measured while building this that are worth someone else's attention.
    asserted, `minLength` counted in code points rather than UTF-16 units, alias distinctions lost,
    doc comments absent) apply here unchanged; this crate closes gap 1 and half of gap 4, for one
    schema each, and nothing else.
+   Corpus vectors cannot be invented here — they are the TypeScript's oracle — but the
+   *representations* those 279 types share can be asserted on one type each, which is what
+   `tests/generated_types.rs` now does: dispatch, dispatch inside a `Vec`, the three unknown-key
+   policies, and all four rows of finding 3's table.
+9. **A closed list of keyword *names* is not a closed list of constructs.** `enum` and `const` are
+   both on the generator's allowlist, and both carried a value it had no rendering for.
+   `{"type": "integer", "enum": [1, 2]}` emitted `i64` — the enum constraint dropped in silence,
+   a type that accepts `3` — and *any* non-string `const` emitted `String`, so
+   `{"const": 1}` produced a field that cannot hold the one value the artifact permits. Neither is
+   reachable from the artifact today (measured: 0 non-string `enum`/`const` sites in either file,
+   because every one is a `z.literal("…")` or a string `z.enum`), so this is a fence against a
+   future `z.literal(1)` rather than a live bug — but it was a *silent* hole in the one mechanism
+   the crate documentation calls closed. Both now stop the generator.
+   *Found by the Codex review pass.*
+10. **A union arm's variant name is not covered by the declaration-name collision check.**
+    `Generator::insert` catches two arms whose *structs* would collide, which is every
+    inline/inline pair. It cannot see the enum's variant list, and a `$ref` arm's variant is the
+    target's own ident while an inline arm's is only the pascalised literal — so a union mixing
+    `{"$ref": "#/$defs/SessionSpawn"}` with an inline arm tagged `session.spawn` emitted two
+    variants called `SessionSpawn` with different payload types, no error, and a `generated.rs`
+    that does not compile. The freshness gate cannot catch it either: the file it byte-compares
+    against is the broken one. No union in the artifact mixes `$ref` and inline arms today, so
+    again a fence rather than a live bug. Codex's report gave `["a-b", "ab"]` as the trigger,
+    which does *not* collide — `pascal` splits on the hyphen and yields `AB` and `Ab` — and that
+    pair is caught by `insert` regardless; the reachable route is the `$ref`/inline mix.
 
 ## What is not here
 

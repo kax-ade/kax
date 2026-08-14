@@ -1,4 +1,15 @@
-//! The one serde helper the generated code needs.
+//! The serde helpers the generated code needs — one per cell of presence x nullness that
+//! `Option<T>` alone gets wrong.
+//!
+//! | in `required` | `.nullable()` | generated | helper |
+//! |---|---|---|---|
+//! | yes | no | `T` | none needed |
+//! | yes | yes | `Option<T>` | [`required_nullable`] |
+//! | no | yes | `Option<Option<T>>` | [`nullable_optional`] |
+//! | no | no | `Option<T>` | [`optional_non_null`] |
+//!
+//! Three of the four need one because serde's `Option` conflates absence with `null` in both
+//! directions, and zod does not.
 
 use serde::{Deserialize, Deserializer};
 
@@ -61,6 +72,38 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// The path [`crate::codegen`] writes for a field that may be absent but may not be `null`.
+pub const OPTIONAL_NON_NULL: &str = "crate::serde_support::optional_non_null";
+
+/// Deserialize an optional, non-nullable field: absent is fine, present-and-`null` is not.
+///
+/// The largest of the four cases — 101 fields — and the one that looks like it needs no help.
+/// It does. `#[serde(default)] value: Option<T>` reads `{"value": null}` as `None`, and
+/// `skip_serializing_if` then omits the key, so a Rust peer accepted a message that zod and the
+/// artifact both reject and echoed it back in a shape the TypeScript would never have produced.
+/// That is the same failure `schema/README.md` gap 4 describes, reached by a third route.
+///
+/// This is *not* the `minLength` case, which the crate deliberately leaves to the validator. The
+/// type system already rejects `{"value": 7}` for a `String` field — `null` was the one wrong
+/// *type* that got through, because of `Option`'s serde semantics rather than any decision. And
+/// "validate first" cannot contain it here: `jsonschema` is a dev-dependency, so a consumer of
+/// this crate has no validator to run from it and will reach for `from_value` directly.
+///
+/// Deserializing `T` rather than `Option<T>` is the whole mechanism: `T::deserialize` rejects a
+/// `null` with serde's own "invalid type: null" message, and the `Some` is unconditional because
+/// serde only calls this when the key is present.
+///
+/// # Errors
+///
+/// Propagates the deserializer's error, including for an explicit `null`.
+pub fn optional_non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -73,10 +116,15 @@ mod tests {
 
     #[derive(Debug, Deserialize)]
     struct Bare {
-        #[allow(dead_code)]
         value: Option<bool>,
     }
 
+    /// `clippy::pedantic`'s `option_option` says to use a custom enum "if you need to
+    /// distinguish all 3 cases". Distinguishing all three cases is the entire point here, and
+    /// the generated types use `Option<Option<T>>` for exactly that — the lint does not fire on
+    /// them only because `avoid_breaking_exported_api` skips `pub` items. This local mirror of
+    /// the generated shape has to say so out loud rather than diverge from what it mirrors.
+    #[allow(clippy::option_option)]
     #[derive(Debug, serde::Serialize, Deserialize)]
     struct Nullish {
         #[serde(
@@ -97,6 +145,39 @@ mod tests {
         }
         assert!(serde_json::from_str::<Nullish>("{}").unwrap().value.is_none());
         assert_eq!(serde_json::from_str::<Nullish>(r#"{"value":null}"#).unwrap().value, Some(None));
+    }
+
+    #[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+    struct Optional {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::optional_non_null"
+        )]
+        value: Option<bool>,
+    }
+
+    /// Absent is a value's absence; `null` is a type error. The two must not be the same answer.
+    ///
+    /// The `Bare` comparison is the measurement, not decoration: without the helper both inputs
+    /// parse, and both serialise back to `{}`.
+    #[test]
+    fn optional_non_null_accepts_absence_and_refuses_null() {
+        let absent: Optional = serde_json::from_str("{}").expect("absent is what optional means");
+        assert_eq!(absent.value, None);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), "{}");
+
+        let present: Optional = serde_json::from_str(r#"{"value":true}"#).expect("a value");
+        assert_eq!(present.value, Some(true));
+        assert_eq!(serde_json::to_string(&present).unwrap(), r#"{"value":true}"#);
+
+        let error = serde_json::from_str::<Optional>(r#"{"value":null}"#)
+            .expect_err("zod and the artifact both reject a present null here");
+        assert!(error.to_string().contains("null"), "{error}");
+
+        // What the field would do without the helper, so the difference is on the record.
+        let collapsed: Bare = serde_json::from_str(r#"{"value":null}"#).expect("serde is lenient");
+        assert!(collapsed.value.is_none(), "a bare Option reads null as absent");
     }
 
     /// The measurement the helper exists for, pinned: a bare `Option` accepts an absent key and

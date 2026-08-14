@@ -36,6 +36,11 @@
 //! an `allOf`, a `oneOf`, a `dependentRequired` or a `prefixItems` landing in a future emitter
 //! release would otherwise be dropped in silence, and the generated types would describe a
 //! protocol that no longer exists while every test stayed green.
+//!
+//! A closed list of keyword *names* is only half of it, because two of the allowed keywords carry
+//! values this generator has no rendering for: a non-string `enum` and a non-string `const` both
+//! pass a name check and both used to emit the wrong type in silence. [`check_literals`] closes
+//! that, on the same principle and with the same refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -141,10 +146,11 @@ type Result<T> = std::result::Result<T, String>;
 /// # Errors
 ///
 /// Returns a message describing the first construct the generator refuses to guess at: an
-/// unknown keyword, a union with no usable discriminant, a name collision, a property named
-/// after one of the four unrescuable Rust keywords, or a structural difference between the two
-/// artifacts. Every one of these is a case where emitting *something* would be worse than
-/// emitting nothing, because the something would compile.
+/// unknown keyword, a non-string `enum` or `const`, a union with no usable discriminant, a
+/// declaration- or variant-name collision, a property named after one of the four unrescuable
+/// Rust keywords, or a structural difference between the two artifacts. Every one of these is a
+/// case where emitting *something* would be worse than emitting nothing, because the something
+/// would compile — or, in the variant-collision case, because it would not.
 pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
     let codegen_defs = defs_of(codegen, CODEGEN_LABEL)?;
     let permissive_defs = defs_of(permissive, PERMISSIVE_LABEL)?;
@@ -414,9 +420,27 @@ impl Generator<'_> {
                     let ty = self.type_of(inner, permissive_arm, hint, path)?;
                     return Ok(format!("Option<{ty}>"));
                 }
-                let union = self
-                    .union_arms(arms, permissive, hint, path)?
-                    .ok_or_else(|| format!("{path}: anyOf is neither nullable nor discriminated"))?;
+                let union = self.union_arms(arms, permissive, hint, path)?.ok_or_else(|| {
+                    // A nested `anyOf` is the one shape whose failure here is not obvious from
+                    // the message, so it is named. Flattening it would be a guess about
+                    // *semantics*, not just about names: `anyOf` is not `oneOf`, so an inner
+                    // union's arms are not necessarily mutually exclusive with the outer's, and
+                    // this generator's whole dispatch story is that exactly one arm claims each
+                    // discriminant literal. The artifact has no nested `anyOf` today (measured:
+                    // 18 `anyOf` sites, none with an `anyOf` arm), and a future one should be a
+                    // decision rather than a flattening.
+                    let nested = live
+                        .iter()
+                        .any(|(_, arm)| arm.get("anyOf").and_then(Value::as_array).is_some());
+                    let why = if nested {
+                        " — one of its arms is itself an `anyOf`, which this generator does not \
+                         flatten, because `anyOf` arms are not required to be mutually exclusive \
+                         and the dispatcher assumes exactly one arm per discriminant literal"
+                    } else {
+                        ""
+                    };
+                    format!("{path}: anyOf is neither nullable nor discriminated{why}")
+                })?;
                 let decl = render_union(hint, &format!("/// `{path}`\n"), &union, path)?;
                 self.insert(hint, decl)?;
                 Ok(hint.to_owned())
@@ -552,13 +576,16 @@ impl Generator<'_> {
             attrs.push(format!("deserialize_with = {:?}", crate::serde_support::NULLABLE_OPTIONAL));
             declared = format!("Option<Option<{ty}>>");
         } else {
-            // Optional and not nullable. Note what this does *not* enforce: serde reads an
-            // explicit `"field": null` as `None`, while both the artifact and zod reject a
-            // present-but-null value for a non-nullable property. The type is therefore looser
-            // than the schema here — deliberately, and in the same way it is looser than
-            // `minLength`. Validation is what refuses that message; the type carries shape.
+            // Optional and not nullable — the fourth cell, and the one that looks like it needs
+            // no help. `#[serde(default)] Option<T>` reads an explicit `"field": null` as `None`
+            // and `skip_serializing_if` then omits the key, so the type accepted a message both
+            // zod and the artifact reject and echoed it back absent. Not the `minLength` case:
+            // the type already refuses `"field": 7` for a string, and `null` was the one wrong
+            // *type* that got through, because of `Option`'s serde semantics rather than any
+            // decision. See [`crate::serde_support::optional_non_null`].
             attrs.push("default".to_owned());
             attrs.push("skip_serializing_if = \"Option::is_none\"".to_owned());
+            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::OPTIONAL_NON_NULL));
             declared = format!("Option<{ty}>");
         }
 
@@ -618,6 +645,15 @@ impl Generator<'_> {
         let mut variants = Vec::new();
         let mut fallback = None;
         let mut seen = BTreeSet::new();
+        // Variant names, tracked separately from [`Self::insert`]'s declaration names. `insert`
+        // catches two inline arms colliding, because their *structs* collide too — but a `$ref`
+        // arm's variant is the target's own ident while an inline arm's is only the pascalised
+        // literal, so `{"$ref": "#/$defs/SessionSpawn"}` alongside an inline arm tagged
+        // `session.spawn` produced `enum { SessionSpawn(SessionSpawn), SessionSpawn(XSessionSpawn) }`:
+        // two same-named variants, two distinct types, no error, and a `generated.rs` that does
+        // not compile. The freshness gate cannot catch that either, since the file it compares
+        // against is the broken one.
+        let mut seen_variants = BTreeSet::new();
         for (index, arm, schema, permissive_schema) in resolved {
             let literals = discriminant_literals(schema, &discriminant).unwrap_or_default();
             for literal in &literals {
@@ -655,6 +691,13 @@ impl Generator<'_> {
                 self.insert(&ident, decl)?;
                 (suffix, ident)
             };
+            if !seen_variants.insert(variant.clone()) {
+                return Err(format!(
+                    "{path}: two arms both produce the enum variant `{variant}`; the generated \
+                     enum would not compile. One of them needs a different name than its \
+                     $def/discriminant gives it."
+                ));
+            }
             let optional = !schema
                 .get("required")
                 .and_then(Value::as_array)
@@ -885,6 +928,52 @@ fn check_keywords(schema: &Value, path: &str) -> Result<()> {
                 "{path}: keyword `{key}` is not on the generator's allowlist. Adding it to \
                  STRUCTURAL_KEYWORDS or ANNOTATION_KEYWORDS is a decision about whether it \
                  changes the generated type; dropping it in silence is not."
+            ));
+        }
+    }
+    check_literals(object, path)
+}
+
+/// The second half of the fence: `enum` and `const` are on the allowlist, but only their
+/// *string* spellings have a rendering here.
+///
+/// The keyword allowlist stops a new **keyword** and would have waved these through, because the
+/// keyword is one it already knows. Both failures are silent and neither is caught downstream:
+///
+/// - a non-string `enum` makes [`string_enum`] return `None`, after which the walk falls through
+///   to the plain `type` mapping and emits `i64` for `{"type": "integer", "enum": [1, 2]}` — a
+///   type that accepts `3`, which the artifact rejects;
+/// - a non-string `const` is consulted before `type` in [`Generator::type_of`] and rendered as
+///   `String`, so `{"const": 1}` emits a field that cannot hold the one value the artifact
+///   permits. That one is not merely loose, it is the wrong type, and a legitimate message would
+///   fail to deserialise.
+///
+/// The protocol has neither today — every `const` is a `z.literal("…")` discriminant and every
+/// `enum` a `z.enum`/`z.nativeEnum` over strings, measured at 0 non-string sites across both
+/// artifacts. So this is a fence against a future `z.literal(1)` or numeric `z.nativeEnum`
+/// rather than a live bug, and it is deliberately a *refusal*: rendering `i64` for a numeric
+/// enum or picking a Rust type from the literal's JSON type would both be guesses, and the whole
+/// design of this generator is that a construct it has not been told about stops it.
+fn check_literals(object: &Map<String, Value>, path: &str) -> Result<()> {
+    if let Some(values) = object.get("enum") {
+        let all_strings = values
+            .as_array()
+            .is_some_and(|values| values.iter().all(Value::is_string));
+        if !all_strings {
+            return Err(format!(
+                "{path}: `enum` is not a list of strings ({values}). Only a string enum has a \
+                 rendering here — a Rust enum with one variant per value. Emitting the underlying \
+                 `type` instead would drop the constraint in silence, so decide what a non-string \
+                 enum should generate before adding one."
+            ));
+        }
+    }
+    if let Some(literal) = object.get("const") {
+        if !literal.is_string() {
+            return Err(format!(
+                "{path}: `const` is not a string ({literal}). A string const renders as `String` \
+                 and is pinned by the artifact; anything else would have to pick a Rust type from \
+                 the literal, which is a decision rather than a mapping."
             ));
         }
     }
@@ -1262,6 +1351,150 @@ mod tests {
         let property_named_like_a_keyword =
             json!({"type": "object", "properties": {"not": {"type": "string"}, "title": {"type": "string"}}});
         assert!(check_keywords_deep(&property_named_like_a_keyword, "X").is_ok());
+    }
+
+    /// The permissive twin of a handmade codegen artifact: every closed object opened.
+    ///
+    /// [`generate`] reads structure from one document and policy from the other and
+    /// [`lockstep`] insists they differ nowhere else, so a test that wants to exercise the
+    /// *generator* rather than the pair has to build the twin the emitter would have.
+    fn permissive_twin(value: &Value) -> Value {
+        match value {
+            Value::Object(object) => Value::Object(
+                object
+                    .iter()
+                    .map(|(key, child)| {
+                        if key == "additionalProperties" && child == &Value::Bool(false) {
+                            (key.clone(), Value::Bool(true))
+                        } else {
+                            (key.clone(), permissive_twin(child))
+                        }
+                    })
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(permissive_twin).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn generate_defs(defs: &Value) -> Result<String> {
+        let codegen = json!({"$defs": defs});
+        let permissive = permissive_twin(&codegen);
+        generate(&codegen, &permissive)
+    }
+
+    /// An `enum` whose values are not all strings is refused, not quietly widened.
+    ///
+    /// `string_enum` returns `None` for `[1, 2]` and the walk then falls through to the plain
+    /// `type` mapping, which emitted `pub type X = i64` — a type that accepts `3`, which the
+    /// artifact rejects. Nothing in the keyword fence catches it, because `enum` *is* on the
+    /// allowlist; only the values are new. The protocol has no such enum today
+    /// (`z.enum`/`z.nativeEnum` over strings at every site), so this is a fence against a
+    /// future `z.literal(1)` rather than a live bug — and a fence is only worth having if it
+    /// stops the generator instead of guessing.
+    #[test]
+    fn a_non_string_enum_stops_the_generator() {
+        let error = generate_defs(&json!({"Probe": {"type": "integer", "enum": [1, 2]}}))
+            .expect_err("a numeric enum has no string-enum rendering");
+        assert!(error.contains("enum"), "{error}");
+        assert!(error.contains("[1,2]"), "the message must show the values: {error}");
+
+        // A mixed enum is the same case and must not be half-rendered either.
+        let error = generate_defs(&json!({"Probe": {"enum": ["a", 2]}}))
+            .expect_err("a mixed enum is not a string enum");
+        assert!(error.contains("enum"), "{error}");
+
+        // The all-string case still works, or the fence has been set too wide.
+        let ok = generate_defs(&json!({"Probe": {"type": "string", "enum": ["a", "b"]}}))
+            .expect("a string enum is the supported case");
+        assert!(ok.contains("pub enum Probe"), "{ok}");
+    }
+
+    /// A `const` that is not a string is refused rather than rendered as `String`.
+    ///
+    /// `type_of` returned `"String"` for *any* `const`, so `{"const": 1}` produced a `String`
+    /// field that cannot hold the one value the artifact permits, and `{"const": null}` the
+    /// same. Unlike the enum case this is not merely loose, it is the wrong type: a peer's
+    /// legitimate message would fail to deserialise.
+    #[test]
+    fn a_non_string_const_stops_the_generator() {
+        for probe in [json!({"const": 1}), json!({"const": null}), json!({"const": true})] {
+            let error = generate_defs(&json!({"Probe": probe.clone()}))
+                .expect_err("only a string const has a rendering here");
+            assert!(error.contains("const"), "{probe}: {error}");
+        }
+
+        // Including the case where `type` says what it is: `const` is consulted before `type`,
+        // so a declared integer const rendered as `String` too.
+        let error = generate_defs(&json!({"Probe": {"type": "integer", "const": 7}}))
+            .expect_err("a typed integer const is still not a string");
+        assert!(error.contains("const"), "{error}");
+
+        let ok = generate_defs(&json!({"Probe": {"type": "string", "const": "x"}}))
+            .expect("a string const is the supported case");
+        assert!(ok.contains("pub type Probe = String;"), "{ok}");
+    }
+
+    /// Two union arms may not produce the same Rust enum variant name.
+    ///
+    /// [`Generator::insert`] catches a collision between two *declarations*, which covers two
+    /// inline arms (their struct types collide too). It does not see the enum's variant list,
+    /// and a `$ref` arm's variant is the target's own ident while an inline arm's is just the
+    /// pascalised literal — so a union mixing `{"$ref": "#/$defs/Ab"}` with an inline arm
+    /// tagged `ab` emitted `enum { Ab(Ab), Ab(ProbeAb) }`: two same-named variants, distinct
+    /// types, no error, and a `generated.rs` that does not compile. The freshness gate cannot
+    /// help, because the file it compares against is the broken one.
+    #[test]
+    fn two_union_arms_may_not_share_a_variant_name() {
+        let arm = |literal: &str| {
+            json!({
+                "type": "object", "additionalProperties": false, "required": ["kind"],
+                "properties": {"kind": {"type": "string", "const": literal}},
+            })
+        };
+        let error = generate_defs(&json!({
+            "Ab": arm("a.b"),
+            "Probe": {"anyOf": [{"$ref": "#/$defs/Ab"}, arm("ab")]},
+        }))
+        .expect_err("`Ab` and pascal(\"ab\") are the same identifier");
+        assert!(error.contains("Ab"), "{error}");
+        assert!(error.contains("variant"), "{error}");
+
+        // Distinct names still generate, or the check has been set too wide.
+        let ok = generate_defs(&json!({
+            "Ab": arm("a.b"),
+            "Probe": {"anyOf": [{"$ref": "#/$defs/Ab"}, arm("cd")]},
+        }))
+        .expect("distinct variant names are fine");
+        assert!(ok.contains("Ab(Ab),"), "{ok}");
+        assert!(ok.contains("Cd(ProbeCd),"), "{ok}");
+    }
+
+    /// A nested `anyOf` stops the generator, and says why.
+    ///
+    /// The limitation is real and deliberate, not an oversight: flattening
+    /// `anyOf: [anyOf: [A, B], C]` into a three-arm dispatch assumes the inner arms are mutually
+    /// exclusive with the outer one, which `anyOf` (unlike `oneOf`) does not promise. This test
+    /// pins the boundary so it is documented behaviour rather than a puzzling message, and so
+    /// that a future decision to support it has something to change.
+    #[test]
+    fn a_nested_any_of_is_refused_by_name() {
+        let arm = |literal: &str| {
+            json!({
+                "type": "object", "additionalProperties": false, "required": ["kind"],
+                "properties": {"kind": {"type": "string", "const": literal}},
+            })
+        };
+        let error = generate_defs(&json!({
+            "A": arm("a"), "B": arm("b"), "C": arm("c"),
+            "Probe": {"anyOf": [
+                {"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]},
+                {"$ref": "#/$defs/C"},
+            ]},
+        }))
+        .expect_err("the generator does not flatten a nested anyOf");
+        assert!(error.contains("anyOf"), "{error}");
+        assert!(error.contains("flatten"), "the message must name the cause: {error}");
     }
 
     #[test]
