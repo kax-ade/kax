@@ -322,6 +322,10 @@ That directly contradicts the additive-compatibility rule this whole migration r
 
 Two smaller consequences: **no documentation travels** (`.describe()` count is 0, so the artifact carries no `description` — the JSDoc that constitutes the real spec stays in TypeScript), and **`format` assertion is off by default in 2020-12** for both ajv and the Go validator, so `Timestamp`'s `date-time` is not enforced unless the vocabulary is opted into.
 
+**The residual gap is asymmetric, and that is the safe direction.** Measured during implementation: the permissive artifact accepts some inputs zod rejects — `startedAt: "hello"` passes the artifact (unenforced `format`) and fails zod; `.default()` values are annotations no validator applies; and zod *removes* unknown keys where the artifact merely tolerates them, so a Go peer round-tripping a message echoes back fields a TypeScript peer would have dropped. What the fences guarantee is the opposite direction: **nothing zod accepts is rejected by the artifact.** A second implementation is therefore never more permissive than the protocol on the constraints that carry security weight, but it is not yet a complete substitute for zod, and the conformance corpus — not the schema — is what closes the remainder.
+
+One trap worth recording because it inverts the obvious reading: an implementer who validates a legacy `{class: "human-started"}` row against the *permissive* artifact sees it **accepted** (`additionalProperties: true` waves the key through) and may conclude no pre-decode transform is needed — then silently reports `dead` for a live session. Only the codegen artifact rejects it. The corpus now asserts that divergence rather than describing it.
+
 ### 7.6 Go-side toolchain
 
 **Validator: `santhosh-tekuri/jsonschema/v6`.** 2020-12 is its default dialect and `if`/`then`/`else` is part of the required applicator vocabulary it claims full test-suite compliance against. Two caveats to configure: `format` and `contentEncoding` assertions are disabled by default (§7.5), and its extension API can register a real `discriminator` keyword — worth doing rather than letting the validator try 48 branches.
