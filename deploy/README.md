@@ -636,8 +636,14 @@ Create/evolve the Prisma migration against the compose Postgres:
 
 ```
 docker compose up -d postgres
-DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre \
-  pnpm --filter cadre-relay exec prisma migrate dev --name <name>
+# Author migrations against a DISPOSABLE database, never `cadre`. `migrate dev` diffs the
+# schema and can offer to reset, and `cadre` is the database the dev relay is using — a
+# reset there costs your account, workspace and machine auth keys. Route through the
+# `prisma` script rather than `exec prisma`: it refuses destructive subcommands against a
+# database whose name does not mark it disposable. (`migrate deploy` is forward-only and
+# is not gated, so the boot path is unaffected.)
+DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_test \
+  pnpm --filter cadre-relay prisma migrate dev --name <name>
 ```
 
 Commit the generated `packages/relay/prisma/migrations/`. The relay applies
