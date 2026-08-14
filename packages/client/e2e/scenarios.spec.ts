@@ -294,15 +294,101 @@ test("a long prompt is clamped, expands in place, and keeps its side", async ({ 
   expect(expanded!.height).toBeGreaterThan(collapsed!.height);
   // Same right gutter - the "keeps its side" half of the name.
   expect(expanded!.x + expanded!.width).toBeCloseTo(collapsed!.x + collapsed!.width, 0);
-  // TODO(#38): and the same measure - which the product currently fails on a machine whose fonts
-  // make the two states resolve `max-w-[min(75ch,80%)]` differently. `ch` is font-relative and the
-  // preview is plain text while the expanded prompt is markdown, so the cap is computed twice; on
-  // the windows-latest runner that is 525 collapsed against 588 expanded, i.e. the bubble widens
-  // 63px to the left as it opens. Parked rather than deleted: the assertion is right and the
-  // behaviour is wrong, so it goes back in with the fix rather than being rewritten to pass.
-  // Everything else here still gates - the clamp, the single toggle, the reveal, the extra height
-  // and the gutter above.
-  // expect(expanded!.width).toBeCloseTo(collapsed!.width, 0);
+  // And the same measure. Parked behind a `TODO(#38)` while the bubble's cap was `75ch`, because
+  // `ch` is a glyph-metric unit and the transcript was still swapping in its webfont: the
+  // collapsed box was measured against the fallback face and the expanded one against
+  // `Hanken Grotesk`, which on the windows-latest runner read 525 against 588. Restored with the
+  // fix rather than rewritten to pass, because the assertion was right and the product was wrong.
+  // The width no longer depends on *when* it is read; the test below is what holds that.
+  expect(expanded!.width).toBeCloseTo(collapsed!.width, 0);
+});
+
+/**
+ * The measure does not move when the webfonts land.
+ *
+ * The cause of #38, fenced where it cannot hide. The failure above only reproduced when the
+ * collapsed bubble happened to be measured before the font swap, which is a race: on a warm cache
+ * the assertion passes with the bug fully present, which is exactly how `max-w-[min(75ch,80%)]`
+ * survived review. So this holds the font files until the transcript has been measured once, then
+ * releases them and measures the same element again. `ch` fails it by 63px every run; a measure
+ * that does not read glyph metrics cannot.
+ *
+ * Every bubble is checked, not only the prompt under test: `MEASURE` is one shared constant, so a
+ * regression reaching the agent's side alone would still be the same bug.
+ */
+test("the transcript's measure survives the webfont swap", async ({ page }) => {
+  let released = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = () => {
+      released = true;
+      resolve();
+    };
+  });
+  // Held, not delayed by a timer: a slow runner would outlast any delay worth waiting for, and the
+  // test would then pass without ever having seen the fallback face - green for the wrong reason.
+  await page.route(/\.(?:woff2?|ttf)(?:\?.*)?$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+
+  await gotoScenario(page, "long-prompt-clamped");
+  const viewport = page.getByLabel("transcript");
+  const bubble = viewport.locator("[data-turn=user]").filter({ hasText: "we should only show the files" });
+  /**
+   * The caps, and a reference `75ch` beside them.
+   *
+   * The `ch` probe is what stops this passing vacuously. "The width did not change" is only worth
+   * asserting if the typographic ground under it *did*, and a font that 404s leaves
+   * `document.fonts.status` at `loaded` with every metric still the fallback's - so the probe is
+   * the evidence that the swap actually happened, and the caps are the claim.
+   */
+  const measure = () =>
+    page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.cssText = "position:absolute;visibility:hidden;width:75ch";
+      const bubble = document.querySelector<HTMLElement>("[data-turn=user]")!;
+      bubble.append(probe);
+      const ch75 = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        status: document.fonts.status,
+        ch75,
+        caps: [...document.querySelectorAll<HTMLElement>("[data-turn]")].map(
+          (el) => getComputedStyle(el).maxWidth,
+        ),
+      };
+    });
+
+  try {
+    await expect(bubble).toBeVisible();
+    const fallback = await measure();
+    // The precondition, asserted rather than assumed: if the page ever stops loading a webfont
+    // after first paint this test is measuring nothing, and it should say so instead of passing.
+    expect(fallback.status).toBe("loading");
+    const before = (await bubble.boundingBox())!.width;
+
+    release();
+    await page.evaluate(() => document.fonts.ready);
+    const loaded = await measure();
+    const after = (await bubble.boundingBox())!.width;
+
+    // The ground moved: `75ch` is 525px in the fallback face and 588px in Hanken Grotesk. If this
+    // ever stops being true the test below has nothing left to prove and should be re-derived
+    // rather than trusted.
+    expect(loaded.ch75).not.toBeCloseTo(fallback.ch75, 0);
+
+    // The measure did not. Spelled out rather than only compared to itself: a `max-w-[...]` that
+    // Tailwind stopped emitting would compute to `none` in both states and compare equal.
+    expect(after).toBeCloseTo(before, 0);
+    expect(loaded.caps).toEqual(fallback.caps);
+    expect(new Set(loaded.caps)).toEqual(new Set(["min(588px, 80%)"]));
+  } finally {
+    // Idempotent, and unconditional: a failure above would otherwise leave the route holding a
+    // font request while Playwright's own failure screenshot waits on `document.fonts.ready`, and
+    // the deadlock would be reported as a timeout instead of as the assertion that broke.
+    if (!released) release();
+  }
 });
 
 test("archived session renders decrypted transcript", async ({ page }) => {
