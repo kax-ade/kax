@@ -91,7 +91,25 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-      minio: { condition: service_healthy }
+      # Waiting on `minio-bucket-init` rather than on `minio` itself, and the difference
+      # is not pedantry (issue #25). The relay validates its bucket exactly once, at
+      # boot - one HeadBucket in packages/relay/src/server.ts - and on failure logs it,
+      # sets `archive = undefined` and serves the rest of its life with archival off.
+      # Waiting only for minio to be *healthy* therefore raced `minio-bucket-init`, which
+      # is what actually creates the bucket: lose that race and the stack comes up
+      # entirely green, with transcript archival silently disabled until somebody
+      # restarts the relay. This edge covers minio too, since bucket-init waits for it.
+      #
+      # It does not make object storage mandatory: bucket-init exits 0 when no S3_* is
+      # configured, so a deployment that runs without archives still starts. What the
+      # relay hard-depends on is the *bucket being decided*, not the bucket existing.
+      #
+      # Nor is it a one-time flag that a stale exited container could satisfy for ever:
+      # compose *runs* the dependency again on each `up` and waits for the new exit.
+      # Measured - `docker compose up -d <dependent>` twice, and again after a `stop`,
+      # restarted the one-shot every time (its StartedAt moved). So `docker compose up -d
+      # relay` after `mc mb` was undone re-provisions before the relay looks.
+      minio-bucket-init: { condition: service_completed_successfully }
     restart: unless-stopped
     # `node -e` rather than curl: node:22-alpine ships neither curl nor wget, and adding a
     # package to the runtime image to ask one question of localhost is the wrong trade.
@@ -147,7 +165,34 @@ services:
     restart: unless-stopped
 
   minio:
-    image: minio/minio:RELEASE.2025-06-01T00-00-00Z
+    # Pinned to an exact release rather than a floating `latest`, and the pin is checked
+    # by CI rather than trusted (issue #25).
+    #
+    # This line used to read RELEASE.2025-06-01T00-00-00Z - an all-zeros timestamp no
+    # MinIO release has ever carried. Nothing caught it because nothing in CI ever ran
+    # this file, and the blast radius was the whole stack rather than archives alone:
+    # `relay` waits on minio, so `docker compose up` could not start the relay at all.
+    #
+    # The trade that pin lost is worth stating, because the same trade is being taken
+    # again here. An exact tag is reproducible - two hosts brought up a month apart run
+    # the same object store - but it rots in silence, since nothing about a compose file
+    # notices that a tag stopped existing (or never did). A floating tag mostly does not
+    # rot (it can still be deleted or repointed - `latest` is a mutable pointer, not a
+    # guarantee) but it never reproduces: the deployment changes underneath you on a
+    # `docker compose pull`, which for the component holding transcript archives is the
+    # worse failure. So: exact pin kept, and the rot answered where it belongs -
+    # `.github/workflows/relay-image.yml` now brings this file up on every change under
+    # deploy/, so a dead tag fails in CI in about a minute instead of in someone's first
+    # deployment.
+    #
+    # `minio/minio` and `minio/mc` version independently and their newest releases carry
+    # different timestamps (verified from a GitHub runner; Docker Hub is not reachable
+    # from the dev machine). One string cannot be correct for both - which is likely how
+    # a placeholder got written into both lines. Bump them separately.
+    #
+    # A `-cpuv1` variant of each tag exists for hosts older than x86-64-v2; the default
+    # image requires that instruction set.
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID}
@@ -164,15 +209,39 @@ services:
       retries: 12
 
   minio-bucket-init:
-    image: minio/mc:RELEASE.2025-06-01T00-00-00Z
+    # A different timestamp from the minio image above on purpose: `mc` has its own
+    # release cadence, so the two are looked up and bumped separately. See the note
+    # there for why both are exact pins.
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
     depends_on:
       minio: { condition: service_healthy }
-    entrypoint: >
-      sh -c "
-      mc alias set local http://minio:9000 ${S3_ACCESS_KEY_ID} ${S3_SECRET_ACCESS_KEY} &&
-      mc mb --ignore-existing local/${S3_BUCKET:-cadre-archives} &&
-      mc anonymous set none local/${S3_BUCKET:-cadre-archives}
-      "
+    # Credentials arrive as environment variables and the script reads them with `$$`
+    # (compose's escape for a literal `$`), rather than being interpolated into the
+    # command text. Compose splits a string command shell-style, so a secret containing
+    # a space or a quote used to break the command apart - `openssl rand -base64` output
+    # is one paste away from that. Exec form plus env vars removes the whole class.
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      # No `:-cadre-archives` default, matching the relay: archive storage is all three
+      # variables or none of them, so defaulting the bucket here would provision storage
+      # for a relay that has already refused to use it.
+      S3_BUCKET: ${S3_BUCKET}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        # Running without archive storage is a supported deployment, so this exits 0
+        # rather than failing - which is what lets `relay` depend on this service
+        # completing without making object storage mandatory. See its depends_on.
+        if [ -z "$$S3_ACCESS_KEY_ID" ] || [ -z "$$S3_SECRET_ACCESS_KEY" ] || [ -z "$$S3_BUCKET" ]; then
+          echo "archive storage is not configured (S3_* unset); no bucket to provision"
+          exit 0
+        fi
+        mc alias set local http://minio:9000 "$$S3_ACCESS_KEY_ID" "$$S3_SECRET_ACCESS_KEY"
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+        mc anonymous set none "local/$$S3_BUCKET"
     restart: "no"
 
 volumes:

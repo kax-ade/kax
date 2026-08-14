@@ -54,10 +54,19 @@ services:
     environment:
       S3_BUCKET: ${S3_BUCKET:-cadre-archives}
 
-  # Superseded by the minio image above, which provisions the bucket itself.
-  # (minio/mc cannot be pulled here either.)
+  # Still superseded by the minio image above, which provisions the bucket in its own
+  # entrypoint (minio/mc cannot be pulled from this daemon either) - but it can no longer
+  # be profiled out. The relay now waits for this service to complete before it validates
+  # its bucket, and compose rejects a depends_on that points at an inactive profile
+  # ("service relay depends on undefined service minio-bucket-init"), so the ordering
+  # edge has to stay satisfiable here. Reusing the dev minio image keeps that free: it is
+  # already being built for the service above, so this pulls nothing and exits 0 at once.
   minio-bucket-init:
-    profiles: ["never"]
+    build:
+      context: ..
+      dockerfile: deploy/minio.dev.Dockerfile
+    image: cadre-minio-dev
+    entrypoint: ["true"]
 
   # coturn is Phase 4 signaling only and binds host networking + a wide UDP range;
   # not needed to exercise the relay API from the desktop app.
