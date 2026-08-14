@@ -49,19 +49,32 @@ fn executable() -> Option<PathBuf> {
     Some(path)
 }
 
-/// Skips with a message rather than passing silently. A live test that quietly succeeds because it
-/// did nothing is worse than one that is obviously not running.
+/// Fails rather than passing when the binary was not supplied.
+///
+/// These tests are `#[ignore]`d, so nothing reaches this macro by accident: reaching it means
+/// someone ran `--ignored` or `--include-ignored` and therefore *asked* for a live run. Printing
+/// `SKIPPED` and returning still reports `ok`, which is the failure mode this repository has been
+/// bitten by before — a green line for a test that verified nothing. Not running is a failure to
+/// run, not a pass, so it is reported as one.
+///
+/// `CADRE_CLAUDE_LIVE=skip` is the escape hatch for a deliberate "run everything ignored except
+/// the ones that need a vendor binary" sweep. It has to be *asked for*, which is the whole point:
+/// the quiet path is the one that fails.
 macro_rules! require_binary {
     () => {
         match executable() {
             Some(path) => path,
-            None => {
+            None if std::env::var("CADRE_CLAUDE_LIVE").as_deref() == Ok("skip") => {
                 eprintln!(
-                    "SKIPPED: set CADRE_CLAUDE_PATH to the `claude` executable to run the live \
-                     protocol tests. Nothing was verified against a real binary."
+                    "SKIPPED by CADRE_CLAUDE_LIVE=skip. Nothing was verified against a real binary."
                 );
                 return;
             }
+            None => panic!(
+                "live protocol tests were requested but CADRE_CLAUDE_PATH is unset, so nothing \
+                 would be verified against a real binary. Set it to the `claude` executable, or \
+                 set CADRE_CLAUDE_LIVE=skip to opt out deliberately."
+            ),
         }
     };
 }
