@@ -43,6 +43,17 @@ jobs:
           node-version: '22'
           cache: pnpm
 
+      # `@cadre/protocol`'s test script runs a Go conformance runner after
+      # vitest, so `pnpm test` now needs a toolchain. Pinned rather than left to
+      # whatever Go the runner image preinstalls: that runner exists to show the
+      # emitted JSON Schema artifact travels to a second language, and a claim
+      # about portability should not be measured on a version that changes under
+      # us. go.mod declares 1.21 as a floor; this is what development uses.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: packages/protocol/go/go.sum
+
       - name: Install
         run: pnpm install --frozen-lockfile
 
