@@ -30,10 +30,13 @@ test("a renderer that dies is reported with its exit code", async ({ page, conte
   await expect.poll(mine, { timeout: 15_000 }).toBeDefined();
   const crash = mine()!;
   expect(crash.status).toBe("crashed");
-  // 0x80000003, STATUS_BREAKPOINT: `Page.crash` traps. The value matters less than the fact that a
+  // `Page.crash` traps, and the two platforms spell that trap differently: Windows reports the
+  // NTSTATUS 0x80000003 (STATUS_BREAKPOINT), POSIX reports 128 + SIGTRAP. Pinned to the running
+  // platform rather than to either constant, because the value matters less than the fact that a
   // real exit code arrives at all - that is the field #66 needs and Playwright's error does not
-  // carry.
-  expect(crash.errorCode >>> 0).toBe(0x8000_0003);
+  // carry. This spec was written while the job ran on windows-latest and went red the moment #78
+  // moved it to ubuntu-latest, where the same crash arrives as 133.
+  expect(crash.errorCode >>> 0).toBe(process.platform === "win32" ? 0x8000_0003 : 128 + 5);
   expect(crash.freeMemoryMb).toBeGreaterThan(0);
   expect(Date.parse(crash.at)).not.toBeNaN();
 });
