@@ -826,11 +826,18 @@ export const ArchiveChunkEntry = z.object({
 });
 export type ArchiveChunkEntry = z.infer<typeof ArchiveChunkEntry>;
 
+// One exported const per branch, as every other discriminated union here declares them:
+// an anonymous object literal inline in the union emits as an inline JSON Schema object,
+// which a struct generator has no name to give. See schema/unions.test.ts.
+export const ArchiveUnwrapOwner = z.object({ kind: z.literal("owner"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() });
+export const ArchiveUnwrapGrant = z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() });
+/** Opened with the reconstructed org recovery secret (mechanism C). */
+export const ArchiveUnwrapOrg = z.object({ kind: z.literal("org"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() });
+
 export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("owner"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
-  z.object({ kind: z.literal("grant"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
-  /** Opened with the reconstructed org recovery secret (mechanism C). */
-  z.object({ kind: z.literal("org"), boxed: z.string(), nonce: z.string(), senderPublicKey: z.string(), keyId: z.number() }),
+  ArchiveUnwrapOwner,
+  ArchiveUnwrapGrant,
+  ArchiveUnwrapOrg,
 ]);
 export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
 

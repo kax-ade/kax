@@ -359,96 +359,105 @@
         "failed"
       ]
     },
+    "ArchiveUnwrapGrant": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "grant"
+        },
+        "boxed": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "senderPublicKey": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "boxed",
+        "nonce",
+        "senderPublicKey",
+        "keyId"
+      ],
+      "additionalProperties": false
+    },
     "ArchiveUnwrapMaterial": {
       "anyOf": [
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "owner"
-            },
-            "boxed": {
-              "type": "string"
-            },
-            "nonce": {
-              "type": "string"
-            },
-            "senderPublicKey": {
-              "type": "string"
-            },
-            "keyId": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "kind",
-            "boxed",
-            "nonce",
-            "senderPublicKey",
-            "keyId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/ArchiveUnwrapOwner"
         },
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "grant"
-            },
-            "boxed": {
-              "type": "string"
-            },
-            "nonce": {
-              "type": "string"
-            },
-            "senderPublicKey": {
-              "type": "string"
-            },
-            "keyId": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "kind",
-            "boxed",
-            "nonce",
-            "senderPublicKey",
-            "keyId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/ArchiveUnwrapGrant"
         },
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "org"
-            },
-            "boxed": {
-              "type": "string"
-            },
-            "nonce": {
-              "type": "string"
-            },
-            "senderPublicKey": {
-              "type": "string"
-            },
-            "keyId": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "kind",
-            "boxed",
-            "nonce",
-            "senderPublicKey",
-            "keyId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/ArchiveUnwrapOrg"
         }
       ]
+    },
+    "ArchiveUnwrapOrg": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "org"
+        },
+        "boxed": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "senderPublicKey": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "boxed",
+        "nonce",
+        "senderPublicKey",
+        "keyId"
+      ],
+      "additionalProperties": false
+    },
+    "ArchiveUnwrapOwner": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "owner"
+        },
+        "boxed": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "senderPublicKey": {
+          "type": "string"
+        },
+        "keyId": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "boxed",
+        "nonce",
+        "senderPublicKey",
+        "keyId"
+      ],
+      "additionalProperties": false
     },
     "ArchiveVendorSchema": {
       "type": "string",
@@ -5591,63 +5600,72 @@
     "SpawnTarget": {
       "anyOf": [
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "worktree.new"
-            },
-            "projectId": {
-              "$ref": "#/$defs/ProjectId"
-            },
-            "ref": {
-              "type": "string"
-            },
-            "base": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "projectId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/SpawnTargetWorktreeNew"
         },
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "worktree.existing"
-            },
-            "worktreeId": {
-              "$ref": "#/$defs/WorktreeId"
-            }
-          },
-          "required": [
-            "kind",
-            "worktreeId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/SpawnTargetWorktreeExisting"
         },
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "project"
-            },
-            "projectId": {
-              "$ref": "#/$defs/ProjectId"
-            }
-          },
-          "required": [
-            "kind",
-            "projectId"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/SpawnTargetProject"
         }
       ]
+    },
+    "SpawnTargetProject": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "project"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "kind",
+        "projectId"
+      ],
+      "additionalProperties": false
+    },
+    "SpawnTargetWorktreeExisting": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "worktree.existing"
+        },
+        "worktreeId": {
+          "$ref": "#/$defs/WorktreeId"
+        }
+      },
+      "required": [
+        "kind",
+        "worktreeId"
+      ],
+      "additionalProperties": false
+    },
+    "SpawnTargetWorktreeNew": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "worktree.new"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "projectId"
+      ],
+      "additionalProperties": false
     },
     "TerminalId": {
       "type": "string",

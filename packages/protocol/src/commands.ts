@@ -24,10 +24,17 @@ import {
   WorktreeId,
 } from "./primitives.js";
 
+// One exported const per branch, as every other discriminated union here declares them:
+// an anonymous object literal inline in the union emits as an inline JSON Schema object,
+// which a struct generator has no name to give. See schema/unions.test.ts.
+export const SpawnTargetWorktreeNew = z.object({ kind: z.literal("worktree.new"), projectId: ProjectId, ref: z.string().optional(), base: z.string().optional() });
+export const SpawnTargetWorktreeExisting = z.object({ kind: z.literal("worktree.existing"), worktreeId: WorktreeId });
+export const SpawnTargetProject = z.object({ kind: z.literal("project"), projectId: ProjectId });
+
 export const SpawnTarget = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("worktree.new"), projectId: ProjectId, ref: z.string().optional(), base: z.string().optional() }),
-  z.object({ kind: z.literal("worktree.existing"), worktreeId: WorktreeId }),
-  z.object({ kind: z.literal("project"), projectId: ProjectId }),
+  SpawnTargetWorktreeNew,
+  SpawnTargetWorktreeExisting,
+  SpawnTargetProject,
 ]);
 export type SpawnTargetMsg = z.infer<typeof SpawnTarget>;
 
