@@ -207,12 +207,16 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
       onClick={() => onSelect(mode)}
       className={
         active
-          ? "rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
+          // A segmented control by fill: the selected mode takes the opaque `bg-muted` step and the
+          // rest sit on the translucent `bg-accent` wash, which is a wider gap than the ring plus
+          // `bg-background` gave (that pair was the same colour as the pane behind it, so the ring
+          // was the only thing saying "button").
+          ? "rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
           // `FOCUS_RING_ALWAYS`, not `focus:ring-2 focus:ring-ring`: Tailwind's ring is a
           // box-shadow, so it does not survive forced-colors mode, and `--ring` unmeasured is the
           // defect `theme/contrast.ts` exists to prevent. Plain `:focus` because the palette
           // switch is clicked, and a click on a `<button>` does not always set `:focus-visible`.
-          : `rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
+          : `rounded bg-accent px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
       }
     >
       {MARKDOWN_MODE_LABELS[mode]}
@@ -263,7 +267,7 @@ export function MarkdownDocument({
       data-markdown-pane=""
       data-markdown-mode={mode}
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-1.5">
         <span className="truncate font-mono text-xs text-muted-foreground">{name}</span>
         <div className="flex items-center gap-1" role="group" aria-label="Markdown view">
           <ModeButton mode="source" current={mode} onSelect={onSetMode} />

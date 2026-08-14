@@ -92,7 +92,7 @@ export function ShellPanelStrip({
   };
 
   return (
-    <div className="flex shrink-0 flex-col border-t border-border bg-card" data-testid="shell-panel">
+    <div className="flex shrink-0 flex-col bg-card" data-testid="shell-panel">
       <div className="flex items-center gap-1 px-2 py-1 text-xs">
         <button
           type="button"
@@ -150,12 +150,12 @@ export function ShellPanelStrip({
         renders no transcript, so without this a refused open is perfectly silent.
       */}
       {shellError !== undefined ? (
-        <p role="status" aria-label="terminal refused" className="border-t border-destructive/50 px-3 py-1 text-xs text-destructive">
+        <p role="status" aria-label="terminal refused" className="bg-destructive/10 px-3 py-1 text-xs text-destructive">
           {shellError}
         </p>
       ) : null}
       {open ? (
-        <div className="h-64 min-h-0 border-t border-border">
+        <div className="h-64 min-h-0">
           {active === undefined ? (
             <p className="p-3 text-xs text-muted-foreground">
               No terminals yet. &ldquo;New terminal&rdquo; opens a shell in this project&apos;s directory - a plain

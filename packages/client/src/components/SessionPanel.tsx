@@ -612,7 +612,7 @@ export function SessionPanel({
    * sentence explaining why there is nothing to switch to.
    */
   const viewBar = (onOpenView && viewKinds.length > 1) || terminalNote ? (
-    <div className="flex items-center gap-2 border-b border-border px-3 py-0.5 text-[10px]">
+    <div className="flex items-center gap-2 px-3 py-0.5 text-[10px]">
       {/*
         A switch with one entry is noise, not orientation: it offers no destination and says nothing
         the tab title does not. It appears when there is somewhere to go.
@@ -718,7 +718,7 @@ export function SessionPanel({
           <p
             role="note"
             aria-label="terminal mode"
-            className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+            className="px-3 py-1 text-xs text-muted-foreground"
           >
             {VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "The agent"} is running here
             in a terminal. Switching to it restarted the agent process and resumed this same
@@ -817,7 +817,7 @@ export function SessionPanel({
             would have preserved the error exactly where it was least visible.
           */
           aria-label="transcript granularity"
-          className="flex flex-wrap items-center gap-x-1.5 border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-1.5 px-3 py-1 text-xs text-muted-foreground"
         >
           {ptyActivity !== undefined ? (
             <span
@@ -863,7 +863,7 @@ export function SessionPanel({
         <div
           role="status"
           aria-label="viewers"
-          className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
         >
           <span>Viewing:</span>
           {viewers.map((v) => {
@@ -885,7 +885,10 @@ export function SessionPanel({
                 {amOwner && v.userId !== myUserId ? (
                   <select
                     aria-label={`role for ${v.name}`}
-                    className="rounded border border-border bg-background px-1 text-[10px]"
+                    // A field, so it fills the way `ui/input.tsx` does. `bg-background` would be the
+                    // pane's own colour in the workbench layout and the control would lose its shape
+                    // there while keeping it in buddy; the translucent accent works on both.
+                    className="rounded bg-accent px-1 text-[10px]"
                     value={role}
                     onChange={(e) =>
                       controller.grantRole(sessionId, v.userId, e.target.value as "owner" | "collaborator" | "observer")
@@ -918,7 +921,7 @@ export function SessionPanel({
             reader was waiting for.
           */
           tabIndex={-1}
-          className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
         >
           {holder ? (
             <span>
@@ -1049,7 +1052,7 @@ export function SessionPanel({
         */}
         <SendFailureNotice sessionId={sessionId} />
         {occupied && status === "running" ? (
-          <div className="m-2 rounded-md border border-border px-3 py-2">
+          <div className="m-2 rounded-md bg-accent px-3 py-2">
             <button
               type="button"
               className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"

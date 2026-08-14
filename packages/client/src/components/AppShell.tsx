@@ -324,24 +324,19 @@ export function AppShell() {
         first paint.
       */}
       <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
-        {/*
-          The rail as a card. Its own right border would draw a hairline *inside* the
-          rounded panel now that nothing is butted against it, so it is dropped here
-          rather than in `WorkspaceRail`, which is also used where that border is right.
-        */}
-        <div className="flex shrink-0 overflow-hidden rounded-lg [&>nav]:border-r-0">
+        {/* The rail as a card - fill and radius, like the two panels beside it. */}
+        <div className="flex shrink-0 overflow-hidden rounded-lg">
           <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
         </div>
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
         {/*
-          No ring. `--border` is the *text field* edge - `theme/contrast.ts` holds it to a 3:1
-          floor against both `bg` and `surface` ("the only edge a text field on the window has"),
-          which in the light palettes makes it #8f8f94: right for a 1px input outline, far too
-          heavy drawn all the way round a full-height panel, where it read as a black box.
-          Lightening the token was the wrong fix - it would take the affordance off every input in
-          the app to solve a problem only the panels have. So the panels stop using it instead and
-          separate the way the reference does, by fill: `bg-card` against the shell's `bg-background`,
-          with the 6px gap and the radius doing the rest.
+          No ring, and by now nothing in the app has one. `--border` is held to a 3:1 floor by
+          `theme/contrast.ts`, which in the light palettes makes it #8f8f94: readable as a 1px
+          hairline, far too heavy drawn all the way round a full-height panel, where it read as a
+          black box. Lightening the token would have traded one component's problem for every
+          other component's affordance, so the components stop using it instead and separate the
+          way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
+          6px gap and the radius doing the rest.
         */}
         <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />

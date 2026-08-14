@@ -163,8 +163,11 @@ export function PermissionPrompt({
       {...(pending ? { role: "alertdialog", "aria-labelledby": titleId, "aria-describedby": bodyId } : { role: "status" })}
       className="m-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm"
       style={{
-        backgroundColor: "color-mix(in srgb, var(--color-warn) 12%, transparent)",
-        border: "1px solid color-mix(in srgb, var(--color-warn) 35%, var(--border))",
+        // The warn ring is gone with every other ring; the wash goes 12% -> 18% to keep the same
+        // "this one is different" weight it had when an edge was doing half the work. Still
+        // translucent, so it tints whichever surface the prompt is rendered onto rather than
+        // covering it, and still nowhere near an opaque fill that would fight the text.
+        backgroundColor: "color-mix(in srgb, var(--color-warn) 18%, transparent)",
       }}
     >
       <span className="sr-only" id={titleId}>
@@ -204,7 +207,7 @@ export function PermissionPrompt({
             */}
             <button
               ref={denyButton}
-              className="rounded-md border border-border px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-md px-3 py-1 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               disabled={decided}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "deny"); }}
             >

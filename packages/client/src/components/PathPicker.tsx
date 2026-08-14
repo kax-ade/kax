@@ -129,7 +129,7 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
             announced to assistive tech and then not honoured, which is worse than the plain grouping
             these buttons actually are.
           */}
-          <div className="max-h-[40vh] min-h-[10rem] overflow-auto rounded border border-border" role="group" aria-label="directory entries">
+          <div className="max-h-[40vh] min-h-[10rem] overflow-auto rounded bg-accent" role="group" aria-label="directory entries">
             {/*
               Which of the three reasons there is nothing to show. An empty box was indistinguishable
               between "still listing", "this folder holds nothing" and "everything in it is a dotfile

@@ -474,7 +474,7 @@ export function TerminalView({
         <p
           role="status"
           aria-label="terminal truncated"
-          className="border-b border-border px-3 py-1 text-xs text-muted-foreground"
+          className="px-3 py-1 text-xs text-muted-foreground"
         >
           Earlier output was dropped - this screen starts from what the daemon still held.
         </p>
@@ -486,7 +486,7 @@ export function TerminalView({
       */}
       <SendFailureNotice
         sessionId={sessionId}
-        className="border-b border-destructive/50 px-3 py-1.5 text-xs"
+        className="bg-destructive/10 px-3 py-1.5 text-xs"
       />
       <div
         ref={frameRef}
@@ -568,7 +568,7 @@ export function TerminalView({
       */}
       {ready ? <TerminalFocusHint id={hintId} tabMovesFocus={tabMovesFocus} /> : null}
       {noTerminal && onOpenChat ? (
-        <p className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+        <p className="px-3 py-1.5 text-xs text-muted-foreground">
           Switching it to a terminal restarts the agent, and is offered on the transcript, or{" "}
           <button type="button" className="underline hover:text-foreground" onClick={onOpenChat}>
             open the transcript

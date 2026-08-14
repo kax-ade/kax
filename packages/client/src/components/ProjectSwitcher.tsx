@@ -98,7 +98,7 @@ export function ProjectSwitcher() {
   const canCreateWorkspace = org !== undefined;
 
   return (
-    <div className="border-b border-border p-2">
+    <div className="p-2">
       <div className="flex min-w-0 items-center gap-1">
         <DropdownMenu>
           {/* Open whenever there is anything in it. It used to be disabled on an empty project list;
@@ -108,7 +108,7 @@ export function ProjectSwitcher() {
             ref={triggerRef}
             aria-label="active project"
             disabled={entries.length === 0 && addTarget.kind === "none" && !canCreateWorkspace}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
           >
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium">{active?.name ?? "No project"}</span>
@@ -205,7 +205,7 @@ export function ProjectSwitcher() {
 function UnregisteredBadge({ entry }: { entry: ProjectEntry }) {
   if (entry.kind === "registered") return null;
   return (
-    <span className="shrink-0 rounded border border-dashed border-border px-1 text-[9px] uppercase tracking-wide text-muted-foreground">
+    <span className="shrink-0 rounded bg-accent px-1 text-[9px] uppercase tracking-wide text-muted-foreground">
       {entry.kind === "none" ? "no path" : "unregistered"}
     </span>
   );

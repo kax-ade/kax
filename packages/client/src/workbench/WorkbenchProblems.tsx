@@ -40,7 +40,10 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
     <div
       role="alert"
       data-workbench-problem={problem.what}
-      className="pointer-events-auto flex w-full max-w-xl flex-col gap-2 rounded-md border border-destructive/40 bg-card p-3 shadow-lg"
+      // The destructive edge becomes a destructive tint *in* the card fill rather than a
+      // `bg-destructive/10` layer: this card floats over the editor, so a translucent fill would
+      // let code show through an alert. Mixing into `--card` keeps it opaque and still reads red.
+      className="pointer-events-auto flex w-full max-w-xl flex-col gap-2 rounded-md bg-[color-mix(in_srgb,var(--destructive)_10%,var(--card))] p-3 shadow-lg"
     >
       <p className="text-sm font-medium text-foreground">{problem.what}</p>
       {/* The reason, verbatim - the same rule the root ErrorBoundary follows. */}
@@ -53,7 +56,7 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
         */}
         <button
           type="button"
-          className="h-control rounded-md border border-border px-3 text-sm hover:bg-accent"
+          className="h-control rounded-md bg-accent px-3 text-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]"
           onClick={() => clearWorkbenchProblem(problem.id)}
         >
           Dismiss
@@ -62,7 +65,7 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
           <button
             type="button"
             data-workbench-problem-reload
-            className="h-control rounded-md border border-border px-3 text-sm hover:bg-accent"
+            className="h-control rounded-md bg-accent px-3 text-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]"
             onClick={() => window.location.reload()}
           >
             Reload

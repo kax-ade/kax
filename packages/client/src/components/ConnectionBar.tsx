@@ -47,7 +47,7 @@ export function ConnectionBar() {
   const transportLabel = transportMode?.mode === "p2p" ? "P2P" : transportMode?.mode === "relay" ? "Relay" : "Direct";
 
   return (
-    <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
+    <div className="flex items-center gap-2 bg-card px-3 py-2">
       <span className="font-display text-base font-semibold tracking-tight">Gear Cadre</span>
       {/* `role="status"`: the connection changes on its own, and it decides whether anything else in
           the app can do anything at all. The dot stays decorative - the word beside it is the cue,
@@ -87,7 +87,7 @@ export function ConnectionBar() {
         </span>
       ) : null}
       {connection === "connected" && transportMode ? (
-        <span aria-label="transport" className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+        <span aria-label="transport" className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground">
           <span>{transportLabel}</span>
           {transportMode.relayOnly === true ? <span className="text-[10px]">relay-only</span> : null}
         </span>

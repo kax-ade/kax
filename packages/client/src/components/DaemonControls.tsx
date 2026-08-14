@@ -87,7 +87,7 @@ function LogTail({ lines }: { lines: string[] }): ReactElement {
     // tail longer than the box scrolls without ever ending on a half-clipped line.
     <pre
       aria-label="daemon log tail"
-      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground"
+      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground"
     >
       {lines.join("\n")}
     </pre>
@@ -202,7 +202,7 @@ export function LocalDaemonSettings(): ReactElement | null {
   const stoppable = canOfferStop(status);
 
   return (
-    <section aria-label="local daemon" className="flex flex-col gap-2 rounded-md border border-border p-3">
+    <section aria-label="local daemon" className="flex flex-col gap-2 rounded-md bg-card p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">Local daemon</span>
         {daemon.paths?.isDev === true ? (

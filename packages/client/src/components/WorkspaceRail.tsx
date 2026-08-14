@@ -38,13 +38,13 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const hasRelayAccount = relayAccounts.length > 0;
 
   return (
-    <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center border-r border-border bg-card py-2 text-xs">
+    <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
       {/* Sidebar sections first: what the column beside the rail shows is the thing a person
           reaches for most, and it is not tied to which account or context is active. */}
       <div className="flex w-full flex-col items-center gap-1">
         {TOGGLEABLE_VIEWS.map((view) => <SectionToggle key={view.id} view={view} />)}
       </div>
-      <div className="my-2 h-px w-8 bg-border" />
+      <div className="my-1.5 h-px w-8 bg-accent" />
 
       {platform.hasLocalDaemon ? (
         <RailButton
@@ -56,7 +56,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         </RailButton>
       ) : null}
 
-      {platform.hasLocalDaemon ? <div className="my-2 h-px w-8 bg-border" /> : null}
+      {platform.hasLocalDaemon ? <div className="my-1.5 h-px w-8 bg-accent" /> : null}
 
       <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto">
         {relayAccounts.map((account) => (
@@ -74,7 +74,10 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           <button
             type="button"
             aria-label="add workspace"
-            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+            // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
+            // `hover:bg-accent` on top of `bg-accent` is the same colour twice and the button would
+            // stop acknowledging the pointer. Same 14% step the outline button variant takes.
+            className="relative flex h-9 w-9 items-center justify-center rounded-full bg-accent text-muted-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-foreground"
             onClick={() => setAddOpen((open) => !open)}
           >
             <Plus className="h-4 w-4" aria-hidden />
@@ -94,13 +97,13 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
             type="button"
             aria-label="sign in"
             title="Sign in to a relay"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => setLoginOpen(true)}
           >
             <LogIn className="h-4 w-4" aria-hidden />
           </button>
         )}
-        <div className="my-2 h-px w-8 bg-border" />
+        <div className="my-1.5 h-px w-8 bg-accent" />
         <button
           type="button"
           aria-label="open settings"
@@ -138,7 +141,10 @@ function SectionToggle({ view }: { view: ToggleableView }) {
       title={view.label}
       className={cn(
         "flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground",
-        visible && "bg-accent text-foreground",
+        // The shown state rests on the same wash the hover uses, so it needs its own, heavier
+        // hover - `twMerge` keeps the later `hover:bg-*` - or the pointer stops being acknowledged
+        // on exactly the button a person is most likely to aim at. Same 14% step as `ui/button.tsx`.
+        visible && "bg-accent text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]",
       )}
       onClick={() => {
         setSidebarSection(view.id, !visible);
@@ -205,8 +211,12 @@ function RailButton({
         aria-label={ariaLabel}
         aria-current={active}
         className={cn(
-          "flex h-10 w-10 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
-          active && "bg-accent text-foreground ring-1 ring-primary",
+          "flex h-10 w-10 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+          // No ring: the selected workspace is already marked twice over - the primary bar to its
+          // left, drawn above, and the fill - and a third marker was the one outline left on a
+          // shell that separates by fill everywhere else. The heavier hover is for the same reason
+          // as `SectionToggle`: the resting fill *is* `accent`, so `hover:bg-accent` would be dead.
+          active && "bg-accent text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]",
         )}
         onClick={onClick}
       >

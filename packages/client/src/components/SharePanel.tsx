@@ -61,7 +61,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
         <p className="text-destructive">Could not load the shares for this machine: {error}</p>
         <button
           type="button"
-          className="rounded-md border border-border px-2 py-0.5 hover:bg-accent"
+          className="rounded-md px-2 py-0.5 hover:bg-accent"
           onClick={() => {
             setError(undefined);
             void reload();
@@ -75,7 +75,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
   if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading...</p>;
 
   return (
-    <div className="ml-4 flex flex-col gap-1 border-l border-border py-1 pl-2">
+    <div className="ml-4 flex flex-col gap-1 py-1 pl-2">
       {shares.map((s) => (
         <span key={s.userId} className="text-xs text-muted-foreground">
           {s.displayName} - {s.role}
@@ -94,7 +94,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
           <label className="text-xs text-muted-foreground">
             share with
             <select
-              className="ml-1 rounded-md border border-border bg-background px-1 py-0.5 text-xs"
+              className="ml-1 rounded-md bg-accent px-1 py-0.5 text-xs"
               value={userId}
               onChange={(event) => setUserId(event.target.value)}
             >
@@ -108,7 +108,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
           <label className="text-xs text-muted-foreground">
             role
             <select
-              className="ml-1 rounded-md border border-border bg-background px-1 py-0.5 text-xs"
+              className="ml-1 rounded-md bg-accent px-1 py-0.5 text-xs"
               value={role}
               onChange={(event) => setRole(event.target.value as ShareRole)}
             >
