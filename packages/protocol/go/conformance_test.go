@@ -210,8 +210,8 @@ func schemaFor(t *testing.T, c *jsonschema.Compiler, cache map[string]*jsonschem
 
 // TestEveryDefCompiles is the Go counterpart of schema/compile.test.ts.
 //
-// The vector corpus reaches five of the 273 `$defs`, so on its own it would say nothing
-// about whether the other 268 are consumable at all. Compiling each one individually is what
+// The vector corpus reaches five of the 279 `$defs`, so on its own it would say nothing
+// about whether the other 274 are consumable at all. Compiling each one individually is what
 // proves the intra-artifact `$ref` graph resolves for a second-language consumer — the
 // property a Go struct generator depends on, and the one an unresolvable `$ref` in an
 // unreferenced `$def` would break while every vector still passed.
