@@ -1,0 +1,8 @@
+# Shell scripts are checked out with LF everywhere, overriding core.autocrlf.
+#
+# These run on a Linux deployment host - and, for deploy/backup.sh's helper container,
+# inside a container. A CRLF checkout makes the shebang line `#!/usr/bin/env bash\r`,
+# which fails with the famously unhelpful `bad interpreter: no such file or directory`.
+# The repository blob is already LF (autocrlf converts on commit); this is about what a
+# Windows working copy gets, since a bind mount hands that copy straight to Linux.
+*.sh text eol=lf
