@@ -1,0 +1,1276 @@
+//! The generator behind [`crate::generated`].
+//!
+//! # Why a generator in the crate rather than hand-written types
+//!
+//! 279 `$defs` is past the point where hand-writing is a defensible choice: the failure mode of
+//! a hand-written port is not "it does not compile", it is "one optional field out of 1100 is
+//! required, nobody notices for a year, and a peer's legitimate message is refused". A
+//! generator makes that class of drift impossible to introduce silently, and
+//! `tests/generated_fresh.rs` makes it impossible to introduce *by editing the output*.
+//!
+//! # Why not `typify`, `schemafy`, or another off-the-shelf crate
+//!
+//! Two reasons, both about this artifact specifically rather than about those crates' quality.
+//! First, the unknown-key policy: the whole point of committing *two* artifacts is that the
+//! permissive one records which objects zod treats as `.strict()` (exactly two) and the closed
+//! one records which it treats as `.passthrough()` (exactly one). A generator that reads one
+//! document cannot see that distinction, and would have to pick one policy for all 222 object
+//! types — either breaking forward compatibility or losing `deny_unknown_fields` where the
+//! protocol demands it. This generator reads *both* and derives the three-way policy; see
+//! [`UnknownPolicy`].
+//!
+//! Second, `anyOf` dispatch. The artifact's 12 unions emit as `anyOf` with no `discriminator`
+//! and no `oneOf`, so the obvious mapping is `#[serde(untagged)]` — and `untagged` is
+//! *measurably wrong* here. Its arms are tried in order and the first that deserializes wins;
+//! with unknown keys ignored (which is the policy for 219 of the 222 objects) a
+//! `session.detach` frame deserializes cleanly as `SessionAttach`, whose only extra field is
+//! optional. On the 48-arm `ClientCommand` that is a mis-dispatch waiting to happen, which is
+//! why `schema/README.md` tells consumers to dispatch on the discriminant field instead. This
+//! generator emits exactly that: a hand-rolled `Deserialize` that reads the discriminant once
+//! and matches it, with the arm literals taken from the artifact.
+//!
+//! # The keyword allowlist is the fence
+//!
+//! [`STRUCTURAL_KEYWORDS`] and [`ANNOTATION_KEYWORDS`] together are a closed list, and any
+//! other keyword appearing anywhere in the artifact **stops the generator**. That is the point:
+//! an `allOf`, a `oneOf`, a `dependentRequired` or a `prefixItems` landing in a future emitter
+//! release would otherwise be dropped in silence, and the generated types would describe a
+//! protocol that no longer exists while every test stayed green.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use serde_json::{Map, Value};
+
+/// Keywords that change the *shape* of a value, and so change the generated type.
+const STRUCTURAL_KEYWORDS: &[&str] = &[
+    "$ref",
+    "additionalProperties",
+    "anyOf",
+    "const",
+    "enum",
+    "items",
+    "not",
+    "properties",
+    "required",
+    "type",
+];
+
+/// Keywords that constrain or annotate a value without changing its shape.
+///
+/// The generator ignores these *deliberately*, and the crate documentation says so in one
+/// place rather than repeating "this is not enforced" at 194 field sites: they are enforced by
+/// validating against the artifact and by nothing in the type system. `if`/`then`/`else` are
+/// here for the same reason and are the sharpest case — they carry the four cross-field
+/// refinements, which no Rust type can express either; the generator surfaces their
+/// `$comment` in the emitted doc comment so the gap is visible at the type, not only here.
+const ANNOTATION_KEYWORDS: &[&str] = &[
+    "$comment",
+    "default",
+    "description",
+    "else",
+    "exclusiveMaximum",
+    "exclusiveMinimum",
+    "format",
+    "if",
+    "maxItems",
+    "maxLength",
+    "maximum",
+    "minItems",
+    "minLength",
+    "minimum",
+    "multipleOf",
+    "pattern",
+    "then",
+    "title",
+    "uniqueItems",
+];
+
+/// Rust's keywords, including the reserved-but-unused ones.
+///
+/// `r#` handles all of these except `crate`, `self`, `Self` and `super`, which cannot be raw
+/// identifiers at all; none of them is a property name in this artifact today, and
+/// [`field_ident`] fails loudly rather than emitting something that will not compile if one
+/// ever is.
+const RUST_KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in",
+    "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// Raw identifiers cannot rescue these four.
+const UNRESCUABLE_KEYWORDS: &[&str] = &["crate", "self", "Self", "super"];
+
+/// What a peer's unknown key means for one object type — the three-way split zod makes and
+/// serde also makes, recovered from the *pair* of artifacts.
+///
+/// | permissive | codegen | zod | serde |
+/// |---|---|---|---|
+/// | `false` | `false` | `.strict()` | `#[serde(deny_unknown_fields)]` |
+/// | `true` | `false` | `.strip()` (the default) | serde's default: ignore, and drop on round-trip |
+/// | `true` | `true` | `.passthrough()` | `#[serde(flatten)]` into a map |
+///
+/// Neither artifact alone can tell you this. The permissive variant reports `false` only for
+/// genuine `z.strictObject`s (2 of 222), and the codegen variant reports `true` only for
+/// genuine `z.passthrough()`s (1 of 222) — so the policy is the *intersection*, and a
+/// generator reading one file has to guess. Guessing `deny_unknown_fields` everywhere is the
+/// expensive guess: it re-inverts the forward compatibility the permissive artifact exists to
+/// preserve, and a Rust peer would reject every message from a newer TypeScript peer.
+///
+/// The `Strip` row is the interesting one, because serde's default is a *closer* match to zod
+/// than Go's is. zod does not merely tolerate an unknown key, it removes it; a `map[string]any`
+/// round-trip in Go echoes it back out (`schema/README.md` gap 4). Deserializing into one of
+/// these structs drops it, exactly as zod does, and `tests/conformance.rs` measures that on the
+/// one schema whose corpus vectors assert absence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownPolicy {
+    /// `z.strictObject` — reject the message.
+    Strict,
+    /// zod's default — accept, and drop the key.
+    Strip,
+    /// `z.passthrough()` — accept, and carry the key through untouched.
+    Passthrough,
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Generate the contents of `src/generated.rs` from the two committed artifacts.
+///
+/// # Errors
+///
+/// Returns a message describing the first construct the generator refuses to guess at: an
+/// unknown keyword, a union with no usable discriminant, a name collision, a property named
+/// after one of the four unrescuable Rust keywords, or a structural difference between the two
+/// artifacts. Every one of these is a case where emitting *something* would be worse than
+/// emitting nothing, because the something would compile.
+pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
+    let codegen_defs = defs_of(codegen, CODEGEN_LABEL)?;
+    let permissive_defs = defs_of(permissive, PERMISSIVE_LABEL)?;
+
+    let codegen_names: BTreeSet<&str> = codegen_defs.keys().map(String::as_str).collect();
+    let permissive_names: BTreeSet<&str> = permissive_defs.keys().map(String::as_str).collect();
+    if codegen_names != permissive_names {
+        return Err(format!(
+            "the two artifacts declare different $defs: only in codegen {:?}, only in permissive {:?}",
+            codegen_names.difference(&permissive_names).collect::<Vec<_>>(),
+            permissive_names.difference(&codegen_names).collect::<Vec<_>>(),
+        ));
+    }
+
+    let mut generator = Generator {
+        codegen: codegen_defs,
+        permissive: permissive_defs,
+        decls: BTreeMap::new(),
+        defaults: BTreeMap::new(),
+    };
+
+    // The fence runs over the whole document first, so an unknown keyword stops the generator
+    // wherever it is rather than only where a type happens to be needed.
+    for name in &codegen_names {
+        check_keywords_deep(&codegen_defs[*name], name)?;
+    }
+    for name in &codegen_names {
+        generator.emit_def(name)?;
+    }
+    Ok(generator.render())
+}
+
+const CODEGEN_LABEL: &str = "protocol.codegen.schema.json";
+const PERMISSIVE_LABEL: &str = "protocol.schema.json";
+
+fn defs_of<'a>(artifact: &'a Value, label: &str) -> Result<&'a Map<String, Value>> {
+    artifact
+        .get("$defs")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{label} has no $defs object"))
+}
+
+struct Generator<'a> {
+    codegen: &'a Map<String, Value>,
+    permissive: &'a Map<String, Value>,
+    /// Declaration text keyed by type name. A `BTreeMap` rather than a `Vec` for two reasons:
+    /// output order is then the name order rather than the order the walk happened to reach
+    /// things (so adding a `$def` cannot churn the whole file), and a synthetic name colliding
+    /// with a real one is caught at insert instead of producing two `pub struct Foo`s.
+    decls: BTreeMap<String, String>,
+    /// `fn` name -> rendered default function.
+    defaults: BTreeMap<String, String>,
+}
+
+impl Generator<'_> {
+    fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str(HEADER);
+        for decl in self.decls.values() {
+            out.push_str(decl);
+            out.push('\n');
+        }
+        if !self.defaults.is_empty() {
+            out.push_str(DEFAULTS_HEADER);
+            for body in self.defaults.values() {
+                out.push_str(body);
+                out.push('\n');
+            }
+            out.push_str("#[cfg(test)]\nmod default_selfcheck {\n");
+            out.push_str(SELFCHECK_DOC);
+            out.push_str("    #[test]\n    fn every_default_parses_as_its_field_type() {\n");
+            for name in self.defaults.keys() {
+                let _ = writeln!(out, "        let _ = super::{name}();");
+            }
+            out.push_str("    }\n}\n");
+        }
+        out
+    }
+
+    fn insert(&mut self, name: &str, decl: String) -> Result<()> {
+        if let Some(existing) = self.decls.get(name) {
+            if *existing == decl {
+                return Ok(());
+            }
+            return Err(format!(
+                "two different types would both be called `{name}`; the synthetic-name scheme \
+                 collided with a real $def name"
+            ));
+        }
+        self.decls.insert(name.to_owned(), decl);
+        Ok(())
+    }
+
+    fn emit_def(&mut self, name: &str) -> Result<()> {
+        let codegen = &self.codegen[name];
+        let permissive = &self.permissive[name];
+        lockstep(codegen, permissive, name)?;
+        let ident = type_ident(name)?;
+        let doc = format!("/// `#/$defs/{name}`\n{}", refinement_note(codegen));
+
+        // A `$def` is a named declaration when its schema needs one — an object with
+        // properties, a string enum, a discriminated union — and a plain alias otherwise. The
+        // alias arm is not a shortcut: `pub type MachineId = String` is the honest rendering of
+        // `z.string().min(1)`, because the bound lives in the artifact and a newtype here would
+        // imply the type checks something it does not.
+        let decl = self.declaration(codegen, permissive, &ident, &doc, name)?;
+        self.insert(&ident, decl)
+    }
+
+    /// The named declaration for one schema, or an alias to whatever [`Self::type_of`] makes of
+    /// it.
+    fn declaration(
+        &mut self,
+        codegen: &Value,
+        permissive: &Value,
+        ident: &str,
+        doc: &str,
+        path: &str,
+    ) -> Result<String> {
+        check_keywords(codegen, path)?;
+        if let Some(values) = string_enum(codegen) {
+            return render_enum(ident, doc, &values);
+        }
+        if codegen.get("properties").is_some() {
+            return self.render_struct(codegen, permissive, ident, doc, path);
+        }
+        if let Some(arms) = codegen.get("anyOf").and_then(Value::as_array) {
+            if let Some(union) = self.union_arms(arms, permissive, ident, path)? {
+                return render_union(ident, doc, &union, path);
+            }
+        }
+        let ty = self.type_of(codegen, permissive, ident, path)?;
+        Ok(format!("{doc}pub type {ident} = {ty};\n"))
+    }
+
+    /// The Rust type for a schema node, registering any named type it needs along the way.
+    ///
+    /// `hint` is the name a synthetic type gets: the parent type's name with the property (or
+    /// the arm's discriminant literal) appended, so `AuthVerifyResponse.principal` becomes
+    /// `AuthVerifyResponsePrincipal`. Derived from the artifact's own structure, so it is
+    /// stable under everything except a rename in the protocol itself.
+    fn type_of(
+        &mut self,
+        codegen: &Value,
+        permissive: &Value,
+        hint: &str,
+        path: &str,
+    ) -> Result<String> {
+        check_keywords(codegen, path)?;
+
+        if let Some(reference) = codegen.get("$ref") {
+            let target = reference
+                .as_str()
+                .and_then(|r| r.strip_prefix("#/$defs/"))
+                .ok_or_else(|| {
+                    format!("{path}: only intra-artifact `#/$defs/...` refs are supported, got {reference}")
+                })?;
+            if !self.codegen.contains_key(target) {
+                return Err(format!("{path}: $ref to a $def that does not exist: {target}"));
+            }
+            return type_ident(target);
+        }
+
+        if let Some(arms) = codegen.get("anyOf").and_then(Value::as_array) {
+            return self.anyof_type(arms, permissive, hint, path);
+        }
+
+        if string_enum(codegen).is_some() {
+            let values = string_enum(codegen).expect("checked");
+            let decl = render_enum(hint, &format!("/// `{path}`\n"), &values)?;
+            self.insert(hint, decl)?;
+            return Ok(hint.to_owned());
+        }
+
+        // A `const` is a string literal the validator pins and the type does not. Rendering it
+        // as a unit type would make the field unconstructible from a peer's message; rendering
+        // it as `String` keeps the round-trip exact and leaves the pinning where every other
+        // constraint already lives. The literal is re-exported as an associated const so a
+        // caller building a message does not have to copy it out of the schema by hand.
+        if codegen.get("const").is_some() {
+            return Ok("String".to_owned());
+        }
+
+        let Some(ty) = codegen.get("type") else {
+            // `{}` — `z.unknown()`. Two sites: `SessionEvent.event.data` and
+            // `VcsDescriptor.config`.
+            if codegen.as_object().is_some_and(Map::is_empty) {
+                return Ok("serde_json::Value".to_owned());
+            }
+            return Err(format!("{path}: schema has neither `type`, `$ref` nor `anyOf`"));
+        };
+
+        let ty = ty
+            .as_str()
+            .ok_or_else(|| format!("{path}: `type` is not a string ({ty}); nullable unions are \
+                                    stripped before this point, so an array here is new"))?;
+        match ty {
+            "string" => Ok("String".to_owned()),
+            "integer" => Ok("i64".to_owned()),
+            "number" => Ok("f64".to_owned()),
+            "boolean" => Ok("bool".to_owned()),
+            "null" => Ok("()".to_owned()),
+            "array" => {
+                let items = codegen
+                    .get("items")
+                    .ok_or_else(|| format!("{path}: array without `items`"))?;
+                let permissive_items = permissive.get("items").unwrap_or(&Value::Null);
+                let inner =
+                    self.type_of(items, permissive_items, &format!("{hint}Item"), &format!("{path}[]"))?;
+                Ok(format!("Vec<{inner}>"))
+            }
+            "object" => self.object_type(codegen, permissive, hint, path),
+            other => Err(format!("{path}: unsupported `type`: {other}")),
+        }
+    }
+
+    fn object_type(
+        &mut self,
+        codegen: &Value,
+        permissive: &Value,
+        hint: &str,
+        path: &str,
+    ) -> Result<String> {
+        if codegen.get("properties").is_some() {
+            let decl = self.render_struct(codegen, permissive, hint, &format!("/// `{path}`\n"), path)?;
+            self.insert(hint, decl)?;
+            return Ok(hint.to_owned());
+        }
+        // `z.record(V)`: `additionalProperties` is the value schema rather than a boolean.
+        match codegen.get("additionalProperties") {
+            Some(Value::Object(_)) => {
+                let value_schema = &codegen["additionalProperties"];
+                let permissive_value = permissive.get("additionalProperties").unwrap_or(&Value::Null);
+                let inner = self.type_of(
+                    value_schema,
+                    permissive_value,
+                    &format!("{hint}Value"),
+                    &format!("{path}{{}}"),
+                )?;
+                // `BTreeMap`, not `HashMap`: `serde_json`'s own `Map` is a `BTreeMap` unless
+                // the `preserve_order` feature is on, so this keeps a round-tripped record in
+                // the same key order the validator saw.
+                Ok(format!("std::collections::BTreeMap<String, {inner}>"))
+            }
+            _ => Ok("serde_json::Map<String, serde_json::Value>".to_owned()),
+        }
+    }
+
+    fn anyof_type(
+        &mut self,
+        arms: &[Value],
+        permissive: &Value,
+        hint: &str,
+        path: &str,
+    ) -> Result<String> {
+        let permissive_arms = permissive.get("anyOf").and_then(Value::as_array);
+        let live = live_arms(arms);
+        match live.as_slice() {
+            [] => Err(format!("{path}: anyOf with no inhabited arm")),
+            [(index, only)] => {
+                let permissive_arm = permissive_arms.and_then(|a| a.get(*index)).unwrap_or(&Value::Null);
+                self.type_of(only, permissive_arm, hint, path)
+            }
+            _ => {
+                if let Some((index, inner)) = nullable_arm(&live) {
+                    let permissive_arm = permissive_arms.and_then(|a| a.get(index)).unwrap_or(&Value::Null);
+                    let ty = self.type_of(inner, permissive_arm, hint, path)?;
+                    return Ok(format!("Option<{ty}>"));
+                }
+                let union = self
+                    .union_arms(arms, permissive, hint, path)?
+                    .ok_or_else(|| format!("{path}: anyOf is neither nullable nor discriminated"))?;
+                let decl = render_union(hint, &format!("/// `{path}`\n"), &union, path)?;
+                self.insert(hint, decl)?;
+                Ok(hint.to_owned())
+            }
+        }
+    }
+
+    fn render_struct(
+        &mut self,
+        codegen: &Value,
+        permissive: &Value,
+        ident: &str,
+        doc: &str,
+        path: &str,
+    ) -> Result<String> {
+        let policy = unknown_policy(codegen, permissive, path)?;
+        let properties = codegen["properties"]
+            .as_object()
+            .ok_or_else(|| format!("{path}: `properties` is not an object"))?;
+        let permissive_properties = permissive
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{path}: the permissive artifact has no `properties` here"))?;
+        let required: BTreeSet<&str> = codegen
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+
+        let mut body = String::new();
+        let mut consts = String::new();
+        for (property, schema) in properties {
+            let permissive_schema = permissive_properties
+                .get(property)
+                .ok_or_else(|| format!("{path}.{property}: missing from the permissive artifact"))?;
+            let field = self.render_field(
+                schema,
+                permissive_schema,
+                property,
+                required.contains(property.as_str()),
+                ident,
+                &format!("{path}.{property}"),
+            )?;
+            body.push_str(&field);
+            if let Some(literal) = schema.get("const").and_then(Value::as_str) {
+                let _ = writeln!(
+                    consts,
+                    "    /// The value the artifact pins `{property}` to.\n    pub const {}: &'static str = {literal:?};",
+                    const_ident(property)
+                );
+            }
+        }
+
+        let mut out = String::new();
+        out.push_str(doc);
+        out.push_str(&policy_doc(policy));
+        out.push_str("#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]\n");
+        if policy == UnknownPolicy::Strict {
+            out.push_str("#[serde(deny_unknown_fields)]\n");
+        }
+        let _ = writeln!(out, "pub struct {ident} {{");
+        out.push_str(&body);
+        if policy == UnknownPolicy::Passthrough {
+            out.push_str(PASSTHROUGH_FIELD);
+        }
+        out.push_str("}\n");
+        if !consts.is_empty() {
+            let _ = writeln!(out, "\nimpl {ident} {{\n{consts}}}");
+        }
+        Ok(out)
+    }
+
+    fn render_field(
+        &mut self,
+        codegen: &Value,
+        permissive: &Value,
+        property: &str,
+        required: bool,
+        parent: &str,
+        path: &str,
+    ) -> Result<String> {
+        let (stripped, nullable) = strip_null(codegen);
+        let (permissive_stripped, _) = strip_null(permissive);
+        let hint = format!("{parent}{}", pascal(property));
+        let ty = self.type_of(&stripped, &permissive_stripped, &hint, path)?;
+
+        let mut attrs = Vec::new();
+        let ident = field_ident(property)?;
+        if ident.trim_start_matches("r#") != property {
+            attrs.push(format!("rename = {property:?}"));
+        }
+
+        let declared;
+        if let Some(default) = codegen.get("default") {
+            // zod's `.default()` makes the field optional on the wire and present in the parse
+            // output, which is `#[serde(default = ...)]` exactly. The ordering trap in
+            // `schema/README.md` gap 1 is worth naming here: applying a default is the *last*
+            // step, after the legacy preprocess, because `state: "dead"` applied first makes
+            // `state` present and the migration then declines to run.
+            if required {
+                return Err(format!("{path}: has both a `default` and a place in `required`"));
+            }
+            if nullable {
+                return Err(format!("{path}: nullable with a `default` is not modelled"));
+            }
+            let function = default_fn_name(parent, property);
+            let literal = serde_json::to_string(default)
+                .map_err(|e| format!("{path}: default is not serialisable: {e}"))?;
+            self.defaults.insert(
+                function.clone(),
+                format!(
+                    "/// `{path}`'s `default` in the artifact: `{literal}`.\nfn {function}() -> {ty} {{\n    \
+                     serde_json::from_str({literal:?}).expect(\"artifact default parses as its own field type\")\n}}\n"
+                ),
+            );
+            attrs.push(format!("default = {function:?}"));
+            declared = ty;
+        } else if required && nullable {
+            // Present, and allowed to be `null`. Plain `Option<T>` will not do: serde treats a
+            // missing `Option` field as `None`, so the required-ness would evaporate. Measured,
+            // not assumed — `Option<T>` with no attribute accepts `{}`.
+            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::REQUIRED_NULLABLE));
+            declared = format!("Option<{ty}>");
+        } else if required {
+            declared = ty;
+        } else if nullable {
+            // `.nullable().optional()`, and the two layers are *not* redundant: zod keeps an
+            // explicit `null` as `null` in its output and an absent key absent, so a plain
+            // `Option<T>` would silently rewrite one into the other on the way back out. See
+            // [`crate::serde_support::nullable_optional`] — outer is presence, inner is nullness.
+            attrs.push("default".to_owned());
+            attrs.push("skip_serializing_if = \"Option::is_none\"".to_owned());
+            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::NULLABLE_OPTIONAL));
+            declared = format!("Option<Option<{ty}>>");
+        } else {
+            // Optional and not nullable. Note what this does *not* enforce: serde reads an
+            // explicit `"field": null` as `None`, while both the artifact and zod reject a
+            // present-but-null value for a non-nullable property. The type is therefore looser
+            // than the schema here — deliberately, and in the same way it is looser than
+            // `minLength`. Validation is what refuses that message; the type carries shape.
+            attrs.push("default".to_owned());
+            attrs.push("skip_serializing_if = \"Option::is_none\"".to_owned());
+            declared = format!("Option<{ty}>");
+        }
+
+        let mut out = String::new();
+        if let Some(format) = codegen.get("format").and_then(Value::as_str) {
+            // Named at the site because `format` is annotation-only in draft 2020-12 and no
+            // runner in this repository asserts it: this field is a `String` that nothing has
+            // checked is a `date-time`/`uri`/`email`. See README gap 3.
+            let _ = writeln!(out, "    /// `format: {format}` in the artifact — asserted by nobody.");
+        }
+        if !attrs.is_empty() {
+            let _ = writeln!(out, "    #[serde({})]", attrs.join(", "));
+        }
+        let _ = writeln!(out, "    pub {ident}: {declared},");
+        Ok(out)
+    }
+
+    /// Resolve an `anyOf` into dispatchable arms, or `None` when it is not a union of objects.
+    fn union_arms(
+        &mut self,
+        arms: &[Value],
+        permissive: &Value,
+        hint: &str,
+        path: &str,
+    ) -> Result<Option<Union>> {
+        let live = live_arms(arms);
+        if live.len() < 2 || nullable_arm(&live).is_some() {
+            return Ok(None);
+        }
+        let permissive_arms = permissive.get("anyOf").and_then(Value::as_array);
+
+        // Resolve each arm to the object schema that actually carries the discriminant, so a
+        // `$ref` arm and an inline arm are treated identically from here on.
+        let mut resolved = Vec::new();
+        for (index, arm) in &live {
+            let permissive_arm = permissive_arms.and_then(|a| a.get(*index)).unwrap_or(&Value::Null);
+            let (schema, permissive_schema) = match arm.get("$ref").and_then(Value::as_str) {
+                Some(reference) => {
+                    let target = reference.strip_prefix("#/$defs/").ok_or_else(|| {
+                        format!("{path}: union arm has a non-local $ref: {reference}")
+                    })?;
+                    let codegen = self
+                        .codegen
+                        .get(target)
+                        .ok_or_else(|| format!("{path}: union arm refs a missing $def: {target}"))?;
+                    (codegen, &self.permissive[target])
+                }
+                None => (*arm, permissive_arm),
+            };
+            resolved.push((*index, *arm, schema, permissive_schema));
+        }
+
+        let Some(discriminant) = discriminant_of(&resolved) else {
+            return Ok(None);
+        };
+
+        let mut variants = Vec::new();
+        let mut fallback = None;
+        let mut seen = BTreeSet::new();
+        for (index, arm, schema, permissive_schema) in resolved {
+            let literals = discriminant_literals(schema, &discriminant).unwrap_or_default();
+            for literal in &literals {
+                if !seen.insert(literal.clone()) {
+                    return Err(format!(
+                        "{path}: two arms both claim {discriminant}={literal:?}; dispatch would be ambiguous"
+                    ));
+                }
+            }
+            let (variant, ty) = if let Some(reference) = arm.get("$ref").and_then(Value::as_str) {
+                let target = reference.strip_prefix("#/$defs/").expect("checked above");
+                let ident = type_ident(target)?;
+                (ident.clone(), ident)
+            } else {
+                // An inline arm needs a name. Derived from every literal it accepts, joined
+                // — `McpServerConfig`'s second arm covers `sse` *and* `http`, and naming it
+                // after the first would hide the second from anyone reading the type.
+                let suffix = if literals.is_empty() {
+                    format!("Variant{}", index + 1)
+                } else {
+                    literals.iter().map(|literal| pascal(literal)).collect::<String>()
+                };
+                let ident = format!("{hint}{suffix}");
+                let decl = self.render_struct(
+                    arm,
+                    permissive_schema,
+                    &ident,
+                    &format!(
+                        "/// `{path}` arm {}, where `{discriminant}` is {}\n",
+                        index + 1,
+                        backticked(&literals)
+                    ),
+                    &format!("{path}|{}", index + 1),
+                )?;
+                self.insert(&ident, decl)?;
+                (suffix, ident)
+            };
+            let optional = !schema
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|r| r.iter().any(|v| v.as_str() == Some(discriminant.as_str())));
+            if optional {
+                if fallback.is_some() {
+                    return Err(format!(
+                        "{path}: two arms leave `{discriminant}` optional, so an untagged value \
+                         could be either"
+                    ));
+                }
+                fallback = Some(variant.clone());
+            }
+            variants.push(UnionArm { variant, ty, literals });
+        }
+        Ok(Some(Union { discriminant, variants, fallback }))
+    }
+}
+
+/// Emit the enum and the discriminant-reading `Deserialize` impl for one union.
+///
+/// A free function rather than a method: it needs nothing from the artifact, only the resolved
+/// [`Union`], which is what makes the dispatch table auditable against the schema in one place.
+fn render_union(ident: &str, doc: &str, union: &Union, path: &str) -> Result<String> {
+    let Union { discriminant, variants, fallback } = union;
+    let mut out = String::new();
+    out.push_str(doc);
+    let _ = write!(
+        out,
+        "///\n/// Dispatched on `{discriminant}`. `#[serde(untagged)]` would be the obvious\n\
+         /// mapping and is the wrong one: its arms are tried in order and unknown keys are\n\
+         /// ignored, so a narrower message deserialises as a wider sibling. The\n\
+         /// `Deserialize` impl below reads `{discriminant}` once and matches it.\n"
+    );
+    out.push_str("#[derive(Clone, Debug, PartialEq, serde::Serialize)]\n#[serde(untagged)]\n");
+    let _ = writeln!(out, "pub enum {ident} {{");
+    for arm in variants {
+        let _ = writeln!(out, "    /// `{discriminant}`: {}", backticked(&arm.literals));
+        let _ = writeln!(out, "    {}({}),", arm.variant, arm.ty);
+    }
+    out.push_str("}\n\n");
+
+    // `None` must mean *absent*, not "present and unreadable". `.and_then(as_str)` would fold
+    // `"type": null` and `"type": 7` into the same `None` as an omitted key, and where an arm
+    // leaves the discriminant optional (`McpServerConfig`'s `stdio`) that fold dispatches a value
+    // both schema arms reject straight into a struct that happily accepts it.
+    let _ = writeln!(
+        out,
+        "impl<'de> serde::Deserialize<'de> for {ident} {{\n    \
+         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n        \
+         use serde::de::Error as _;\n        \
+         let value = serde_json::Value::deserialize(deserializer)?;\n        \
+         let tag = match value.get({discriminant:?}) {{\n            \
+         None => None,\n            \
+         Some(serde_json::Value::String(tag)) => Some(tag.as_str()),\n            \
+         Some(other) => {{\n                \
+         return Err(D::Error::custom(format!(\n                    \
+         \"{ident}: `{discriminant}` must be a string, got {{other}}\"\n                \
+         )))\n            \
+         }}\n        \
+         }};\n        \
+         match tag {{"
+    );
+    for arm in variants {
+        let mut patterns: Vec<String> = Vec::new();
+        if !arm.literals.is_empty() {
+            // One nested or-pattern — `Some("sse" | "http")` — rather than two `Some(..)` arms,
+            // which is both what rustc prefers and shorter to read on the 48-arm unions.
+            let alternatives: Vec<String> =
+                arm.literals.iter().map(|literal| format!("{literal:?}")).collect();
+            patterns.push(format!("Some({})", alternatives.join(" | ")));
+        }
+        if fallback.as_deref() == Some(arm.variant.as_str()) {
+            patterns.push("None".to_owned());
+        }
+        if patterns.is_empty() {
+            return Err(format!("{path}: arm {} has no discriminant literal", arm.variant));
+        }
+        let _ = writeln!(
+            out,
+            "            {} => serde_json::from_value(value)\n                \
+             .map(Self::{})\n                .map_err(D::Error::custom),",
+            patterns.join(" | "),
+            arm.variant
+        );
+    }
+    let _ = writeln!(
+        out,
+        "            Some(other) => Err(D::Error::custom(format!(\n                \
+         \"{ident}: unknown `{discriminant}` {{other:?}}\"\n            ))),"
+    );
+    if fallback.is_none() {
+        let _ = writeln!(
+            out,
+            "            None => Err(D::Error::custom(\"{ident}: missing string `{discriminant}`\")),"
+        );
+    }
+    out.push_str("        }\n    }\n}\n");
+    Ok(out)
+}
+
+/// `["sse", "http"]` -> ``` `sse`, `http` ```.
+///
+/// Backticks rather than `{:?}`: a doc comment containing `"sse"` reads to rustdoc as a possible
+/// intra-doc link written with the wrong punctuation, and 115 of those warnings across the
+/// generated file would drown anything worth reading in a `clippy::pedantic` run.
+fn backticked(literals: &[String]) -> String {
+    literals
+        .iter()
+        .map(|literal| format!("`{literal}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct Union {
+    discriminant: String,
+    variants: Vec<UnionArm>,
+    /// The one arm, if any, whose discriminant is optional; it takes a value with no tag.
+    fallback: Option<String>,
+}
+
+struct UnionArm {
+    variant: String,
+    ty: String,
+    literals: Vec<String>,
+}
+
+/// Assert that the two artifacts differ *only* at `additionalProperties`.
+///
+/// Measured: they differ at exactly 226 sites and every one of them is
+/// `additionalProperties: true -> false`. That is the documented contract of the emitter
+/// (`schema/emit.ts` flips one option), and this generator depends on it — it reads structure
+/// from the codegen variant and policy from the permissive one, which is only sound if the
+/// structures are identical. If a future emitter change makes the two artifacts disagree about
+/// a `required` list or a property's type, this fails at the first differing pointer instead of
+/// producing types that describe one artifact and a policy that describes the other.
+fn lockstep(codegen: &Value, permissive: &Value, path: &str) -> Result<()> {
+    match (codegen, permissive) {
+        (Value::Object(c), Value::Object(p)) => {
+            let c_keys: BTreeSet<&str> = c.keys().map(String::as_str).collect();
+            let p_keys: BTreeSet<&str> = p.keys().map(String::as_str).collect();
+            if c_keys != p_keys {
+                return Err(format!(
+                    "{path}: the two artifacts have different keywords here: {c_keys:?} vs {p_keys:?}"
+                ));
+            }
+            for (key, c_value) in c {
+                let p_value = &p[key];
+                if key == "additionalProperties" {
+                    // The permitted difference, in the permitted direction only: the codegen
+                    // artifact closes what the permissive one leaves open, never the reverse.
+                    match (c_value, p_value) {
+                        (Value::Bool(false), Value::Bool(true | false))
+                        | (Value::Bool(true), Value::Bool(true)) => continue,
+                        (Value::Object(_), Value::Object(_)) => {}
+                        _ => {
+                            return Err(format!(
+                                "{path}.additionalProperties: unexpected pair codegen={c_value} \
+                                 permissive={p_value}"
+                            ))
+                        }
+                    }
+                }
+                lockstep(c_value, p_value, &format!("{path}/{key}"))?;
+            }
+            Ok(())
+        }
+        (Value::Array(c), Value::Array(p)) => {
+            if c.len() != p.len() {
+                return Err(format!("{path}: array length differs, {} vs {}", c.len(), p.len()));
+            }
+            for (index, (c_item, p_item)) in c.iter().zip(p).enumerate() {
+                lockstep(c_item, p_item, &format!("{path}/{index}"))?;
+            }
+            Ok(())
+        }
+        _ if codegen == permissive => Ok(()),
+        _ => Err(format!("{path}: the two artifacts differ: {codegen} vs {permissive}")),
+    }
+}
+
+/// Apply [`check_keywords`] to every schema node reachable from `schema`.
+///
+/// Necessary because the generator only *visits* the nodes it needs a type for, and three kinds
+/// of node it never visits still carry schema keywords: the `if`/`then`/`else` bodies of the four
+/// refinements, the `{"not": {}}` and `{"type": "null"}` arms it discards, and an inline union
+/// arm's own root. A `unevaluatedProperties` or `dependentSchemas` landing inside a `then` would
+/// otherwise sail past the fence the module documentation claims is closed.
+///
+/// The walk has to be schema-aware rather than a blind recursion: the keys under `properties` are
+/// *property names*, and a protocol field called `title` or `not` is not a keyword.
+fn check_keywords_deep(schema: &Value, path: &str) -> Result<()> {
+    let Some(object) = schema.as_object() else { return Ok(()) };
+    check_keywords(schema, path)?;
+    for (key, value) in object {
+        match key.as_str() {
+            "properties" => {
+                if let Some(properties) = value.as_object() {
+                    for (name, sub) in properties {
+                        check_keywords_deep(sub, &format!("{path}.{name}"))?;
+                    }
+                }
+            }
+            "anyOf" => {
+                if let Some(arms) = value.as_array() {
+                    for (index, arm) in arms.iter().enumerate() {
+                        check_keywords_deep(arm, &format!("{path}|{}", index + 1))?;
+                    }
+                }
+            }
+            // `additionalProperties` is a boolean at 234 sites and a value schema at 3; the
+            // boolean is not a schema node and `as_object` skips it.
+            "additionalProperties" | "items" | "if" | "then" | "else" | "not" => {
+                check_keywords_deep(value, &format!("{path}/{key}"))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_keywords(schema: &Value, path: &str) -> Result<()> {
+    let Some(object) = schema.as_object() else { return Ok(()) };
+    for key in object.keys() {
+        if !STRUCTURAL_KEYWORDS.contains(&key.as_str()) && !ANNOTATION_KEYWORDS.contains(&key.as_str())
+        {
+            return Err(format!(
+                "{path}: keyword `{key}` is not on the generator's allowlist. Adding it to \
+                 STRUCTURAL_KEYWORDS or ANNOTATION_KEYWORDS is a decision about whether it \
+                 changes the generated type; dropping it in silence is not."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Determine the unknown-key policy for one object node. See [`UnknownPolicy`].
+fn unknown_policy(codegen: &Value, permissive: &Value, path: &str) -> Result<UnknownPolicy> {
+    match (
+        codegen.get("additionalProperties"),
+        permissive.get("additionalProperties"),
+    ) {
+        (Some(Value::Bool(false)), Some(Value::Bool(false))) => Ok(UnknownPolicy::Strict),
+        (Some(Value::Bool(false)), Some(Value::Bool(true))) => Ok(UnknownPolicy::Strip),
+        (Some(Value::Bool(true)), Some(Value::Bool(true))) => Ok(UnknownPolicy::Passthrough),
+        (codegen_value, permissive_value) => Err(format!(
+            "{path}: cannot read an unknown-key policy from codegen={codegen_value:?} \
+             permissive={permissive_value:?}"
+        )),
+    }
+}
+
+fn policy_doc(policy: UnknownPolicy) -> String {
+    match policy {
+        UnknownPolicy::Strict => {
+            "///\n/// Unknown keys are **rejected** (`z.strictObject`, `additionalProperties: false`\n\
+             /// in both artifacts).\n"
+        }
+        UnknownPolicy::Strip => {
+            "///\n/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.\n"
+        }
+        UnknownPolicy::Passthrough => {
+            "///\n/// Unknown keys are accepted and **kept** (`z.passthrough()`); see `extra`.\n"
+        }
+    }
+    .to_owned()
+}
+
+/// Arms that can match something, paired with their index in the original `anyOf`.
+///
+/// `{"not": {}}` is `zod-to-json-schema`'s rendering of an arm that accepts nothing — it is
+/// what a top-level `.optional()` leaves behind, as on `MachineCapabilitiesField`. Keeping it
+/// would produce a `()` variant nothing can ever deserialise into.
+fn live_arms(arms: &[Value]) -> Vec<(usize, &Value)> {
+    arms.iter()
+        .enumerate()
+        .filter(|(_, arm)| {
+            !matches!(arm.get("not"), Some(Value::Object(o)) if o.is_empty())
+        })
+        .collect()
+}
+
+/// `[X, {"type": "null"}]` — the shape zod's `.nullable()` emits.
+fn nullable_arm<'a>(live: &[(usize, &'a Value)]) -> Option<(usize, &'a Value)> {
+    if live.len() != 2 {
+        return None;
+    }
+    let is_null = |arm: &Value| arm.get("type").and_then(Value::as_str) == Some("null");
+    match (is_null(live[0].1), is_null(live[1].1)) {
+        (false, true) => Some(live[0]),
+        (true, false) => Some(live[1]),
+        _ => None,
+    }
+}
+
+/// Split `.nullable()` off a property schema, in both spellings the emitter uses.
+fn strip_null(schema: &Value) -> (Value, bool) {
+    if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
+        let live = live_arms(arms);
+        if let Some((_, inner)) = nullable_arm(&live) {
+            return (inner.clone(), true);
+        }
+    }
+    // `{"type": ["string", "null"]}` — five sites, all `z.string().nullable()` on a schema with
+    // no other keyword to hang an `anyOf` off.
+    if let Some(types) = schema.get("type").and_then(Value::as_array) {
+        let names: Vec<&str> = types.iter().filter_map(Value::as_str).collect();
+        if names.len() == 2 && names.contains(&"null") {
+            let other = names.iter().find(|n| **n != "null").expect("checked");
+            let mut rest = schema.as_object().cloned().unwrap_or_default();
+            rest.insert("type".to_owned(), Value::String((*other).to_owned()));
+            return (Value::Object(rest), true);
+        }
+    }
+    (schema.clone(), false)
+}
+
+fn string_enum(schema: &Value) -> Option<Vec<String>> {
+    let values = schema.get("enum")?.as_array()?;
+    values
+        .iter()
+        .map(|v| v.as_str().map(ToOwned::to_owned))
+        .collect::<Option<Vec<_>>>()
+}
+
+/// The discriminant field for a union: one that every arm pins to a literal.
+///
+/// `type`, `kind` and `status` are tried in that order because they are the three the protocol
+/// actually uses (`schema/README.md`), and only then anything else — a union whose arms happen
+/// to share two constant fields must not have its dispatch key decided by map ordering.
+fn discriminant_of(arms: &[(usize, &Value, &Value, &Value)]) -> Option<String> {
+    let mut common: Option<BTreeSet<String>> = None;
+    for (_, _, schema, _) in arms {
+        let fields: BTreeSet<String> = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|properties| {
+                properties
+                    .iter()
+                    .filter(|(_, s)| {
+                        s.get("const").and_then(Value::as_str).is_some() || string_enum(s).is_some()
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        common = Some(match common {
+            None => fields,
+            Some(previous) => previous.intersection(&fields).cloned().collect(),
+        });
+    }
+    let common = common?;
+    for preferred in ["type", "kind", "status"] {
+        if common.contains(preferred) {
+            return Some(preferred.to_owned());
+        }
+    }
+    common.into_iter().next()
+}
+
+fn discriminant_literals(schema: &Value, discriminant: &str) -> Option<Vec<String>> {
+    let property = schema.get("properties")?.get(discriminant)?;
+    if let Some(literal) = property.get("const").and_then(Value::as_str) {
+        return Some(vec![literal.to_owned()]);
+    }
+    string_enum(property)
+}
+
+/// The `$comment` the emitter splices in alongside a cross-field refinement, surfaced on the
+/// generated type. There is no way to express these four rules in Rust's type system either, so
+/// the least this crate can do is say where the rule lives.
+fn refinement_note(schema: &Value) -> String {
+    match schema.get("$comment").and_then(Value::as_str) {
+        Some(comment) => format!(
+            "///\n/// **Cross-field constraint the type cannot express**, enforced only by\n\
+             /// validating against the artifact: {comment}\n"
+        ),
+        None => String::new(),
+    }
+}
+
+fn render_enum(ident: &str, doc: &str, values: &[String]) -> Result<String> {
+    let mut out = String::new();
+    out.push_str(doc);
+    out.push_str(
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]\n",
+    );
+    let _ = writeln!(out, "pub enum {ident} {{");
+    let mut seen = BTreeSet::new();
+    for value in values {
+        let variant = pascal(value);
+        if !seen.insert(variant.clone()) {
+            return Err(format!(
+                "{ident}: enum values {values:?} produce the duplicate variant `{variant}`"
+            ));
+        }
+        let _ = writeln!(out, "    #[serde(rename = {value:?})]\n    {variant},");
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+/// `Shared_cols_2` -> `SharedCols2`; every other `$def` name is already Pascal-cased.
+fn type_ident(name: &str) -> Result<String> {
+    let ident = pascal(name);
+    if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("$def name `{name}` does not yield a Rust identifier"));
+    }
+    Ok(ident)
+}
+
+fn field_ident(property: &str) -> Result<String> {
+    let snake = snake(property);
+    if UNRESCUABLE_KEYWORDS.contains(&snake.as_str()) {
+        return Err(format!(
+            "property `{property}` maps to `{snake}`, which cannot be a raw identifier; it needs \
+             an explicit rename here and a decision about what to call it"
+        ));
+    }
+    if RUST_KEYWORDS.contains(&snake.as_str()) {
+        return Ok(format!("r#{snake}"));
+    }
+    Ok(snake)
+}
+
+fn const_ident(property: &str) -> String {
+    snake(property).to_uppercase()
+}
+
+fn default_fn_name(parent: &str, property: &str) -> String {
+    format!("default_{}_{}", snake(parent), snake(property))
+}
+
+/// `session.spawn` / `assistant_text` / `T0` -> `SessionSpawn` / `AssistantText` / `T0`.
+///
+/// The tail of each segment is left alone rather than lowercased, so `T0` survives and
+/// `SessionSummary` is not mangled into `Sessionsummary`.
+fn pascal(value: &str) -> String {
+    value
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let mut chars = segment.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// `sessionId` -> `session_id`, `dataB64` -> `data_b64`, `sdpMLineIndex` -> `sdp_m_line_index`.
+///
+/// The `(None, _)` arm below duplicates the wildcard's `false` on purpose — "the first character
+/// is never a word boundary" is the rule most easily got wrong here (it would emit `_session_id`),
+/// so it is stated rather than left to fall through.
+#[allow(clippy::match_same_arms)]
+fn snake(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len() + 4);
+    for (index, ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !out.ends_with('_') && !out.is_empty() {
+                out.push('_');
+            }
+            continue;
+        }
+        let previous = index.checked_sub(1).map(|i| chars[i]);
+        let next = chars.get(index + 1).copied();
+        let boundary = ch.is_ascii_uppercase()
+            && match (previous, next) {
+                (None, _) => false,
+                (Some(previous), _) if previous.is_ascii_lowercase() || previous.is_ascii_digit() => true,
+                (Some(_), Some(next)) if next.is_ascii_lowercase() => true,
+                _ => false,
+            };
+        if boundary && !out.ends_with('_') {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
+}
+
+const HEADER: &str = "\
+// @generated by `cargo run -p cadre-protocol --bin generate`. DO NOT EDIT.
+//
+// Source: packages/protocol/schema/generated/protocol.codegen.schema.json for the shapes,
+// protocol.schema.json for the unknown-key policy. Regenerate after any change to either;
+// `tests/generated_fresh.rs` byte-compares this file against a fresh run and fails if it is
+// stale, which is the Rust half of the freshness gate `schema/generated.test.ts` applies to the
+// artifacts themselves.
+//
+// The types carry shape only. `minLength`, `minimum`, `pattern`, `format` and the four
+// cross-field refinements are in the artifact and are enforced by validating against it — see
+// the crate documentation for why no constraint is re-implemented here.
+//
+// The four `allow`s are style lints about the *protocol's* shape, which is not this file's to
+// change: `ClientCommand` has 48 arms so its dispatcher is 153 lines, `DaemonEvent`'s arms
+// genuinely share a body, and `VcsCapabilities` genuinely has five booleans. Silencing them here
+// rather than in the generator's own code keeps `cargo clippy -- -W clippy::pedantic` usable on
+// the hand-written half.
+#![allow(
+    clippy::doc_markdown,
+    clippy::match_same_arms,
+    clippy::struct_excessive_bools,
+    clippy::too_many_lines
+)]
+
+";
+
+const DEFAULTS_HEADER: &str = "\
+// ---- `.default()` values, copied verbatim from the artifact ----
+//
+// Parsed rather than transcribed into Rust literals: a transcription is a second chance to get
+// `\"dead\"` wrong, and parsing the artifact's own bytes with the field's own `Deserialize` impl
+// makes a default that does not fit its type a *test* failure (see `default_selfcheck` below)
+// instead of a value that quietly deserialises as something else.
+
+";
+
+const SELFCHECK_DOC: &str = "    //! Every generated default, exercised.
+    //!
+    //! Each `default_*` function `expect`s that the artifact's literal parses as the field's
+    //! type. Calling all of them here converts every one of those panics into a test failure
+    //! with a name, so a `default` that stops matching its schema is caught by `cargo test`
+    //! rather than by a peer's message at run time.
+
+";
+
+const PASSTHROUGH_FIELD: &str = concat!(
+    "    /// Keys the protocol does not model, carried through untouched (`z.passthrough()`).\n",
+    "    #[serde(flatten)]\n",
+    "    pub extra: std::collections::BTreeMap<String, serde_json::Value>,\n",
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn snake_case_handles_the_artifacts_awkward_names() {
+        assert_eq!(snake("sessionId"), "session_id");
+        assert_eq!(snake("dataB64"), "data_b64");
+        assert_eq!(snake("sdpMLineIndex"), "sdp_m_line_index");
+        assert_eq!(snake("isDir"), "is_dir");
+        assert_eq!(snake("type"), "type");
+        assert_eq!(snake("Shared_cols_2"), "shared_cols_2");
+    }
+
+    #[test]
+    fn pascal_case_preserves_an_uppercase_tail() {
+        assert_eq!(pascal("session.spawn"), "SessionSpawn");
+        assert_eq!(pascal("assistant_text"), "AssistantText");
+        assert_eq!(pascal("daemon-stopping"), "DaemonStopping");
+        assert_eq!(pascal("T0"), "T0");
+        assert_eq!(pascal("Shared_cols_2"), "SharedCols2");
+    }
+
+    #[test]
+    fn rust_keywords_become_raw_identifiers() {
+        assert_eq!(field_ident("type").unwrap(), "r#type");
+        assert_eq!(field_ident("ref").unwrap(), "r#ref");
+        assert_eq!(field_ident("final").unwrap(), "r#final");
+        assert!(field_ident("self").is_err());
+    }
+
+    /// The three-way policy is the crate's most consequential derived fact, so it is asserted
+    /// against handmade pairs as well as against the real artifacts in `tests/`.
+    #[test]
+    fn unknown_policy_needs_both_artifacts() {
+        let strict = unknown_policy(&json!({"additionalProperties": false}), &json!({"additionalProperties": false}), "t");
+        assert_eq!(strict.unwrap(), UnknownPolicy::Strict);
+        let strip = unknown_policy(&json!({"additionalProperties": false}), &json!({"additionalProperties": true}), "t");
+        assert_eq!(strip.unwrap(), UnknownPolicy::Strip);
+        let passthrough = unknown_policy(&json!({"additionalProperties": true}), &json!({"additionalProperties": true}), "t");
+        assert_eq!(passthrough.unwrap(), UnknownPolicy::Passthrough);
+        // The impossible pair: open for codegen, closed for traffic. Nothing the emitter can
+        // produce, and a silent `Strip` here would be a guess.
+        assert!(unknown_policy(&json!({"additionalProperties": true}), &json!({"additionalProperties": false}), "t").is_err());
+    }
+
+    #[test]
+    fn an_unknown_keyword_stops_the_generator() {
+        let error = check_keywords(&json!({"type": "object", "allOf": []}), "X").unwrap_err();
+        assert!(error.contains("allOf"), "{error}");
+    }
+
+    /// The fence has to reach the places the *type* generator never visits, which is where a new
+    /// keyword would otherwise hide: inside a refinement's `then`, and inside a union arm that
+    /// gets discarded before it is ever turned into a type.
+    #[test]
+    fn the_keyword_fence_reaches_nodes_no_type_is_generated_for() {
+        let inside_then = json!({
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "if": {"required": ["a"]},
+            "then": {"unevaluatedProperties": false},
+        });
+        let error = check_keywords_deep(&inside_then, "X").unwrap_err();
+        assert!(error.contains("unevaluatedProperties"), "{error}");
+
+        // A property *named* `not` is a protocol field, not a keyword, and must not trip it.
+        let property_named_like_a_keyword =
+            json!({"type": "object", "properties": {"not": {"type": "string"}, "title": {"type": "string"}}});
+        assert!(check_keywords_deep(&property_named_like_a_keyword, "X").is_ok());
+    }
+
+    #[test]
+    fn lockstep_permits_only_the_closing_of_additional_properties() {
+        let codegen = json!({"type": "object", "additionalProperties": false});
+        let permissive = json!({"type": "object", "additionalProperties": true});
+        assert!(lockstep(&codegen, &permissive, "X").is_ok());
+        // A real structural difference is not waved through.
+        let drifted = json!({"type": "object", "additionalProperties": true, "required": ["a"]});
+        assert!(lockstep(&codegen, &drifted, "X").is_err());
+    }
+}

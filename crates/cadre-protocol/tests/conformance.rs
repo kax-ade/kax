@@ -1,0 +1,694 @@
+//! The Rust conformance runner over the committed JSON Schema artifact.
+//!
+//! Counterpart of `packages/protocol/go/conformance_test.go`, `schema/vectors.test.ts` and
+//! `schema/compile.test.ts`, over the same artifact and the same corpus. The claim under test is
+//! theirs: a standard draft 2020-12 validator, in a language that has never seen the zod source,
+//! reads only `schema/generated/protocol.schema.json` and reproduces the TypeScript verdicts —
+//! including the four cross-field constraints that exist in TypeScript only inside `.refine()`
+//! closures and that `zod-to-json-schema` drops. Those are spliced into the artifact as
+//! `if`/`then`/`else`, so no predicate is ported per language; the validator enforces them.
+//!
+//! # The two traps the Go runner documents, and how they land in Rust
+//!
+//! **Test-result caching: not a hazard here, measured rather than assumed.** `go test ./...`
+//! served a cached PASS after the corpus was mutated to contradict the artifact, because Go's
+//! test cache keys on the package's own files and both inputs live outside the package
+//! directory. Cargo has no test-result cache — it re-executes the test binary on every
+//! `cargo test` — and both inputs are read from disk at run time rather than `include_str!`ed,
+//! so nothing is baked in at compile time either. Verified the same way the Go comment was:
+//! by editing `vectors/refinements.json` to contradict the artifact and confirming a plain
+//! `cargo test` turns red. There is no `-count=1` equivalent to remember.
+//!
+//! **The transform-dependent vectors are executed here, not skipped.** `stateFromLegacyClass`
+//! (`src/events.ts:209`) is a `z.preprocess` transform no JSON Schema construct can express, so
+//! the Go runner skips its 15 vectors, counts the skip and logs it. This crate hand-ports the
+//! transform ([`cadre_protocol::legacy`]) and runs them: the input is migrated first, then
+//! validated, then deserialised — which is the order `schema/README.md` gap 1 spells out, and
+//! getting it wrong reproduces the bug the transform exists to prevent. Two pinned label sets
+//! below record which vectors take which path, for the same reason Go pins its two: a count
+//! admits a compensating swap, a label set names the movement.
+//!
+//! # What this runner deliberately does not do
+//!
+//! `format` assertion is left off. It is annotation-only in draft 2020-12 and neither the
+//! TypeScript nor the Go runner asserts it; turning it on here would make the three disagree by
+//! construction. [`this_runner_does_not_assert_format`] measures that rather than trusting
+//! it, because "off by default" is a property of this validator's version, not of the artifact.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use cadre_protocol::generated::{
+    BinaryFrameHeader, RelayFrame, SessionOccupant, SessionSummary, WorkspaceArchiveSettingsRequest,
+};
+use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::Value;
+
+/// Schemas whose corpus verdict depends on the `stateFromLegacyClass` preprocess transform.
+///
+/// The same two sites `conformance_test.go` lists — `SessionSummary` (`src/events.ts:226`) and
+/// `RegistrySession` (`src/relay.ts:69`) — and for the same reason: only the first has vectors
+/// today, and the second is named so that adding vectors for it cannot silently start asserting
+/// a verdict through the wrong path. Where Go skips these, this runner migrates them first. The
+/// classification is still by schema *name*, so a rename on both sides moves vectors across the
+/// boundary and the pinned sets below say which ones.
+const TRANSFORM_DEPENDENT: &[&str] = &["RegistrySession", "SessionSummary"];
+
+/// Every vector this runner validates directly, with no transform.
+///
+/// They are the four cross-field constraints, which are the whole point of the artifact: they
+/// exist in TypeScript only inside `.refine()` closures and are enforced here from the emitted
+/// JSON alone, by a validator that has never seen CADRE. Identical to the Go runner's `wantRan`
+/// — the two lists agreeing is itself part of the portability claim.
+const WANT_DIRECT: &[&str] = &[
+    "BinaryFrameHeader/pty frame may carry sessionId",
+    "BinaryFrameHeader/shell frame may not carry sessionId",
+    "BinaryFrameHeader/shell frame without sessionId is fine",
+    "BinaryFrameHeader/the delimiter is part of the prefix: 'shellish.x' is not a shell frame",
+    "BinaryFrameHeader/the prefix is anchored: 'x.shell.y' is not a shell frame",
+    "BinaryFrameHeader/the prefix is case-sensitive: 'Shell.output' is not a shell frame",
+    "RelayFrame/machine scope does not require sessionId",
+    "RelayFrame/machine scope may still carry sessionId: the rule is one-way",
+    "RelayFrame/session scope requires sessionId",
+    "RelayFrame/session scope with sessionId",
+    "SessionOccupant/process requires pid",
+    "SessionOccupant/process with pid",
+    "SessionOccupant/unnamed forbids pid",
+    "SessionOccupant/unnamed without pid",
+    "WorkspaceArchiveSettingsRequest/guardians accepts a non-blank key too: the rule is scoped to org-key, not to the key",
+    "WorkspaceArchiveSettingsRequest/guardians ignores a blank key",
+    "WorkspaceArchiveSettingsRequest/no recoveryMode at all",
+    "WorkspaceArchiveSettingsRequest/org-key requires a non-blank key",
+    "WorkspaceArchiveSettingsRequest/org-key with a key",
+    "WorkspaceArchiveSettingsRequest/org-key with an absent key",
+];
+
+/// Every vector this runner migrates before validating — the 15 the Go runner skips.
+///
+/// A vector moving between this list and [`WANT_DIRECT`] is a change in what the artifact alone
+/// can decide, and has to be an explicit edit in the same commit.
+const WANT_TRANSFORMED: &[&str] = &[
+    "SessionSummary/a missing required field is still rejected after the transform",
+    "SessionSummary/an explicit name is preserved, not overwritten by the default",
+    "SessionSummary/explicit dead wins even though the legacy pair computes occupied",
+    "SessionSummary/explicit occupied wins even though the legacy pair computes dead",
+    "SessionSummary/explicit state wins over any default",
+    "SessionSummary/legacy app-managed + ended",
+    "SessionSummary/legacy app-managed + error is dead",
+    "SessionSummary/legacy app-managed + running is alive, not occupied",
+    "SessionSummary/legacy human-started + ended is dead, not occupied",
+    "SessionSummary/legacy human-started + error is dead: the test is status===running, not status!==ended",
+    "SessionSummary/legacy human-started + running",
+    "SessionSummary/name defaults to the empty string",
+    "SessionSummary/no class and no state defaults to dead",
+    "SessionSummary/unrecognised legacy class + ended is dead, not alive",
+    "SessionSummary/unrecognised legacy class falls to the app-managed branch",
+];
+
+/// One corpus entry.
+///
+/// `deny_unknown_fields` mirrors `vectors.test.ts`'s `strictObject` and Go's
+/// `DisallowUnknownFields` for the same reason: every assertion here is opt-in through a key
+/// name, so a corpus read loosely degrades in silence. A typo that removes a constraint has to
+/// be a load error.
+///
+/// `ok: Option<bool>` is the Rust spelling of Go's `*bool`, and it is load-bearing. serde treats
+/// a missing `Option` field as `None` (measured in `src/serde_support.rs`), so a missing `ok`, a
+/// missing `expect` or `"ok": null` would all arrive as `None` — and a plain `bool` would have
+/// turned all three into `false`, leaving the vector asserting a verdict nobody wrote.
+/// [`collect_vectors`] rejects `None`.
+///
+/// `output`/`absent` are the post-transform assertions. Go declares them and ignores them,
+/// because it does not model the transform; this runner checks them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vector {
+    schema: String,
+    label: String,
+    input: Value,
+    expect: Expect,
+    #[serde(skip)]
+    file: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expect {
+    ok: Option<bool>,
+    #[serde(default)]
+    output: BTreeMap<String, Value>,
+    #[serde(default)]
+    absent: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Corpus {
+    #[allow(dead_code)]
+    note: Option<String>,
+    vectors: Vec<Vector>,
+}
+
+impl Vector {
+    fn key(&self) -> String {
+        format!("{}/{}", self.schema, self.label)
+    }
+
+    fn at(&self) -> String {
+        format!("{} :: {}/{}", self.file, self.schema, self.label)
+    }
+}
+
+/// Every vector in every `*.json` under the corpus directory, tagged with its file.
+///
+/// An empty corpus, or an empty file, is an error rather than a vacuous pass: a runner whose
+/// whole job is to keep a second-language implementation honest and which quietly finds no
+/// files reports green forever.
+fn collect_vectors() -> Result<Vec<Vector>, String> {
+    collect_vectors_in(&vectors_dir())
+}
+
+fn collect_vectors_in(dir: &Path) -> Result<Vec<Vector>, String> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("reading {}: {e}", dir.display()))?
+        .map(|entry| entry.map(|e| e.path()).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+
+    let mut out: Vec<Vector> = Vec::new();
+    for path in &files {
+        let name = file_name(path);
+        let text = fs::read_to_string(path).map_err(|e| format!("reading {name}: {e}"))?;
+        // `serde_json::from_str` requires the whole input to be consumed, so a second JSON value
+        // appended after the corpus object is an error here as it is in TypeScript. Go needed an
+        // explicit second `Decode` to get the same guarantee.
+        let corpus: Corpus =
+            serde_json::from_str(&text).map_err(|e| format!("{name} is not a valid corpus: {e}"))?;
+        if corpus.vectors.is_empty() {
+            return Err(format!("{name} holds no vectors"));
+        }
+        for mut vector in corpus.vectors {
+            if vector.schema.is_empty() {
+                return Err(format!("{name}: vector missing schema"));
+            }
+            if vector.label.is_empty() {
+                return Err(format!("{name}: vector {} missing label", vector.schema));
+            }
+            if vector.input.is_null() {
+                return Err(format!("{name}: vector {} missing input", vector.key()));
+            }
+            if vector.expect.ok.is_none() {
+                return Err(format!("{name}: vector {} has no expect.ok", vector.key()));
+            }
+            vector.file.clone_from(&name);
+            out.push(vector);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("no vectors found under {}", dir.display()));
+    }
+    Ok(out)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn load_artifact(file: &str) -> Value {
+    let path = artifact_path(file);
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parsing {}: {e}", path.display()))
+}
+
+fn def_names(artifact: &Value) -> Vec<String> {
+    let defs = artifact["$defs"]
+        .as_object()
+        .expect("artifact has no $defs object");
+    let mut names: Vec<String> = defs.keys().cloned().collect();
+    names.sort();
+    names
+}
+
+/// The Rust counterpart of `schema/compile.test.ts`.
+///
+/// The corpus reaches five of the 279 `$defs`, so on its own it says nothing about whether the
+/// other 274 are consumable at all. Compiling each one is what proves the intra-artifact `$ref`
+/// graph resolves for a second-language consumer — the property the generated types depend on,
+/// and the one an unresolvable `$ref` in an unreferenced `$def` would break while every vector
+/// still passed.
+///
+/// **Presence in the map is the assertion, not the absence of an error.**
+/// `jsonschema::validator_map_for` compiles every reachable subschema and, by documented design,
+/// *silently omits* the ones that fail — which is precisely the failure this test exists to
+/// catch. So the check is that each of the 279 `$defs` pointers has an entry, name by name.
+#[test]
+fn every_def_compiles() {
+    for file in [PERMISSIVE_ARTIFACT, CODEGEN_ARTIFACT] {
+        let artifact = load_artifact(file);
+        let names = def_names(&artifact);
+        assert!(!names.is_empty(), "{file} declares no $defs");
+        let map = jsonschema::validator_map_for(&artifact)
+            .unwrap_or_else(|e| panic!("{file} does not compile: {e}"));
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|name| !map.contains_key(&format!("#/$defs/{name}")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{file}: {} of {} $defs failed to compile and were dropped from the map: {missing:?}",
+            missing.len(),
+            names.len()
+        );
+        println!("{file}: compiled {} $defs", names.len());
+    }
+}
+
+/// One validator per `$def`, for the artifact named.
+struct Validators {
+    map: jsonschema::ValidatorMap,
+}
+
+impl Validators {
+    fn load(file: &str) -> Self {
+        let artifact = load_artifact(file);
+        Self {
+            map: jsonschema::validator_map_for(&artifact)
+                .unwrap_or_else(|e| panic!("{file} does not compile: {e}")),
+        }
+    }
+
+    /// `Err` carries the first validation message, which is what a failing assertion prints.
+    fn validate(&self, schema: &str, instance: &Value) -> Result<(), String> {
+        let validator = self
+            .map
+            .get(&format!("#/$defs/{schema}"))
+            .unwrap_or_else(|| panic!("no $def named {schema}"));
+        validator.validate(instance).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn conformance_vectors() {
+    let vectors = collect_vectors().expect("corpus");
+    let permissive = Validators::load(PERMISSIVE_ARTIFACT);
+
+    // A duplicate label under the same schema means a distinct case was replaced by a copy of
+    // another, which narrows the contract without changing any count.
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut failures: Vec<String> = Vec::new();
+    for vector in &vectors {
+        if let Some(where_) = seen.insert(vector.key(), vector.file.clone()) {
+            failures.push(format!(
+                "duplicate vector {} in {where_} and {}",
+                vector.key(),
+                vector.file
+            ));
+        }
+    }
+
+    let mut direct: Vec<String> = Vec::new();
+    let mut transformed: Vec<String> = Vec::new();
+
+    for vector in &vectors {
+        let expected = vector.expect.ok.expect("checked by collect_vectors");
+        let is_transform_dependent = TRANSFORM_DEPENDENT.contains(&vector.schema.as_str());
+
+        // The migration runs *before* validation, which is the whole point: the permissive
+        // artifact would wave the untransformed legacy row straight through and derive nothing.
+        let instance = if is_transform_dependent {
+            transformed.push(vector.key());
+            migrate(&vector.schema, &vector.input)
+        } else {
+            direct.push(vector.key());
+            vector.input.clone()
+        };
+
+        let verdict = permissive.validate(&vector.schema, &instance);
+        let got = verdict.is_ok();
+        if got != expected {
+            let why = verdict.err().map(|e| format!(": {e}")).unwrap_or_default();
+            failures.push(format!(
+                "{}: want ok={expected} got ok={got}{why}",
+                vector.at()
+            ));
+            continue;
+        }
+        if !expected {
+            continue;
+        }
+
+        // Deserialise into the generated type and serialise back. This is what Go's runner
+        // cannot do and what makes the `output`/`absent` assertions reachable: defaults are
+        // applied by the type, so the round-tripped value is the post-parse shape zod produces.
+        match round_trip(&vector.schema, &instance) {
+            Ok(parsed) => {
+                if let Err(error) = permissive.validate(&vector.schema, &parsed) {
+                    failures.push(format!(
+                        "{}: the value no longer validates after a round trip through the \
+                         generated type: {error}",
+                        vector.at()
+                    ));
+                }
+                check_round_trip_preserved(vector, &instance, &parsed, &mut failures);
+                check_output(vector, &parsed, &mut failures);
+            }
+            Err(error) => failures.push(format!(
+                "{}: the generated type cannot represent a value the artifact accepts: {error}",
+                vector.at()
+            )),
+        }
+    }
+
+    // A runner that quietly reclassifies everything reports green forever. Make the split
+    // visible; `cargo test -- --nocapture` prints it.
+    println!(
+        "vectors: {} total, {} validated directly, {} migrated first",
+        vectors.len(),
+        direct.len(),
+        transformed.len()
+    );
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // The floors, and then the pinned sets. `direct > 0` catches a runner that has stopped
+    // validating; `transformed > 0` catches a classification list gone stale — the mirror of
+    // Go's `skipped == 0` check, and the less obvious one, because renaming `SessionSummary` on
+    // both sides would send its 15 vectors down the direct path where the permissive artifact
+    // accepts the legacy rows it cannot interpret and every one of them reports green.
+    assert!(!direct.is_empty(), "no vectors were validated directly");
+    assert!(
+        !transformed.is_empty(),
+        "no vectors were migrated, but {TRANSFORM_DEPENDENT:?} are transform-dependent: \
+         the classification list is stale"
+    );
+    assert_same_set("direct", &direct, WANT_DIRECT);
+    assert_same_set("transformed", &transformed, WANT_TRANSFORMED);
+}
+
+/// Apply the hand-ported preprocess for the schema named, or fail loudly.
+///
+/// A `match` rather than a lookup table: a new transform-dependent schema added to
+/// [`TRANSFORM_DEPENDENT`] without a migration function here is a compile-time-visible hole in
+/// the runner, and a panic beats validating the raw row and calling the result agreement.
+fn migrate(schema: &str, input: &Value) -> Value {
+    match schema {
+        "SessionSummary" => legacy::migrate_session_summary(input).into_owned(),
+        "RegistrySession" => legacy::migrate_registry_session(input).into_owned(),
+        other => panic!("{other} is listed as transform-dependent but has no migration here"),
+    }
+}
+
+/// Deserialise into the generated type for the schema named, and serialise back.
+///
+/// Explicit dispatch on the five schemas the corpus reaches. A sixth appearing in the corpus
+/// fails here rather than silently skipping the round trip — the same reasoning as [`migrate`].
+fn round_trip(schema: &str, value: &Value) -> Result<Value, String> {
+    match schema {
+        "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(value),
+        "RelayFrame" => reserialise::<RelayFrame>(value),
+        "SessionOccupant" => reserialise::<SessionOccupant>(value),
+        "SessionSummary" => reserialise::<SessionSummary>(value),
+        "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(value),
+        other => Err(format!(
+            "no generated type is wired up for {other}; add it to round_trip"
+        )),
+    }
+}
+
+fn reserialise<T: DeserializeOwned + Serialize>(value: &Value) -> Result<Value, String> {
+    let parsed: T = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    serde_json::to_value(&parsed).map_err(|e| e.to_string())
+}
+
+/// Every key the input carries must survive the round trip with an equal value, unless the
+/// corpus declares it `absent`.
+///
+/// Weaker than equality on purpose — the round trip legitimately *adds* keys, because the type
+/// applies `.default()` values the wire message omitted. What it must never do is lose or change
+/// one silently. Note what this catches that re-validating cannot: a field dropped because the
+/// generator misspelled its `rename` round-trips out of existence and still validates, because
+/// the field was optional.
+///
+/// The `absent` exemption is not a loophole, it is the strip semantics under test. Three
+/// `SessionSummary` vectors carry both an explicit `state` and a legacy `class`; the preprocess
+/// deliberately declines to run for them (`state !== undefined` bails out), so `class` is still
+/// there when validation happens — and it is zod's *object parse*, not the transform, that
+/// removes it. `absent: ["class"]` is the corpus asserting exactly that, and a `class` surviving
+/// the round trip here would mean the Rust type tolerates an unknown key where zod removes it,
+/// which is `schema/README.md` gap 4 in the direction that actually leaks data back across a
+/// trust boundary. A key that disappears *without* being declared `absent` is still a failure.
+fn check_round_trip_preserved(
+    vector: &Vector,
+    input: &Value,
+    parsed: &Value,
+    failures: &mut Vec<String>,
+) {
+    let (Some(input), Some(parsed)) = (input.as_object(), parsed.as_object()) else {
+        return;
+    };
+    let at = vector.at();
+    for (key, want) in input {
+        if vector.expect.absent.contains(key) {
+            continue;
+        }
+        match parsed.get(key) {
+            Some(got) if got == want => {}
+            Some(got) => failures.push(format!("{at}: round trip changed {key}: {want} -> {got}")),
+            None => failures.push(format!("{at}: round trip dropped {key} ({want})")),
+        }
+    }
+}
+
+/// The corpus's `output`/`absent` assertions, checked against the post-parse value.
+///
+/// These are the assertions that distinguish "the artifact accepted the legacy row" from "the
+/// migration derived the right state from it" — `schema/README.md` gap 1's whole point is that
+/// the first is worthless. `absent` additionally measures gap 4: zod *removes* an unknown key
+/// rather than tolerating it, and deserialising into a strip-policy struct removes it too, so
+/// `class` is gone from the output rather than echoed back.
+fn check_output(vector: &Vector, parsed: &Value, failures: &mut Vec<String>) {
+    let Some(object) = parsed.as_object() else {
+        if !vector.expect.output.is_empty() || !vector.expect.absent.is_empty() {
+            failures.push(format!("{}: output assertions need an object", vector.at()));
+        }
+        return;
+    };
+    for (key, want) in &vector.expect.output {
+        match object.get(key) {
+            Some(got) if got == want => {}
+            got => failures.push(format!(
+                "{}: output.{key} want {want} got {}",
+                vector.at(),
+                got.map_or_else(|| "<absent>".to_owned(), ToString::to_string)
+            )),
+        }
+    }
+    for key in &vector.expect.absent {
+        // The input must have carried the key, or "it is absent afterwards" asserts nothing at
+        // all: a rename in the vector's input would leave this passing while the strip it exists
+        // to measure stopped happening. `check_round_trip_preserved` also exempts `absent` keys
+        // from its preservation rule, so without this the exemption could quietly widen.
+        if vector.input.get(key).is_none() {
+            failures.push(format!(
+                "{}: expect.absent names {key}, which the input never carried — the assertion \
+                 would pass vacuously",
+                vector.at()
+            ));
+        }
+        if let Some(got) = object.get(key) {
+            failures.push(format!("{}: {key} should be absent, got {got}", vector.at()));
+        }
+    }
+}
+
+/// Report the two directions separately, so a vector that moved across the boundary is named
+/// rather than reduced to two numbers that no longer match.
+fn assert_same_set(what: &str, got: &[String], want: &[&str]) {
+    let got_set: BTreeSet<&str> = got.iter().map(String::as_str).collect();
+    let want_set: BTreeSet<&str> = want.iter().copied().collect();
+    let mut problems: Vec<String> = Vec::new();
+    for unexpected in got_set.difference(&want_set) {
+        problems.push(format!(
+            "{what} set: unexpected vector {unexpected:?} — add it to the pinned list in the same \
+             commit if intended"
+        ));
+    }
+    for missing in want_set.difference(&got_set) {
+        problems.push(format!(
+            "{what} set: vector {missing:?} is no longer {what} — remove it from the pinned list \
+             in the same commit if intended"
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The claim `schema/vectors.test.ts`'s "neither artifact can stand in for the legacy migration"
+/// makes, measured from the Rust side — and then the half it cannot make.
+///
+/// The trap is that the two artifacts fail to express the transform in *opposite* directions:
+/// the codegen artifact rejects every legacy row because `class` is an additional property,
+/// while the permissive one accepts it and derives nothing. So this asserts both verdicts on the
+/// raw rows, and then the part that is only available to a runner that has the transform.
+///
+/// **And that part is where a measurement corrected the plan.** The obvious assertion — "after
+/// migration the closed artifact accepts the row" — is false for three of the fifteen vectors,
+/// and finding out why is worth more than the assertion was. `schema/README.md` gap 1 describes
+/// the transform as mapping `class` onto `state` *and dropping `class`*, but the transform bails
+/// out early when `state` is already present (`events.ts:209`), so for a row carrying **both**
+/// an explicit `state` and a legacy `class` it drops nothing at all. Those rows still satisfy
+/// `absent: ["class"]` in the corpus — because it is zod's ordinary *strip*, at the object parse
+/// after validation, that removes the key. So the pipeline that reconciles the two artifacts is
+/// preprocess **then strip**, not preprocess alone, and this test asserts the two branches
+/// separately rather than averaging them into one claim that happens to hold 12 times out of 15.
+#[test]
+fn the_migration_is_what_reconciles_the_two_artifacts() {
+    let vectors = collect_vectors().expect("corpus");
+    let legacy_rows: Vec<&Vector> = vectors
+        .iter()
+        .filter(|v| {
+            v.file == "session-state.json"
+                && v.expect.ok == Some(true)
+                && v.input.get("class").is_some()
+        })
+        .collect();
+    assert!(
+        !legacy_rows.is_empty(),
+        "the corpus no longer holds an accepted legacy row; gap 1 has changed shape"
+    );
+
+    let permissive = Validators::load(PERMISSIVE_ARTIFACT);
+    let codegen = Validators::load(CODEGEN_ARTIFACT);
+
+    for vector in &legacy_rows {
+        assert!(
+            permissive.validate(&vector.schema, &vector.input).is_ok(),
+            "{}: the permissive artifact should accept the raw legacy row and derive nothing",
+            vector.at()
+        );
+        assert!(
+            codegen.validate(&vector.schema, &vector.input).is_err(),
+            "{}: the codegen artifact should reject the raw legacy row (`class` is an additional \
+             property). If it no longer does, the corpus's reason to exist has changed.",
+            vector.at()
+        );
+
+        let migrated = migrate(&vector.schema, &vector.input);
+        // Every row must end up with a `state`, whichever branch it took.
+        assert!(
+            migrated.get("state").is_some(),
+            "{}: no `state` after migration",
+            vector.at()
+        );
+
+        if vector.input.get("state").is_none() {
+            // The migration ran. It derived `state` and removed `class`, so the row the closed
+            // artifact rejected a moment ago now passes it — which is the evidence the permissive
+            // artifact's green cannot give, because that green is equally compatible with having
+            // done nothing.
+            assert!(
+                migrated.get("class").is_none(),
+                "{}: the migration must drop `class` when it runs",
+                vector.at()
+            );
+            if let Err(error) = codegen.validate(&vector.schema, &migrated) {
+                panic!(
+                    "{}: after migration the closed artifact still rejects the row: {error}",
+                    vector.at()
+                );
+            }
+        } else {
+            // The bail-out branch, and it is load-bearing rather than an edge case: an explicit
+            // `state` must win, so the transform must not touch the row. `class` therefore
+            // survives validation, and the closed artifact still refuses it.
+            assert_eq!(
+                migrated.get("class"),
+                vector.input.get("class"),
+                "{}: an explicit `state` must make the migration decline",
+                vector.at()
+            );
+            assert!(
+                codegen.validate(&vector.schema, &migrated).is_err(),
+                "{}: with `class` still present the closed artifact should still reject",
+                vector.at()
+            );
+            // Strip is the stage that closes it. Deserialising into the generated type drops the
+            // unmodelled key exactly as zod does, and only then does the closed artifact agree.
+            let parsed = round_trip(&vector.schema, &migrated).expect("parses");
+            assert!(parsed.get("class").is_none(), "{}: strip must drop `class`", vector.at());
+            assert!(
+                codegen.validate(&vector.schema, &parsed).is_ok(),
+                "{}: after preprocess and strip the closed artifact should accept",
+                vector.at()
+            );
+        }
+    }
+    println!(
+        "{} accepted legacy rows: all rejected raw by the closed artifact, all accepted after \
+         preprocess + strip",
+        legacy_rows.len()
+    );
+}
+
+/// This runner does not assert `format`, measured rather than assumed.
+///
+/// It says nothing about the other two runners — it cannot run them — only that *this* one is
+/// configured the way they are described as being configured, which is the half that can drift
+/// under this crate's feet. `schema/README.md` gap 3 calls the resulting divergence the largest
+/// remaining artifact/zod gap: `startedAt: "hello"` passes the artifact and fails zod. Format
+/// assertion being off is a property of this validator crate's defaults for draft 2020-12 rather
+/// than of the artifact, so if a future release flips it this test fails and the three runners
+/// stop agreeing by construction — which is the thing worth being told about.
+#[test]
+fn this_runner_does_not_assert_format() {
+    let permissive = Validators::load(PERMISSIVE_ARTIFACT);
+    assert!(
+        permissive.validate("Timestamp", &Value::String("hello".to_owned())).is_ok(),
+        "this runner now asserts `format`, so it disagrees with the TypeScript and Go runners by \
+         construction"
+    );
+    // And the constraints that *do* travel are enforced, so the test above is not just measuring
+    // a validator that validates nothing.
+    assert!(
+        permissive.validate("MachineId", &Value::String(String::new())).is_err(),
+        "`minLength: 1` is not being enforced; this runner is not validating anything"
+    );
+}
+
+/// Pinned counts, not `> 0`, matching `vectors.test.ts`.
+///
+/// Every other assertion in this file is satisfied by a single surviving vector per file, so
+/// without this a deletion — or a duplicate label replacing a distinct case — silently narrows
+/// the contract a second implementation is held to. Update the numbers when adding vectors; that
+/// edit is the point.
+#[test]
+fn the_corpus_is_the_size_both_other_runners_pin() {
+    let vectors = collect_vectors().expect("corpus");
+    let mut per_file: BTreeMap<&str, usize> = BTreeMap::new();
+    for vector in &vectors {
+        *per_file.entry(vector.file.as_str()).or_default() += 1;
+    }
+    assert_eq!(per_file, BTreeMap::from([("refinements.json", 20), ("session-state.json", 15)]));
+    assert_eq!(vectors.len(), WANT_DIRECT.len() + WANT_TRANSFORMED.len());
+}
+
+/// An empty corpus directory is a load error, not a vacuous pass.
+///
+/// The same case `vectors.test.ts` covers with a temp directory, and worth covering because the
+/// failure it guards against is invisible: a runner that finds no files passes forever, and the
+/// corpus is the only thing holding a second-language implementation to the 15 verdicts no
+/// artifact can express.
+#[test]
+fn an_empty_corpus_directory_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("cadre-vectors-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let result = collect_vectors_in(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    let error = result.expect_err("an empty directory must not load as a corpus");
+    assert!(error.contains("no vectors found"), "{error}");
+}
