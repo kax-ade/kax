@@ -6,6 +6,7 @@ import type {
   ProjectInfo,
   SessionEventMsg,
   SessionSummary,
+  VendorUnavailable,
   Viewer,
   WorktreeInfo,
   WorktreeStatus,
@@ -14,6 +15,23 @@ import type { TransportInfo } from "@cadre/transport/client";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 export type ContextId = string;
+
+/**
+ * A machine on the roster: what the wire says about it, plus the one diagnostic only a **local**
+ * daemon carries.
+ *
+ * `daemon.info.result` reports `unavailable` - the supported vendors this machine cannot launch,
+ * each with the resolver's own sentence - and `MachineInfo` deliberately does not (protocol's
+ * `VendorUnavailable`: a relay client picking a remote machine only needs `capabilities` to have
+ * stopped claiming the vendor). So the field is optional here in exactly the way it is on the wire:
+ * present for the machine the user is sitting at, absent for the rest.
+ *
+ * It is kept because dropping it is what made a surface guess. `capabilities` says *that* a vendor
+ * cannot run here; this says *why*, in words that name the executable and the fix, and a client that
+ * throws it away has to invent a reason - which is how the terminal notes came to blame `node-pty`
+ * for a CLI that was never installed.
+ */
+export type MachineRow = MachineInfo & { unavailable?: VendorUnavailable[] };
 
 export interface ContextIdentity {
   userId: string;
@@ -43,7 +61,7 @@ export interface RelayContext {
   worktrees: Map<string, WorktreeInfo[]>;
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
-  machines: Map<string, MachineInfo>;
+  machines: Map<string, MachineRow>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -83,7 +101,7 @@ export interface ActiveProjection {
   worktrees: Map<string, WorktreeInfo[]>;
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
-  machines: Map<string, MachineInfo>;
+  machines: Map<string, MachineRow>;
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
@@ -99,7 +117,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     worktrees: new Map<string, WorktreeInfo[]>(),
     worktreeStatuses: new Map<string, WorktreeStatus>(),
     worktreeFiles: new Map<string, FileStatusEntry[]>(),
-    machines: new Map<string, MachineInfo>(),
+    machines: new Map<string, MachineRow>(),
     presence: new Map<string, PresenceViewer[]>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
@@ -118,7 +136,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       worktrees: new Map<string, WorktreeInfo[]>(),
       worktreeStatuses: new Map<string, WorktreeStatus>(),
       worktreeFiles: new Map<string, FileStatusEntry[]>(),
-      machines: new Map<string, MachineInfo>(),
+      machines: new Map<string, MachineRow>(),
       presence: new Map<string, PresenceViewer[]>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),

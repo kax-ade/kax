@@ -783,6 +783,36 @@ describe("connectLocal + the synthesized local machine", () => {
     const machine = store.getState().machines.get("local")!;
     expect(machine.capabilities).toEqual(["claude"]);
     expect("adapters" in machine).toBe(false);
+    // Nothing missing is not the same claim as "this daemon does not report what is missing", and
+    // neither is an invented empty list. Absent on the wire stays absent on the row.
+    expect("unavailable" in machine).toBe(false);
+  });
+
+  /**
+   * **Why a vendor is missing, kept rather than thrown away.**
+   *
+   * `capabilities` says a vendor cannot run here; `unavailable` says why, in the resolver's own
+   * words - the executable it looked for and the two fixes. It is carried by `daemon.info.result`
+   * alone, so this is the only place it can be captured, and dropping it left every surface
+   * downstream to invent a reason: the terminal notes settled on "node-pty failed to load", which
+   * sends somebody whose real problem is an uninstalled CLI to debug a native module.
+   */
+  it("keeps the daemon's reason for a vendor it cannot launch", async () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+
+    await controller.connect();
+    engine.fire(daemonInfo({
+      capabilities: ["codex"],
+      adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    }));
+
+    const machine = store.getState().machines.get("local")!;
+    expect(machine.capabilities).toEqual(["codex"]);
+    expect(machine.unavailable).toEqual([{ vendor: "claude", reason: said }]);
   });
 
   /**

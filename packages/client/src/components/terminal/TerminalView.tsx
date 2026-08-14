@@ -89,12 +89,17 @@ export function TerminalView({
    */
   const vendor = useSessionState((s) => s.sessions.get(sessionId)?.vendor);
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
-  const machineAdapters = useSessionState(
-    useShallow((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.adapters)),
+  /*
+    The whole roster row rather than its `adapters`: a machine that advertised no PTY adapter and one
+    that cannot launch the vendor's CLI at all look identical in that one field, and the sentence
+    below has to tell them apart - it used to blame `node-pty` for both.
+  */
+  const machine = useSessionState(
+    useShallow((s) => (machineId === undefined ? undefined : s.machines.get(machineId))),
   );
   const terminal = vendor === undefined
     ? { supported: true as const }
-    : terminalAvailability(machineAdapters, vendor);
+    : terminalAvailability(machine, vendor);
   const themeId = useSessionState((s) => s.themeId);
   const themeMode = useSessionState((s) => s.themeMode);
   const userId = useSessionState(selectViewerUserId);
@@ -525,12 +530,16 @@ export function TerminalView({
               : status !== undefined && status !== "running"
                 ? "This session has ended, so there is no terminal to attach to."
                 : !terminal.supported
-                  // Two reasons, and only one of them is worth moving machines over - the same
-                  // split `SessionPanel` and `SpawnModeChoice` draw, said once more here because
-                  // this pane is where a reader ends up when they did not read either.
-                  ? terminal.reason === "machine"
-                    ? `This machine's daemon advertises no ${vendor} terminal adapter - usually because node-pty failed to load there - so it will not attach a terminal. Another machine may still offer one.`
-                    : `CADRE has no terminal adapter for ${vendor}, so this conversation can only be run as a chat binding - here or on any other machine. Nothing will attach a terminal to it.`
+                  // Three reasons, and each sends the reader somewhere else - the same split
+                  // `SessionPanel` and `SpawnModeChoice` draw, said once more here because this pane
+                  // is where a reader ends up when they did not read either. The `cli-missing` arm
+                  // carries the daemon's own resolution failure when it sent one, because that
+                  // sentence names the executable and the fix.
+                  ? terminal.reason === "cli-missing"
+                    ? `This machine cannot run ${vendor} at all, so nothing will attach a terminal here - or a chat. ${terminal.detail ?? `CADRE found no usable ${vendor} CLI on it - install it there, or point CADRE at the executable.`}`
+                    : terminal.reason === "no-pty-adapter"
+                      ? `This machine can run ${vendor}, but its daemon advertises no ${vendor} terminal adapter - usually because node-pty failed to load there - so it will not attach a terminal. Another machine may still offer one.`
+                      : `CADRE has no terminal adapter for ${vendor}, so this conversation can only be run as a chat binding - here or on any other machine. Nothing will attach a terminal to it.`
                   : state !== undefined && state !== "alive"
                     // No binding, therefore no mode - the case that used to print "the agent is in
                     // mirror mode", which named a mode that was really the absence of one.

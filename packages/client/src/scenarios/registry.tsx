@@ -2857,6 +2857,52 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "spawn-interface-no-pty-adapter",
+    title: "Spawn - the machine has the CLI and no terminal adapter",
+    description:
+      "The `node-pty` case, and the only one that may say so. This machine lists `claude` in "
+      + "`capabilities`, so the daemon resolved the executable and still registered no PTY adapter - "
+      + "which is a fault of this install, and another machine may well differ. The first clause is "
+      + "what earns the diagnosis: the CLI is here, so the missing piece really is the native module.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{
+        ...machine("machine-studio", "Studio Workstation", true, ["claude", "codex"]),
+        adapters: [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }],
+      }]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
+    id: "spawn-interface-cli-missing",
+    title: "Spawn - the machine has no CLI to run at all",
+    description:
+      "The same empty advertisement as the shot above and a different cause, which is the whole "
+      + "reason this scenario exists: availability is probed, so a machine with no Claude Code drops "
+      + "the vendor from `capabilities` *and* drops its `(vendor, mode)` pairs. Told as `node-pty` - "
+      + "which is what this note used to say - it sends somebody to debug a native module for a CLI "
+      + "they never installed. The daemon's own sentence is carried verbatim, because it names the "
+      + "executable it looked for and both fixes.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [{
+        ...machine("machine-studio", "Studio Workstation", true, ["codex"]),
+        adapters: [{ vendor: "codex", mode: "sdk" }],
+        unavailable: [{
+          vendor: "claude",
+          reason: "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code "
+            + "(https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the "
+            + "full path of the executable.",
+        }],
+      }]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
     id: "session-born-in-terminal",
     title: "Session - born in a terminal, both views reachable with no restart",
     description:
