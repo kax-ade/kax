@@ -1229,13 +1229,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const { daemonUrl, userId, name, setConnection } = store.getState();
     setConnection("connecting");
     try {
-      await engine.connect(daemonUrl);
+      /**
+       * The hello rides the dial rather than following it.
+       *
+       * Sent from here after the await it would not be first on the wire: the transport flushes the
+       * commands it buffered during the handshake inside the socket's own `open` listener, a
+       * microtask ahead of this line. `ShellPanelStrip` renders before the socket exists, so a user
+       * who pressed "New terminal" during those milliseconds had their `shell.open` arrive on a
+       * connection with no identity - which the daemon's shell authorizer refuses outright and
+       * permanently, blaming the caller for not having said hello.
+       */
+      await engine.connect(daemonUrl, { handshake: () => ({ type: "client.hello", userId, name }) });
       if (!isCurrent()) return;
       connectSucceeded(connectLocal);
       setConnection("connected");
       store.getState().setMachines([LOCAL_MACHINE], "local");
       store.getState().setTransportMode(engine.transportInfo());
-      engine.send({ type: "client.hello", userId, name });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
       /**
@@ -1572,13 +1581,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (!engine.send({ type: "pty.attach", sessionId })) pendingPtyResume.add(sessionId);
     },
     openShell(options = {}) {
-      engine.send({
+      const delivered = engine.send({
         type: "shell.open",
         ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         ...(options.cols === undefined ? {} : { cols: options.cols }),
         ...(options.rows === undefined ? {} : { rows: options.rows }),
       });
+      /**
+       * The one shell command with nothing to retry it.
+       *
+       * `shell.attach` re-issues itself from `pendingShellResume` and `shell.list` runs again on the
+       * next connect, so both survive a send that did not leave. An open does not: the panel is
+       * driven by `shell.opened`, nothing re-asks, and a dropped one leaves "New terminal" looking
+       * like a button that does nothing - for as long as the window stays open. Queueing it would be
+       * worse (a terminal that appears minutes later, in whatever directory the app has moved on to),
+       * so it is *reported* instead, through the channel the panel already renders refusals on.
+       *
+       * As complete as `engine.send` is, which is "there is no transport, or the one there threw" -
+       * not "the daemon did not get it". A socket that has closed without its close event having been
+       * dispatched yet still accepts and discards this, silently, exactly as it does every other
+       * command in this file; closing that gap means a delivery result from `SessionTransport.send`,
+       * which returns void on all five transports.
+       */
+      if (!delivered) {
+        store.getState().setShellError("the daemon connection is not up, so no terminal was opened; reconnect and try again");
+      }
     },
     listShells() {
       engine.send({ type: "shell.list" });

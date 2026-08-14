@@ -16,8 +16,22 @@ export interface EngineBinaryFrame {
   payload: Uint8Array;
 }
 
+/** What a caller can say about a dial. See {@link Engine.connect}. */
+export interface EngineConnectOptions {
+  /**
+   * The command that introduces the connection, put on the wire ahead of everything else.
+   *
+   * Not the same as sending it once `connect()` resolves. The transport buffers commands issued
+   * while the socket is opening and flushes them the instant it opens - a microtask *before* the
+   * caller's continuation runs - so a `client.hello` sent after the await is not first, and any
+   * command the user managed to issue during the handshake reaches the daemon on a connection with
+   * no identity. The daemon refuses a `shell.open` in that state permanently.
+   */
+  handshake?: () => ClientCommandMsg | undefined;
+}
+
 export interface Engine {
-  connect(url: string): Promise<void>;
+  connect(url: string, options?: EngineConnectOptions): Promise<void>;
   connectWith(transport: SessionTransport): Promise<void>;
   disconnect(): Promise<void>;
   /**
@@ -214,8 +228,11 @@ export function createEngine(options: EngineOptions = {}): Engine {
 
   return {
     connectWith,
-    async connect(url) {
-      await connectWith(new TransportClient(url, options.socketFactory ? { socketFactory: options.socketFactory } : {}));
+    async connect(url, connectOptions = {}) {
+      await connectWith(new TransportClient(url, {
+        ...(options.socketFactory ? { socketFactory: options.socketFactory } : {}),
+        ...(connectOptions.handshake === undefined ? {} : { handshake: connectOptions.handshake }),
+      }));
     },
     async disconnect() {
       generation += 1;
