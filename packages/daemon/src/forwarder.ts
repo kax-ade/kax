@@ -15,8 +15,9 @@ import {
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import {
-  BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, exceedsMessageLimit,
-  frameMayExceed, fromBinaryEnvelope, isTransportChunk, toBinaryEnvelope,
+  BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, chunkTextFrame,
+  exceedsMessageLimit, frameMayExceed, fromBinaryEnvelope, isTransportChunk, isTransportText,
+  textFromFrame, toBinaryEnvelope,
 } from "@cadre/transport";
 import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
 import type { AdapterAdvertisement } from "./registry.js";
@@ -482,10 +483,14 @@ export class RelayForwarder {
 
   /** 3R: replies carry targetUserId so the relay delivers to the requesting user only.
    *  4b: if that user has an open data channel, the reply rides it instead (no relay hop). */
-  private sendEvent(event: DaemonEventMsg, targetUserId?: string): void {
+  private sendEvent(event: DaemonEventMsg, targetUserId?: string, substitutable = true): void {
     const socket = this.socket;
     if (!socket) return;
     let frame: RelayFrame;
+    // Serialized once and kept, because §7.14's split needs the same bytes: a second
+    // `JSON.stringify` over a multi-MB event would be a second full-size string, on a path that is
+    // already holding the sealed copy of it.
+    const body = JSON.stringify(event);
     // session.event / session.lifecycle / presence / turn all carry sessionId at the top level; a
     // binary.frame carries it one level in, in its header. Everything else — session.list.result,
     // daemon.protocol.mismatch, request.cancelled — is machine-scoped.
@@ -493,14 +498,14 @@ export class RelayForwarder {
       ? event.header.sessionId
       : (event as { sessionId?: string }).sessionId;
     if (sessionId === undefined) {
-      const sealed = secretboxSeal(JSON.stringify(event), this.machineKey);
+      const sealed = secretboxSeal(body, this.machineKey);
       frame = {
         type: "relay.frame", scope: "machine", machineId: this.options.machineId,
         ...(targetUserId ? { targetUserId } : {}),
         nonce: sealed.nonce, ciphertext: sealed.ciphertext,
       };
     } else {
-      const sealed = secretboxSeal(JSON.stringify(event), this.ensureSessionKey(sessionId));
+      const sealed = secretboxSeal(body, this.ensureSessionKey(sessionId));
       frame = {
         type: "relay.frame", scope: "session", machineId: this.options.machineId, sessionId,
         ...(targetUserId ? { targetUserId } : {}),
@@ -520,12 +525,23 @@ export class RelayForwarder {
         // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
         if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
           const log = this.options.log ?? ((line: string) => console.error(line));
+          // §7.14: only here, where the alternative is the drop below. A text frame merely over the
+          // data channel's 256 KiB still takes the floor whole, as it does today.
+          if (this.sendChunkedText(event, body, sessionId, targetUserId)) {
+            log(
+              `[cadred:relay] split a ${wire.length}-byte ${event.type} frame across ` +
+              `transport.chunk carriers: it is over the ${MAX_RELAY_FRAME_BYTES}-byte relay frame ` +
+              `budget, which used to mean dropping it. A client older than this will drop it.`,
+            );
+            return;
+          }
           log(
             `[cadred:relay] refused to send a ${wire.length}-byte ${event.type} frame: over the ` +
-            `${MAX_RELAY_FRAME_BYTES}-byte relay frame budget and not splittable. ` +
+            `${MAX_RELAY_FRAME_BYTES}-byte relay frame budget and too large to split. ` +
             `Dropped rather than sent, because the relay answers an oversized packet by closing ` +
             `this uplink and every session on it.`,
           );
+          if (substitutable) this.reportUndeliverable(event, wire.length, targetUserId);
           return;
         }
       } else if (pathOpen) {
@@ -563,6 +579,76 @@ export class RelayForwarder {
     if (!chunks) return false;
     for (const chunk of chunks) this.sendEvent(chunk, targetUserId);
     return true;
+  }
+
+  /**
+   * A **text** event over the relay's frame budget, split into the same carriers (§7.14).
+   *
+   * This is the direction the gap was about. A `session.event` is unbounded by construction — it
+   * carries whatever the vendor produced — and three paths reach several MB in normal use: a
+   * `permission_request` quoting a `Write` tool's whole `content` (the approval gate caps a hook
+   * body at 4 MiB), a mirrored `transcript_line` or `tool_result` (the tailer emits lines up to
+   * 8 MiB; 1.3 MB is the observed maximum in a real transcript), and a user pasting a file into a
+   * prompt, which comes back on the transcript. Under `1e6` and under §7.13's ceiling alike, every
+   * one of those simply never arrived.
+   *
+   * A `binary.frame` is refused here: {@link sendChunked} has already declined it, so it is a
+   * `transport.chunk` or its base64 is unusable, and wrapping either in a text carrier would be the
+   * nesting the reassembler exists to refuse by another route.
+   *
+   * Broadcasts split for the reason {@link sendChunked} states: a group names one sender's
+   * transfer, every member of the room receives all of it, and each reassembles it independently.
+   */
+  private sendChunkedText(
+    event: DaemonEventMsg, body: string, sessionId: string | undefined, targetUserId?: string,
+  ): boolean {
+    if (event.type === "binary.frame") return false;
+    const chunks = chunkTextFrame(body, { machineId: this.options.machineId, sessionId });
+    if (!chunks) return false;
+    for (const chunk of chunks) this.sendEvent(chunk, targetUserId);
+    return true;
+  }
+
+  /**
+   * Put the hole where the event was, when even §7.14's split cannot move it.
+   *
+   * Silence is the worse bug. A transcript that skips `seq` 412 looks like a transcript with 411
+   * and 413 in it, and nothing on the client can tell that from a session that never produced one —
+   * so a reader is left believing they have seen the conversation. This says which event it was and
+   * how large, and that the machine still holds it: the archive and every local client are fed from
+   * the manager's stream and never see this substitution, so the content is not lost, only this
+   * hop's copy of it.
+   *
+   * Only for `session.event`, because only a transcript has a position to leave a marker at. A
+   * dropped reply to a command is a caller waiting on a `requestId` — a different failure, already
+   * logged, and not something a fabricated transcript line would help.
+   *
+   * Sent with `substitutable: false` so a substitute that is somehow itself refused cannot recurse.
+   * It can only be refused at all by a routing scope large enough to make a two-line event exceed
+   * the frame budget — `SessionId` is `z.string().min(1)` with no maximum — and the outcome then is
+   * the silent hole this exists to prevent, which is the pre-§7.14 behaviour rather than a new one.
+   */
+  private reportUndeliverable(event: DaemonEventMsg, bytes: number, targetUserId?: string): void {
+    if (event.type !== "session.event") return;
+    this.sendEvent({
+      type: "session.event",
+      sessionId: event.sessionId,
+      seq: event.seq,
+      ts: event.ts,
+      event: {
+        kind: "error",
+        data: {
+          // `bytes` is the sealed frame, which is what was measured and what the limit applies to —
+          // said that way round rather than as the event's own size, which is smaller and is not
+          // the number that refused it.
+          message:
+            `the frame carrying a ${event.event.kind} event was ${bytes} bytes and could not be ` +
+            `delivered over the relay (the limit is ${MAX_RELAY_FRAME_BYTES} bytes per frame, and ` +
+            `it is too large to split). The event is intact in this machine's transcript.`,
+        },
+      },
+      ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
+    }, targetUserId, false);
   }
 
   private async fetchIceServers(): Promise<IceServer[]> {
@@ -657,6 +743,22 @@ export class RelayForwarder {
     if (plain === null) return;
     let json: unknown;
     try { json = JSON.parse(plain); } catch { return; }
+    this.dispatchCommand(json, sender, false);
+  }
+
+  /**
+   * One decoded command from one sender.
+   *
+   * Split out of {@link dispatchFrame} because §7.14 gives a command a second way in: reassembled
+   * out of `transport.chunk` carriers rather than read from one frame. Both arrive here, so the
+   * hello handshake, the protocol-skew refusal and the reply context are decided in one place for
+   * both — a chunked command that skipped `refusedSenders` would be a way around the gate.
+   *
+   * `fromCarrier` marks the second route. Its only effect is to refuse a `binary.frame` found
+   * inside a text carrier: unwrapping one would let a single inbound message unfold into another,
+   * which is exactly what the never-nested rule exists to prevent.
+   */
+  private dispatchCommand(json: unknown, sender: string | undefined, fromCarrier: boolean): void {
     const decoded = decodeClientCommand(json);
     if (!decoded.success) return; // zero-trust boundary: drop, never throw
     const command = decoded.data;
@@ -686,6 +788,7 @@ export class RelayForwarder {
     if (sender !== undefined && this.refusedSenders.has(sender)) return;
     const ctx = this.replyContextFor(sender);
     if (command.type === "binary.frame") {
+      if (fromCarrier) return; // a text carrier must not smuggle a second frame past the nesting rule
       const binary = fromBinaryEnvelope(command);
       if (!binary) return;
       // §7.11: a chunk is held, under a memory cap, until its group is whole and then dispatched as
@@ -698,7 +801,18 @@ export class RelayForwarder {
         return;
       }
       const complete = (existing ?? this.reassemblerFor(sender)).accept(binary);
-      if (complete) this.options.handleBinary?.(complete, ctx);
+      if (!complete) return;
+      // §7.14: a group that rebuilds into a text wrapper is a command, not a payload. It re-enters
+      // the same dispatch — same validation, same refusals — rather than being handled here.
+      if (isTransportText(complete.header)) {
+        const text = textFromFrame(complete);
+        if (text === null) return;
+        let inner: unknown;
+        try { inner = JSON.parse(text); } catch { return; }
+        this.dispatchCommand(inner, sender, true);
+        return;
+      }
+      this.options.handleBinary?.(complete, ctx);
       return;
     }
     this.options.handle(command, ctx);

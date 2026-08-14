@@ -1,5 +1,8 @@
 import type { BinaryEnvelopeMsg, BinaryFrameHeaderMsg } from "@cadre/protocol";
-import { decodeBinaryFrame, encodeBinaryFrame, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
+import {
+  BINARY_FRAME_PREFIX_BYTES, MAX_HEADER_BYTES,
+  decodeBinaryFrame, encodeBinaryFrame, toBinaryEnvelope, type BinaryFrame,
+} from "../binary-frame.js";
 
 /**
  * # Chunking bulk payloads across a WebRTC data channel
@@ -65,6 +68,15 @@ import { decodeBinaryFrame, encodeBinaryFrame, toBinaryEnvelope, type BinaryFram
  *   chunks every hop can carry, so a mid-transfer path change costs nothing.
  * - `MAX_RELAY_SOCKET_MESSAGE_BYTES` only has to cover the frames chunking cannot split — a text
  *   command or event — rather than the bulk ones, which is why it did not have to grow.
+ *
+ * ## Text frames are splittable too (§7.14)
+ *
+ * That last sentence was true of the *ceiling* and false of the frames: a text message over
+ * `MAX_RELAY_FRAME_BYTES` was dropped, so a multi-MB `session.event` — an agent tool result, a
+ * pasted file, a mirrored transcript line — never arrived. {@link chunkTextFrame} gives it a
+ * {@link TRANSPORT_TEXT} wrapper and hands it to the same splitter, so there is still exactly one
+ * carrier scheme and one set of memory caps. It is used **only where the alternative is a drop**,
+ * which is what keeps the change invisible to a peer that predates it; see `chunkTextFrame`.
  */
 export const MAX_DATACHANNEL_MESSAGE_BYTES = 262_144;
 
@@ -90,6 +102,58 @@ export const TRANSPORT_CHUNK = "transport.chunk";
  * refuses long before this does.
  */
 export const MAX_CHUNK_SEQ = 65_535;
+
+/**
+ * The wrapper's `type` for a **text** frame that has been split (§7.14).
+ *
+ * A text command or event is not a binary frame, so it has no header to carry down into the
+ * carriers. It is given one: its UTF-8 JSON becomes the payload of a `transport.text` frame, and
+ * that frame is then split by {@link chunkBinaryFrame} exactly as a bulk one is. The carriers are
+ * ordinary `transport.chunk`s — one scheme, one reassembler, one set of memory caps — and the
+ * wrapper is what tells the far side that the bytes it just rebuilt are a message rather than a
+ * payload.
+ *
+ * A separate type rather than a flag on the carrier because the carrier is the *transport's*
+ * envelope and stays uniform: the reassembler joins bytes and never inspects what they mean.
+ *
+ * `BinaryFrameHeader.type` is documented as a free-form namespaced string whose unrecognised values
+ * a receiver drops, so this is additive under §8. What an older peer does with it is stated on
+ * {@link chunkTextFrame}.
+ */
+export const TRANSPORT_TEXT = "transport.text";
+
+/**
+ * What one *chunk* costs the reassembler's accounting on top of its payload.
+ *
+ * Without it the caps are not a memory bound at all: a peer sending 65536 empty chunks per group
+ * holds a map entry and a `Uint8Array` object each while `pendingBytes` stays at zero. Charging a
+ * floor per chunk turns the byte ceilings into chunk ceilings too — at the defaults, 32768 chunks
+ * in one message and 65536 across all of them. 256 is a deliberate over-estimate of a `Map` entry
+ * plus a typed-array header on V8.
+ */
+const CHUNK_OVERHEAD_BYTES = 256;
+
+/** Ceiling on one reassembled message, when the receiver states no other. `FsManager` streams
+ *  1 MiB frames, so this is eight of the largest thing the protocol asks for. */
+export const DEFAULT_MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The most JSON one {@link chunkTextFrame} group may carry.
+ *
+ * Derived from what the *receiver* will accept rather than chosen: a group is charged its payload
+ * plus {@link CHUNK_OVERHEAD_BYTES} per chunk against {@link DEFAULT_MAX_MESSAGE_BYTES}, so a
+ * sender that ignored the accounting would spend several MB building a group the far side refuses
+ * on its last chunk. This is the cheap early-out; `chunkTextFrame` also checks the exact charge
+ * against the group it actually built, because an unusually large routing scope shrinks the chunk
+ * and multiplies the per-chunk overhead.
+ *
+ * The subtracted terms are the widest each can be: 64 chunks of overhead at the default width, the
+ * frame prefix, and a full {@link MAX_HEADER_BYTES} wrapper header (a real one is ~120 bytes).
+ */
+export const MAX_CHUNKED_TEXT_BYTES = DEFAULT_MAX_MESSAGE_BYTES
+  - Math.ceil(DEFAULT_MAX_MESSAGE_BYTES / CHUNK_PAYLOAD_BYTES) * CHUNK_OVERHEAD_BYTES
+  - BINARY_FRAME_PREFIX_BYTES
+  - MAX_HEADER_BYTES;
 
 /**
  * UTF-8 byte length without allocating an encoded copy.
@@ -175,6 +239,11 @@ export function frameMayExceed(frame: SealedFrameShape, limit = MAX_DATACHANNEL_
 /** True for a frame this module produced. Senders use it to refuse to chunk a chunk. */
 export function isTransportChunk(header: BinaryFrameHeaderMsg): boolean {
   return header.type === TRANSPORT_CHUNK;
+}
+
+/** True for the wrapper {@link chunkTextFrame} builds: the rebuilt bytes are a text message. */
+export function isTransportText(header: BinaryFrameHeaderMsg): boolean {
+  return header.type === TRANSPORT_TEXT;
 }
 
 /* ------------------------------------------------------------------ *
@@ -300,12 +369,117 @@ export function chunkBinaryFrame(
   return out;
 }
 
+/** Per-process prefix for the wrapper's `requestId`, minted like a group id and for the same reason. */
+let textCounter = 0;
+
+function nextTextId(): string {
+  textCounter += 1;
+  return `txt-${senderPrefix}-${textCounter.toString(36)}`;
+}
+
+const textEncoder = new TextEncoder();
+/** `fatal`, so a group that rebuilds into invalid UTF-8 is refused rather than silently repaired
+ *  into a string that then fails to parse for a reason nobody can trace back to the bytes. */
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Split an oversized **text** frame — a `session.event`, a command — into the same carriers (§7.14).
+ *
+ * `json` is the serialized message, *not* the sealed `RelayFrame` around it: each carrier is sealed
+ * on its own way out, so what travels is the message's own bytes. They become the payload of a
+ * {@link TRANSPORT_TEXT} wrapper frame, and that frame is split by {@link chunkBinaryFrame}, so
+ * everything §7.11 established — the 128 KiB budget derived from the routing scope, the never-nested
+ * rule, the receiver's caps and its per-chunk charge — applies unchanged. The far side rebuilds the
+ * wrapper, reads its payload back with {@link textFromFrame} and dispatches the message.
+ *
+ * `routing` is the scope the carriers must carry: the relay picks a room from `sessionId` and both
+ * ends pick the sealing key from it, so a session-scoped message must name its session on every
+ * chunk or the pieces would be sealed with the wrong key and routed to the wrong room.
+ *
+ * **What this costs while it runs.** Splitting an N-byte message allocates about 3N on top of what
+ * the caller already holds — the encoded payload, the wrapper, and the base64 carriers — against
+ * the ~2.3N the caller has spent sealing and serializing the whole frame to discover it was
+ * oversized. Transient, freed as soon as the chunks are emitted, and bounded by
+ * {@link MAX_CHUNKED_TEXT_BYTES}: at the cap, tens of MB briefly, on a path that only runs for a
+ * message over a megabyte. It is not free, and the alternative on this path is losing the message.
+ *
+ * **Callers use it only where the frame would otherwise be dropped** — over
+ * `MAX_RELAY_FRAME_BYTES`, never merely over the data channel's 256 KiB. A text frame between those
+ * two numbers crosses the socket floor whole today, and chunking it would stop it reaching a peer
+ * that predates this, which is a regression bought for a hop's worth of latency. Nothing that
+ * arrives today stops arriving; what changes is only what used to be refused.
+ *
+ * **What an older peer does with it, precisely.** A peer with §7.11's reassembler and not this one
+ * accepts the carriers, assembles them under its own caps, and hands the rebuilt frame to its
+ * binary dispatch — where `transport.text` is an unrecognised `type` and is dropped, which is what
+ * `FsManager.handleBinary` already does for one ("unknown bulk type: dropped, as text is"). So the
+ * message still does not arrive, exactly as it did not before, but the drop now happens at that
+ * peer's application boundary rather than at our sender: it spends a bounded reassembly — capped
+ * by the same 8 MiB / 16 MiB / 16-group limits, and aged out on the same TTL if a chunk is lost —
+ * that it did not spend before. A peer older than §7.11 drops the carriers themselves and spends
+ * nothing. Neither hangs, neither is disconnected, and neither loses anything it used to receive.
+ *
+ * `null` when the message cannot be moved this way, and the caller then does what it did before:
+ * over {@link MAX_CHUNKED_TEXT_BYTES}, a routing scope that leaves no room for a payload, or a
+ * group whose exact charge still exceeds what a default receiver accepts. The last of those is
+ * decided **after** the group is built, because the chunk width is `chunkBinaryFrame`'s to choose
+ * and re-deriving it here would be a second copy of the budget to disagree with the first. It
+ * costs a discarded build, and only for a routing scope over ~60 KB — the point at which the
+ * shrunken chunks multiply the per-chunk charge past the slack {@link MAX_CHUNKED_TEXT_BYTES}
+ * already leaves.
+ */
+export function chunkTextFrame(
+  json: string,
+  routing: { machineId?: string; sessionId?: string },
+  options: ChunkOptions = {},
+): BinaryEnvelopeMsg[] | null {
+  // Measured before the encode, not after: the string is already the largest thing in memory on
+  // this path, and a message that is going to be refused should not be copied first.
+  if (utf8ByteLength(json) > MAX_CHUNKED_TEXT_BYTES) return null;
+  const payload = textEncoder.encode(json);
+  const header: BinaryFrameHeaderMsg = {
+    type: TRANSPORT_TEXT,
+    requestId: nextTextId(),
+    ...(routing.machineId === undefined ? {} : { machineId: routing.machineId }),
+    ...(routing.sessionId === undefined ? {} : { sessionId: routing.sessionId }),
+  };
+  const chunks = chunkBinaryFrame(header, payload, options);
+  if (chunks === null) return null;
+  // The charge a default receiver will apply, computed exactly rather than assumed: the encoded
+  // wrapper's bytes plus the per-chunk floor. A group over this is refused on arrival, so sending
+  // it would be several MB spent to lose them.
+  const encoded = BINARY_FRAME_PREFIX_BYTES + utf8ByteLength(JSON.stringify(header)) + payload.byteLength;
+  if (encoded + chunks.length * CHUNK_OVERHEAD_BYTES > DEFAULT_MAX_MESSAGE_BYTES) return null;
+  return chunks;
+}
+
+/**
+ * The text a {@link TRANSPORT_TEXT} frame carries, or `null` if it is not one or its payload is not
+ * valid UTF-8.
+ *
+ * The caller still has to parse and validate what comes back — this is a decoder, not a boundary.
+ *
+ * Note what a completed text group costs at this instant: the joined frame, the string decoded
+ * here, and whatever the caller's `JSON.parse` builds from it are live at once, so a message at the
+ * reassembler's per-message cap peaks at several times that cap. The caps bound what is *held while
+ * assembling*, which is the part a peer controls by trickling chunks; the completion spike lasts as
+ * long as the dispatch, and is the one an 8 MiB bulk frame already caused.
+ */
+export function textFromFrame(frame: BinaryFrame): string | null {
+  if (!isTransportText(frame.header)) return null;
+  try {
+    return textDecoder.decode(frame.payload);
+  } catch {
+    return null;
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Reassembler
  * ------------------------------------------------------------------ */
 
 export interface ChunkReassemblerLimits {
-  /** Ceiling on one reassembled message. Default 8 MiB — `FsManager` streams 1 MiB frames. */
+  /** Ceiling on one reassembled message. Defaults to {@link DEFAULT_MAX_MESSAGE_BYTES}. */
   maxMessageBytes?: number;
   /** Ceiling on everything assembling at once. Default 16 MiB. This is the memory bound. */
   maxTotalBytes?: number;
@@ -323,17 +497,6 @@ export interface ChunkReassemblerLimits {
    */
   onDrop?: (reason: string) => void;
 }
-
-/**
- * What one *chunk* costs the accounting on top of its payload.
- *
- * Without it the caps are not a memory bound at all: a peer sending 65536 empty chunks per group
- * holds a map entry and a `Uint8Array` object each while `pendingBytes` stays at zero. Charging a
- * floor per chunk turns the byte ceilings into chunk ceilings too — at the defaults, 32768 chunks
- * in one message and 65536 across all of them. 256 is a deliberate over-estimate of a `Map` entry
- * plus a typed-array header on V8.
- */
-const CHUNK_OVERHEAD_BYTES = 256;
 
 /** How many drops one reassembler will report before it goes quiet. */
 export const DROP_REPORT_BUDGET = 32;
@@ -406,7 +569,7 @@ export class BinaryChunkReassembler {
   private dropsReported = 0;
 
   constructor(limits: ChunkReassemblerLimits = {}) {
-    this.maxMessageBytes = positiveLimit(limits.maxMessageBytes, 8 * 1024 * 1024);
+    this.maxMessageBytes = positiveLimit(limits.maxMessageBytes, DEFAULT_MAX_MESSAGE_BYTES);
     this.maxTotalBytes = positiveLimit(limits.maxTotalBytes, 16 * 1024 * 1024);
     this.maxGroups = positiveLimit(limits.maxGroups, 16);
     this.ttlMs = positiveLimit(limits.ttlMs, 60_000);

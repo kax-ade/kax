@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { secretboxSeal, generateSymmetricKey } from "@cadre/crypto";
-import { MAX_RELAY_FRAME_BYTES, type BinaryFrameHeaderMsg } from "@cadre/protocol";
+import { MAX_RELAY_FRAME_BYTES, type BinaryEnvelopeMsg, type BinaryFrameHeaderMsg } from "@cadre/protocol";
 import { encodeBinaryFrame, fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
 import {
   BinaryChunkReassembler, CHUNK_PAYLOAD_BYTES, DROP_REPORT_BUDGET, MAX_CHUNK_SEQ,
-  MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
-  frameMayExceed, utf8ByteLength, type SealedFrameShape,
+  MAX_CHUNKED_TEXT_BYTES, MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, TRANSPORT_TEXT,
+  chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit, frameMayExceed, isTransportText,
+  textFromFrame, utf8ByteLength, type SealedFrameShape,
 } from "./chunking.js";
 
 const HEADER: BinaryFrameHeaderMsg = { type: "fs.readFile.chunk", requestId: "r-1", seq: 3, final: true };
@@ -537,6 +538,117 @@ describe("BinaryChunkReassembler", () => {
     expect(r.pendingGroups).toBe(0);
     expect(r.pendingBytes).toBe(0);
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * §7.14. The text path: a `session.event` or a command too large for one relay frame. Before this
+ * there was no reassembly defined for one, so the sender dropped it.
+ */
+describe("chunkTextFrame", () => {
+  const message = (bytes: number) => JSON.stringify({
+    type: "session.event", sessionId: "s-1", seq: 412, ts: "2026-08-14T00:00:00.000Z",
+    event: { kind: "tool_result", data: { output: "x".repeat(bytes) } },
+  });
+
+  /** What a receiver ends up with: carriers -> reassembled frame -> the text inside it. */
+  function roundTrip(envelopes: BinaryEnvelopeMsg[]): string | null {
+    const reassembler = new BinaryChunkReassembler();
+    let rebuilt: BinaryFrame | null = null;
+    for (const envelope of envelopes) {
+      const frame = fromBinaryEnvelope(envelope)!;
+      expect(frame.header.type).toBe(TRANSPORT_CHUNK);
+      rebuilt = reassembler.accept(frame) ?? rebuilt;
+    }
+    expect(reassembler.pendingBytes).toBe(0);
+    return rebuilt === null ? null : textFromFrame(rebuilt);
+  }
+
+  it("splits a message too large for one frame and rebuilds it character-identically", () => {
+    const json = message(2 * 1024 * 1024);
+    expect(exceedsMessageLimit(json, MAX_RELAY_FRAME_BYTES)).toBe(true);
+
+    const chunks = chunkTextFrame(json, { machineId: "m-1", sessionId: "s-1" });
+
+    expect(chunks!.length).toBeGreaterThan(1);
+    for (const chunk of chunks!) {
+      expect(chunk.header.type).toBe(TRANSPORT_CHUNK);
+      // Each carrier fits the *smaller* of the two ceilings, so the group crosses either path.
+      expect(exceedsMessageLimit(JSON.stringify(chunk))).toBe(false);
+    }
+    expect(roundTrip(chunks!)).toBe(json);
+  });
+
+  it("carries the routing scope on every chunk, so each seals and routes on its own", () => {
+    const chunks = chunkTextFrame(message(1024 * 1024), { machineId: "m-1", sessionId: "s-1" })!;
+    for (const chunk of chunks) {
+      expect(chunk.header.machineId).toBe("m-1");
+      expect(chunk.header.sessionId).toBe("s-1");
+    }
+  });
+
+  it("leaves a machine-scoped message unscoped rather than inventing a session", () => {
+    const chunks = chunkTextFrame(message(1024 * 1024), { machineId: "m-1" })!;
+    for (const chunk of chunks) expect(chunk.header.sessionId).toBeUndefined();
+  });
+
+  it("survives multibyte text: the split is on bytes, the rebuild is on characters", () => {
+    // Deliberately sliced through code points — a naive per-chunk decode would produce U+FFFD.
+    const json = JSON.stringify({ type: "session.event", sessionId: "s-1", seq: 1, ts: "T",
+      event: { kind: "assistant_text", data: { text: "€🙂".repeat(300_000) } } });
+    expect(chunkTextFrame(json, { machineId: "m-1" })).not.toBeNull();
+    expect(roundTrip(chunkTextFrame(json, { machineId: "m-1" })!)).toBe(json);
+  });
+
+  it("never builds a group a default receiver would refuse on its last chunk", () => {
+    // At the cap the group must complete: the accounting the sender predicts is the accounting the
+    // reassembler applies, per-chunk overhead included.
+    const atCap = "y".repeat(MAX_CHUNKED_TEXT_BYTES);
+    expect(utf8ByteLength(atCap)).toBe(MAX_CHUNKED_TEXT_BYTES);
+    const chunks = chunkTextFrame(atCap, { machineId: "m-1", sessionId: "s-1" });
+    expect(chunks).not.toBeNull();
+    expect(roundTrip(chunks!)).toBe(atCap);
+  });
+
+  it("refuses text over the cap rather than spending megabytes to have it dropped", () => {
+    expect(chunkTextFrame("y".repeat(MAX_CHUNKED_TEXT_BYTES + 1), { machineId: "m-1" })).toBeNull();
+    // Counted in bytes, not characters: a multibyte string well under the cap in length is over it
+    // on the wire, and it is the wire the receiver charges.
+    const wide = "€".repeat(MAX_CHUNKED_TEXT_BYTES / 2);
+    expect(wide.length).toBeLessThan(MAX_CHUNKED_TEXT_BYTES);
+    expect(chunkTextFrame(wide, { machineId: "m-1" })).toBeNull();
+  });
+
+  it("refuses a routing scope that leaves no room for a payload", () => {
+    expect(chunkTextFrame(message(1024 * 1024), { machineId: "m".repeat(200_000) })).toBeNull();
+  });
+
+  it("reads back only its own wrapper, and only valid UTF-8", () => {
+    expect(textFromFrame({ header: HEADER, payload: bytes(16) })).toBeNull(); // not a text wrapper
+    expect(isTransportText(HEADER)).toBe(false);
+    const wrapper = { type: TRANSPORT_TEXT, requestId: "txt-1" };
+    expect(isTransportText(wrapper)).toBe(true);
+    expect(textFromFrame({ header: wrapper, payload: Uint8Array.from([0xff, 0xfe]) })).toBeNull();
+  });
+
+  /**
+   * The compatibility claim, from the receiving end. A peer with §7.11's reassembler and not §7.14
+   * rebuilds the group and hands the frame to its binary handlers, where `transport.text` is an
+   * unrecognised `type` and is dropped — `BinaryFrameHeader`'s documented behaviour, and the same
+   * outcome that peer had when the sender was dropping the message instead. What must not happen is
+   * that it looks like a bulk payload for some operation it does implement.
+   */
+  it("rebuilds, for a peer that does not know the wrapper, into something it can only drop", () => {
+    const rebuilt = new BinaryChunkReassembler();
+    let frame: BinaryFrame | null = null;
+    for (const envelope of chunkTextFrame(message(1024 * 1024), { machineId: "m-1" })!) {
+      frame = rebuilt.accept(fromBinaryEnvelope(envelope)!) ?? frame;
+    }
+    expect(frame).not.toBeNull();
+    expect(frame!.header.type).toBe(TRANSPORT_TEXT);
+    expect(frame!.header.type.startsWith("fs.")).toBe(false);
+    expect(frame!.header.type.startsWith("pty.")).toBe(false);
+    expect(frame!.header.type.startsWith("shell.")).toBe(false);
   });
 });
 

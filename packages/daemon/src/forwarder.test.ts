@@ -7,10 +7,11 @@ import {
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, MachineCapability, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
+import { MAX_RELAY_FRAME_BYTES } from "@cadre/protocol";
 import type { BinaryFrameMessage, PeerFactory, ReplyContext } from "@cadre/transport";
 import {
-  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
-  fromBinaryEnvelope, toBinaryEnvelope,
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit,
+  fromBinaryEnvelope, textFromFrame, toBinaryEnvelope,
 } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
 import { revokeWriterLease, writerLeaseFor } from "./archive/fence.js";
@@ -1076,6 +1077,155 @@ describe("RelayForwarder", () => {
 
       expect(h.frames()).toHaveLength(before); // nothing went out
       expect(lines.some((line) => line.includes("relay frame budget"))).toBe(true);
+    });
+  });
+
+  /**
+   * §7.14. The text path. A `session.event` is unbounded by construction — it carries whatever the
+   * vendor produced — and several MB is not exotic: a `permission_request` quotes a `Write` tool's
+   * whole `content` (the approval gate caps a hook body at 4 MiB), and a mirrored `transcript_line`
+   * or `tool_result` comes from a tailer that emits lines up to 8 MiB. Every one of those was
+   * dropped by the sender, because no reassembly was defined for a text frame.
+   */
+  describe("an oversized session.event", () => {
+    const eventOf = (payloadBytes: number, seq = 412) => ({
+      type: "session.event" as const,
+      sessionId: "s-1",
+      seq,
+      ts: "2026-08-14T00:00:00.000Z",
+      event: { kind: "tool_result" as const, data: { output: "x".repeat(payloadBytes) } },
+    });
+
+    async function started(extra: { log?: (line: string) => void } = {}) {
+      const h = makeHarness(extra);
+      await h.forwarder.start();
+      const sessionKey = h.openGrant(h.grants().find((g) => g.scope === "session")!)!;
+      const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+      return { h, sessionKey, machineKey };
+    }
+
+    /** The events a client would end up with, given the frames the daemon emitted. */
+    function received(frames: RelayFrame[], key: string): unknown[] {
+      const reassembler = new BinaryChunkReassembler();
+      const out: unknown[] = [];
+      for (const frame of frames) {
+        expect(exceedsMessageLimit(JSON.stringify(frame), MAX_RELAY_FRAME_BYTES)).toBe(false);
+        const message = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, key)!) as
+          { type: string; header?: { type: string } };
+        if (message.type !== "binary.frame") { out.push(message); continue; }
+        const complete = reassembler.accept(fromBinaryEnvelope(message as never)!);
+        if (!complete) continue;
+        const text = textFromFrame(complete);
+        out.push(text === null ? complete : JSON.parse(text));
+      }
+      expect(reassembler.pendingBytes).toBe(0); // nothing left half-assembled
+      return out;
+    }
+
+    it("splits it across carriers, and the client rebuilds the event it was", async () => {
+      const { h, sessionKey } = await started();
+      const event = eventOf(2 * 1024 * 1024);
+      const before = h.frames().length;
+
+      h.lifecycle.emit("event", event);
+
+      const emitted = h.frames().slice(before);
+      expect(emitted.length).toBeGreaterThan(1);
+      for (const frame of emitted) expect(frame.sessionId).toBe("s-1"); // routed and sealed per chunk
+      expect(received(emitted, sessionKey)).toEqual([event]);
+    });
+
+    /**
+     * The compatibility guarantee, stated as a test: chunking is used **only** where the frame
+     * would otherwise be dropped. A text event between the data channel's 262144 and the relay's
+     * frame budget crosses the socket whole today, and splitting it would stop it reaching a peer
+     * that predates §7.14 — a regression bought for one hop's latency.
+     */
+    it("leaves an event the floor can already carry whole", async () => {
+      const { h, sessionKey } = await started();
+      const event = eventOf(400 * 1024);
+      const before = h.frames().length;
+
+      h.lifecycle.emit("event", event);
+
+      const emitted = h.frames().slice(before);
+      expect(emitted).toHaveLength(1);
+      expect(JSON.parse(secretboxOpen({ nonce: emitted[0]!.nonce, ciphertext: emitted[0]!.ciphertext }, sessionKey)!))
+        .toEqual(event);
+    });
+
+    /**
+     * Beyond the split there is still a ceiling — the receiver refuses a group over its per-message
+     * cap — and a transcript that silently skips a `seq` is indistinguishable from one that never
+     * had it. So the hole is named where the event would have been.
+     */
+    it("leaves a marker in the transcript when it is too large even to split", async () => {
+      const lines: string[] = [];
+      const { h, sessionKey } = await started({ log: (line) => lines.push(line) });
+      const before = h.frames().length;
+
+      h.lifecycle.emit("event", eventOf(9 * 1024 * 1024, 77));
+
+      const emitted = h.frames().slice(before);
+      expect(emitted).toHaveLength(1); // the marker, and nothing of the event itself
+      const marker = received(emitted, sessionKey)[0] as
+        { type: string; seq: number; event: { kind: string; data: { message: string } } };
+      expect(marker.type).toBe("session.event");
+      expect(marker.seq).toBe(77); // the position the missing event held
+      expect(marker.event.kind).toBe("error");
+      expect(marker.event.data.message).toContain("could not be delivered over the relay");
+      expect(marker.event.data.message).toContain("tool_result"); // what was lost
+      expect(lines.some((line) => line.includes("too large to split"))).toBe(true);
+    });
+
+    it("logs the split, because a peer that predates it will drop what it just sent", async () => {
+      const lines: string[] = [];
+      const { h } = await started({ log: (line) => lines.push(line) });
+
+      h.lifecycle.emit("event", eventOf(2 * 1024 * 1024));
+
+      expect(lines.some((line) => line.includes("transport.chunk carriers"))).toBe(true);
+    });
+
+    /** The other direction: a multi-MB paste in a prompt, arriving as carriers. */
+    it("rebuilds an oversized command a client split, and never mistakes it for a payload", async () => {
+      const { h, sessionKey } = await started();
+      const command = {
+        type: "session.input" as const,
+        sessionId: "s-1", userId: "u-owner", clientMsgId: "c-1",
+        text: "p".repeat(2 * 1024 * 1024),
+      };
+
+      for (const chunk of chunkTextFrame(JSON.stringify(command), { machineId: "m-relay", sessionId: "s-1" })!) {
+        const sealed = secretboxSeal(JSON.stringify(chunk), sessionKey);
+        h.socket.emit("frame", {
+          type: "relay.frame", scope: "session", machineId: "m-relay", sessionId: "s-1",
+          senderUserId: "u-owner", nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+        });
+      }
+      await settle();
+
+      expect(h.handled.map((entry) => entry.command)).toEqual([command]);
+      expect(h.binaries).toHaveLength(0); // a text carrier is not a bulk payload
+      expect(h.handled[0]!.ctx.connectionId).toBe("relay:m-relay:u-owner");
+    });
+
+    /** A text carrier is not a way around the never-nested rule, or one message could unfold. */
+    it("refuses a binary frame smuggled inside a text carrier", async () => {
+      const { h, machineKey } = await started();
+      const smuggled = toBinaryEnvelope({ type: "fs.writeFile.chunk", requestId: "r-x", final: true }, Uint8Array.from([1, 2, 3]));
+
+      for (const chunk of chunkTextFrame(JSON.stringify(smuggled), { machineId: "m-relay" })!) {
+        const sealed = secretboxSeal(JSON.stringify(chunk), machineKey);
+        h.socket.emit("frame", {
+          type: "relay.frame", scope: "machine", machineId: "m-relay",
+          senderUserId: "u-owner", nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+        });
+      }
+      await settle();
+
+      expect(h.binaries).toHaveLength(0);
+      expect(h.handled).toHaveLength(0);
     });
   });
 
