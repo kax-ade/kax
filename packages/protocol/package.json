@@ -19,7 +19,7 @@
     "build": "tsup",
     "generate": "tsx schema/build.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.schema.json"
   },
   "dependencies": {
     "zod": "^3.23.8"

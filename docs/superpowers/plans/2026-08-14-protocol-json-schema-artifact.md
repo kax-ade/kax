@@ -84,7 +84,7 @@ describe("schema emission", () => {
 
 - [ ] **Step 3: Run it to confirm it fails**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/emit.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/emit.test.ts`
 Expected: FAIL — `Cannot find module './emit.js'`
 
 - [ ] **Step 4: Implement the emitter**
@@ -127,7 +127,7 @@ export const emit = (
       basePath: ["#"],
       $refStrategy: "root",
       // The single option separating the two artifacts. For `unknownKeys: "strip"`
-      // (zod's default, 213 of 264 schemas) the emitter otherwise writes
+      // (zod's default for every object schema here but two) the emitter otherwise writes
       // additionalProperties:false, which INVERTS zod's strip semantics and would
       // make a Go peer reject messages from a newer TypeScript peer. "strict" here
       // makes strip-mode objects permissive; genuine z.strictObject keeps its false.
@@ -147,7 +147,7 @@ export const emit = (
 
 - [ ] **Step 5: Run it to confirm it passes**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/emit.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/emit.test.ts`
 Expected: PASS, 2 tests. If the count is not 264, print `Object.keys(schemas).length` and update the constant — the census is a measurement, and the protocol grows.
 
 - [ ] **Step 6: Commit**
@@ -188,7 +188,7 @@ describe("artifact compiles under ajv 2020 in strict mode", () => {
 
 - [ ] **Step 2: Run it**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/compile.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/compile.test.ts`
 Expected: PASS. This is the regression fence for the target choice — if someone switches `target` to `jsonSchema2019-09`, `addSchema` throws `schema is invalid: .../exclusiveMinimum must be number` naming 11 sites.
 
 - [ ] **Step 3: Commit**
@@ -246,7 +246,7 @@ describe("unknown-key semantics match zod", () => {
 
 - [ ] **Step 2: Run it**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/strip.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/strip.test.ts`
 Expected: PASS — the `removeAdditionalStrategy` option from Task 1 already implements this. If the second test fails, `SessionSummary` may require other fields; add whatever the zod schema requires and keep the unknown field.
 
 - [ ] **Step 3: Commit**
@@ -376,7 +376,7 @@ describe("the four refinement rules", () => {
 
 - [ ] **Step 3: Run it and watch it fail for the right reason**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/refinements.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/refinements.test.ts`
 Expected: FAIL, listing roughly the 6 negative cases where `ajv true` but `want false` — the emitter drops all four refinements, so ajv is currently permissive where zod is not. **If it passes at this point, something is wrong: the rules are not spliced yet.**
 
 - [ ] **Step 4: Splice the rules in**
@@ -405,12 +405,12 @@ Then in `emit`, immediately before the `return`:
 
 - [ ] **Step 5: Run it to confirm it passes**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/refinements.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/refinements.test.ts`
 Expected: PASS — `disagreements` empty.
 
 - [ ] **Step 6: Re-run the compile fence**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/compile.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/compile.test.ts`
 Expected: PASS. The spliced rules must survive ajv `strict: true`; if they do not, the `properties: { X: true }` no-ops are missing.
 
 - [ ] **Step 7: Commit**
@@ -466,7 +466,7 @@ describe("constraint fence", () => {
 
 - [ ] **Step 2: Run it to confirm it fails**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/fence.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/fence.test.ts`
 Expected: FAIL — `Cannot find module './fence.js'`
 
 - [ ] **Step 3: Implement the scanner**
@@ -507,7 +507,7 @@ export const findConstraintSites = (
 
 - [ ] **Step 4: Run it to confirm it passes**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/fence.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/fence.test.ts`
 Expected: PASS. The scanner should find 6 sites: 4 refinements (all in `refinements.json`) and 2 preprocess (both in `UNPORTABLE`).
 
 - [ ] **Step 5: Verify the fence actually fences**
@@ -564,7 +564,7 @@ describe("artifact stability", () => {
 
 - [ ] **Step 2: Run it to confirm it fails**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/determinism.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/determinism.test.ts`
 Expected: FAIL — `Cannot find module './hoist.js'`
 
 - [ ] **Step 3: Implement hoisting**
@@ -621,12 +621,12 @@ export const hoistDeepRefs = (artifact: Artifact): Artifact => {
 
 - [ ] **Step 4: Run it to confirm it passes**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/determinism.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/determinism.test.ts`
 Expected: PASS, both tests.
 
 - [ ] **Step 5: Re-run the compile fence**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/compile.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/compile.test.ts`
 Expected: PASS — hoisting must not break `$ref` resolution. Note `compile.test.ts` does not hoist; that is fine, both forms must compile.
 
 - [ ] **Step 6: Commit**
@@ -705,7 +705,7 @@ describe("differential fuzz: artifact vs zod", () => {
 
 - [ ] **Step 2: Run it**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/fuzz.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/fuzz.test.ts`
 Expected: PASS. Reference measurement: this configuration found **0 divergences** with the rules spliced, and **4,946 of 20,000** without them.
 
 - [ ] **Step 3: Verify the fuzz has teeth**
@@ -790,7 +790,7 @@ describe("committed artifacts are current", () => {
 
 - [ ] **Step 4: Run it**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/generated.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/generated.test.ts`
 Expected: PASS. This is what makes protocol drift visible in review — change a zod schema without regenerating and the test fails.
 
 - [ ] **Step 5: Commit**
@@ -907,7 +907,7 @@ describe("conformance vectors (TypeScript)", () => {
 
 - [ ] **Step 3: Run it**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/vectors.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/vectors.test.ts`
 Expected: PASS, 11 vectors. If a `state` expectation fails, read `stateFromLegacyClass` at `src/events.ts:209` and correct the vector — the source is authoritative, the vector is the transcription.
 
 - [ ] **Step 4: Commit**
@@ -1144,7 +1144,7 @@ describe("discriminated unions", () => {
 
 - [ ] **Step 2: Run it to confirm it fails**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/unions.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/unions.test.ts`
 Expected: FAIL — `["SpawnTarget", "ArchiveUnwrapMaterial"]`, because their 3 branches each are declared inline rather than as exported consts.
 
 - [ ] **Step 3: Extract the branches**
@@ -1161,12 +1161,12 @@ Do the same for `ArchiveUnwrapMaterial` in `packages/protocol/src/relay.ts` (aro
 
 - [ ] **Step 4: Confirm nothing changed semantically**
 
-Run: `pnpm --filter @cadre/protocol vitest run`
+Run: `pnpm --filter @cadre/protocol exec vitest run`
 Expected: every pre-existing protocol test still passes — this is the guard that the extraction was mechanical.
 
 - [ ] **Step 5: Run the union test**
 
-Run: `pnpm --filter @cadre/protocol vitest run schema/unions.test.ts`
+Run: `pnpm --filter @cadre/protocol exec vitest run schema/unions.test.ts`
 Expected: PASS.
 
 - [ ] **Step 6: Regenerate and commit**

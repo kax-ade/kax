@@ -258,7 +258,7 @@ Authoring stays in zod (§2.2). The build gains an emission step:
 ```
 zod source
     │  target: jsonSchema7, then rewrite $schema -> 2020-12    (§7.5 finding 1)
-    │  postProcess: drop additionalProperties where unknownKeys === "strip"  (finding 2)
+    │  removeAdditionalStrategy: "strict" for the permissive variant  (finding 2)
     │  post-pass: hoist the 29 deep $refs into named $defs     (finding 3)
     │  splice: refinements.json — the 4 hand-written if/then rules
     v
@@ -306,9 +306,13 @@ Four findings change the plan:
 
 **1. There is no draft 2020-12 target — and the 2019-09 target produces an unloadable artifact.** `zod-to-json-schema`'s targets are `jsonSchema7 | jsonSchema2019-09 | openApi3 | openAi`, and the 2019-09 path emits the **draft-4 boolean form** of `exclusiveMinimum`/`exclusiveMaximum` at 11 sites, which ajv 2020 rejects outright (`must be number`). The counter-intuitive but measured fix: **emit with `target: "jsonSchema7"` and rewrite `$schema` to 2020-12.** That compiles **264/264 under `ajv/dist/2020` with `strict: true`**. Safe here because the package has no tuples, no `z.lazy`, no `z.date`, and no `dependencies` keyword — verified by census.
 
-**2. `additionalProperties: false` on 215 of 264 schemas inverts the forward-compatibility policy.** This is the most consequential finding, and it is not about refinements at all. There is **zero** `.strict()` in the source, yet the emitter adds `additionalProperties: false` to every plain `z.object`. Zod *strips* unknown keys; the artifact would *reject* them. Measured: `SessionSummary` plus an unknown field passes under zod and fails under the raw artifact.
+**2. `additionalProperties: false` on nearly every object schema inverts the forward-compatibility policy.** This is the most consequential finding, and it is not about refinements at all. There is **zero** `.strict()` in the source, yet the emitter adds `additionalProperties: false` to every plain `z.object`. Zod *strips* unknown keys; the artifact would *reject* them. Measured: `SessionSummary` plus an unknown field passes under zod and fails under the raw artifact.
 
-That directly contradicts the additive-compatibility rule this whole migration rests on (§2.2, and the policy stated at `binary.ts:12-15`): **a naive artifact would make a Go peer reject every message from a newer TypeScript peer.** The fix is a `postProcess` hook gated on `def.unknownKeys === "strip"`, which was verified to relax 213 schemas while correctly preserving `false` on the two genuine `z.strictObject`s (`AgentPtyTarget`, `ShellPtyTarget`).
+(Two independent measurements framed the count differently — 215 of 264 `$defs` affected, versus 207 top-level `strip` objects out of 210 — because one includes nested objects. The claim both confirm, and the one the fence asserts, is that **exactly two** schemas legitimately keep `additionalProperties: false`: `AgentPtyTarget` and `ShellPtyTarget`.)
+
+That directly contradicts the additive-compatibility rule this whole migration rests on (§2.2, and the policy stated at `binary.ts:12-15`): **a naive artifact would make a Go peer reject every message from a newer TypeScript peer.**
+
+**The fix is a built-in option, not a hook.** Reading `zod-to-json-schema`'s object parser shows `additionalProperties` is decided from zod's `unknownKeys`: `strip` yields `rejectedAdditionalProperties` (`false`) unless `removeAdditionalStrategy === "strict"`, in which case it yields `allowedAdditionalProperties` (`true`). So the permissive and codegen artifacts differ by **that one option**, and genuine `z.strictObject`s keep their `false` automatically because they take the `strict` branch. An earlier draft proposed a `postProcess` hook gated on `def.unknownKeys`; it works, but the option is simpler and cannot drift from the parser's own logic. Verified in implementation: under `"strict"`, exactly two `$defs` retain `additionalProperties: false`.
 
 **3. The artifact is not stable across rebuilds.** 29 of 445 `$ref`s are deep JSON pointers into *another* definition's properties (e.g. `WriterLeaseFields.fenceEpoch → #/$defs/ArchiveKeyWrapPostRequest/properties/fenceEpoch`), because the emitter dedupes shared zod instances by pointing at wherever it first saw them. Reversing the export order changed **20 of 264 `$defs`**. So adding one export churns unrelated parts of a committed artifact, and no Go generator will derive a type name from such a pointer. Shared leaves must be hoisted into named `$defs` in a post-pass.
 
