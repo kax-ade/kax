@@ -18,7 +18,7 @@
   "scripts": {
     "build": "tsup",
     "generate": "tsx schema/generate.ts",
-    "test": "vitest run",
+    "test": "vitest run && cd go && go test -count=1 ./...",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.schema.json"
   },
   "dependencies": {
