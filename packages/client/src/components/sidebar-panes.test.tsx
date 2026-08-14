@@ -10,37 +10,28 @@ import type { Platform } from "../platform/types.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ChatList } from "./ChatList.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
-import { useSessionState } from "../react/context.js";
-import { TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
 
 /**
  * The sidebar's contents, without the workbench.
  *
  * After the views cutover there is no `WorkspaceSidebar` component: the sidebar
- * is VS Code's sidebar part and these are the same panes rendered into it
- * through a portal. What this harness reproduces is the *contract* between the
- * rail and the panes - a section the rail hides is not on screen - because that
- * is what these tests were written to protect and it survives the change of who
- * owns the container.
+ * is VS Code's sidebar part and this is the same pane rendered into it through a
+ * portal. It renders unconditionally because the real one does: the file tree is
+ * gone and Chats is the container's only view, registered
+ * `canToggleVisibility: false` (`workbench/views.tsx`), so there is no hidden
+ * state left for a harness to reproduce.
  *
- * What it deliberately does not test is the part machinery: both panes visible
- * at once, in one view container, with non-zero boxes and a working sash. Those
- * are pixel facts, they live in `e2e/workbench.spec.ts`, and asserting them in
- * jsdom would be asserting nothing.
+ * What it deliberately does not test is the part machinery: the pane in its view
+ * container, with a non-zero box and the right title. Those are pixel facts,
+ * they live in `e2e/workbench.spec.ts`, and asserting them in jsdom would be
+ * asserting nothing.
  */
 function SidebarPanes({ onOpenSession }: { onOpenSession: (sessionId: string) => void }) {
-  const sections = useSessionState((s) => s.sidebarSections);
-  const anyVisible = TOGGLEABLE_VIEWS.some((view) => sections[view.id]);
   return (
     <div className="flex w-72 shrink-0 flex-col">
       <ProjectSwitcher />
       <div className="flex min-h-0 flex-1 flex-col">
-        {anyVisible ? null : (
-          <p className="p-3 text-xs text-muted-foreground">
-            Every section is hidden. Right-click the sidebar to bring one back.
-          </p>
-        )}
-        {sections.chat ? <ChatList onOpenSession={onOpenSession} /> : null}
+        <ChatList onOpenSession={onOpenSession} />
       </div>
     </div>
   );
@@ -118,13 +109,13 @@ function renderSidebar(store = createSessionStore(), controller = stubController
   return { store, controller, onOpenSession, onOpenSettings };
 }
 
-// Section visibility and the project selection are persisted, so one test's choice would otherwise
-// be the next test's starting state.
+// The project selection is persisted, so one test's choice would otherwise be the next test's
+// starting state.
 beforeEach(() => localStorage.clear());
 
 describe("sidebar sections", () => {
   // The Projects pane is retired: it browsed sessions the chat list already shows, projects the
-  // switcher already selects between, and worktrees the file tree now takes its roots from.
+  // switcher already selects between, and worktrees the workspace roots are derived from.
   it("shows the chat list, and no projects tree", () => {
     const store = createSessionStore();
     seed(store);
@@ -136,8 +127,8 @@ describe("sidebar sections", () => {
   });
 
   // The rail is a workspace switcher again (§4.1/D4): every icon in it is somewhere to go, so no
-  // pane toggle of any kind belongs there. Showing and hiding Chats is VS Code's own view menu's
-  // job, which is what `canToggleVisibility: true` on the registration buys.
+  // pane toggle of any kind belongs there. There is nothing left to toggle either - one permanent
+  // section is not sections - so this asserts the absence rather than a relocation.
   it("offers no section toggles on the rail", () => {
     const store = createSessionStore();
     seed(store);
@@ -148,21 +139,16 @@ describe("sidebar sections", () => {
     expect(screen.queryByLabelText("toggle explorer")).toBeNull();
   });
 
-  // The `explorer` id is a persisted settings key. Nothing toggles it any more, but dropping it
-  // from the record would rewrite every existing user's stored preferences on the next save, and
-  // a settings file that loses keys silently is not a settings file anyone can trust.
-  it("keeps a persisted explorer preference intact though nothing reads it", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: true, explorer: false } }));
+  // A settings file written by a build that still had two sections carries a `sidebarSections` key
+  // nothing reads any more. Loading one must not throw or blank the sidebar - the key is ignored,
+  // and drops out of the file on the next save.
+  it("loads settings left over from the two-section sidebar", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: false, explorer: false } }));
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
     expect(screen.getByLabelText("chats")).toBeDefined();
-    expect(store.getState().sidebarSections.explorer).toBe(false);
-
-    act(() => { store.getState().setSidebarSection("chat", false); });
-
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: false });
   });
 
   // §10.2: settings moved out of the sidebar footer and onto the rail. The aria-label is unchanged
@@ -181,34 +167,6 @@ describe("sidebar sections", () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  /**
-   * The contract this file exists for, unchanged by the rail losing its toggle: a section the
-   * *store* says is hidden is not on screen, and the choice survives a reload. What changed is
-   * only who writes that flag - `AppShell`'s `onDidChangeViewVisibility` subscription now, from
-   * VS Code's own show/hide, rather than a rail button.
-   */
-  it("hides a section the store turns off, and persists the choice", () => {
-    const store = createSessionStore();
-    seed(store);
-    renderSidebar(store);
-
-    act(() => { store.getState().setSidebarSection("chat", false); });
-    expect(screen.queryByLabelText("chats")).toBeNull();
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections).toEqual({ chat: false, explorer: true });
-    expect(screen.getByText(/Every section is hidden/)).toBeDefined();
-
-    act(() => { store.getState().setSidebarSection("chat", true); });
-    expect(screen.getByLabelText("chats")).toBeDefined();
-  });
-
-  it("says so when every section is hidden", () => {
-    const store = createSessionStore();
-    store.getState().setSidebarSection("chat", false);
-    store.getState().setSidebarSection("explorer", false);
-    renderSidebar(store);
-
-    expect(screen.getByText(/Every section is hidden/)).toBeDefined();
-  });
 });
 
 describe("project switcher", () => {
@@ -386,30 +344,6 @@ describe("chat list rows", () => {
 
       expect(screen.getByLabelText(/open session Worked on recently/).textContent).toContain("3m ago");
       expect(screen.getByLabelText(/open session Older daemon/).textContent).toContain("1h ago");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("runs no clock while the chat section is hidden", () => {
-    vi.useFakeTimers();
-    try {
-      const store = createSessionStore();
-      seed(store);
-      renderSidebar(store);
-      const withChat = vi.getTimerCount();
-
-      act(() => { store.getState().setSidebarSection("chat", false); });
-      // React runs an unmount's effect cleanup from a scheduled task, not inline with the state
-      // change, so `getTimerCount()` read straight after the `act` above can still see the interval
-      // this test is asserting is gone. Whether it does is environment-dependent - it does not on
-      // Windows and does on Linux, where this failed the first time CI ran the suite there. Draining
-      // the zero-delay tasks settles the unmount; it cannot mask a real leak, because the clock is a
-      // 30 s interval that advancing by 0 would not retire.
-      act(() => { vi.advanceTimersByTime(0); });
-
-      expect(screen.queryByLabelText("chats")).toBeNull();
-      expect(vi.getTimerCount()).toBe(withChat - 1);
     } finally {
       vi.useRealTimers();
     }

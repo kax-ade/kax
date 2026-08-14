@@ -89,8 +89,8 @@ describe("App mount", () => {
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    // The switcher stays ours and stays above the sidebar part - the one place a
-    // path belongs. The file tree that used to repeat it is VS Code's now.
+    // The switcher stays ours and stays above the sidebar part - which is now the
+    // only place a checkout path is shown at all.
     expect(screen.getAllByText("/proj").length).toBeGreaterThan(0);
   });
 });

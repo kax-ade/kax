@@ -3,10 +3,11 @@
  *
  * This phase's failures are **silent**. Forget `.monaco-workbench` on the host and
  * every part renders unstyled with no error; give a part slot no definite box and
- * it lays out at zero and stays there; register the chat view in its own view
- * container and opening it merely *switches away from* the file explorer. None of
- * that throws, none of it fails a unit test, and a screenshot only catches it if
- * a human looks. So the contracts are asserted here, as measurements.
+ * it lays out at zero and stays there; deregister the file view without giving the
+ * chat view a `singleViewPaneContainerTitle` and the sidebar is headed
+ * "EXPLORER: CHATS". None of that throws, none of it fails a unit test, and a
+ * screenshot only catches it if a human looks. So the contracts are asserted
+ * here, as measurements.
  *
  * The second half is behaviour parity. `DockController`, `DockTab` and
  * `labels.ts` were deleted with their tests; the behaviours they owned - dirty
@@ -21,23 +22,20 @@ import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_rea
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 
 /**
- * Panes are identified by their header title, not by an id.
+ * What the sidebar is called, which is the only handle the DOM offers.
  *
  * Worth stating, because the obvious guess is wrong: `registerCustomView` takes
  * an `id`, but the rendered `.pane` element carries no id attribute at all -
- * only a `data-keybinding-context` number. The title is the only stable handle
- * the DOM offers, and it is also what a user reads.
+ * only a `data-keybinding-context` number. The title is the only stable handle,
+ * and it is also what a user reads.
+ *
+ * It is read off the **container's** title bar rather than a pane header. Chats
+ * is the container's only view now that the file tree is gone, and VS Code
+ * merges a lone view into its container: the pane header keeps its element but
+ * is given `display: none` (`paneview.css`, `.pane-header.hidden`), so it has no
+ * box to measure and the title the user sees is the container's.
  */
 const CHAT_PANE = "Chats";
-/**
- * The file explorer pane is titled `ILabelService.getWorkspaceLabel()`, which for
- * the multi-root workspace this app always boots is the config file's basename
- * plus " (Workspace)" - see `WORKSPACE_CONFIG_URI`. It is deliberately *not* a
- * checkout name: the tree holds the selected project's *several* worktrees, and
- * naming the pane after one of them would say the tree is that checkout.
- */
-const FILE_PANE = "Files (Workspace)";
-const PANES = [CHAT_PANE, FILE_PANE];
 
 /**
  * A session tab that **only the persisted layout** can bring back.
@@ -52,8 +50,8 @@ const PANES = [CHAT_PANE, FILE_PANE];
  * This id is nobody's active session and no scenario seeds it, so nothing on the
  * boot path can recreate it. After a reload it is on screen if and only if the
  * serializer wrote it and `deserializeSessionEditor` read it back. It does not
- * exist in the store either, which is deliberate: an unknown session cannot move
- * the file tree, so it can be opened in the middle of a roots assertion without
+ * exist in the store either, which is deliberate: an unknown session contributes
+ * no root, so it can be opened in the middle of a roots assertion without
  * changing what that assertion measures.
  */
 const RESTORE_ONLY_SESSION = "session-restore-only";
@@ -112,13 +110,17 @@ test.describe("layout contracts", () => {
 
     const resolved = await page.evaluate(() => {
       const part = document.querySelector<HTMLElement>("[data-workbench-part='sidebar'] .part");
-      const header = document.querySelector<HTMLElement>(".pane-header");
-      if (!part || !header) return null;
+      // The sidebar's own title bar, not a pane header: the lone Chats view is merged into
+      // its container, and a merged view's header is `display: none` with a zero box.
+      const title = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
+      if (!part || !title) return null;
       return {
         // `.monaco-workbench .part { ... position: relative }` - unset without the scope.
         partPosition: getComputedStyle(part).position,
-        // Pane headers get an explicit height from paneCompositePart.css.
-        headerHeight: header.getBoundingClientRect().height,
+        // `.monaco-workbench .part > .title { height: 35px; display: flex }` (part.css). An
+        // unscoped title area is a bare `<div>`: `block`, and as tall as its text.
+        titleHeight: title.getBoundingClientRect().height,
+        titleDisplay: getComputedStyle(title).display,
         insideWorkbench: Boolean(part.closest(".monaco-workbench")),
       };
     });
@@ -126,277 +128,116 @@ test.describe("layout contracts", () => {
     expect(resolved).not.toBeNull();
     expect(resolved!.insideWorkbench).toBe(true);
     expect(resolved!.partPosition).not.toBe("static");
-    expect(resolved!.headerHeight).toBeGreaterThan(10);
+    expect(resolved!.titleDisplay).toBe("flex");
+    expect(resolved!.titleHeight).toBeGreaterThan(10);
   });
 
   /**
-   * The reason both views are registered into `workbench.view.explorer`: a
-   * sidebar part shows one *container* at a time, so separate containers would
-   * make opening one hide the other - and the requirement that chat and files be
-   * simultaneously visible and resizable would fail with no error.
+   * The sidebar is one section, and the title bar says which.
+   *
+   * Both halves are silent failures. `views.tsx` deregisters
+   * `workbench.explorer.fileView` on **every** re-registration - the explorer
+   * contribution puts it back whenever the workspace folders change - so a guard
+   * that only ran once would leave a file tree that reappears the first time a
+   * root arrives, which no unit test can see.
+   *
+   * And a lone view is *merged* into its container: the container's title is what
+   * the user reads, `alwaysUseContainerInfo: true` pins that to "Explorer"
+   * (`explorerViewlet.js`), and `getTitle()` would render **"EXPLORER: CHATS"**
+   * over a sidebar with no files in it. What prevents that is one field on the
+   * registered descriptor, `singleViewPaneContainerTitle`, which nothing else
+   * reads and nothing would report losing.
    */
-  test("chat and the file explorer are visible at the same time", async ({ page }) => {
+  test("the sidebar is a single Chats section", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
-    const heights = await paneHeights(page);
-    for (const title of PANES) {
-      expect(heights[title], `${title} should be on screen with a real height`).toBeGreaterThan(20);
-    }
-    // The retired Projects pane is not merely hidden - it is not registered.
+    const pane = page.locator(".part.sidebar .pane");
+    await expect(pane, "the sidebar should hold exactly one pane").toHaveCount(1);
+    const box = await pane.boundingBox();
+    expect(box!.height, "the chat pane should fill the sidebar").toBeGreaterThan(100);
+
+    // The file tree is not merely hidden - it is not registered. Same for the
+    // retired Projects pane, and for the "Open Folder" button the empty explorer
+    // view offers, which this app cannot honour.
+    await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
     await expect(page.locator(".pane-header .title", { hasText: "Projects" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
 
-    // Both in **one** composite, i.e. one view container - which is the
-    // whole reason they can be on screen together.
-    const composites = await page.evaluate(
-      (titles) =>
-        titles
-          .map((title) => {
-            const header = [...document.querySelectorAll(".pane-header .title")].find(
-              (node) => node.textContent === title,
-            );
-            return header?.closest(".composite")?.parentElement?.className ?? "?";
-          })
-          .filter((value, index, all) => all.indexOf(value) === index),
-      PANES,
-    );
-    expect(composites).toHaveLength(1);
-    expect(composites[0]).not.toBe("?");
+    // Read off the h2 rather than the container, so the composite bar's own
+    // labels cannot satisfy it, and matched exactly so "EXPLORER: CHATS" fails.
+    await expect(page.locator(".part.sidebar .composite.title .title-label h2")).toHaveText(CHAT_PANE);
+    // The chat list itself is on screen - a title with no body is the same dead
+    // end as no sidebar at all.
+    await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
   });
 
   /**
-   * The sidebar's one divider, which is the only line left outside a focus ring.
+   * The pane that is invisible until a user finds it.
    *
-   * Every other separation in the shell is a fill, but both panes here are
-   * `--card` on a `--card` viewlet, so the boundary between "conversations" and
-   * "files" has nothing to be made of except a rule - `styles.css` draws it as a
-   * 1px `var(--accent)` on the *second* pane's header.
+   * `ExplorerViewletViewsContribution` registers Open Editors into this container
+   * unconditionally, `hideByDefault: true` - so it renders nothing, and every
+   * assertion above passes with it sitting there. But it is
+   * `canToggleVisibility: true`, which means the title bar's own menu can bring
+   * it back, and a profile that ever switched it on has it on already. Then the
+   * sidebar has two panes: headers return, the merged title reverts to
+   * "EXPLORER", and a list duplicating the editor tabs sits under the chats.
    *
-   * Measured rather than asserted as a class, because every way it can fail is
-   * silent. `paneview.js` writes `border-top` **inline** from an unmapped theme
-   * id, so a rule of normal weight loses the cascade and paints nothing; a
-   * monaco-vscode-api bump can rename `.split-view-view` and the selector matches
-   * no element; and `:first-child` on the pane rather than its wrapper would put
-   * a second line above Chats, under the EXPLORER title.
-   *
-   * So the whole sidebar is enumerated rather than the two known titles: exactly
-   * one header may carry a line, it must be the second one down, and it has to
-   * differ from the fill behind it once the wash is composited. Checking only
-   * "Chats has none, Files has one" would pass a rule that also drew on a third
-   * section nobody asked about.
+   * The menu is the surface, so the menu is where this looks. Asserting the menu
+   * is open first - an assertion about entries in a menu that never opened is
+   * one that cannot fail.
    */
-  test("a divider separates the chat pane from the files pane, and only there", async ({ page }) => {
+  test("the sidebar's view menu offers no VS Code panes", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
+    await page.locator(".part.sidebar .composite.title").click({ button: "right" });
+    await expect(page.locator(".monaco-menu")).toBeVisible();
 
-    /**
-     * Every pane header in the sidebar, in DOM order - which is view order
-     * (`splitview.js:670`) - with its top edge composited over its own fill.
-     */
-    const readEdges = () =>
-      page.evaluate(() => {
-        /**
-         * `rgb(a, b, c)` / `rgba(a, b, c, d)`, which is what Chromium serializes a
-         * computed colour to. `%` is handled anyway: CSS Color 4 permits
-         * `rgb(23 23 28 / 8%)`, and read as a bare number that alpha would be 8,
-         * i.e. an 800% wash and a delta that passes any floor. `ok` is what lets
-         * the caller reject a form this did not understand instead of measuring it.
-         */
-        const parse = (value: string) => {
-          const parts = value.match(/[\d.]+%?/g) ?? [];
-          const channels = parts.slice(0, 3).map(Number);
-          const rawAlpha = parts[3];
-          const a = rawAlpha === undefined
-            ? 1
-            : rawAlpha.endsWith("%")
-              ? Number(rawAlpha.slice(0, -1)) / 100
-              : Number(rawAlpha);
-          const ok = channels.length === 3 && channels.every(Number.isFinite) && a >= 0 && a <= 1;
-          return { rgb: channels, a, ok };
-        };
-        const part = document.querySelector(".part.sidebar");
-        return [...(part?.querySelectorAll<HTMLElement>(".pane-header") ?? [])].map((header) => {
-          const style = getComputedStyle(header);
-          // The line is a **translucent** wash, so the number that matters is what
-          // it composites to over the header's own fill - not its declared
-          // channels, which are the foreground colour and would pass any threshold.
-          const line = parse(style.borderTopColor);
-          const behind = parse(style.backgroundColor);
-          const box = header.getBoundingClientRect();
-          return {
-            title: header.querySelector(".title")?.textContent ?? "?",
-            width: parseFloat(style.borderTopWidth),
-            style: style.borderTopStyle,
-            // Without an opaque, understood fill behind it the composite below is
-            // measuring the wrong pair and would pass on a line nobody can see.
-            measurable: line.ok && behind.ok && behind.a === 1,
-            // A box on its own is not proof of paint: `visibility: hidden` and
-            // `opacity: 0` both leave the geometry and the computed colours
-            // exactly as they are, so the delta below would pass on a line that
-            // renders nothing. Walked up the tree because either can be set on an
-            // ancestor. Occlusion is not chased here - the screenshots are what
-            // rule that out.
-            painted:
-              box.width > 0 &&
-              box.height > 0 &&
-              (() => {
-                for (let node: HTMLElement | null = header; node; node = node.parentElement) {
-                  const s = getComputedStyle(node);
-                  if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) === 0) return false;
-                }
-                return true;
-              })(),
-            delta: Math.max(
-              ...line.rgb.map((channel, i) =>
-                Math.abs(channel * line.a + (behind.rgb[i] ?? 0) * (1 - line.a) - (behind.rgb[i] ?? 0)),
-              ),
-            ),
-          };
-        });
-      });
-
-    /**
-     * The whole measurement, applied at every state the sidebar is put through -
-     * so "the divider survives X" means the same thing after X as before it. A
-     * later check that only asked "is the style still `solid`" would pass on a
-     * line that had gone transparent.
-     */
-    const expectOneDivider = async (when: string) => {
-      const edges = await readEdges();
-      expect(edges.map((edge) => edge.title), `the sidebar is not two panes ${when}`).toEqual(PANES);
-
-      const drawn = edges.filter((edge) => edge.style !== "none" && edge.width > 0);
-      expect(
-        drawn.map((edge) => edge.title),
-        // Named rather than counted: "expected 2 to be 1" would not say which pane grew an edge.
-        `exactly one pane header may carry a divider, and it is the second one down (${when})`,
-      ).toEqual([PANES[1]]);
-
-      const [divider] = drawn;
-      expect(divider!.width, `the divider above ${FILE_PANE} has no width ${when}`).toBeGreaterThanOrEqual(1);
-      expect(divider!.style).toBe("solid");
-      expect(divider!.painted, `the divider's header is not painted ${when}`).toBe(true);
-      expect(
-        divider!.measurable,
-        `the pane header has no opaque fill to measure the divider against ${when}`,
-      ).toBe(true);
-      // `--accent` is an 8% foreground wash, which composites 17-18/255 off the card
-      // in both modes (pixel-probed on `buddy-split`: 229 on 247, and 35 on 18). 8 is
-      // well under that and well over "invisible".
-      expect(
-        divider!.delta,
-        `the divider is the same colour as the header behind it ${when}`,
-      ).toBeGreaterThanOrEqual(8);
-    };
-
-    await expectOneDivider("as the sidebar opens");
-
-    /**
-     * It survives a section collapsing, because collapsing is not removal: the
-     * header, the wrapper and the seam between the sections all stay, and only
-     * `.expanded` and the pane body go. Driven through the header, which is the
-     * app's real path - the rail carries no section toggles any more, every icon
-     * in it being a workspace.
-     */
-    await page.locator(".pane-header", { hasText: CHAT_PANE }).click();
-    await expect(page.locator(".pane-header", { hasText: CHAT_PANE })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-    await expectOneDivider(`with ${CHAT_PANE} collapsed`);
-
-    /**
-     * And it survives the *lined* pane collapsing, which is the state that would
-     * catch a rule keyed on `.pane.expanded`. Collapsing Chats above cannot: the
-     * line lives on Files, which stays expanded throughout, so an
-     * `.expanded`-keyed selector would sail through that check.
-     */
-    await page.locator(".pane-header", { hasText: FILE_PANE }).click();
-    await expect(page.locator(".pane-header", { hasText: FILE_PANE })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
-    await expectOneDivider("with both panes collapsed");
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: /open editors/i }),
+      "Open Editors can be switched on from the sidebar's view menu",
+    ).toHaveCount(0);
+    // By count as well as by name: an entry this does not know to look for is
+    // still a pane the menu can add to the sidebar.
+    const views = page.getByRole("menuitemcheckbox");
+    await expect(views, "the view menu lists something other than Chats").toHaveCount(1);
+    // And the one entry cannot be used to hide Chats - `canToggleVisibility:
+    // false` reaching the menu as a disabled item is what stops a user emptying
+    // a `hideIfEmpty` container and losing the menu along with it.
+    await expect(views).toHaveAttribute("aria-disabled", "true");
+    await expect(views).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
   });
 
   /**
-   * The only way left to hide Chats, and the only way back.
+   * The one upgrade that could arrive at a dead end.
    *
-   * The rail used to carry a toggle for it; it is a workspace switcher again, so
-   * what remains is the sidebar's own view menu - which exists solely because
-   * `views.tsx` registers the chat view `canToggleVisibility: true`. That flag is
-   * a one-line default away from being lost, and losing it is silent: the menu
-   * simply comes up without the entry, and a user who had hidden Chats has no
-   * route back to it at all. So the round trip is driven, not the flag inspected.
+   * A user who hid Chats from the view menu on a build where it was toggleable
+   * has that written into a profile memento, and it outlives the build that
+   * allowed it. On this build the state is unreachable *and* unrecoverable:
+   * `canToggleVisibility: false` makes `setVisible` a no-op, but the memento is
+   * read back as `visibleGlobal = !isHidden` **without** consulting that flag,
+   * and registration keeps an existing `visibleGlobal` rather than reapplying
+   * `hideByDefault`. So the view registers hidden, the container is
+   * `hideIfEmpty`, and the sidebar comes up empty - with its title bar, and
+   * therefore the menu that is the only way back, gone with it.
    *
-   * The menu is opened from the sidebar's **title bar**, which is the one surface
-   * that survives the state this test creates. Hiding Chats leaves the container
-   * holding a single view, and VS Code then merges that view with the container
-   * and stops rendering pane headers at all - so a route through any header can
-   * hide Chats and then has nothing left to click to bring it back. It is also
-   * what `AppShell`'s empty-state copy tells the user to right-click.
+   * `views.tsx` repairs the memento in storage before registering. This is the
+   * only assertion that can tell a working repair from a call that silently did
+   * nothing, and it has to cross a reload: the fault is in what a *previous*
+   * session left behind, so a single boot cannot express it.
    */
-  test("the sidebar's view menu hides the chat pane and brings it back", async ({ page }) => {
+  test("a sidebar hidden by an older build comes back", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    const chatHeader = page.locator(".pane-header .title", { hasText: CHAT_PANE });
-    await expect(chatHeader).toHaveCount(1);
+    await page.evaluate(() => window.__cadreWorkbench!.hideChatsInMemento());
 
-    /**
-     * The chat entry in the sidebar title bar's view menu, ready to be activated.
-     *
-     * `menuitemcheckbox`, not `menuitem`: a view toggle carries its own visibility
-     * as `aria-checked`, which is also the assertion below - the entry has to
-     * *describe* the state it toggles, or the menu tells a user who hid Chats
-     * nothing about where it went.
-     */
-    const chatToggle = async (checked: string) => {
-      await page.locator(".part.sidebar .composite.title").click({ button: "right" });
-      // Substring, not `exact`: a checked item's name is the checkmark codicon's glyph
-      // followed by the label, and that glyph is not whitespace for trimming to remove.
-      // `toHaveCount(1)` is what keeps a loose match honest - no other entry contains it.
-      const item = page.getByRole("menuitemcheckbox", { name: CHAT_PANE });
-      await expect(item, "the sidebar's view menu offers no Chats entry").toHaveCount(1);
-      await expect(item).toBeVisible();
-      await expect(item).toHaveAttribute("aria-checked", checked);
-      // See the worktree menu below: a VS Code menu arms its mouse-up handler on a
-      // 100 ms `RunOnceScheduler`, and a click sooner than that is silently dropped.
-      await page.waitForTimeout(250);
-      return item;
-    };
+    // `reloadWorkbench` flushes storage first, so the write is on disk before the
+    // navigation - otherwise this tests nothing and passes.
+    await reloadWorkbench(page);
 
-    await (await chatToggle("true")).click();
-    await expect(chatHeader, "Chats survived being unchecked in the view menu").toHaveCount(0);
-
-    await (await chatToggle("false")).click();
-    await expect(chatHeader, "Chats could not be restored from the view menu").toHaveCount(1);
-    // Back as a *pane*, not as a bare header: a restore that leaves no body is the
-    // same dead end as no restore at all.
-    expect((await paneHeights(page))[CHAT_PANE]).toBeGreaterThan(20);
-  });
-
-  test("dragging the sash between two panes resizes both", async ({ page }) => {
-    await gotoScenario(page, "workbench-shell");
-
-    const heightsBefore = await paneHeights(page);
-    // The topmost sash is the one between Chats and the file tree; DOM order is
-    // not visual order here, so pick by position rather than by index.
-    const boxes = await page.locator(".monaco-sash.horizontal").evaluateAll((nodes) =>
-      nodes.map((node) => node.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number }),
-    );
-    expect(boxes.length, "the sidebar panes should be separated by sashes").toBeGreaterThan(0);
-    const sash = boxes.reduce((top, box) => (box.y < top.y ? box : top));
-
-    await page.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2 + 120, { steps: 8 });
-    await page.mouse.up();
-
-    const heightsAfter = await paneHeights(page);
-    expect(heightsAfter[CHAT_PANE], "the pane above the sash should have grown").toBeGreaterThan(
-      heightsBefore[CHAT_PANE]!,
-    );
-    // Something below gave up the space - the panes share one split view, which
-    // is exactly what "independently resizable, both visible" requires.
-    const shrank = [FILE_PANE].some((title) => heightsAfter[title]! < heightsBefore[title]!);
-    expect(shrank, "a neighbouring pane should have shrunk").toBe(true);
+    await expect(page.locator(".part.sidebar .composite.title .title-label h2")).toHaveText(CHAT_PANE);
+    await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+    const pane = page.locator(".part.sidebar .pane");
+    await expect(pane).toHaveCount(1);
+    expect((await pane.boundingBox())!.height).toBeGreaterThan(100);
   });
 
   test("the session pane fills the editor part", async ({ page }) => {
@@ -453,8 +294,14 @@ test.describe("layout contracts", () => {
 });
 
 /**
- * Where the Explorer's roots come from, and the constraint that makes multi-root
+ * Where the workspace's roots come from, and the constraint that makes multi-root
  * possible at all.
+ *
+ * There is no file tree to look at any more - `views.tsx` deregisters it - so
+ * these are measured through `window.__cadreWorkbench.roots()` / `.folders()`,
+ * which read `IWorkspaceContextService` itself. That is the state the tree only
+ * ever rendered, and it is still the state that decides which files the
+ * `cadre://` provider will open and which the decorations land on.
  *
  * VS Code has one workspace per page and only a `WorkbenchState.WORKSPACE` one
  * accepts folders afterwards: on a single-folder workspace `addFolders` routes
@@ -475,7 +322,7 @@ test.describe("layout contracts", () => {
  * did not stop being reachable; it became a switcher entry of its own, which is
  * what `workbench-loose-session` selects.
  */
-test.describe("project roots in the explorer", () => {
+test.describe("project roots in the workspace", () => {
   const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
   const WORKTREE_ROOT = "cadre://machine-studio/c%3A/work/cadre-sidebar";
   const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
@@ -486,33 +333,27 @@ test.describe("project roots in the explorer", () => {
     // The primary checkout leads, whether or not anything is running in it, and
     // the sibling worktree is beside it rather than nested: VS Code roots are
     // flat, and `~/.cadre/worktrees` is outside the project directory anyway.
+    // The names are asserted, not just the URIs: two folders whose basenames differ only
+    // by a suffix are indistinguishable without them, and `name` is what any surface that
+    // labels a folder - quick open, the editor's breadcrumb - reads.
     expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
       { uri: CADRE_ROOT, name: "cadre (main)" },
       { uri: WORKTREE_ROOT, name: "cadre (feat/sidebar)" },
     ]);
-
-    // And the labels really reach the tree - two folders whose basenames differ
-    // by a suffix are indistinguishable without them.
-    const roots = page.locator(".explorer-folders-view .monaco-list-row .label-name");
-    await expect(roots.filter({ hasText: "cadre (main)" }).first()).toBeVisible();
-    await expect(roots.filter({ hasText: "cadre (feat/sidebar)" }).first()).toBeVisible();
   });
 
   /**
    * The defect: a session is running in `C:/work/sidecar`, which belongs to no
    * project and is its own switcher entry - so while `cadre` is selected, the
-   * tree must not carry it.
+   * workspace must not carry it.
    */
   test("a directory belonging to another entry is not a root of the selected project", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).not.toContain(SIDECAR_ROOT);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }),
-    ).toHaveCount(0);
-    // ...and its files are still *readable*, because a chat in it can open one. Showing
+    // ...and its files are still *readable*, because a chat in it can open one. Scoping
     // fewer folders than we can read is the deliberate asymmetry; reading fewer than we
-    // show would be the bug.
+    // scope would be the bug.
     await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
     await expect
       .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
@@ -520,26 +361,27 @@ test.describe("project roots in the explorer", () => {
   });
 
   /**
-   * What opening a session does to the tree now: it **reveals** the session's
-   * directory inside the root that already contains it, instead of adding a root
-   * for it. Without this the tree would be correct and useless - it would hold
-   * every checkout and never move to the one being worked in.
+   * What opening a session does to the roots: **nothing**. The session's directory
+   * is already inside a root of the selected project, and the rule is that roots
+   * follow the project rather than the session - otherwise every chat opened would
+   * edit the folder list.
+   *
+   * This used to also assert that the directory was *revealed* in the tree. There
+   * is no tree, and `revealInExplorer` went with it; what is left is the half that
+   * was always the design.
    */
-  test("opening a session reveals its directory inside an existing root", async ({ page }) => {
+  test("opening a session does not add a root", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const selected = page.locator(".explorer-folders-view .monaco-list-row.selected");
-    // The shell opens the active session on boot, and that session lives in the
-    // primary checkout.
-    await expect(selected).toContainText("cadre (main)");
+    const before = await page.evaluate(() => window.__cadreWorkbench!.roots());
+    expect(before).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
 
     // Opened through the pane API rather than the chat row: driving the row would
-    // test the chat list on the way to testing the reveal. The session runs in the
-    // project's *other* worktree, which is a root already on screen.
+    // test the chat list on the way here. The session runs in the project's *other*
+    // worktree, which is a root already in the workspace.
     await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-worktree"));
+    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-worktree']")).toHaveCount(1);
 
-    await expect(selected).toContainText("cadre (feat/sidebar)");
-    // Revealing did not grow the folder list - that is the whole distinction.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
   });
 
   /**
@@ -566,12 +408,12 @@ test.describe("project roots in the explorer", () => {
 
   /**
    * The decision this design had to make explicitly: a session whose cwd is under
-   * no project **shows as its own root**. Silently hiding its files would leave
-   * the tree unable to show the checkout the user is looking at, with nothing on
-   * screen saying why - and that is the normal state of a machine whose sessions
-   * were all discovered on disk rather than registered.
+   * no project **becomes its own root**. Dropping it would leave the workspace
+   * with no root covering the checkout the user is looking at - and that is the
+   * normal state of a machine whose sessions were all discovered on disk rather
+   * than registered.
    */
-  test("a session outside every project root becomes a browsable root of its own", async ({ page }) => {
+  test("a session outside every project root becomes a root of its own", async ({ page }) => {
     // The same store as `workbench-multi-root`, with the unregistered directory
     // selected in the switcher instead of the project. The root is derived by the
     // same `explorerScope`/`explorerRoots` the app runs, from a store the scenario
@@ -582,10 +424,11 @@ test.describe("project roots in the explorer", () => {
     ]);
 
     // And its files are actually reachable, which is the whole reason it is a root:
-    // a session whose directory the tree cannot browse is the outcome this rejected.
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "notes.md" }).first(),
-    ).toBeVisible();
+    // a session whose files the workbench refuses to open is the outcome this rejected.
+    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
+    await expect
+      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .toContain("notes.md");
   });
 
   /**
@@ -593,19 +436,16 @@ test.describe("project roots in the explorer", () => {
    * control a user actually has: the project switcher.
    *
    * Both directions matter. Selecting the unregistered directory has to take the
-   * project's worktrees away, and coming back has to bring them back - a tree that
-   * only ever accumulates would look correct on the first switch and wrong from
-   * the second onwards.
+   * project's worktrees away, and coming back has to bring them back - a workspace
+   * that only ever accumulates would look correct on the first switch and wrong
+   * from the second onwards.
    */
-  test("switching project re-scopes the tree in both directions", async ({ page }) => {
+  test("switching project re-scopes the roots in both directions", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
 
     await selectProject(page, "sidecar");
     await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }).first(),
-    ).toBeVisible();
 
     await selectProject(page, "cadre");
     await expect
@@ -739,14 +579,11 @@ test.describe("project roots in the explorer", () => {
       }),
     );
     // Renamed, and still first: the relabel is an in-place replacement, not a
-    // remove-and-append that would shuffle the tree under the user.
+    // remove-and-append that would shuffle the folder list under the user.
     expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
       { uri: CADRE_ROOT, name: "cadre (main)" },
       { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
-    ).toBeVisible();
   });
 
   /**
@@ -754,36 +591,49 @@ test.describe("project roots in the explorer", () => {
    *
    * `initialize()` runs before `bootConnect`, so the workspace is created with
    * **zero** folders and gains its first one later. A workbench that could only
-   * show roots it was born with would show an empty Explorer for the whole
-   * session - and would look completely fine in every fixture that seeds the
-   * store first, which is all of them.
+   * hold roots it was born with would address no files for the whole session -
+   * and would look completely fine in every fixture that seeds the store first,
+   * which is all of them.
+   *
+   * Zero is the state worth driving through rather than merely starting from:
+   * `updateFolders` removing the last folder is the call that can take a
+   * multi-root workspace somewhere it cannot come back from.
    */
-  test("the file tree appears when the first root arrives, and goes when the last leaves", async ({ page }) => {
+  test("roots survive the workspace emptying and refilling", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const fileTree = page.locator(".explorer-folders-view");
-    await expect(fileTree).toHaveCount(1);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+
+    /**
+     * Both transitions are also what re-arms VS Code's own views, so the sidebar
+     * is checked on either side of them.
+     *
+     * `ExplorerViewletViewsContribution.registerViews()` runs on every
+     * `onDidChangeWorkspaceFolders`, registering the placeholder when the folder
+     * count reaches zero and the file tree when it rises above it - the two
+     * moments a one-shot deregistration would let a pane back in. Nothing else in
+     * this file drives that transition, so without these the guard could be a
+     * single call at startup and every test would still be green.
+     */
+    const sidebar = page.locator(".part.sidebar .pane");
+    await expect(sidebar, "the sidebar should start as one pane").toHaveCount(1);
 
     await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ roots: [], sessions: [] }));
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([]);
-    // No roots, no file tree - and no "Open Folder" button either, which is the
-    // affordance `views.tsx` deregistered because this app cannot honour it.
-    await expect(fileTree).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
-    // The chat list is untouched by the workspace being empty. Its *pane header*
-    // is not asserted: with the file tree gone Chats is the container's only
-    // view, and VS Code merges a lone view's header into the container title -
-    // so the header is hidden while the content is very much on screen.
+    // The sidebar is untouched by the workspace being empty - which is the whole
+    // point of the chat view being the container's permanent, only view.
     await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+    await expect(sidebar, "the empty-explorer placeholder came back").toHaveCount(1);
 
     await page.evaluate(() =>
       window.__cadreWorkbench!.setWorkspace({
         roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
       }),
     );
-    await expect(fileTree).toHaveCount(1);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
-    ).toBeVisible();
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre (main)" },
+    ]);
+    await expect(sidebar, "the file tree came back with the first root").toHaveCount(1);
+    await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
   });
 
   /**
@@ -821,65 +671,14 @@ test.describe("project roots in the explorer", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
   });
 
-  /**
-   * Merge and discard, on the root that *is* the worktree - the two actions the
-   * retired Projects pane owned and the only ones that did not fit on the
-   * switcher.
-   *
-   * The menu items are gated by `resource in cadre.mergeableWorktrees`, the only
-   * per-resource predicate a VS Code menu contribution can express, so this is
-   * also the test that the published URI strings match the ones the Explorer puts
-   * in `ResourceContextKey`. A mismatch there shows up as an empty context menu
-   * and nothing else.
-   */
-  test("a worktree root's context menu merges and discards it", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-
-    await page
-      .locator(".explorer-folders-view .monaco-list-row")
-      .filter({ hasText: "cadre (feat/sidebar)" })
-      .first()
-      .click({ button: "right" });
-
-    const merge = page.getByRole("menuitem", { name: "Merge worktree" });
-    await expect(merge).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toBeVisible();
-    // A VS Code menu arms its mouse-up handler on a 100 ms `RunOnceScheduler`, so
-    // that the click which *opened* the menu cannot immediately activate an item.
-    // Clicking sooner than that is silently ignored - no error, no dispatch.
-    await page.waitForTimeout(250);
-    await merge.click();
-
-    await expect
-      .poll(async () =>
-        page.evaluate(() =>
-          (window.__cadreScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""),
-        ),
-      )
-      .toContain("worktree.merge");
-  });
-
-  /** The primary checkout is not discardable - `WorktreeManager.remove` rejects it outright. */
-  test("the primary worktree root offers no discard", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-
-    await page
-      .locator(".explorer-folders-view .monaco-list-row")
-      .filter({ hasText: "cadre (main)" })
-      .first()
-      .click({ button: "right" });
-
-    await expect(page.getByRole("menuitem", { name: "Merge worktree" })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toHaveCount(0);
-  });
 });
 
 /**
  * Change the window's project through the switcher, the way a user does.
  *
  * Driven through the real control rather than `setActiveProjectKey`, because the
- * claim under test is that the *user gesture* re-scopes the tree - and the
- * switcher, the chat list and the Explorer reading one selection is the whole
+ * claim under test is that the *user gesture* re-scopes the roots - and the
+ * switcher, the chat list and the workspace reading one selection is the whole
  * design. Radix opens its menu on `pointerdown`, which Playwright's `click`
  * dispatches.
  */
@@ -891,19 +690,6 @@ async function selectProject(page: Page, name: string): Promise<void> {
   await expect(page.locator("[role='menu']")).toHaveCount(0);
   await page.getByLabel("active project").click();
   await page.getByLabel(`select project ${name}`).click();
-}
-
-async function paneHeights(page: Page): Promise<Record<string, number>> {
-  return page.evaluate((titles) => {
-    const out: Record<string, number> = {};
-    for (const title of titles) {
-      const header = [...document.querySelectorAll(".pane-header .title")].find(
-        (node) => node.textContent === title,
-      );
-      out[title] = header?.closest(".pane")?.getBoundingClientRect().height ?? 0;
-    }
-    return out;
-  }, PANES);
 }
 
 test.describe("behaviour parity with the deleted dock", () => {
@@ -1497,9 +1283,9 @@ test.describe("markdown view modes", () => {
   /**
    * The palette is the one surface that cannot be gated, so it has to explain itself.
    *
-   * These three entries carry **no `when`** on purpose - `resourceExtname` reads the Explorer's
-   * focus in the global context service, so gating them would hide them in exactly the mode they
-   * are the escape hatch for. That makes "Open Preview to the Side" reachable in buddy mode no
+   * These three entries carry **no `when`** on purpose - `resourceExtname` reads whichever
+   * resource the global context service last had focus on, so gating them would hide them in
+   * exactly the mode they are the escape hatch for. That makes "Open Preview to the Side" reachable in buddy mode no
    * matter what the title bar shows, and a command that silently did nothing would be the same bug
    * wearing a different hat.
    */
@@ -2198,7 +1984,7 @@ test.describe("buddy mode", () => {
      * so focus stayed on the session it had just been taken from. Now the open is
      * directed into the reference group (see the flash test above) and the file takes
      * focus there - which is what opening a file into a side group does in VS Code, and
-     * what a user clicking a file in the Explorer means. Which session the left group
+     * what a user opening a file from a diff or a link means. Which session the left group
      * kept is `mounted()`'s answer, and it is the claim this test is about; the focused
      * editor is asserted below so the change is written down rather than absorbed.
      */

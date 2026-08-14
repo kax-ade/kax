@@ -1,12 +1,22 @@
 /**
- * Where the Explorer's roots come from: **the selected project's worktrees**,
+ * Where the workspace's roots come from: **the selected project's worktrees**,
  * not open sessions and not every project at once.
+ *
+ * The roots are the workspace's *scope*: which folders the window says it is on,
+ * what quick open and the path breadcrumbs range over, and what a file's label
+ * is resolved against. They are **not** the whole of what can be opened - a
+ * session's cwd is made readable whether or not it becomes a folder
+ * (`services.ts`, `desiredFolders`), so scoping fewer folders than we can read
+ * is deliberate. These roots used to feed a file tree as well, which is what the
+ * reasoning below is phrased against; that tree is deleted (`views.tsx`), and
+ * every rule survived it, because a root nobody can browse to still decides what
+ * the window is scoped to.
  *
  * ## Why not session cwds
  *
  * Deriving one root per distinct `(machine, session cwd)` was never designed -
  * it is what fell out of the cutover, and it has three consequences a user
- * feels. The tree **churns with agent activity**: a session starts and a root
+ * feels. The root set **churns with agent activity**: a session starts and a root
  * appears, it ends and the root goes. A project with several worktrees shows as
  * **flat siblings with near-identical names** and nothing saying they are one
  * project. And the **primary checkout is missing entirely** whenever nothing
@@ -19,39 +29,40 @@
  * ## Why one project and not all of them
  *
  * The window is scoped to a single project - the `ProjectSwitcher` selects it and
- * the chat list is filtered by it - so a file tree holding every registered
- * project's checkouts is showing the user four other projects they did not ask
- * about, next to a conversation list that shows one. `explorerScope` narrows the
- * store to the selected entry *by reusing the chat list's own resolution*
- * (`buildChatListModel`), rather than re-deriving "the current project" here: two
- * answers to that question would drift, and the drift would read as the tree and
- * the chat list disagreeing about which project the window is on.
+ * the chat list is filtered by it - so a root set holding every registered
+ * project's checkouts is scoping the window to four other projects the user did
+ * not ask about, next to a conversation list that shows one. `explorerScope`
+ * narrows the store to the selected entry *by reusing the chat list's own
+ * resolution* (`buildChatListModel`), rather than re-deriving "the current
+ * project" here: two answers to that question would drift, and the drift would
+ * read as the workbench and the chat list disagreeing about which project the
+ * window is on.
  *
  * ## Why the label carries the project name
  *
  * VS Code's roots are flat - a workspace folder cannot contain another - and
  * CADRE's worktrees live under `~/.cadre/worktrees`, *outside* the project
  * directory, so "the project folder with its worktrees inside it" is not a shape
- * the Explorer can express. What it does offer is a folder **name** independent
+ * a workspace can express. What it does offer is a folder **name** independent
  * of the path (`IWorkspaceFolderCreationData.name`), so the relationship is
  * carried in the label instead: `cadre (main)`, `cadre (feat/sidebar)`. Flat
- * siblings, but legible ones.
+ * siblings, but legible ones - and the label is still what quick open and the
+ * editor's own path breadcrumbs say a file belongs to.
  *
  * ## The session that belongs to no project
  *
  * A session whose cwd is under no project root gets a root of its own, named
  * after its directory. That is the deliberate choice between two imperfect
  * options: an extra root is explainable ("something is running here"), whereas
- * silently having no root means the file tree cannot show the files of a session
- * the user is looking at, and nothing on screen says why. It is also the normal
- * state of a machine with nothing registered - discovered sessions
- * discovered on disk - so the alternative would be an empty Explorer for a large
- * share of users.
+ * silently having no root means the files of a session the user is looking at
+ * cannot be opened at all, and nothing on screen says why. It is also the normal
+ * state of a machine with nothing registered - sessions discovered on disk - so
+ * the alternative would be an unusable workbench for a large share of users.
  *
  * That still holds under scoping, because such a directory **is** a selectable
  * entry: the switcher lists it (marked `unregistered`), and selecting it makes it
- * the tree's root. What changed is only that it is no longer shown *beside*
- * another project's checkouts.
+ * the root. What changed is only that it is no longer scoped *beside* another
+ * project's checkouts.
  *
  * Nesting is resolved by shallowest-first: a session inside a directory that is
  * already a root (project or otherwise) adds nothing.
@@ -251,9 +262,9 @@ export function basename(path: string): string {
 
 /**
  * The order projects are visited in, exported so anything deriving a *parallel*
- * view of the same roots (`explorerActions.worktreeRootEntries`) visits them the
- * same way. Both resolve a duplicate `(machine, path)` by keeping the first, and
- * "the first" only means the same thing in both if the walk does.
+ * view of the same roots (`fileDecorations.worktreeFileDecorations`) visits them
+ * the same way. Both resolve a duplicate `(machine, path)` by keeping the first,
+ * and "the first" only means the same thing in both if the walk does.
  */
 export function byProject(a: ProjectInfo, b: ProjectInfo): number {
   return (

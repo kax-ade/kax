@@ -83,16 +83,12 @@ test("the rail's add button opens a dismissible sign-in modal without hiding the
   await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });
 
-// The worktree actions moved from the retired Projects pane's overflow menu to the Explorer
-// context menu on the root that *is* the worktree. This is the reachability half - that the menu
-// really opens on the right row; `workbench.spec.ts` covers what selecting an item dispatches.
-test("the worktree root's context menu offers merge and discard", async ({ page }) => {
-  await gotoScenario(page, "worktree-actions");
-  await expect(page.getByRole("menuitem", { name: "Merge worktree" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toBeVisible();
-  // Scoped to the worktree, not offered on everything: the file beside it is not a worktree.
-  await expect(page.getByRole("menuitem", { name: "New File..." })).toBeVisible();
-});
+/*
+  Merge and discard were briefly reachable a second way, from the Explorer context menu on the root
+  that *is* the worktree. The file tree is deleted (`workbench/views.tsx`) and that menu with it, so
+  what this test drove no longer exists. Neither action was lost: `SessionHeader` has offered both
+  on a session with a worktree all along, under the same guards.
+*/
 
 test("Start daemon runs the engine's start and then reconnects through the controller", async ({ page }) => {
   await gotoScenario(page, "daemon-stopped");
@@ -149,10 +145,10 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
 });
 
 /*
-  The rail no longer toggles a section - every icon in it is a workspace - so what this test used
-  to drive is gone. The two halves it protected live on where they can still be reached: the
-  show/hide route itself is VS Code's own view menu, proved end to end in `workbench.spec.ts`, and
-  the persisted shape is asserted on `sidebar-chat-collapsed` in `scenarios.spec.ts`.
+  The rail no longer toggles a section - every icon in it is a workspace - and there is no second
+  section left to toggle to, so what this test used to drive is gone twice over. What replaced the
+  claim is `workbench.spec.ts`'s "the sidebar is a single Chats section", which asserts the state
+  the toggle used to move between ever having only one destination.
 */
 
 test("choosing a project re-scopes the chat list and persists the selection", async ({ page }) => {
