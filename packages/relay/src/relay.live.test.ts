@@ -13,8 +13,12 @@ import { RelayAuth } from "./auth.js";
 import { b64, b64decode } from "./crypto.js";
 import { attachLive } from "./live.js";
 import { PrismaRelayStore } from "./store-prisma.js";
+import { resolveTestDatabase } from "./test-database.js";
 
-const RUN = process.env.CADRE_LIVE_RELAY === "1" && !!process.env.DATABASE_URL;
+// The explicit CADRE_LIVE_RELAY opt-in is not enough on its own: it says "I want the live
+// suite", not "this database is disposable". resolveTestDatabase supplies the second half.
+const LIVE_DB = resolveTestDatabase();
+const RUN = process.env.CADRE_LIVE_RELAY === "1" && LIVE_DB.url !== undefined;
 
 describe.skipIf(!RUN)("relay live (Postgres)", () => {
   const SECRET = new TextEncoder().encode("live-test-secret-32-plus-chars-long!!");
