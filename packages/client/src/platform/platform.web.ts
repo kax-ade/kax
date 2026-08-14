@@ -23,7 +23,13 @@ export const webPlatform: Platform = {
     anchor.click();
     URL.revokeObjectURL(url);
   },
-  openExternal(url) {
-    if (typeof window !== "undefined") window.open(url, "_blank");
+  async openExternal(url) {
+    if (typeof window === "undefined") throw new Error("no window to open a browser from");
+    // A blocked popup returns `null`, and a caller that shows the URL instead needs to hear about
+    // it. `noopener` is deliberately not passed: it forces the return value to `null` on success
+    // too, which would make every open indistinguishable from a blocked one.
+    if (window.open(url, "_blank") === null) {
+      throw new Error("the browser blocked the new tab");
+    }
   },
 };

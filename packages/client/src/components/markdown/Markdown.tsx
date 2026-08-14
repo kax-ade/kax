@@ -12,6 +12,7 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../../platform/context.js";
+import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { remarkHtmlAsText, remarkSoftBreaks } from "./plugins.js";
@@ -224,7 +225,11 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
   }
   const open = (event: { preventDefault(): void }) => {
     event.preventDefault();
-    platform.openExternal(target);
+    // Reported, not dropped: in a packaged window the browser hop can fail with nothing on screen
+    // (#47), and a link that does nothing silently is indistinguishable from one that worked.
+    void Promise.resolve(platform.openExternal(target)).catch((error: unknown) => {
+      reportWorkbenchProblem(`Could not open ${target}`, error);
+    });
   };
   const concealed = concealedDestination(flatten(children), target);
   return (

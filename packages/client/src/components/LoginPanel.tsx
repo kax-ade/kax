@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { Copy } from "lucide-react";
 import type { PersistedRelayAccount } from "../store/context.js";
 import { useSessionState } from "../react/context.js";
+import { usePlatform } from "../platform/context.js";
 import { buildProvisioning, recoverUskFromCode, sealUskForDevice } from "../crypto/recovery.js";
 import {
   getRecoveryCodeWrap,
@@ -53,7 +54,12 @@ export function LoginPanel({
 }: {
   defaultRelayUrl?: string;
   fetchImpl?: typeof fetch;
-  openBrowser?: (url: string) => void;
+  /**
+   * How the verification URL reaches a browser. Defaults to the platform's `openExternal`, which in
+   * a packaged window goes through the host process — `window.open` is silently dropped there (#47).
+   * A rejection is shown next to the URL rather than swallowed.
+   */
+  openBrowser?: (url: string) => void | Promise<void>;
   delayMs?: (ms: number) => Promise<void>;
   pollLimit?: number;
   onLogin?: (account: PersistedRelayAccount) => void;
@@ -72,15 +78,57 @@ export function LoginPanel({
   const [recoveryMode, setRecoveryMode] = useState<RecoveryMode>("none");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const [urlCopyStatus, setUrlCopyStatus] = useState("");
+  const [openError, setOpenError] = useState("");
   const [showRecoveryForm, setShowRecoveryForm] = useState(false);
   const [recoveryInput, setRecoveryInput] = useState("");
   const [recoveryError, setRecoveryError] = useState("");
   const [recovering, setRecovering] = useState(false);
   const [lastRecoveryStatus, setLastRecoveryStatus] = useState<RecoveryStatusResponse>();
+  /** Which browser-hop attempt is the current one. See `openVerification`. */
+  const openAttempt = useRef(0);
 
+  const platform = usePlatform();
   const doFetch = fetchImpl ?? fetch;
   const wait = delayMs ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const open = openBrowser ?? ((url: string) => { window.open(url, "_blank"); });
+  const open = openBrowser ?? ((url: string) => platform.openExternal(url));
+
+  /**
+   * Try the browser, and *say so* when it does not happen.
+   *
+   * The bug this replaces was not "the browser did not open" but "the browser did not open and
+   * nothing said anything" — the user was left with a code, a spinner and no address. The URL is on
+   * screen either way now; this only adds the sentence explaining why they have to use it.
+   *
+   * Attempts are numbered because two can be in flight: the automatic one on `signIn` and the "Open
+   * browser" button. Without the check, a slow rejection from the first would post an error over a
+   * retry that had already succeeded, and the panel would be lying about the state of the world.
+   */
+  async function openVerification(url: string): Promise<void> {
+    const attempt = openAttempt.current + 1;
+    openAttempt.current = attempt;
+    setOpenError("");
+    try {
+      await open(url);
+    } catch (err) {
+      if (openAttempt.current !== attempt) return;
+      setOpenError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function copyVerificationUrl(): Promise<void> {
+    if (!verificationUrl) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setUrlCopyStatus("copy unavailable");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(verificationUrl);
+      setUrlCopyStatus("copied");
+    } catch {
+      setUrlCopyStatus("copy failed");
+    }
+  }
   const completeLogin = onLogin ?? ((account: PersistedRelayAccount) => {
     addRelayAccount(account);
     ensureContextForAccount(account);
@@ -262,6 +310,8 @@ export function LoginPanel({
     setRecoveryMode("none");
     setRecoveryCode("");
     setCopyStatus("");
+    setUrlCopyStatus("");
+    setOpenError("");
     setShowRecoveryForm(false);
     setRecoveryInput("");
     setRecoveryError("");
@@ -282,7 +332,9 @@ export function LoginPanel({
       setUserCode(start.userCode);
       setVerificationUrl(start.verificationUrl);
       setStatus("awaiting");
-      open(start.verificationUrl);
+      // Not awaited: the poll loop below must start regardless of whether the browser opened, so a
+      // user who approves the code in a browser they opened by hand still gets signed in.
+      void openVerification(start.verificationUrl);
 
       const limit = pollLimit ?? 200;
       for (let i = 0; i < limit; i += 1) {
@@ -379,7 +431,48 @@ export function LoginPanel({
               <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden />
               <span className="text-sm text-muted-foreground">Waiting for approval</span>
             </div>
-            <Button type="button" variant="outline" onClick={() => verificationUrl && open(verificationUrl)}>
+            {/*
+              The address, always — not only when the hop fails. Opening a browser can fail for
+              reasons this app cannot see (no default browser, a locked-down machine), and until #47
+              the URL appeared nowhere on screen, so a failed hop left no way to finish signing in at
+              all. `select-all` and `break-all` so it can be swept with one click and read at any
+              width; a plain paragraph rather than an anchor because a link inside the webview is the
+              very navigation that does not work.
+            */}
+            {verificationUrl ? (
+              <div className="grid gap-2 rounded-md border border-border bg-background p-3">
+                <p className="text-xs text-muted-foreground">Or open this address yourself:</p>
+                <p
+                  data-testid="verification-url"
+                  className="select-all break-all font-mono text-xs text-foreground"
+                >
+                  {verificationUrl}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="copy verification url"
+                    onClick={() => void copyVerificationUrl()}
+                  >
+                    <Copy aria-hidden />
+                    Copy link
+                  </Button>
+                  {urlCopyStatus ? <span className="text-xs text-muted-foreground">{urlCopyStatus}</span> : null}
+                </div>
+              </div>
+            ) : null}
+            {openError ? (
+              <p className="text-sm text-destructive" role="status">
+                Couldn&apos;t open your browser: {openError}. Use the address above.
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => { if (verificationUrl) void openVerification(verificationUrl); }}
+            >
               Open browser
             </Button>
           </div>

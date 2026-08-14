@@ -516,6 +516,28 @@ test("local sign-in modal hosts the shared login panel over the shell", async ({
   await expect(dialog.getByLabel("relay url")).toBeVisible();
 });
 
+/**
+ * The recovery path for a browser hop that did not happen (#47).
+ *
+ * A packaged window drops `window.open` silently, and until this landed the verification URL was
+ * never rendered anywhere - so the panel showed a code, a spinner, and no way to finish signing in.
+ * The address has to be on screen and selectable, and the failure has to be said out loud.
+ */
+test("a refused browser hop still shows the verification URL, and why", async ({ page }) => {
+  await gotoScenario(page, "login-browser-refused");
+
+  const panel = page.getByLabel("relay login");
+  // Exact, because the URL below carries the same code and a substring match hits both.
+  await expect(panel.getByText("ABCDEFGH", { exact: true })).toBeVisible();
+
+  const url = panel.getByTestId("verification-url");
+  await expect(url).toHaveText("http://relay.test/device?user_code=ABCDEFGH");
+  // Sweepable with one click, which is the whole point of showing it.
+  await expect(url).toHaveCSS("user-select", "all");
+  await expect(panel.getByText(/no default browser is registered/)).toBeVisible();
+  await expect(panel.getByLabel("copy verification url")).toBeVisible();
+});
+
 test("local connection settings keep local fields and drop the relay toggle", async ({ page }) => {
   await gotoScenario(page, "local-relay-ui-absent");
 

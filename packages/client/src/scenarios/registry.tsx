@@ -454,7 +454,7 @@ function scenarioPlatform(): Platform {
     async exportTheme() {},
     // Recorded, not swallowed - see `__cadreOpenExternal`. Still opens nothing, so a link that
     // navigated would be the only thing that could change the page under test.
-    openExternal(url) {
+    async openExternal(url) {
       (window.__cadreOpenExternal ??= []).push(url);
     },
   };
@@ -1647,10 +1647,20 @@ function AutoLoginPanel({
   fetchImpl,
   revealRecoveryForm,
   readyText,
+  openBrowser,
+  delayMs,
 }: {
   fetchImpl: typeof fetch;
   revealRecoveryForm?: boolean;
   readyText: string;
+  /**
+   * How the panel's browser hop behaves. Defaults to a no-op that succeeds; the "browser refused"
+   * scenario passes one that rejects, which is the state a packaged app was permanently stuck in
+   * before #47 - with no URL on screen to fall back to.
+   */
+  openBrowser?: (url: string) => void | Promise<void>;
+  /** Supply a promise that never settles to hold the panel on the "waiting for approval" screen. */
+  delayMs?: (ms: number) => Promise<void>;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
@@ -1693,8 +1703,8 @@ function AutoLoginPanel({
       <LoginPanel
         defaultRelayUrl="http://relay.test"
         fetchImpl={fetchImpl}
-        openBrowser={() => {}}
-        delayMs={() => Promise.resolve()}
+        openBrowser={openBrowser ?? (() => {})}
+        delayMs={delayMs ?? (() => Promise.resolve())}
         pollLimit={1}
       />
     </div>
@@ -3879,9 +3889,48 @@ export const SCENARIOS: Scenario[] = [
         <LoginPanel
           defaultRelayUrl="http://relay.test"
           fetchImpl={mockFetch}
-          openBrowser={() => {}}
+          // Recorded rather than swallowed. A no-op here is what hid #47: the one gate that renders
+          // this component replaced the browser hop with nothing, so the expression that does not
+          // work in a packaged window was never executed by any test.
+          openBrowser={(url) => { (window.__cadreOpenExternal ??= []).push(url); }}
           delayMs={() => Promise.resolve()}
           pollLimit={3}
+        />,
+      );
+    },
+  },
+  {
+    id: "login-browser-refused",
+    title: "Login: Browser Refused",
+    description:
+      "Waiting for approval when the browser hop failed - the verification URL, copyable, and why.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const mockFetch: typeof fetch = async (input) => {
+        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+        const url = new URL(rawUrl);
+        if (url.pathname === "/auth/device/start") {
+          return jsonResponse({
+            deviceCode: "device-code-refused",
+            userCode: "ABCDEFGH",
+            verificationUrl: "http://relay.test/device?user_code=ABCDEFGH",
+            interval: 1,
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          });
+        }
+        if (url.pathname === "/auth/device/poll") return jsonResponse({ status: "authorization_pending" });
+        return jsonResponse({ error: "not found" }, 404);
+      };
+      return renderComponent(
+        store,
+        controller,
+        <AutoLoginPanel
+          fetchImpl={mockFetch}
+          readyText="Or open this address yourself"
+          openBrowser={() => Promise.reject(new Error("no default browser is registered"))}
+          // Never settles, so the panel holds the screen a user would be looking at rather than
+          // racing on to a poll result.
+          delayMs={() => new Promise<void>(() => {})}
         />,
       );
     },

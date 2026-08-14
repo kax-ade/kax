@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { b64 } from "@cadre/crypto";
 import { AppProvider } from "../react/context.js";
+import { PlatformProvider } from "../platform/context.js";
+import type { Platform } from "../platform/types.js";
 import { createSessionStore } from "../store/store.js";
 import { selectActiveRelayAccount } from "../store/context.js";
 import { buildProvisioning, sealUskForDevice } from "../crypto/recovery.js";
@@ -35,6 +37,58 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+const VERIFICATION_URL = "http://test/device?user_code=ABCDEFGH";
+
+/** Just enough relay to reach the "awaiting approval" screen, and no further. */
+function deviceStartOnlyFetch(): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl);
+    if (url.pathname === "/auth/device/start") {
+      return jsonResponse({
+        deviceCode: "dc",
+        userCode: "ABCDEFGH",
+        verificationUrl: VERIFICATION_URL,
+        interval: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+    }
+    // The panel polls forever otherwise, and these tests are about the screen it shows while it does.
+    if (url.pathname === "/auth/device/poll") return jsonResponse({ status: "authorization_pending" });
+    return jsonResponse({ error: "not found" }, 404);
+  }) as unknown as typeof fetch;
+}
+
+function stubPlatform(openExternal: Platform["openExternal"]): Platform {
+  return {
+    kind: "tauri",
+    hasLocalDaemon: true,
+    localDaemon: null,
+    async getAppVersion() { return "test"; },
+    themeReader() { return null; },
+    async exportTheme() {},
+    openExternal,
+  };
+}
+
+function renderAwaitingPanel(platform: Platform, openBrowser?: (url: string) => void | Promise<void>) {
+  const store = createSessionStore();
+  render(
+    <AppProvider value={{ store, controller: {} as any }}>
+      <PlatformProvider value={platform}>
+        <LoginPanel
+          defaultRelayUrl="http://relay.test"
+          fetchImpl={deviceStartOnlyFetch()}
+          {...(openBrowser ? { openBrowser } : {})}
+          delayMs={() => new Promise<void>(() => {})}
+          pollLimit={1}
+        />
+      </PlatformProvider>
+    </AppProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
 }
 
 describe("LoginPanel", () => {
@@ -178,6 +232,83 @@ describe("LoginPanel", () => {
       refreshToken: "r",
     });
     expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u1");
+  });
+
+  /**
+   * The regression behind #47.
+   *
+   * With no `openBrowser` prop - which is every production call site (`AppShell`,
+   * `AddWorkspaceDialog`, `LoginDialog`) - the panel used to fall back to
+   * `window.open(url, "_blank")`. In a packaged Tauri window that returns `null` and reaches no
+   * browser, silently. The default has to be the platform's opener, which goes through the host
+   * process. Asserting on the *platform* rather than on `window.open` is the point: it is the only
+   * one of the two that a packaged window can honour.
+   */
+  it("hands the verification URL to the platform opener when no openBrowser is supplied", async () => {
+    const openExternal = vi.fn(async () => {});
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    renderAwaitingPanel(stubPlatform(openExternal));
+
+    await screen.findByText("ABCDEFGH");
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith(VERIFICATION_URL));
+    expect(openSpy, "the webview's own window.open is exactly what does not work").not.toHaveBeenCalled();
+    openSpy.mockRestore();
+  });
+
+  /**
+   * And the recovery path, because a browser hop can fail for reasons this app cannot see. Before
+   * #47 the URL was never rendered at all: `verificationUrl` was read only to be passed to `open`,
+   * so a failed hop left a code, a spinner, and no address anywhere on screen.
+   */
+  it("shows the verification URL, and says so when the browser will not open", async () => {
+    renderAwaitingPanel(
+      stubPlatform(async () => {
+        throw new Error("no default browser is registered");
+      }),
+    );
+
+    await screen.findByText("ABCDEFGH");
+    const url = await screen.findByTestId("verification-url");
+    expect(url.textContent).toBe(VERIFICATION_URL);
+    // Selectable, so the address can be swept and copied by hand even if the clipboard is refused.
+    expect(url.className).toContain("select-all");
+    expect(await screen.findByText(/no default browser is registered/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /copy verification url/i })).toBeTruthy();
+  });
+
+  /**
+   * Two hops can be in flight: the automatic one and the "Open browser" button. A rejection from the
+   * abandoned one must not post an error over a retry that already worked.
+   */
+  it("does not post a stale failure over a retry that succeeded", async () => {
+    let rejectFirst: (error: Error) => void = () => {};
+    const first = new Promise<void>((_, reject) => { rejectFirst = reject; });
+    let calls = 0;
+    const openBrowser = vi.fn(() => (calls++ === 0 ? first : Promise.resolve()));
+
+    renderAwaitingPanel(stubPlatform(async () => {}), openBrowser);
+
+    await screen.findByText("ABCDEFGH");
+    // The retry, while the first attempt is still outstanding.
+    fireEvent.click(screen.getByRole("button", { name: /^open browser$/i }));
+    await waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(2));
+
+    await act(async () => { rejectFirst(new Error("stale failure")); });
+
+    expect(screen.queryByText(/stale failure/)).toBeNull();
+  });
+
+  it("copies the verification URL to the clipboard", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    renderAwaitingPanel(stubPlatform(async () => {}));
+
+    await screen.findByText("ABCDEFGH");
+    fireEvent.click(await screen.findByRole("button", { name: /copy verification url/i }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(VERIFICATION_URL));
+    expect(await screen.findByText("copied")).toBeTruthy();
   });
 
   it("recovers USK from a recovery code and fulfils missing device wraps", async () => {

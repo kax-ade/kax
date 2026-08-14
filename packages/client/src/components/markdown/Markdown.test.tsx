@@ -11,7 +11,7 @@ import type { Platform } from "../../platform/types.js";
  * absence of a `<script>` element and the absence of a navigation are the assertions that matter.
  */
 
-function stubPlatform(openExternal: (url: string) => void): Platform {
+function stubPlatform(openExternal: (url: string) => void | Promise<void>): Platform {
   return {
     kind: "web",
     hasLocalDaemon: false,
@@ -19,13 +19,15 @@ function stubPlatform(openExternal: (url: string) => void): Platform {
     getAppVersion: async () => "0.0.0",
     themeReader: () => null,
     exportTheme: async () => {},
-    openExternal,
+    // `Platform.openExternal` returns a promise so a failed browser hop can be reported (#47); the
+    // spies below are plain functions, so the adapter is here rather than at every call site.
+    openExternal: async (url) => { await openExternal(url); },
   };
 }
 
 interface MountOptions {
   variant?: "compact" | "document";
-  openExternal?: (url: string) => void;
+  openExternal?: (url: string) => void | Promise<void>;
   /** The document's own URI, without which nothing relative resolves. See `images.ts`. */
   baseUri?: string;
   loadImage?: (uri: string) => Promise<Uint8Array>;

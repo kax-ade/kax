@@ -1,5 +1,6 @@
 import { ExternalLink, LogOut } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
+import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { useController, useSessionState } from "../react/context.js";
 import {
   DropdownMenu,
@@ -47,7 +48,15 @@ export function AccountMenu() {
               </DropdownMenuLabel>
               <DropdownMenuItem
                 aria-label={`open web dashboard ${host}`}
-                onSelect={() => platform.openExternal(account.relayUrl)}
+                // Reported rather than dropped: the browser hop is silently ignored in a packaged
+                // window unless it goes through the host process (#47).
+                onSelect={() => {
+                  void Promise.resolve(platform.openExternal(account.relayUrl)).catch(
+                    (error: unknown) => {
+                      reportWorkbenchProblem(`Could not open ${account.relayUrl}`, error);
+                    },
+                  );
+                }}
               >
                 <ExternalLink aria-hidden />
                 Open web dashboard
