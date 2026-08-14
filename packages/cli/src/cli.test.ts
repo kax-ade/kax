@@ -167,7 +167,15 @@ describe("parseCliArgs", () => {
       url: "http://relay.test",
       authKey: "K1",
       name: hostname(),
+      machineOnly: false,
     });
+    expect(parseCliArgs(["login", "http://relay.test", "--key", "K1", "--machine-only"])).toMatchObject({
+      cmd: "login-key",
+      machineOnly: true,
+    });
+    // --machine-only names the half of `--key` it skips, so on a device login it is a typo for
+    // something, and guessing which is worse than saying so.
+    expect(parseCliArgs(["login", "http://relay.test", "--machine-only"])).toMatchObject({ cmd: "error" });
   });
 
   it("parses login without a code as browser device login", () => {
@@ -437,6 +445,109 @@ describe("main", () => {
     }
   });
 
+  it("refuses `cadre login --key` when no human is signed in here, rather than spending the key", async () => {
+    // #51: the relay grants workspace membership to whoever *redeems* the key. Redeeming it before
+    // signing in enrols the machine and nobody else, and the key is single-use by default, so the
+    // teammate's `cadre ps` is empty with no second attempt. Refusing leaves the key live.
+    process.env.CADRE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "cadre-enroll-nologin-"));
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const errs: string[] = [];
+      expect(await main(["login", "http://relay.test", "--key", "K1"], testIo([], errs))).toBe(1);
+      const printed = errs.join("\n");
+      expect(printed).toMatch(/no human is signed in on this machine/);
+      expect(printed).toMatch(/cadre login http:\/\/relay\.test/);
+      expect(printed).toMatch(/--machine-only/);
+      // The refusal has to happen before the request, or it has not saved the key from anything.
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("refuses `cadre login --key` when signed in to a different relay", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-enroll-otherrelay-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+    const keys = generateSigningKeyPair();
+    writeFileSync(join(dir, "user.json"), JSON.stringify({
+      relayUrl: "http://other.test", userId: "u-1", displayName: "Bob",
+      publicKey: keys.publicKey, secretKey: keys.secretKey,
+    }));
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const errs: string[] = [];
+      expect(await main(["login", "http://relay.test", "--key", "K1"], testIo([], errs))).toBe(1);
+      expect(errs.join("\n")).toMatch(/signed in to http:\/\/other\.test, not to http:\/\/relay\.test/);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("redeems the key with the signed-in identity, so the enrolling human joins the workspace", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-enroll-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+    const keys = generateSigningKeyPair();
+    writeFileSync(join(dir, "user.json"), JSON.stringify({
+      // A trailing slash on one side and not the other is the same relay, and must not read as
+      // "signed in somewhere else".
+      relayUrl: "http://relay.test/", userId: "u-bob", displayName: "Bob",
+      publicKey: keys.publicKey, secretKey: keys.secretKey,
+    }));
+
+    let enrollAuth: string | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+      const path = String(url).replace("http://relay.test", "");
+      const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body } as unknown as Response);
+      if (path === "/auth/challenge") return json({ challengeId: "c-1", nonce: Buffer.alloc(32).toString("base64") });
+      if (path === "/auth/verify") return json({ token: "bob-token" });
+      if (path === "/enroll/machine") {
+        enrollAuth = (init?.headers as Record<string, string> | undefined)?.authorization;
+        return json({ machineId: "m-1", workspaceId: "w-1", role: "member", ownerUserId: "u-bob", membership: { userId: "u-bob", role: "member" } });
+      }
+      throw new Error(`unexpected request ${path}`);
+    }) as unknown as typeof fetch);
+
+    const out: string[] = [];
+    try {
+      expect(await main(["login", "http://relay.test", "--key", "K1", "--name", "bob-laptop"], testIo(out))).toBe(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // The bearer token is the whole fix: without it the relay has no idea who redeemed the key.
+    expect(enrollAuth).toBe("Bearer bob-token");
+    const printed = out.join("\n");
+    expect(printed).toMatch(/member of workspace w-1 as member/);
+    expect(printed).toMatch(/cadre ps/);
+  });
+
+  it("enrols anonymously under --machine-only and says no human joined", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadre-enroll-headless-"));
+    process.env.CADRE_CONFIG_DIR = dir;
+
+    let enrollAuth: string | undefined;
+    let sawAuthRequest = false;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+      const path = String(url).replace("http://relay.test", "");
+      if (path !== "/enroll/machine") sawAuthRequest = true;
+      enrollAuth = (init?.headers as Record<string, string> | undefined)?.authorization;
+      return { ok: true, status: 200, json: async () => ({ machineId: "m-1", workspaceId: "w-1", role: "member", membership: null }) } as unknown as Response;
+    }) as unknown as typeof fetch);
+
+    const out: string[] = [];
+    try {
+      expect(await main(["login", "http://relay.test", "--key", "K1", "--machine-only"], testIo(out))).toBe(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(sawAuthRequest).toBe(false);
+    expect(enrollAuth).toBeUndefined();
+    expect(out.join("\n")).toMatch(/you did not/);
+  });
+
   it("mints an enrollment key in one command and prints the line the teammate runs", async () => {
     // The whole point of issue #16: what used to be register -> login -> create workspace -> mint,
     // four `curl`s with `jq` between them, is one command against the identity `cadre login`
@@ -481,6 +592,9 @@ describe("main", () => {
     const printed = out.join("\n");
     // The command the teammate runs, ready to paste - not a bare token they have to assemble.
     expect(printed).toMatch(/cadre login http:\/\/relay\.test --key SECRET-ENROLLMENT-KEY/);
+    // ...preceded by the sign-in that has to happen first, because redeeming the key is what makes
+    // the teammate a workspace member (#51) and there is only one redemption.
+    expect(printed).toMatch(/cadre login http:\/\/relay\.test\n/);
     expect(printed).toMatch(/single use/);
     expect(printed).toMatch(/cadre invite revoke k-1/);
     // And what revoking does *not* undo, because a reader who over-trusts it will treat a redeemed

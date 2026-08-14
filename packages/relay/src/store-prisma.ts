@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import { decideFenceClaim } from "./fence.js";
+import { isRedeemableRole } from "./store.js";
 import type {
   ArchiveChunkRow,
   ArchiveKeyWrapRecipient,
@@ -1642,6 +1643,25 @@ export class PrismaRelayStore implements RelayStore {
     }));
   }
 
+  /**
+   * `update: {}` is the whole point: one statement that inserts when the row is absent and leaves
+   * an existing role untouched when it is not. Read-then-write would let two concurrent redemptions
+   * race, and — worse — would make "already a member" a decision the caller re-derives rather than
+   * one the database enforces.
+   */
+  async addWorkspaceMemberIfAbsent(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow> {
+    return toWorkspaceMember(await this.prisma.workspaceMember.upsert({
+      where: {
+        workspaceId_userId: {
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+        },
+      },
+      create: input,
+      update: {},
+    }));
+  }
+
   async findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null> {
     const row = await this.prisma.workspaceMember.findUnique({
       where: { workspaceId_userId: { workspaceId, userId } },
@@ -1829,6 +1849,12 @@ export class PrismaRelayStore implements RelayStore {
 
   async consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null> {
     return await this.prisma.$transaction(async (tx) => {
+      // The role check comes before the claim, so an invite that can never be redeemed is not
+      // burned by refusing it. See `isRedeemableRole` for why redemption re-checks the stored role
+      // instead of trusting that the mint-time bound was in force when the row was written.
+      const candidate = await tx.workspaceInvite.findUnique({ where: { code } });
+      if (candidate !== null && !isRedeemableRole(candidate.role as WorkspaceRole)) return null;
+
       const result = await tx.workspaceInvite.updateMany({
         where: {
           code,
@@ -1857,7 +1883,8 @@ export class PrismaRelayStore implements RelayStore {
           userId,
           role: invite.role,
         },
-        update: { role: invite.role },
+        // Never rewrite a role the user already holds — see `addWorkspaceMemberIfAbsent`.
+        update: {},
       });
 
       return toWorkspaceInvite(invite);

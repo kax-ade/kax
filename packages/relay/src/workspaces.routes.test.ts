@@ -405,4 +405,94 @@ describe("workspace routes", () => {
     expect(expiredConsume.statusCode).toBe(400);
     expect(expiredConsume.json()).toEqual({ error: "invalid invite" });
   });
+
+  it("refuses to mint an owner-roled workspace invite", async () => {
+    // The same bound `POST /workspaces/:id/auth-keys` got in #50, for the same reason: this route
+    // is reachable with any workspace *admin's* token, and consuming an invite is unauthenticated
+    // as to who minted it — so without this an admin mints `role: "owner"` and consumes it
+    // themselves, which is a two-request promotion to owner.
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const escalate = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/invites`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { role: "owner" },
+    });
+    expect(escalate.statusCode).toBe(400);
+  });
+
+  it("refuses to consume an owner-roled invite that predates the mint-time bound", async () => {
+    // The mint-time refusal above only covers rows written after it landed. A row carrying `owner`
+    // — minted before that check, or written straight into the database — reaches redemption
+    // otherwise, and `consumeWorkspaceInvite` would have inserted an owner membership from it. The
+    // refusal is also *before* the invite is marked used: burning a credential that can never be
+    // redeemed tells the holder nothing and destroys the evidence.
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const attacker = await loggedIn(app, "attacker@test.co", "Attacker");
+    const workspaceId = await createWorkspace(app, owner.token);
+
+    const invite = await deps.store.createWorkspaceInvite({
+      workspaceId,
+      role: "owner",
+      createdByUserId: owner.userId,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const consume = await app.inject({
+      method: "POST",
+      url: "/invites/workspace/consume",
+      headers: { authorization: `Bearer ${attacker.token}` },
+      payload: { code: invite.code },
+    });
+    expect(consume.statusCode).toBe(400);
+    expect(consume.json()).toEqual({ error: "invalid invite" });
+    expect(await deps.store.findWorkspaceMember(workspaceId, attacker.userId)).toBeNull();
+  });
+
+  it("does not rewrite an existing role when an invite is consumed", async () => {
+    const app = await appFor(makeDeps());
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const admin = await loggedIn(app, "admin@test.co", "Admin");
+
+    const promote = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { userId: admin.userId, role: "admin" },
+    });
+    expect(promote.statusCode).toBe(200);
+
+    // An admin can mint a `viewer` invite; handing it to someone senior and having them click it
+    // must not be a way to demote them.
+    const invite = await app.inject({
+      method: "POST",
+      url: `/workspaces/${workspaceId}/invites`,
+      headers: { authorization: `Bearer ${admin.token}` },
+      payload: { role: "viewer" },
+    });
+    expect(invite.statusCode).toBe(200);
+
+    const consume = await app.inject({
+      method: "POST",
+      url: "/invites/workspace/consume",
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { code: invite.json().code },
+    });
+    expect(consume.statusCode).toBe(200);
+
+    const members = await app.inject({
+      method: "GET",
+      url: `/workspaces/${workspaceId}/members`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(members.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: owner.userId, role: "owner" }),
+    ]));
+  });
 });

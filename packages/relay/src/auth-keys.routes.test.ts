@@ -3,6 +3,7 @@ import { AUTH_KEY_MAX_TTL_SECONDS } from "@cadre/protocol";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp, type AppDeps } from "./app.js";
+import { generateAuthKey } from "./auth-key-token.js";
 import { RelayAuth } from "./auth.js";
 import { ConsoleEmailTransport } from "./email.js";
 import { InMemoryRelayStore } from "./store.js";
@@ -394,5 +395,186 @@ describe("auth-key routes", () => {
       expect(enroll.statusCode).toBe(200);
       expect(enroll.json()).toMatchObject({ workspaceId, role: "member" });
     }
+  });
+
+  /**
+   * Issue #51. Enrolling a teammate's machine used to put the machine in the workspace and nobody
+   * else: the admin saw `bob-laptop`, Bob signed in and `cadre ps` returned `[]`. These cover the
+   * whole onboarding path and the ways redemption must *not* be usable to change a role.
+   */
+  describe("redeeming an enrollment key as a signed-in teammate (#51)", () => {
+    it("makes the redeemer a workspace member and the machine's owner, so their `cadre ps` sees it", async () => {
+      const app = await appFor(makeDeps());
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const bob = await loggedIn(app, "bob@test.co", "Bob");
+      const workspaceId = await createWorkspace(app, admin.token, "Dev");
+      const key = await createAuthKey(app, admin.token, workspaceId, { role: "member" });
+
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        headers: { authorization: `Bearer ${bob.token}` },
+        payload: { authKey: key.authKey, publicKey: "bob-machine-pk", name: "bob-laptop" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json()).toMatchObject({
+        workspaceId,
+        role: "member",
+        ownerUserId: bob.userId,
+        membership: { userId: bob.userId, role: "member" },
+      });
+
+      // The symptom in the issue: Bob signs in as a human and asks what he can drive.
+      const bobsMachines = await app.inject({
+        method: "GET",
+        url: "/machines",
+        headers: { authorization: `Bearer ${bob.token}` },
+      });
+      expect(bobsMachines.statusCode).toBe(200);
+      expect(bobsMachines.json().map((m: { name: string }) => m.name)).toEqual(["bob-laptop"]);
+
+      // ...and the workspace it belongs to, at the role the key carried.
+      const bobsWorkspaces = await app.inject({
+        method: "GET",
+        url: "/workspaces",
+        headers: { authorization: `Bearer ${bob.token}` },
+      });
+      expect(bobsWorkspaces.statusCode).toBe(200);
+      expect(bobsWorkspaces.json()).toEqual([expect.objectContaining({ workspaceId, name: "Dev", role: "member" })]);
+
+      // The admin who minted the key does not lose the machine by not owning it: workspace
+      // membership is the layer that keeps it visible to them.
+      const adminsMachines = await app.inject({
+        method: "GET",
+        url: "/machines",
+        headers: { authorization: `Bearer ${admin.token}` },
+      });
+      expect(adminsMachines.json().map((m: { name: string }) => m.name)).toEqual(["bob-laptop"]);
+    });
+
+    it("leaves an anonymous enrolment attributed to the minter, and says no human joined", async () => {
+      const app = await appFor(makeDeps());
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const workspaceId = await createWorkspace(app, admin.token);
+      const key = await createAuthKey(app, admin.token, workspaceId, { role: "member" });
+
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        payload: { authKey: key.authKey, publicKey: "headless-pk", name: "build-box" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json()).toMatchObject({ ownerUserId: admin.userId, membership: null });
+    });
+
+    it("refuses a bearer token that is not a live user token, instead of spending the key anonymously", async () => {
+      const app = await appFor(makeDeps());
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const workspaceId = await createWorkspace(app, admin.token);
+      const key = await createAuthKey(app, admin.token, workspaceId);
+
+      const refused = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        headers: { authorization: "Bearer not-a-real-token" },
+        payload: { authKey: key.authKey, publicKey: "bob-machine-pk", name: "bob-laptop" },
+      });
+      expect(refused.statusCode).toBe(401);
+
+      // The single use is still there: a rejected request must not burn the credential, or the
+      // teammate's recovery from a bad token is "ask for another key".
+      const retry = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        payload: { authKey: key.authKey, publicKey: "bob-machine-pk", name: "bob-laptop" },
+      });
+      expect(retry.statusCode).toBe(200);
+    });
+
+    it("does not promote a redeemer who is already a member at a lower role", async () => {
+      const app = await appFor(makeDeps());
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const bob = await loggedIn(app, "bob@test.co", "Bob");
+      const workspaceId = await createWorkspace(app, admin.token);
+
+      const added = await app.inject({
+        method: "POST",
+        url: `/workspaces/${workspaceId}/members`,
+        headers: { authorization: `Bearer ${admin.token}` },
+        payload: { userId: bob.userId, role: "viewer" },
+      });
+      expect(added.statusCode).toBe(200);
+
+      // An `admin` key is a legitimate thing to mint; redeeming it must not be a second way to
+      // change a role that `PATCH /workspaces/:id/members/:userId` is the route for. A stale key
+      // handed out before a demotion would otherwise undo the demotion.
+      const key = await createAuthKey(app, admin.token, workspaceId, { role: "admin" });
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        headers: { authorization: `Bearer ${bob.token}` },
+        payload: { authKey: key.authKey, publicKey: "bob-machine-pk", name: "bob-laptop" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json().membership).toEqual({ userId: bob.userId, role: "viewer" });
+
+      const members = await app.inject({
+        method: "GET",
+        url: `/workspaces/${workspaceId}/members`,
+        headers: { authorization: `Bearer ${admin.token}` },
+      });
+      expect(members.json()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ userId: bob.userId, role: "viewer" }),
+      ]));
+    });
+
+    it("does not demote a redeemer who is already a member at a higher role", async () => {
+      const app = await appFor(makeDeps());
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const workspaceId = await createWorkspace(app, admin.token);
+      // The minter is the workspace owner; a `viewer` key redeemed by them must not cost them it.
+      const key = await createAuthKey(app, admin.token, workspaceId, { role: "viewer" });
+
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        headers: { authorization: `Bearer ${admin.token}` },
+        payload: { authKey: key.authKey, publicKey: "admin-machine-pk", name: "admin-laptop" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json().membership).toEqual({ userId: admin.userId, role: "owner" });
+    });
+
+    it("grants no membership for an owner-roled key, rather than an owner one", async () => {
+      // `POST /workspaces/:id/auth-keys` refuses `owner`, so the only rows that can carry it are
+      // ones written straight into the store — a pre-#50 key, or a compromised database. Redemption
+      // fails closed there: the machine enrols, the human does not become an owner.
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const admin = await loggedIn(app, "admin@test.co", "Admin");
+      const bob = await loggedIn(app, "bob@test.co", "Bob");
+      const workspaceId = await createWorkspace(app, admin.token);
+
+      const { token, tokenHash } = generateAuthKey();
+      await deps.store.createAuthKey({
+        tokenHash,
+        workspaceId,
+        createdByUserId: admin.userId,
+        role: "owner",
+        name: "legacy owner key",
+        maxUses: 1,
+        expiresAt: Date.now() + 60_000,
+      });
+
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        headers: { authorization: `Bearer ${bob.token}` },
+        payload: { authKey: token, publicKey: "bob-machine-pk", name: "bob-laptop" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json().membership).toBeNull();
+      expect(await deps.store.findWorkspaceMember(workspaceId, bob.userId)).toBeNull();
+    });
   });
 });

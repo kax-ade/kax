@@ -159,25 +159,48 @@ export function removeBinding(configDir: string, bindingId: string): void {
   }
 }
 
+/**
+ * Enrol this machine with a workspace auth key.
+ *
+ * `userToken` is what turns enrolment into onboarding (issue #51). Without it the relay puts the
+ * *machine* in the workspace and nobody else, which is the right answer for a headless box and the
+ * wrong one for a teammate's laptop: they sign in afterwards and `cadre ps` is empty, because they
+ * own nothing and belong to nothing. With it the same redemption attributes the machine to them and
+ * makes them a member at the key's role.
+ */
 export async function runEnrollMachine(opts: {
   relayUrl: string;
   authKey: string;
   name: string;
   configDir: string;
+  userToken?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ machineId: string; workspaceId: string; configPath: string }> {
+}): Promise<{
+  machineId: string;
+  workspaceId: string;
+  configPath: string;
+  membership: { userId: string; role: string } | null;
+}> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const relayUrl = opts.relayUrl.replace(/\/$/, "");
   const keyPair = generateSigningKeyPair();
   const res = await fetchImpl(`${relayUrl}/enroll/machine`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(opts.userToken === undefined ? {} : { authorization: `Bearer ${opts.userToken}` }),
+    },
     body: JSON.stringify({ authKey: opts.authKey, publicKey: keyPair.publicKey, name: opts.name }),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(`enroll failed (${res.status}): ${body.error ?? "unknown error"}`);
   }
-  const body = (await res.json()) as { machineId: string; workspaceId?: string };
+  const body = (await res.json()) as {
+    machineId: string;
+    workspaceId?: string;
+    membership?: { userId: string; role: string } | null;
+  };
   const { machineId } = body;
   const workspaceId = body.workspaceId ?? "";
   const binding: Binding = {
@@ -190,7 +213,7 @@ export async function runEnrollMachine(opts: {
   };
   appendBinding(opts.configDir, binding);
   const configPath = bindingConfigPath(opts.configDir, binding.bindingId);
-  return { machineId, workspaceId, configPath };
+  return { machineId, workspaceId, configPath, membership: body.membership ?? null };
 }
 
 export async function runDeviceLogin(opts: {

@@ -80,7 +80,7 @@ export type ParsedCommand =
       mirror?: boolean;
       stateDir?: string;
     }
-  | { cmd: "login-key"; url: string; authKey: string; name: string }
+  | { cmd: "login-key"; url: string; authKey: string; name: string; machineOnly: boolean }
   | { cmd: "login-device"; url: string; name: string }
   | { cmd: "bindings" }
   | { cmd: "logout"; relayUrl: string; workspaceId?: string }
@@ -134,8 +134,10 @@ export const USAGE = [
   "    logon and retries a failed start, but does not restart one that dies later.",
   "  cadre login <relay-url> [--name <display-name>]",
   "    sign in as a human: approve the device code in the browser this opens.",
-  "  cadre login <relay-url> --key <auth-key> [--name <machine-name>]",
-  "    enrol this machine into the workspace the auth key was minted for.",
+  "  cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]",
+  "    enrol this machine into the workspace the auth key was minted for, and join that workspace",
+  "    yourself. Sign in with the line above first: redeeming the key is what makes you a member,",
+  "    and it is single-use. --machine-only skips the membership half, for a headless machine.",
   "  cadre bindings",
   "  cadre logout --relay <relay-url> [--workspace <workspace-id>]",
   "  cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]",
@@ -176,6 +178,30 @@ const RETIRED_LOGIN_CODE = [
  * commonest first-run failure straight into the one enrollment command that cannot succeed.
  */
 const NOT_LOGGED_IN = "error: not logged in - run `cadre login <relay-url>` first";
+
+/** Two spellings of the same relay. A trailing slash is the one difference worth absorbing. */
+function sameRelay(a: string, b: string): boolean {
+  return a.replace(/\/$/, "") === b.replace(/\/$/, "");
+}
+
+/**
+ * Why `cadre login --key` refuses when no human is signed in on this machine.
+ *
+ * The relay grants workspace membership to whoever redeems the key (#51), so redeeming it
+ * anonymously is a silent downgrade: the machine joins, the person does not, and because the key is
+ * single-use by default there is no second attempt. Refusing is recoverable — the key is still
+ * live — and a spent key is not, so the order is enforced here rather than documented.
+ */
+function notSignedInToEnroll(relayUrl: string, signedInTo?: string): string {
+  return [
+    signedInTo === undefined
+      ? "error: no human is signed in on this machine, so enrolling would add the machine to the workspace and not you"
+      : `error: this machine is signed in to ${signedInTo}, not to ${relayUrl}, so enrolling would add the machine to the workspace and not you`,
+    `  sign in first:  cadre login ${relayUrl}`,
+    "  then re-run this command - the key has not been spent",
+    "  enrolling a headless machine nobody signs in on? add --machine-only",
+  ].join("\n");
+}
 
 const DAEMON_VERBS = new Set<DaemonVerb>([
   "start", "stop", "restart", "status", "logs",
@@ -592,12 +618,15 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
     if (sub === "login") {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { name: { type: "string" }, key: { type: "string" } },
+        options: { name: { type: "string" }, key: { type: "string" }, "machine-only": { type: "boolean" } },
       });
       const [url, code] = positionals;
       if (values.key !== undefined) {
-        if (!url || code) return { cmd: "error", message: "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>]" };
-        return { cmd: "login-key", url, authKey: values.key, name: values.name ?? hostname() };
+        if (!url || code) return { cmd: "error", message: "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]" };
+        return { cmd: "login-key", url, authKey: values.key, name: values.name ?? hostname(), machineOnly: values["machine-only"] === true };
+      }
+      if (values["machine-only"] === true) {
+        return { cmd: "error", message: "--machine-only only applies to `cadre login <relay-url> --key <auth-key>`" };
       }
       if (!url) return { cmd: "error", message: "usage: cadre login <relay-url> [--name <display-name>]" };
       // Retired, but still recognised, for the reason `pair` is: user invite codes went with
@@ -742,7 +771,11 @@ async function runEnrollmentCommand(parsed: EnrollmentCommand, session: RelaySes
   if (parsed.json) return io.stdout(JSON.stringify({ authKey: minted.authKey, info: minted.info, enrollCommand }));
   io.stdout(`minted an enrollment key for workspace ${minted.workspace.name} (${minted.workspace.workspaceId})`);
   io.stdout(`  role ${minted.info.role}   ${describeUses(minted.info.maxUses)}   expires ${minted.info.expiresAt}`);
-  io.stdout("run this on the machine being enrolled - the relay keeps only a hash, so this is the only time the key is shown:");
+  io.stdout("run these on the machine being enrolled - the relay keeps only a hash, so this is the only time the key is shown:");
+  // Both lines, in this order, because the second is what grants workspace membership: the relay
+  // makes the *redeemer* a member, so a machine enrolled before anyone signs in joins a workspace
+  // its user cannot see. `cadre login --key` refuses in that state rather than spending the key.
+  io.stdout(`  cadre login ${session.relayUrl}`);
   io.stdout(`  ${enrollCommand}`);
   // Said out loud because the key is about to be pasted into a chat window, which is not a channel
   // anyone can un-send from. Naming the revoke command here is what makes that recoverable, and
@@ -1065,11 +1098,24 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (parsed.cmd === "login-key") {
+    const user = readUserConfig(defaultConfigDir());
+    const signedInHere = user !== null && sameRelay(user.relayUrl, parsed.url);
+    if (!signedInHere && !parsed.machineOnly) {
+      io.stderr(notSignedInToEnroll(parsed.url, user?.relayUrl));
+      return 1;
+    }
     try {
-      const { machineId, workspaceId, configPath } = await runEnrollMachine({
+      const userToken = signedInHere && !parsed.machineOnly
+        ? await relayAuthenticate(parsed.url.replace(/\/$/, ""), user.publicKey, user.secretKey)
+        : undefined;
+      const { machineId, workspaceId, configPath, membership } = await runEnrollMachine({
         relayUrl: parsed.url, authKey: parsed.authKey, name: parsed.name, configDir: defaultConfigDir(),
+        ...(userToken === undefined ? {} : { userToken }),
       });
       io.stdout(`paired as machine ${machineId} in workspace ${workspaceId}; config written to ${configPath}`);
+      io.stdout(membership === null
+        ? "the machine joined the workspace; you did not - nobody is signed in here, so `cadre ps` will stay empty until someone is"
+        : `you are a member of workspace ${workspaceId} as ${membership.role}; \`cadre ps\` should now show this machine`);
       return 0;
     } catch (err) {
       io.stderr(`error: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { RedeemableRole } from "@cadre/protocol";
 import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import { decideFenceClaim } from "./fence.js";
@@ -183,6 +184,20 @@ export type RefreshTokenRow = {
 };
 
 export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+
+/**
+ * Whether a credential carrying this role may be redeemed at all.
+ *
+ * `owner` is refused when a workspace invite or an auth key is *minted*, but a stored row is not
+ * evidence that the bound was in force when it was written: rows predating that check, or a
+ * database an attacker can write to, both reach redemption carrying `owner`. So redemption
+ * re-checks rather than trusting the row — a credential is only as bounded as its least-checked
+ * end. The rule itself comes from the same schema the mint-time refusal uses, so there is one
+ * definition of "what a bearer secret may grant" rather than two that can drift.
+ */
+export function isRedeemableRole(role: WorkspaceRole): boolean {
+  return RedeemableRole.safeParse(role).success;
+}
 
 export type WorkspaceRow = {
   id: string;
@@ -428,6 +443,17 @@ export interface RelayStore {
   renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow | null>;
   deleteWorkspace(workspaceId: string): Promise<boolean>;
   upsertWorkspaceMember(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
+  /**
+   * Add a membership only when the user has none, and return the role they hold either way.
+   *
+   * The redemption paths (`POST /enroll/machine`, `POST /invites/workspace/consume`) use this
+   * instead of {@link RelayStore.upsertWorkspaceMember} because a redeemed credential must not be
+   * able to *rewrite* a role. Upserting let a stale `admin` credential re-promote someone who had
+   * been demoted, and let a `viewer` credential handed to the workspace owner demote them — both
+   * are role changes performed by whoever holds a bearer secret rather than by a manager calling
+   * `PATCH /workspaces/:id/members/:userId`, which is the route that is allowed to do it.
+   */
+  addWorkspaceMemberIfAbsent(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
   findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null>;
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]>;
   removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean>;
@@ -1250,6 +1276,15 @@ export class InMemoryRelayStore implements RelayStore {
     return { ...row };
   }
 
+  async addWorkspaceMemberIfAbsent(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow> {
+    const key = InMemoryRelayStore.workspaceMemberKey(input.workspaceId, input.userId);
+    const existing = this.workspaceMembers.get(key);
+    if (existing) return { ...existing };
+    const row: WorkspaceMemberRow = { ...input, createdAt: Date.now() };
+    this.workspaceMembers.set(key, row);
+    return { ...row };
+  }
+
   async findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null> {
     const row = this.workspaceMembers.get(InMemoryRelayStore.workspaceMemberKey(workspaceId, userId));
     return row ? { ...row } : null;
@@ -1390,9 +1425,12 @@ export class InMemoryRelayStore implements RelayStore {
   async consumeWorkspaceInvite(code: string, userId: string, now: number): Promise<WorkspaceInviteRow | null> {
     const invite = this.workspaceInvites.get(code);
     if (!invite || invite.usedByUserId !== undefined || invite.expiresAt <= now) return null;
+    // Refused before the invite is marked used, so a row that can never be redeemed is not also
+    // silently burned. See `isRedeemableRole`.
+    if (!isRedeemableRole(invite.role)) return null;
 
     invite.usedByUserId = userId;
-    await this.upsertWorkspaceMember({ workspaceId: invite.workspaceId, userId, role: invite.role });
+    await this.addWorkspaceMemberIfAbsent({ workspaceId: invite.workspaceId, userId, role: invite.role });
     return { ...invite };
   }
 
