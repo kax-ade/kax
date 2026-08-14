@@ -28,8 +28,17 @@ func envOf(pairs map[string]string) Env {
 	return func(name string) string { return pairs[name] }
 }
 
+// A DSN shaped like a real one, with a password, so tests can assert it never appears in an
+// error message.
+const testDatabaseURL = "postgresql://cadre:sup3rs3cr3t@127.0.0.1:5432/cadre"
+
 func minimalEnv() map[string]string {
-	return map[string]string{EnvIssuer: "cadre-api", EnvSigningKey: validKey}
+	return map[string]string{
+		EnvIssuer:         "cadre-api",
+		EnvSigningKey:     validKey,
+		EnvDatabaseURL:    testDatabaseURL,
+		EnvDatabaseSchema: "api",
+	}
 }
 
 func TestLoadAcceptsAMinimalEnvironmentAndDefaultsTheRest(t *testing.T) {
@@ -61,16 +70,19 @@ func TestLoadReportsEveryProblemAtOnce(t *testing.T) {
 		EnvAccessTokenTTL:  "five minutes",
 		EnvUserAudience:    "same",
 		EnvMachineAudience: "same",
-		// EnvIssuer and the signing key are both absent.
+		// EnvIssuer, the signing key, the DSN and the schema are all absent.
 	}))
 	var configErr *Error
 	if !errors.As(err, &configErr) {
 		t.Fatalf("error is %T, want *config.Error", err)
 	}
-	if len(configErr.Problems) != 5 {
-		t.Errorf("reported %d problems, want 5: %v", len(configErr.Problems), configErr.Problems)
+	if len(configErr.Problems) != 7 {
+		t.Errorf("reported %d problems, want 7: %v", len(configErr.Problems), configErr.Problems)
 	}
-	for _, expected := range []string{EnvAddr, EnvAccessTokenTTL, EnvMachineAudience, EnvIssuer, EnvSigningKey} {
+	for _, expected := range []string{
+		EnvAddr, EnvAccessTokenTTL, EnvMachineAudience, EnvIssuer, EnvSigningKey,
+		EnvDatabaseURL, EnvDatabaseSchema,
+	} {
 		if !strings.Contains(configErr.Error(), expected) {
 			t.Errorf("the message never names %s:\n%s", expected, configErr.Error())
 		}
@@ -234,7 +246,9 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validKey+"\n"), 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
-	env := map[string]string{EnvIssuer: "cadre-api", EnvSigningKeyFile: path}
+	env := minimalEnv()
+	delete(env, EnvSigningKey)
+	env[EnvSigningKeyFile] = path
 	cfg, err := Load(envOf(env))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -244,7 +258,9 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 	}
 
 	t.Run("missing file", func(t *testing.T) {
-		env := map[string]string{EnvIssuer: "cadre-api", EnvSigningKeyFile: filepath.Join(dir, "absent")}
+		env := minimalEnv()
+		delete(env, EnvSigningKey)
+		env[EnvSigningKeyFile] = filepath.Join(dir, "absent")
 		if _, err := Load(envOf(env)); err == nil {
 			t.Error("accepted a key file that does not exist")
 		}
@@ -255,7 +271,9 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 		if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		env := map[string]string{EnvIssuer: "cadre-api", EnvSigningKeyFile: empty}
+		env := minimalEnv()
+		delete(env, EnvSigningKey)
+		env[EnvSigningKeyFile] = empty
 		if _, err := Load(envOf(env)); err == nil {
 			t.Error("accepted an empty key file")
 		}
@@ -264,7 +282,8 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 	// Both sources set is two beliefs about which key is live. Silently preferring one is how
 	// a rotation appears to have happened.
 	t.Run("both sources", func(t *testing.T) {
-		env := map[string]string{EnvIssuer: "cadre-api", EnvSigningKey: validKey, EnvSigningKeyFile: path}
+		env := minimalEnv()
+		env[EnvSigningKeyFile] = path
 		if _, err := Load(envOf(env)); err == nil {
 			t.Error("accepted both an inline key and a key file")
 		}
@@ -272,3 +291,127 @@ func TestLoadReadsTheSigningKeyFromAFile(t *testing.T) {
 }
 
 func errorFrom(_ *Config, err error) error { return err }
+
+// --- database configuration (§5, §10.1) --------------------------------------------------
+
+func TestLoadResolvesTheDatabaseConfiguration(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DatabaseURL != testDatabaseURL {
+		t.Errorf("DatabaseURL %q, want the configured DSN", cfg.DatabaseURL)
+	}
+	if cfg.DatabaseSchema != "api" {
+		t.Errorf("DatabaseSchema %q, want \"api\"", cfg.DatabaseSchema)
+	}
+}
+
+// The design's central claim depends on cadre-api owning a schema that is *not* the one
+// Prisma manages. Accepting "public" here would put every goose-created table in Prisma's
+// diff scope, so `prisma migrate dev` would offer to reset the database.
+func TestLoadRefusesThePublicSchema(t *testing.T) {
+	env := minimalEnv()
+	env[EnvDatabaseSchema] = ReservedSchema
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("accepted CADRE_API_DB_SCHEMA=public; goose would then create Prisma drift")
+	}
+	if !strings.Contains(err.Error(), "Prisma") {
+		t.Errorf("the error does not explain why public is refused: %v", err)
+	}
+}
+
+// No default, deliberately: a default would let a deployment satisfy the schema-separation
+// argument by luck rather than by configuration.
+func TestLoadRequiresAnExplicitSchema(t *testing.T) {
+	env := minimalEnv()
+	delete(env, EnvDatabaseSchema)
+	if _, err := Load(envOf(env)); err == nil {
+		t.Fatal("accepted a missing CADRE_API_DB_SCHEMA")
+	}
+}
+
+// The schema name is interpolated into DDL, because an identifier cannot be a bind parameter.
+// That makes this validation the entire injection defence, not a cosmetic check.
+func TestLoadRejectsUnsafeSchemaNames(t *testing.T) {
+	for _, name := range []string{
+		`api; DROP TABLE "User"`,
+		`api"`,
+		"api-two",    // a dash would need quoting
+		"API",        // Postgres folds unquoted identifiers to lower case
+		"2api",       // may not start with a digit
+		"pg_catalog", // reserved by Postgres
+		"api schema",
+		strings.Repeat("a", MaxSchemaNameLength+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvDatabaseSchema] = name
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("accepted schema name %q", name)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsReasonableSchemaNames(t *testing.T) {
+	for _, name := range []string{"api", "cadre_api", "api2", "_api"} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvDatabaseSchema] = name
+			cfg, err := Load(envOf(env))
+			if err != nil {
+				t.Fatalf("rejected schema name %q: %v", name, err)
+			}
+			if cfg.DatabaseSchema != name {
+				t.Errorf("DatabaseSchema %q, want %q", cfg.DatabaseSchema, name)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnusableDatabaseURLs(t *testing.T) {
+	for _, tc := range []struct{ name, dsn string }{
+		{"no scheme", "cadre:pw@localhost:5432/cadre"},
+		{"wrong scheme", "mysql://cadre:pw@localhost:3306/cadre"},
+		{"no host", "postgresql:///cadre"},
+		{"no database", "postgresql://cadre:pw@localhost:5432"},
+		{"no database with slash", "postgresql://cadre:pw@localhost:5432/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvDatabaseURL] = tc.dsn
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("accepted DATABASE_URL %q", tc.dsn)
+			}
+		})
+	}
+}
+
+// Every other value in this file is echoed into its error message, which is right for a port
+// or an audience. The DSN is the exception: a rejected connection string is still a live
+// credential, and config problems go to a log. Spec 2a shipped a DSN in a startup log line
+// and review caught it; this is the fence.
+func TestLoadNeverEchoesTheDatabasePassword(t *testing.T) {
+	const password = "sup3rs3cr3t-pgpassword"
+	for _, dsn := range []string{
+		"mysql://cadre:" + password + "@localhost:3306/cadre",
+		"postgresql://cadre:" + password + "@localhost:5432",
+		"cadre:" + password + "@localhost/cadre",
+		"postgresql://cadre:" + password + "@/cadre",
+	} {
+		env := minimalEnv()
+		env[EnvDatabaseURL] = dsn
+		_, err := Load(envOf(env))
+		if err == nil {
+			t.Fatalf("expected %q to be rejected", dsn)
+		}
+		if strings.Contains(err.Error(), password) {
+			t.Errorf("the password appears in the configuration error:\n%v", err)
+		}
+		if !strings.Contains(err.Error(), EnvDatabaseURL) {
+			t.Errorf("the error does not name the variable at fault:\n%v", err)
+		}
+	}
+}
