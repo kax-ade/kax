@@ -195,7 +195,7 @@ func TestDecideReap(t *testing.T) {
 
 	// deleted is what a caller reports after a correct DELETE. Named rather than repeated in
 	// every case, since only the two cases about the deletion count vary it.
-	deleted := Deletion{Rows: 1}
+	deleted := Deletion{rows: 1}
 
 	cases := []struct {
 		name          string
@@ -283,7 +283,7 @@ func TestDecideReap(t *testing.T) {
 			state:         live,
 			required:      relay,
 			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
-			deleted:       Deletion{Rows: -1}, // -1 stands for "reported zero"; see the loop below
+			deleted:       Deletion{rows: -1}, // -1 stands for "reported zero"; see the loop below
 			want:          ReapDeletionUnproven,
 		},
 		{
@@ -291,7 +291,7 @@ func TestDecideReap(t *testing.T) {
 			state:         live,
 			required:      relay,
 			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
-			deleted:       Deletion{Rows: 2},
+			deleted:       Deletion{rows: 2},
 			want:          ReapDeletionUnproven,
 		},
 		{
@@ -301,7 +301,7 @@ func TestDecideReap(t *testing.T) {
 			name:     "already reaped outranks the deletion count",
 			state:    TombstoneState{Exists: true, Announced: Position{Seq: 42}, Reaped: true},
 			required: relay,
-			deleted:  Deletion{Rows: -1},
+			deleted:  Deletion{rows: -1},
 			want:     ReapAlreadyReaped,
 		},
 	}
@@ -314,8 +314,8 @@ func TestDecideReap(t *testing.T) {
 			switch reported {
 			case Deletion{}:
 				reported = deleted
-			case Deletion{Rows: -1}:
-				reported = Deletion{Rows: 0}
+			case Deletion{rows: -1}:
+				reported = Deletion{rows: 0}
 			}
 			verdict, missing := DecideReap(tc.state, tc.required, tc.confirmations, reported)
 			if verdict != tc.want {
@@ -424,8 +424,26 @@ func TestAnnouncedSeqAcceptsTheOlderNumericSpelling(t *testing.T) {
 	}
 	// And nonsense is still refused rather than silently read as zero, which would claim the
 	// event completes announcement 0.
-	if err := json.Unmarshal([]byte(`{"announcedSeq":"not a number"}`), &decoded); err == nil {
-		t.Error("an unreadable announcement reference decoded successfully")
+	for _, spelling := range []string{
+		`{"announcedSeq":"not a number"}`,
+		`{"announcedSeq":"1e3"}`,
+		`{"announcedSeq":1e3}`,  // a float form: truncating it would invent an announcement
+		`{"announcedSeq":"-1"}`, // seq starts at 1, so this names nothing
+		`{"announcedSeq":-1}`,
+		`{"announcedSeq":true}`,
+	} {
+		if err := json.Unmarshal([]byte(spelling), &decoded); err == nil {
+			t.Errorf("%s decoded successfully", spelling)
+		}
+	}
+
+	// An escaped spelling is still valid JSON for the same string, and a decoder that refuses
+	// valid JSON is a consumer that cannot read its own stream.
+	var escaped Detail
+	if err := json.Unmarshal([]byte(`{"announcedSeq":"42"}`), &escaped); err != nil {
+		t.Errorf("an escaped but valid spelling was refused: %v", err)
+	} else if escaped.AnnouncedSeq != 42 {
+		t.Errorf("decoded %d, want 42", escaped.AnnouncedSeq)
 	}
 }
 

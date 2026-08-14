@@ -61,6 +61,16 @@ var systemSchemas = map[string]struct{}{
 // The returned error is a fragment ("is 64 characters; ...", `starts with "pg_", ...`) rather
 // than a sentence, so each caller can prefix it with whatever names the offending value in its
 // own vocabulary -- an environment variable, a struct field, a constructor argument.
+//
+// # What it deliberately does not check
+//
+// SQL **reserved words**. A schema named `select` passes every rule here and then fails at
+// `CREATE SCHEMA select` with a syntax error. Raised in review as a gap; left open on purpose,
+// because the failure it produces is a loud one at startup that quotes the statement, not drift
+// and not an injection -- while the fix would be a copy of PostgreSQL's keyword list, which is
+// version-dependent and would itself drift, silently and in the direction of rejecting names
+// that are actually fine. A list that must track the server it is not compiled against is worse
+// than the syntax error it prevents.
 func Validate(name string) error {
 	if name == "" {
 		return errors.New("is empty; without a schema name every statement would run in whatever " +

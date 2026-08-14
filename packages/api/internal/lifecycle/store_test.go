@@ -816,6 +816,31 @@ func TestACursorFromAnotherClusterIsRefusedRatherThanReadAsIdle(t *testing.T) {
 		t.Errorf("the error reports watermark %d, which is not behind the cursor", strandedErr.Watermark)
 	}
 
+	// A cursor sitting exactly *on* the watermark is refused too. It is unreachable for a cursor
+	// this cluster produced -- Read releases only events strictly below the watermark, and the
+	// watermark never falls -- so refusing it costs nothing, and `>` would let a restored cursor
+	// that happens to land on it skip every event committed at that transaction id, permanently
+	// and without a trace once the watermark moved on.
+	//
+	// Retried, because the watermark is cluster-wide (see settledEvents): any other transaction
+	// on this instance can advance it between reading it and reading with it, which leaves the
+	// cursor merely *behind* the watermark and proves nothing either way. A single attempt is a
+	// race with every other test in the package -- observed as a flake before this loop existed.
+	onTheWatermark := false
+	for attempt := 0; attempt < 50 && !onTheWatermark; attempt++ {
+		mark, err := store.Lag(ctx, database.Writer, Start)
+		if err != nil {
+			t.Fatalf("Lag: %v", err)
+		}
+		_, err = store.Read(ctx, database.Writer, Position{CommitID: mark.Watermark, Seq: 1}, 100)
+		onTheWatermark = errors.As(err, &strandedErr)
+	}
+	if !onTheWatermark {
+		t.Errorf("a cursor equal to the watermark was never refused; `>` would let a restored " +
+			"cursor that lands exactly on the watermark skip every event committed at that " +
+			"transaction id, permanently and without a trace once the watermark moved on")
+	}
+
 	// And an ordinary cursor is unaffected: an idle stream still reads as idle, not as an error.
 	latest := settledEvents(t, ctx, database.Writer, store, Start, 1)
 	caughtUp, err := store.Read(ctx, database.Writer, latest[len(latest)-1].Position, 100)

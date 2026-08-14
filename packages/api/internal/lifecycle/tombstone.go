@@ -295,7 +295,12 @@ func (s *Store) Reap(ctx context.Context, tx *sql.Tx, subject Subject, required 
 		Detail: Detail{AnnouncedSeq: SeqRef(state.Announced.Seq)},
 	})
 	if err != nil {
-		return Appended{}, err
+		// Poisoned, like every other way out of this function. By this point the caller's DELETE
+		// has run, so a bare error would leave a hard delete that can commit with no
+		// `resource.reaped` on the stream -- a consumer would never learn the row is gone. A
+		// server-side failure has already aborted the transaction; a client-side one (a
+		// cancelled context, a dead connection) has not.
+		return Appended{}, s.poison(ctx, tx, err)
 	}
 
 	// The registry row is updated, never deleted. It is the record that this id was reaped
@@ -305,7 +310,8 @@ func (s *Store) Reap(ctx context.Context, tx *sql.Tx, subject Subject, required 
 		`UPDATE `+s.tombstones()+` SET reaped_at = now(), reaped_seq = $1
 		  WHERE resource_kind = $2 AND resource_id = $3`,
 		reaped.Position.Seq, string(subject.Kind), subject.ID); err != nil {
-		return Appended{}, fmt.Errorf("lifecycle: cannot mark %s reaped: %w", subject, err)
+		return Appended{}, s.poison(ctx, tx,
+			fmt.Errorf("lifecycle: cannot mark %s reaped: %w", subject, err))
 	}
 	return reaped, nil
 }

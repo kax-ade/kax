@@ -440,9 +440,13 @@ func (e *CursorAheadError) Error() string {
 // PostgreSQL 17.10: `'4294967296'::xid8 > '5'::xid8` is true, so an ordinary 32-bit wraparound
 // moves the epoch and leaves the ordering intact rather than folding it.
 //
-// Deliberately `>` and not `>=`: equality is unreachable through the same argument (the cursor's
-// commit id was below the watermark when it was read, and the watermark only rises), so treating
-// it as an anomaly would only add a way to be wrong.
+// `>=`, not `>`. Equality is unreachable for a cursor from this cluster by the same argument --
+// the cursor's commit id was strictly below the watermark when it was read, and the watermark
+// only rises -- so refusing it costs nothing and catches the restored cursor that happens to
+// land exactly on the current watermark. That case is not merely tidiness: `>` would miss it,
+// and once the watermark moves past it the cursor looks ordinary forever while having skipped
+// every new event that committed at that transaction id. Corrected in review; the first version
+// argued for `>` on false-positive grounds that the monotonicity argument had already ruled out.
 //
 // One extra round trip per *empty* read. An idle consumer is polling anyway, and the alternative
 // -- carrying the watermark out of the main query -- means a LEFT JOIN whose columns are all
@@ -463,7 +467,7 @@ func (s *Store) checkCursorAgainstWatermark(ctx context.Context, q Querier, afte
 	if err != nil {
 		return fmt.Errorf("checking the cursor %s: %w", after, err)
 	}
-	if after.CommitID > watermark {
+	if after.CommitID >= watermark {
 		return &CursorAheadError{Cursor: after, Watermark: watermark}
 	}
 	return nil

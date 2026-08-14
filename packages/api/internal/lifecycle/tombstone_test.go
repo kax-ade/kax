@@ -126,8 +126,8 @@ func TestHardDeleteRefusesUntilDependentsAreConfirmed(t *testing.T) {
 	// The caller deletes first and reports what it affected, which is the contract: the gate is
 	// handed a fact rather than a promise, and its refusal is what stops the delete committing.
 	deleted := deleteProbe(t, ctx, tx, subject.ID)
-	if deleted.Rows != 1 {
-		t.Fatalf("the caller's DELETE affected %d rows, want 1", deleted.Rows)
+	if deleted.Rows() != 1 {
+		t.Fatalf("the caller's DELETE affected %d rows, want 1", deleted.Rows())
 	}
 	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleted)
 	var refusal *ReapRefusal
@@ -319,7 +319,7 @@ func TestReapRefusesWhenTheDeleteAffectedSeveralRows(t *testing.T) {
 	_, reapErr := store.Reap(ctx, tx, subject, []string{relayConfirmer}, deleted)
 	var refusal *ReapRefusal
 	if !errors.As(reapErr, &refusal) || refusal.Verdict != ReapDeletionUnproven {
-		t.Fatalf("Reap authorised a deletion of %d rows: %v", deleted.Rows, reapErr)
+		t.Fatalf("Reap authorised a deletion of %d rows: %v", deleted.Rows(), reapErr)
 	}
 	if err := tx.Commit(); err == nil {
 		t.Error("the transaction committed after deleting a bystander")
@@ -410,7 +410,7 @@ func TestReapWithNoRequiredConfirmersIsRefused(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	// A correct single-row deletion is reported, so the refusal below is about the empty
 	// required set and nothing else.
-	_, err = store.Reap(ctx, tx, subject, nil, Deletion{Rows: 1})
+	_, err = store.Reap(ctx, tx, subject, nil, Deletion{rows: 1})
 	var refusal *ReapRefusal
 	if !errors.As(err, &refusal) || refusal.Verdict != ReapNoConfirmersRequired {
 		t.Fatalf("Reap returned %v, want a %q refusal", err, ReapNoConfirmersRequired)
@@ -683,7 +683,7 @@ func TestASavepointDefeatsThePoisoning(t *testing.T) {
 	}
 	// Never tombstoned, so the gate refuses and poisons. The reported deletion is a correct
 	// one, so it is the missing tombstone that refuses this and not the count.
-	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}, Deletion{Rows: 1}); err == nil {
+	if _, err := store.Reap(ctx, tx, subject, []string{relayConfirmer}, Deletion{rows: 1}); err == nil {
 		t.Fatal("Reap did not refuse")
 	}
 	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT before_gate`); err != nil {
@@ -764,10 +764,50 @@ func TestTheTombstonePathRequiresTheCallersTransaction(t *testing.T) {
 	if _, err := store.Tombstone(ctx, nil, subjectDevice("d"), ReasonDeleted, Detail{}); err == nil {
 		t.Error("Tombstone accepted a nil transaction")
 	}
-	if _, err := store.Reap(ctx, nil, subjectDevice("d"), []string{relayConfirmer}, Deletion{Rows: 1}); err == nil {
+	if _, err := store.Reap(ctx, nil, subjectDevice("d"), []string{relayConfirmer}, Deletion{rows: 1}); err == nil {
 		t.Error("Reap accepted a nil transaction")
 	}
 	if err := store.ConfirmDependents(ctx, nil, subjectDevice("d"), Start, relayConfirmer); err == nil {
 		t.Error("ConfirmDependents accepted a nil transaction")
+	}
+}
+
+// Every way out of Reap must leave the transaction uncommittable, not only the refusals.
+//
+// By the time Reap is called the caller's DELETE has already run, so an error return that leaves
+// the transaction healthy is a hard delete that can commit with no `resource.reaped` on the
+// stream -- a consumer would never learn the row is gone. A cancelled context is the reachable
+// version: `database/sql` refuses a query on a done context before it touches the connection, so
+// nothing server-side aborts the transaction on that path.
+func TestAReapThatFailsToReadStillAbortsTheTransaction(t *testing.T) {
+	database, store, ctx := newTombstoneStore(t, "lc_reap_read_failed")
+	subject := Subject{Kind: KindMachine, ID: "mach_unreadable"}
+	insertProbe(t, ctx, database, subject.ID)
+	tombstoneAndConfirm(t, ctx, database, store, subject)
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	deleted := deleteProbe(t, ctx, tx, subject.ID)
+	if deleted.Rows() != 1 {
+		t.Fatalf("the caller's DELETE affected %d rows, want 1", deleted.Rows())
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.Reap(cancelled, tx, subject, []string{relayConfirmer}, deleted); err == nil {
+		t.Fatal("Reap succeeded on a cancelled context")
+	}
+	if err := tx.Commit(); err == nil {
+		t.Error("the hard delete committed after a Reap that could not read the tombstone at all")
+	}
+	if !probeExists(t, ctx, database, subject.ID) {
+		t.Error("the identity row is gone, with no reap event to say so")
+	}
+	if got := countEvents(t, ctx, database); got != 2 {
+		t.Errorf("the outbox holds %d events, want 2", got)
 	}
 }
