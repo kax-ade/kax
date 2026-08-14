@@ -1162,6 +1162,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * `adapters` is spread rather than assigned: absent on the wire means "this daemon predates mode
      * advertisement", and writing `[]` for it would tell a spawn surface the machine can run nothing.
      *
+     * **`unavailable` is kept for the same reason `capabilities` is, and dropping it was a real
+     * defect.** It is the other half of the same statement - the supported vendors this machine
+     * cannot launch, each with the resolver's own sentence naming the executable it looked for and
+     * the two fixes - and it is carried by `daemon.info.result` alone. Thrown away here, every
+     * surface downstream could see *that* a vendor was missing and had to invent *why*: the terminal
+     * notes settled on "node-pty failed to load", which is a native-module hunt handed to somebody
+     * whose actual problem is a CLI they never installed. Spread like `adapters`, so absent stays
+     * absent rather than becoming an assertion that nothing is missing.
+     *
      * Guarded on the local roster still being populated, so a result that lands after a deliberate
      * disconnect or a context switch does not resurrect a machine row for a connection that is gone.
      */
@@ -1172,6 +1181,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           ...LOCAL_MACHINE,
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
+          ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),
         }], "local");
       }
     }

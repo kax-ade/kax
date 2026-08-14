@@ -21,6 +21,7 @@ import {
   type ActiveScope,
   type ConnectionState,
   type ContextId,
+  type MachineRow,
   type PersistedRelayAccount,
   type PinnedWorkspace,
   type RelayContext,
@@ -175,7 +176,7 @@ export interface SessionState {
   worktrees: Map<string, WorktreeInfo[]>;
   worktreeStatuses: Map<string, WorktreeStatus>;
   worktreeFiles: Map<string, FileStatusEntry[]>;
-  machines: Map<string, MachineInfo>;
+  machines: Map<string, MachineRow>;
   transcripts: Map<string, SessionEventMsg[]>;
   presence: Map<string, PresenceViewer[]>;
   /**
@@ -341,7 +342,7 @@ export interface SessionState {
   patchContext(contextId: ContextId, mutate: (ctx: RelayContext) => void): void;
   removeContext(contextId: ContextId): void;
   setActiveScope(scope: ActiveScope): void;
-  setMachines(machines: MachineInfo[], contextId?: ContextId): void;
+  setMachines(machines: MachineRow[], contextId?: ContextId): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -848,7 +849,7 @@ export function createSessionStore(): StoreApi<SessionState> {
     },
     setMachines: (machines, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-        ctx.machines = new Map<string, MachineInfo>(machines.map((machine): [string, MachineInfo] => [machine.machineId, machine]));
+        ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
       });
     },
     applyRegistryEvent: (event, contextId) =>

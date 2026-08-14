@@ -368,13 +368,18 @@ export function SessionPanel({
    * `node-pty` failed to load there — that is caught here too, where it used to be a daemon refusal
    * arriving after the click. Absent `adapters` is "not advertised", never "none", and falls back to
    * the vendor constant, which is what this client assumed before the field existed.
+   *
+   * The whole roster row is read, not its `adapters`: "advertised no PTY adapter" and "cannot launch
+   * the CLI at all" produce the same empty advertisement, and only `capabilities`/`unavailable` say
+   * which of them happened. Reading one field is how this sentence came to name `node-pty` at people
+   * whose real problem was an uninstalled CLI.
    */
-  const machineAdapters = useSessionState(
-    useShallow((s) => (session === undefined ? undefined : s.machines.get(session.machineId)?.adapters)),
+  const machine = useSessionState(
+    useShallow((s) => (session === undefined ? undefined : s.machines.get(session.machineId))),
   );
   const terminal = session === undefined
     ? { supported: true }
-    : terminalAvailability(machineAdapters, session.vendor);
+    : terminalAvailability(machine, session.vendor);
   const canEnterPty = canRebind && !isPty && terminal.supported;
   /**
    * What to say when a running conversation offers no way into a terminal - and what to do about it.
@@ -413,23 +418,35 @@ export function SessionPanel({
       : !terminal.supported
         ? {
             /*
-              Two sentences for two reasons, exactly as `SpawnModeChoice` draws them, because only
-              one of them is actionable. A vendor with no PTY adapter is a limitation of CADRE that
-              no retry and no other machine changes; a machine that advertises none has a local
-              fault and another machine may well differ. One sentence covering both would be false
-              to whichever reader it was not written for.
+              Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because
+              each one sends the reader somewhere different. A vendor with no PTY adapter is a
+              limitation of CADRE that no retry and no other machine changes; a machine that cannot
+              launch the CLI needs an install; a machine that can, and still advertises no PTY
+              adapter, has a native module that failed to load. One sentence covering all three would
+              be false to two of the readers, and the wrong one of the three - `node-pty` told to
+              somebody who never installed the CLI - is worse than saying nothing.
 
               Stated as a limitation rather than as an absence: "no terminal adapter" alone reads as
               a broken install, and a reader who reads breakage retries, moves machines and files a
               bug - three things that cannot work for the vendor case.
+
+              `detail` is the daemon's own resolution failure, used verbatim: it names the executable
+              it looked for and the two fixes, which is more than this pane could reconstruct. The
+              sentence in front of it states the *consequence* rather than the cause, because the
+              causes differ - not found on PATH, a `.cmd` shim Node cannot spawn, a path variable
+              that is not absolute - and only the daemon knows which one this machine hit.
             */
-            why: terminal.reason === "machine"
-              ? `This machine cannot run ${vendorName} in a terminal. Its daemon advertises no `
-                + `${vendorName} terminal adapter - usually because node-pty failed to load there. `
-                + "Another machine may still offer one."
-              : `${vendorName} cannot run in a terminal: CADRE has no terminal adapter for it, so this `
-                + "conversation can only run as a chat binding. That is a known limitation of CADRE, not "
-                + "a fault of this session, and no other machine will differ.",
+            why: terminal.reason === "cli-missing"
+              ? `This machine cannot run ${vendorName} at all, so there is nothing to attach a terminal to. `
+                + (terminal.detail
+                  ?? `CADRE found no usable ${vendorName} CLI on it - install it there, or point CADRE at the executable.`)
+              : terminal.reason === "no-pty-adapter"
+                ? `This machine can run ${vendorName}, but not in a terminal: its daemon advertises no `
+                  + `${vendorName} terminal adapter - usually because node-pty failed to load there. `
+                  + "Another machine may still offer one."
+                : `${vendorName} cannot run in a terminal: CADRE has no terminal adapter for it, so this `
+                  + "conversation can only run as a chat binding. That is a known limitation of CADRE, not "
+                  + "a fault of this session, and no other machine will differ.",
             takeover: false,
           }
         : isObserver
