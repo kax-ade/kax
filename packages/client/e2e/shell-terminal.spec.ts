@@ -12,7 +12,8 @@
  * real WebSocket and are rendered by real xterm.js. The one thing supplied by the test is the role
  * resolver, which is where the daemon's composition root would put the machine's share table.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { ShellManager } from "cadred";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type { ClientCommandMsg, DaemonEventMsg, Role } from "@cadre/protocol";

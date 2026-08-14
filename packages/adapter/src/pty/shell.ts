@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { PtyChannel } from "../types.js";
-import { withoutConptyConsoleNoise } from "./conpty-noise.js";
 import { loadNodePty } from "./node-pty.js";
 
 /**
@@ -333,15 +332,15 @@ export function spawnShell(options: SpawnShellOptions, deps: SpawnShellDeps = {}
       // which is what stops the daemon holding descriptors for a terminal nobody is watching; the
       // tree kill is what reaches the children node-pty does not signal.
       kill(child.pid, options.force === true ? "SIGKILL" : "SIGTERM", options.force === true);
-      // Same wrapper and the same reason as `spawnPty().kill`: node-pty's win32 kill forks a console
-      // -list helper whose `AttachConsole failed` would otherwise land on this daemon's stderr.
-      withoutConptyConsoleNoise(() => {
-        try {
-          child.kill();
-        } catch {
-          // already gone
-        }
-      });
+      // The console-list helper's `AttachConsole failed` is filtered from `loadNodePty` rather than
+      // around this call: on win32 node-pty defers the kill — and the fork inside it — until the
+      // pseudoconsole's first data event, which a terminal closed this early has never had. See
+      // `conpty-noise.ts`.
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
       cancelEscalation?.();
       // A forced close has already done what the escalation would do, synchronously. Scheduling one
       // anyway would leave a timer behind on the way out of the process, which is the case this

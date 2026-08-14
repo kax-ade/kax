@@ -6,7 +6,8 @@
  * these worth having is the round trip: bytes emitted by the mock transport must appear as text on
  * screen, and a keystroke typed into that screen must come back out as a `pty.input` command.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
+import type { Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /** Commands the page handed to the transport, which is the only place a keystroke can be seen. */

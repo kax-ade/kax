@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test } from "./_fixtures.js";
+import type { Locator, Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
 
 /**
