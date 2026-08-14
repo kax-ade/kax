@@ -190,6 +190,76 @@ describe("GET /health", () => {
     await new Promise((resolve) => setTimeout(resolve, 120));
   });
 
+  /**
+   * The lifecycle outbox consumer's staleness, on the one route an operator already watches
+   * (architecture §4.3, review finding 4).
+   *
+   * Authorization does **not** fail closed when polling stops - that would make a Postgres blip
+   * a total authorization outage, where stalling leaves every floor already learned in force.
+   * The cost of that choice is that a stopped revocation stream is otherwise indistinguishable
+   * from a quiet one, since both produce no events and no errors. This is the only thing that
+   * tells them apart.
+   */
+  describe("the lifecycle outbox consumer", () => {
+    it("is absent from the body when the relay does not run one", async () => {
+      const server = await build({ postgres: up, redis: up });
+
+      const res = await server.inject({ method: "GET", url: "/health" });
+
+      // Byte for byte what a relay answered before the consumer existed: a dormant feature must
+      // not change the shape of a body that container healthchecks and monitors already parse.
+      expect(res.json()).toEqual({ status: "ok", checks: { postgres: "up", redis: "up" } });
+    });
+
+    it("reports ok while it is polling, without changing the overall status", async () => {
+      const server = await build({ postgres: up, redis: up, outbox: () => "ok" });
+
+      const res = await server.inject({ method: "GET", url: "/health" });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ status: "ok", checks: { postgres: "up", redis: "up", outbox: "ok" } });
+    });
+
+    it("degrades - still 200 - when revocations have stopped arriving", async () => {
+      const server = await build({ postgres: up, redis: up, outbox: () => "stale" });
+
+      const res = await server.inject({ method: "GET", url: "/health" });
+
+      // 200, like every other degradation here: a stalled consumer is not fixed by a restart,
+      // and killing the process would drop every live uplink for a fault it did not cause.
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "up", redis: "up", outbox: "stale" } });
+    });
+
+    it("distinguishes a contended consumer identity from a stalled stream", async () => {
+      const server = await build({ postgres: up, redis: up, outbox: () => "conflicted" });
+
+      const res = await server.inject({ method: "GET", url: "/health" });
+
+      // A different operator action entirely - "give each process its own identity", not "find
+      // the stuck transaction" - so it must not be flattened into `stale`.
+      expect(res.json()).toEqual({
+        status: "degraded",
+        checks: { postgres: "up", redis: "up", outbox: "conflicted" },
+      });
+    });
+
+    it("does not report healthy when the consumer cannot describe itself", async () => {
+      const server = await build({
+        postgres: up,
+        redis: up,
+        outbox: () => {
+          throw new Error("consumer is wedged");
+        },
+      });
+
+      const res = await server.inject({ method: "GET", url: "/health" });
+
+      expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "up", redis: "up", outbox: "stale" } });
+      expect(res.body).not.toContain("wedged");
+    });
+  });
+
   it("reports a dependency this deployment does not run as disabled", async () => {
     const server = await build({ postgres: up });
 

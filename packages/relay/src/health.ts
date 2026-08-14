@@ -41,11 +41,42 @@ export type HealthProbe = () => Promise<unknown>;
 /** `disabled` means this deployment does not run the dependency at all - not that it is down. */
 export type DependencyStatus = "up" | "down" | "disabled";
 
+/**
+ * The lifecycle outbox consumer's own view of itself (architecture §4.3).
+ *
+ *   - `ok` - a poll has completed inside the staleness budget.
+ *   - `stale` - it has not. Revocations committed by `cadre-api` are not reaching this relay.
+ *     Authorization deliberately does **not** fail closed on this: the floors already learned
+ *     stay in force, so nothing is being accepted that was not accepted a moment ago, and
+ *     failing closed would turn a Postgres blip into a total authorization outage. What it does
+ *     mean is that *new* revocations are not landing, which is invisible from every other angle
+ *     - a stopped stream and an idle one both read as "no events".
+ *   - `conflicted` - another process is consuming under the same `CADRE_API_OUTBOX_CONSUMER`,
+ *     so neither holds a complete floor. Reported separately from `stale` because the operator
+ *     action is completely different: one is "find the transaction or the outage", the other is
+ *     "give each relay process its own identity".
+ *
+ * Three fixed tokens and nothing else, which is the same allowlist rule the rest of this body
+ * follows - the route is unauthenticated, so no principal id and no error text.
+ */
+export type OutboxHealth = "ok" | "stale" | "conflicted";
+
 export interface HealthProbes {
   /** Cheapest round trip that proves the connection works, e.g. `SELECT 1`. */
   postgres?: HealthProbe;
   /** Redis `PING`. Absent when the relay runs single-node with in-memory presence. */
   redis?: HealthProbe;
+  /**
+   * The outbox consumer's status. Synchronous and local: it reads state the consumer already
+   * holds, so it needs neither the timeout nor the cache the round-trip probes do.
+   *
+   * Absent when the consumer is not polling, and then the key is **omitted from the body**
+   * rather than reported `disabled` as the two dependencies above are. The difference is that
+   * `postgres` and `redis` are always-present facts about a deployment, while the consumer
+   * ships dormant: a relay with no `CADRE_API_OUTBOX_SCHEMA` must answer byte for byte what it
+   * answered before this feature existed, and a new key in the body is not that.
+   */
+  outbox?: () => OutboxHealth;
   /** Per-probe budget; see {@link DEFAULT_PROBE_TIMEOUT_MS}. */
   timeoutMs?: number;
   /** How long one set of probe results is reused; see {@link DEFAULT_CACHE_TTL_MS}. */
@@ -58,6 +89,8 @@ export interface HealthReport {
   checks: {
     postgres: DependencyStatus;
     redis: DependencyStatus;
+    /** Present only when the lifecycle outbox consumer is running. See {@link HealthProbes.outbox}. */
+    outbox?: OutboxHealth;
   };
 }
 
@@ -115,9 +148,20 @@ async function checkHealth(probes: HealthProbes | undefined): Promise<HealthRepo
     probe(probes?.postgres, timeoutMs),
     probe(probes?.redis, timeoutMs),
   ]);
+  let outbox: OutboxHealth | undefined;
+  if (probes?.outbox) {
+    // A reader of local state should not be able to throw, and if it ever does the honest
+    // answer is not "healthy": a consumer that cannot describe itself is not one an operator
+    // should be told is fine.
+    try {
+      outbox = probes.outbox();
+    } catch {
+      outbox = "stale";
+    }
+  }
   return {
-    status: postgres === "down" || redis === "down" ? "degraded" : "ok",
-    checks: { postgres, redis },
+    status: postgres === "down" || redis === "down" || (outbox !== undefined && outbox !== "ok") ? "degraded" : "ok",
+    checks: { postgres, redis, ...(outbox === undefined ? {} : { outbox }) },
   };
 }
 
