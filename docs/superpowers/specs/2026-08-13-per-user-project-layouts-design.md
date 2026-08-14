@@ -400,3 +400,25 @@ and absorbed, one half-rejected:
 | F6 | No `pid ∈ wid` validation (unbounded row minting); metadata visibility unstated | **Confirmed** → §4 validation + per-user quota; §5 explicit residue statement |
 | F7 | Old client treats newer snapshot as clean and overwrites it; `dockLayout` removal risks parse/sync issues | **Half-confirmed**: version-skew overwrite is real → §7 foreign-version `noUpload` rule. `dockLayout` half **rejected**: the field is optional and `cadre.settings` never syncs across devices, so there is nothing to ping-pong with — removal stands (§8) |
 | F8 | Transient unavailability (offline machine) becomes permanent cross-device tab loss at the next capture | **Confirmed** → §7 latent-tab mechanism: display-time degradation, capture merges latent back, loss requires successful restore elsewhere |
+
+## 13. Final whole-diff Codex triage (2026-08-14)
+
+Twelve findings from an independent Codex pass over the complete feature diff
+(`gpt-5.6-sol`, diff-only prompt, cross-module seams as the stated hunt). Five confirmed and
+fixed (commits `d9d5afe`, `8f53f93`); seven rejected, each with the reason recorded — a
+finding discarded without explanation is indistinguishable from a missed bug:
+
+| # | Finding | Verdict |
+|---|---|---|
+| C1 | Legacy `setActiveScope` paths leave the old switcher installed; captures file under the old context | **Rejected**: already recorded as a §6.2 v1 limit; on both legacy paths the `contextId` does not change (only the workspace scope), so buckets never cross contexts, and a stale roaming push is refused server-side by pid∈wid |
+| C2 | Same-key pushes race: the older capture can commit and the 409 refetch crowns it over the newer | **Confirmed** → per-project push chains, one 409 retry against the refreshed base, monotonic cache writes (`8f53f93`) |
+| C3 | Restore never iterates `latent` — a latent-only tab is stranded forever | **Confirmed** → every restore retries latent-only entries into the active group; success is materialized out of latent by the next capture (`d9d5afe`) |
+| C4 | `toCadreUri` applies the viewing host's path semantics to restored Windows paths | **Rejected**: capture stores `resource.path`, which is already URI-form (`/c:/…`, slash-leading); `toUriPath` passes slash-leading paths through unchanged under POSIX semantics, so the round-trip is identity on every host. The raw-`C:/` failure exists only for scenario fixtures, which the harness-only platform pin addresses |
+| C5 | Capture failure is indistinguishable from "nothing to capture"; the switcher tears down an unsaved arrangement | **Confirmed** → capture returns `"empty"` \| `"failed"`; the switcher aborts on `"failed"` before the key moves (`d9d5afe`) |
+| C6 | An unknown session `view` is coerced to chat and the next capture makes the loss permanent | **Confirmed** → unknown views go latent opaquely, like unknown kinds (`d9d5afe`) |
+| C7 | Same key for every blob; no scope binding → a malicious relay can swap a user's own projects' ciphertexts, or replay an old blob under a fresh `updatedAt` | **Confirmed (scope half)** → sealed envelope `{v, scope, snapshot}`, mismatch opens as foreign (`8f53f93`). **Accepted (replay half)**: freshness is relay-asserted; recorded in §5 as residue, same posture as 3R identity |
+| C8 | Ledger seeded `NO_PROJECT_KEY` while the UI model falls back to the first project | **Rejected as new**: a variant of the already-recorded §6.2 boot edge (settings/IndexedDB divergence); on a genuinely fresh install the editor area is empty, so the sentinel bucket captures nothing of value |
+| C9 | `relayUrl` may be `wss://` and fetch would fail | **Rejected**: `relayUrl` is the HTTP base by codebase-wide invariant — every sibling REST module (`org.ts`, `archive-settings.ts`, ice-servers) appends to it verbatim and works; a `wss://` value would break all of them, not just layouts |
+| C10 | Quota check is a non-atomic find+sum+write; concurrent creates can exceed it | **Rejected**: adjudicated at review time — overshoot is bounded by concurrency × 64 KB under the global rate limit, within the spec's explicit "backstop" framing |
+| C11 | Byte caps use UTF-16 length, not UTF-8 bytes (≈3× for an adversary) | **Rejected**: adjudicated at review time — ciphertext is base64/ASCII from the real client; an adversarial 3× on a backstop quota does not change its nature |
+| C12 | The flat fallback never flattens: `closeAllEditors` preserves group geometry | **Rejected**: premise false — the editor part removes a group when its last editor closes (verified during the Task 6/7 reviews), so post-close the area is already a single group and the fallback is genuinely flat |
