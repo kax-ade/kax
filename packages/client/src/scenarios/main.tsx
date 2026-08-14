@@ -1,6 +1,7 @@
+import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
-import { createWorkbenchHost, isWorkbenchStarted } from "../workbench/host.js";
+import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
 import "../fonts.js";
 import "../styles.css";
@@ -38,19 +39,136 @@ function nextFrame(): Promise<void> {
   });
 }
 
-async function markReady(): Promise<void> {
+/**
+ * Resolved from a `useEffect`, so it settles **after** React has committed the scenario tree.
+ *
+ * This is the page's one positive readiness fact. Everything else `markReady` waits for is an
+ * *absence* - no `[data-scenario-loading]`, and previously nothing else - and an absence cannot
+ * tell "finished" from "not started yet". See {@link markReady}.
+ */
+let committed = false;
+
+/** Wraps the whole scenario tree purely to record {@link committed} on its first commit. */
+function ScenarioMount({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    committed = true;
+  }, []);
+  return children;
+}
+
+/**
+ * Publish `data-scenario-ready`, the signal every e2e spec and every screenshot waits on.
+ *
+ * ## Why the first step is a *positive* one
+ *
+ * This used to open with two `requestAnimationFrame`s and then poll for the **absence** of
+ * `[data-scenario-loading]`, and that is unsound: `root.render()` on a React 18 concurrent root
+ * does not commit synchronously. It schedules through the Scheduler, which time-slices - render
+ * for ~5 ms, re-post a `MessageChannel` task, repeat - while `requestAnimationFrame` keeps firing
+ * once per frame regardless. On a machine slow enough that the first commit spans more than two
+ * frames, both frames elapse against an **empty document**: the loading marker is not gone, it has
+ * never existed, and `workbenchParts()` below reads `[data-workbench-part]` on the same empty
+ * document and returns immediately for the same reason. The page then declared itself ready
+ * before React had rendered anything at all.
+ *
+ * Measured, at 20x CPU throttling on this machine (`Emulation.setCPUThrottlingRate`), for
+ * `workbench-shell`: `data-scenario-ready=true` was set at t=9246 ms with `document.body`
+ * 323 characters long - the static `scenarios.html` shell - React's first commit landed at
+ * t=10313 ms, and `window.__cadreWorkbench` at t=42301 ms. A 33-second lie. On a loaded CI runner
+ * the same gap is milliseconds, so the spec's next statement usually wins the race and
+ * occasionally does not; the loser fails as
+ * `TypeError: Cannot read properties of undefined (reading 'openFile')`, blamed on whichever spec
+ * drew the short straw (issue #56).
+ *
+ * So: await the commit first, and only then read the absences - which are now meaningful, because
+ * the elements whose absence is being measured have had their chance to exist.
+ *
+ * That last step holds for a reason worth writing down, since it is what the ordering below rests
+ * on: **every** `data-scenario-loading` marker in `registry.tsx` is rendered from its component's
+ * *initial* state (`painted`, `ready`, `done`, `settled` all start `false`), and the two `Suspense`
+ * fallbacks are markers themselves. So a marker cannot appear later than the commit that introduces
+ * the component holding it, and the subtree behind a suspended boundary is covered by that
+ * boundary's own fallback marker until it commits. There is no window in which the page looks
+ * quiet because a marker has not been rendered yet.
+ *
+ * ## Why it ends on the workbench handle
+ *
+ * `WorkbenchBoot` publishes `window.__cadreWorkbench` and *then* drops its loading marker, so with
+ * the commit waited for, the absence above already implies the handle. Waiting for it directly
+ * anyway costs one frame in the healthy case and buys two things: the guarantee stops being a
+ * chain of inferences about another module's ordering, and a boot that throws before publishing
+ * (the marker is cleared in a `finally`) fails here, with a reason, instead of surfacing as a
+ * `TypeError` in whichever spec touched the handle first.
+ */
+async function markReady(bootsWorkbench: boolean): Promise<void> {
   document.documentElement.removeAttribute("data-scenario-ready");
-  await Promise.resolve();
-  await nextFrame();
-  await nextFrame();
+  document.documentElement.removeAttribute("data-scenario-error");
+  step("react to commit the scenario tree");
+  if (!(await bounded(() => committed))) return fail();
   // Raised from 240 with the views cutover: a workbench scenario waits for the
   // whole service graph to initialize, the parts to attach and a file to open,
   // which is comfortably more than the four seconds 240 frames allowed.
-  for (let attempts = 0; attempts < 2400 && document.querySelector("[data-scenario-loading]"); attempts += 1) {
+  step("a [data-scenario-loading] marker to clear");
+  if (!(await bounded(() => !document.querySelector("[data-scenario-loading]")))) return fail();
+  step("a workbench part to mount");
+  if (!(await workbenchParts(bootsWorkbench))) return fail();
+  step("the workbench handle to be published");
+  if (!(await workbenchHandle(bootsWorkbench))) return fail();
+  document.documentElement.removeAttribute("data-scenario-step");
+  document.documentElement.setAttribute("data-scenario-ready", "true");
+}
+
+/**
+ * Publish what the page is waiting for, *while* it waits.
+ *
+ * The frame budget can outlast a Playwright timeout - it is counted in frames, so on a machine slow
+ * enough to need it, it is worth far more than 40 s of wall clock - and a spec that gives up first
+ * gets "timed out waiting for the attribute", which says nothing. `e2e/_ready.ts` reads this on the
+ * way out, so a timeout names the step that stalled just as `fail()` does.
+ */
+function step(waitingFor: string): void {
+  document.documentElement.setAttribute("data-scenario-step", waitingFor);
+}
+
+/**
+ * Frames the whole of `markReady` may spend waiting, **shared** by its four steps rather than
+ * granted to each.
+ *
+ * Per-step budgets would add up: four waits of 2400 frames is ~160 s at 60 Hz, and a page that
+ * stalls in the last of them would still be waiting long after Playwright had given up - so the
+ * reason `fail()` exists to report would never be published. One budget also matches what is
+ * actually being asked, which is not "was each step quick?" but "did the page get there at all?".
+ *
+ * Frames, not milliseconds, and deliberately: it is the same 2400 the settle loop has always used
+ * (~40 s at 60 Hz), and it stretches with the machine, which is the property that keeps a loaded
+ * CI runner from being called broken.
+ */
+let budget = 2400;
+
+/** Poll `settled` once a frame until it holds or {@link budget} runs out. Returns whether it did. */
+async function bounded(settled: () => boolean): Promise<boolean> {
+  while (budget > 0) {
+    if (settled()) return true;
+    budget -= 1;
     await nextFrame();
   }
-  await workbenchParts();
-  document.documentElement.setAttribute("data-scenario-ready", "true");
+  return settled();
+}
+
+/**
+ * Say why the page never became ready, rather than claiming it did.
+ *
+ * `data-scenario-ready` used to be set unconditionally once the budget ran out, which turned "this
+ * page is broken" into "this page is fine, and then some later assertion is inexplicably wrong".
+ * A distinct value plus a reason lets `e2e/_ready.ts` fail immediately, naming the step that
+ * stalled; a spec still waiting on the literal `[data-scenario-ready=true]` times out as before,
+ * which is loud rather than misleading.
+ */
+function fail(): void {
+  const reason = `waited out the frame budget on ${document.documentElement.dataset.scenarioStep}`;
+  console.error(`[cadre] the scenario page never became ready: it ${reason}`);
+  document.documentElement.setAttribute("data-scenario-error", reason);
+  document.documentElement.setAttribute("data-scenario-ready", "failed");
 }
 
 /**
@@ -63,20 +181,53 @@ async function markReady(): Promise<void> {
  * wrong.
  *
  * Bounded, and keyed on the wrapper React renders: a scenario with no workbench
- * (a bare component, the index page) skips it entirely.
+ * (a bare component, the index page) skips it entirely. Sound only because `markReady` has already
+ * waited for the first commit - read against an uncommitted document this test answers "no parts
+ * here" for every scenario alike.
  */
-async function workbenchParts(): Promise<void> {
-  if (!document.querySelector("[data-workbench-part]")) return;
+async function workbenchParts(bootsWorkbench: boolean): Promise<boolean> {
+  if (!document.querySelector("[data-workbench-part]")) return true;
   // A scenario that deliberately does not start the workbench (`startsWorkbench: false`) has no part
   // coming, and waiting for one would spend the entire 2400-frame budget proving it. The empty boxes
   // *are* the subject there.
-  if (!isWorkbenchStarted()) return;
-  const mounted = () =>
-    [...document.querySelectorAll("[data-workbench-part]")].every((slot) => slot.querySelector(".part"));
-  for (let attempts = 0; attempts < 2400 && !mounted(); attempts += 1) await nextFrame();
+  //
+  // The entry's own decision, not `isWorkbenchStarted()`: that flag is a sample of a start which is
+  // set when `initialize()` is *reached* and retracted if it fails, so reading it here answered "no
+  // workbench coming" both for a start still on its way and for one that broke - and in the second
+  // case the page went ready over two empty boxes and blamed the assertions that followed.
+  if (!bootsWorkbench) return true;
+  const attached = await bounded(() =>
+    [...document.querySelectorAll("[data-workbench-part]")].every((slot) => slot.querySelector(".part")),
+  );
   // One more frame so the part has laid out at its real size, not at zero.
   await nextFrame();
   await nextFrame();
+  return attached;
+}
+
+/**
+ * The handle `e2e/workbench.spec.ts` and `e2e/rollback.spec.ts` drive the workbench through.
+ *
+ * Only `WorkbenchBoot` publishes it, and only some scenarios render one - hence the marker it puts
+ * in the DOM, rather than a guess from "this scenario has parts", which every shell scenario would
+ * satisfy and none but these would ever fulfil.
+ *
+ * `bootsWorkbench` comes from the entry's own decision below (`startsWorkbench !== false`), not
+ * from `isWorkbenchStarted()`: that flag is a *sample* of a start this page kicked off but has not
+ * necessarily reached `initialize()` for, so reading it here could answer "no workbench coming" for
+ * a scenario whose workbench is merely slow - the same class of mistake this whole function exists
+ * to stop.
+ *
+ * The marker test is a *sample*, so it is only sound where it sits: after the first commit and
+ * after the loading markers have cleared. `workbenchScenario` renders `<WorkbenchBoot>`
+ * unconditionally and outside the `Suspense` boundary around `App`, so a committed page either has
+ * the marker or is never going to grow one. Making it conditional, or moving it behind a boundary,
+ * would put this back to guessing - so don't.
+ */
+async function workbenchHandle(bootsWorkbench: boolean): Promise<boolean> {
+  if (!bootsWorkbench) return true;
+  if (!document.querySelector("[data-workbench-boot]")) return true;
+  return bounded(() => window.__cadreWorkbench !== undefined);
 }
 
 const scenarioId = new URLSearchParams(window.location.search).get("scenario") ?? undefined;
@@ -111,5 +262,6 @@ if (scenario?.startsWorkbench !== false) {
   });
 }
 
-root.render(element);
-void markReady();
+root.render(<ScenarioMount>{element}</ScenarioMount>);
+// The entry's own answer, captured here rather than sampled later: see `workbenchHandle`.
+void markReady(scenario?.startsWorkbench !== false);

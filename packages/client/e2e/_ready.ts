@@ -1,8 +1,72 @@
 import type { Page } from "@playwright/test";
 
-export async function gotoScenario(page: Page, id: string): Promise<void> {
-  await page.goto(`/scenarios.html?scenario=${encodeURIComponent(id)}`);
-  await page.waitForSelector("html[data-scenario-ready=true]");
+/** Overrides for the scenario pages that are not served from the dev server's origin. */
+export interface ScenarioOptions {
+  /** Origin to load from - the dist server (`csp`) or the packaged app (`packaged`). */
+  base?: string;
+  /** Extra query parameters, e.g. the palette suite's `mode`. */
+  query?: Record<string, string>;
+  /** Milliseconds to wait for the page to become ready. Playwright's default when omitted. */
+  timeout?: number;
+}
+
+export async function gotoScenario(page: Page, id: string, options: ScenarioOptions = {}): Promise<void> {
+  const url = new URL("/scenarios.html", options.base ?? "http://scenario.invalid");
+  url.searchParams.set("scenario", id);
+  for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+  // Path-relative unless a base was given, so `playwright.config.ts`'s `baseURL` still chooses the
+  // port - the placeholder origin above exists only to let `URL` do the escaping.
+  await page.goto(options.base ? url.toString() : `${url.pathname}${url.search}`);
+  await waitForScenarioReady(page, options.timeout);
+}
+
+/**
+ * Wait for the scenario page to be **genuinely** up, and say so when it never gets there.
+ *
+ * `data-scenario-ready` is three-valued: absent while the page is still coming up, `true` once
+ * React has committed, the parts have attached and - for a scenario that boots one - the workbench
+ * handle has been published, and `failed` when one of those never happened (see
+ * `src/scenarios/main.tsx`). Waiting for the *attribute* rather than for the literal value `true`
+ * is what turns a page that is broken into an immediate, named failure instead of a timeout.
+ *
+ * Every navigation to a scenario goes through here, which is the point: the precondition cannot be
+ * forgotten by a spec, because no spec states it. See issue #56.
+ */
+export async function waitForScenarioReady(page: Page, timeout?: number): Promise<void> {
+  // One `waitForFunction` rather than "wait for the selector, then read the attribute": the two-step
+  // form reads in whatever document exists by the time the read runs, so a navigation landing
+  // between them reports the *next* page's state - or throws about a destroyed execution context.
+  // `waitForFunction` re-evaluates in the new document instead, which is the behaviour wanted here.
+  const handle = await page
+    .waitForFunction(
+      () => {
+        const ready = document.documentElement.dataset.scenarioReady;
+        return ready ? { ready, error: document.documentElement.dataset.scenarioError } : null;
+      },
+      undefined,
+      timeout === undefined ? undefined : { timeout },
+    )
+    .catch(async (error: Error) => {
+      // The page's budget is counted in frames, not milliseconds, so on a machine slow enough to
+      // need it the budget can outlast this wait - and then the page never gets to say what
+      // stalled. It publishes that continuously instead (`data-scenario-step`), so read it here.
+      //
+      // Only reachable while the page is still alive, i.e. when *this* wait times out before the
+      // test does - which is the packaged suite, whose 180 s test budget is three times the 60 s it
+      // passes in. When the test timeout is what fires, Playwright has already torn the page down
+      // and the evaluate below fails; the attribute is then still on the failure screenshot and in
+      // the trace, which is why it is published rather than only computed at the end.
+      const step = await page
+        .evaluate(() => document.documentElement.dataset.scenarioStep)
+        .catch(() => undefined);
+      throw step ? new Error(`${error.message}\nthe scenario page was still waiting for ${step}`) : error;
+    });
+  // Non-null by construction: `waitForFunction` only resolves once the callback returns a truthy
+  // value, and the callback returns `null` for every other state.
+  const state = (await handle.jsonValue())!;
+  if (state.ready !== "true") {
+    throw new Error(`the scenario page never became ready: ${state.error ?? state.ready}`);
+  }
 }
 
 /**
@@ -22,7 +86,7 @@ export async function gotoScenario(page: Page, id: string): Promise<void> {
 export async function reloadWorkbench(page: Page): Promise<void> {
   await persistWorkbenchState(page);
   await page.reload();
-  await page.waitForSelector("html[data-scenario-ready=true]");
+  await waitForScenarioReady(page);
 }
 
 /**
@@ -41,20 +105,19 @@ export async function reloadWorkbenchForRestore(page: Page): Promise<void> {
   url.searchParams.set("restore", "1");
   await persistWorkbenchState(page);
   await page.goto(url.toString());
-  await page.waitForSelector("html[data-scenario-ready=true]");
+  await waitForScenarioReady(page);
 }
 
 async function persistWorkbenchState(page: Page): Promise<void> {
-  // `data-scenario-ready` says the scenario mounted, not that `WorkbenchBoot` has published the
-  // handle - the workbench comes up asynchronously behind it, which is why `registry.tsx` polls for
-  // `window.__cadreWorkbench` rather than assuming it. Without this wait the `!` below is a
-  // coin flip on a slow machine, and it lands as
+  // An assertion now rather than a wait: `data-scenario-ready=true` means the handle is published,
+  // because `markReady` waits for it. It stays because it names the invariant at the one call site
+  // that would otherwise crash *inside* this helper -
   //
   //   TypeError: Cannot read properties of undefined (reading 'flush')
   //     at persistWorkbenchState (e2e/_ready.ts)
   //
-  // - a crash inside the helper, blamed on whichever restore test happened to draw the short
-  // straw. Seen on a windows-latest CI runner; never here.
+  // - blamed on whichever restore test drew the short straw. That is what a windows-latest runner
+  // produced before the page's readiness signal was made honest.
   await page.waitForFunction(() => window.__cadreWorkbench !== undefined);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await page.evaluate(() => window.__cadreWorkbench!.flush());
