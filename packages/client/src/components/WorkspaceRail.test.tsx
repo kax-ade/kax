@@ -72,20 +72,63 @@ describe("WorkspaceRail", () => {
     expect(switchContext).toHaveBeenCalledWith({ contextId: accountB.relayUrl, workspaceId: "w-b" });
   });
 
-  // §4.3/D6: with no account, exactly one relay entry point - the footer "Sign in".
-  it("shows only a Sign in affordance in the footer while no relay account exists", () => {
+  /**
+   * The shape the rail promises (§4.1/D4): Local first, `+` last, and nothing between them that
+   * is not somewhere to go. Read off the DOM in order rather than asserted one control at a time,
+   * because "each is present" is exactly what the old rail satisfied while putting a pane toggle
+   * at the top of the stack.
+   */
+  it("orders the stack Local first, pinned workspaces between, add last", () => {
+    const store = createSessionStore();
+    const account = {
+      relayUrl: "wss://a.example",
+      userId: "u-a",
+      publicKey: "pk-a",
+      secretKey: "sk-a",
+      displayName: "A",
+    };
+    seedRelay(store, account, {
+      workspaces: [{ workspaceId: "w-a", name: "Alpha Team", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+    });
+    store.getState().pinWorkspace({ relayUrl: account.relayUrl, workspaceId: "w-a" });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    const rail = screen.getByRole("navigation", { name: "workspaces" });
+    const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "accounts", "open settings"]);
+  });
+
+  // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
+  // VS Code's own view menu is what shows and hides that pane now.
+  it("offers no sidebar section toggles", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    expect(screen.getByRole("button", { name: "sign in" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "add workspace" })).toBeNull();
+    const rail = screen.getByRole("navigation", { name: "workspaces" });
+    expect([...rail.querySelectorAll("button")].filter((b) => b.getAttribute("aria-label")?.startsWith("toggle "))).toHaveLength(0);
+    expect(rail.querySelector("[aria-pressed]")).toBeNull();
+  });
+
+  // §4.3/D6: relay chrome is absent (not disabled) with no account. The `+` is the exception and
+  // the point of this change - it is the single relay entry point, so it may never be gated on
+  // the very account it exists to go and get.
+  it("keeps the add button with no relay account, and shows no account menu", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "sign in" })).toBeNull();
     expect(screen.queryByRole("button", { name: "accounts" })).toBeNull();
     expect(screen.getByRole("button", { name: "local workspace" })).toBeDefined();
   });
 
-  it("swaps Sign in for the account menu and the add button once an account exists", () => {
+  it("adds the account menu once an account exists", () => {
     const store = createSessionStore();
     seedRelay(store, {
       relayUrl: "wss://a.example",
@@ -98,23 +141,24 @@ describe("WorkspaceRail", () => {
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    expect(screen.queryByRole("button", { name: "sign in" })).toBeNull();
     expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
     expect(screen.getByRole("button", { name: "accounts" })).toBeDefined();
   });
 
-  it("Sign in opens the login modal over the shell", () => {
+  it("the add button opens the add-workspace dialog on the sign-in panel with no account", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
-    expect(screen.queryByRole("dialog", { name: "sign in" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "sign in" }));
+    fireEvent.click(screen.getByRole("button", { name: "add workspace" }));
 
-    const dialog = screen.getByRole("dialog", { name: "sign in" });
-    expect(dialog).toBeDefined();
-    // The shared LoginPanel, not a duplicate form.
+    // "Add workspace", not the `aria-label` the dialog also carries: Radix points
+    // `aria-labelledby` at `DialogTitle`, and a labelledby wins over a label.
+    expect(screen.getByRole("dialog", { name: "Add workspace" })).toBeDefined();
+    // The shared LoginPanel, not a duplicate form: with no account the dialog opens straight
+    // onto sign-in, which is what makes the footer "Sign in" button unnecessary.
     expect(screen.getByLabelText("relay url")).toBeDefined();
   });
 });

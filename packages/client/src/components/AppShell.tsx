@@ -277,9 +277,11 @@ export function AppShell() {
     return watchWorkbenchTheme();
   }, [workbenchStarted]);
 
-  // A pane collapsed or reopened from VS Code's own view menu writes back into
-  // the persisted section preference, so the rail's pressed state cannot drift
-  // from what is on screen.
+  // A pane hidden or restored from VS Code's own view menu writes back into the
+  // persisted section preference. One-directional, and the only direction there
+  // is: nothing applies the stored value to the workbench, which keeps its own
+  // memento - this is a mirror of what the user did, kept for the empty-state
+  // copy below and for anything that later wants to read the preference.
   useEffect(() => {
     if (!workbenchStarted) return;
     return onViewVisibilityChange(({ id, visible }) => {
@@ -345,7 +347,7 @@ export function AppShell() {
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
             {everySectionHidden ? (
               <p className="pointer-events-none absolute inset-x-0 top-0 p-3 text-xs text-muted-foreground">
-                Every section is hidden. Use the icons at the top of the rail to bring one back.
+                Every section is hidden. Right-click the sidebar to bring one back.
               </p>
             ) : null}
           </div>

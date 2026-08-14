@@ -290,14 +290,13 @@ test.describe("layout contracts", () => {
     await expectOneDivider("as the sidebar opens");
 
     /**
-     * It survives the rail's toggle, because that toggle collapses rather than
-     * removes. `IViewsService.closeView` only hides the *container* when it holds
-     * a single view; with two it calls `setExpanded(false)`, which drops
-     * `.expanded` and the pane body but keeps the header, the wrapper and the
-     * seam between the sections. Driven through the rail's own button so it is
-     * the app's real path being measured, not a service call chosen to agree.
+     * It survives a section collapsing, because collapsing is not removal: the
+     * header, the wrapper and the seam between the sections all stay, and only
+     * `.expanded` and the pane body go. Driven through the header, which is the
+     * app's real path - the rail carries no section toggles any more, every icon
+     * in it being a workspace.
      */
-    await page.getByRole("button", { name: `toggle ${CHAT_PANE.toLowerCase()}` }).click();
+    await page.locator(".pane-header", { hasText: CHAT_PANE }).click();
     await expect(page.locator(".pane-header", { hasText: CHAT_PANE })).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -308,9 +307,7 @@ test.describe("layout contracts", () => {
      * And it survives the *lined* pane collapsing, which is the state that would
      * catch a rule keyed on `.pane.expanded`. Collapsing Chats above cannot: the
      * line lives on Files, which stays expanded throughout, so an
-     * `.expanded`-keyed selector would sail through that check. Files has no rail
-     * toggle - VS Code registers the file tree with `canToggleVisibility: false` -
-     * so this goes through its header, which is how a person would do it anyway.
+     * `.expanded`-keyed selector would sail through that check.
      */
     await page.locator(".pane-header", { hasText: FILE_PANE }).click();
     await expect(page.locator(".pane-header", { hasText: FILE_PANE })).toHaveAttribute(
@@ -318,6 +315,61 @@ test.describe("layout contracts", () => {
       "false",
     );
     await expectOneDivider("with both panes collapsed");
+  });
+
+  /**
+   * The only way left to hide Chats, and the only way back.
+   *
+   * The rail used to carry a toggle for it; it is a workspace switcher again, so
+   * what remains is the sidebar's own view menu - which exists solely because
+   * `views.tsx` registers the chat view `canToggleVisibility: true`. That flag is
+   * a one-line default away from being lost, and losing it is silent: the menu
+   * simply comes up without the entry, and a user who had hidden Chats has no
+   * route back to it at all. So the round trip is driven, not the flag inspected.
+   *
+   * The menu is opened from the sidebar's **title bar**, which is the one surface
+   * that survives the state this test creates. Hiding Chats leaves the container
+   * holding a single view, and VS Code then merges that view with the container
+   * and stops rendering pane headers at all - so a route through any header can
+   * hide Chats and then has nothing left to click to bring it back. It is also
+   * what `AppShell`'s empty-state copy tells the user to right-click.
+   */
+  test("the sidebar's view menu hides the chat pane and brings it back", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    const chatHeader = page.locator(".pane-header .title", { hasText: CHAT_PANE });
+    await expect(chatHeader).toHaveCount(1);
+
+    /**
+     * The chat entry in the sidebar title bar's view menu, ready to be activated.
+     *
+     * `menuitemcheckbox`, not `menuitem`: a view toggle carries its own visibility
+     * as `aria-checked`, which is also the assertion below - the entry has to
+     * *describe* the state it toggles, or the menu tells a user who hid Chats
+     * nothing about where it went.
+     */
+    const chatToggle = async (checked: string) => {
+      await page.locator(".part.sidebar .composite.title").click({ button: "right" });
+      // Substring, not `exact`: a checked item's name is the checkmark codicon's glyph
+      // followed by the label, and that glyph is not whitespace for trimming to remove.
+      // `toHaveCount(1)` is what keeps a loose match honest - no other entry contains it.
+      const item = page.getByRole("menuitemcheckbox", { name: CHAT_PANE });
+      await expect(item, "the sidebar's view menu offers no Chats entry").toHaveCount(1);
+      await expect(item).toBeVisible();
+      await expect(item).toHaveAttribute("aria-checked", checked);
+      // See the worktree menu below: a VS Code menu arms its mouse-up handler on a
+      // 100 ms `RunOnceScheduler`, and a click sooner than that is silently dropped.
+      await page.waitForTimeout(250);
+      return item;
+    };
+
+    await (await chatToggle("true")).click();
+    await expect(chatHeader, "Chats survived being unchecked in the view menu").toHaveCount(0);
+
+    await (await chatToggle("false")).click();
+    await expect(chatHeader, "Chats could not be restored from the view menu").toHaveCount(1);
+    // Back as a *pane*, not as a bare header: a restore that leaves no body is the
+    // same dead end as no restore at all.
+    expect((await paneHeights(page))[CHAT_PANE]).toBeGreaterThan(20);
   });
 
   test("dragging the sash between two panes resizes both", async ({ page }) => {

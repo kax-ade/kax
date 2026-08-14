@@ -115,13 +115,18 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
 });
 
-test("the chat section is hidden from the rail, and the retired Projects toggle is gone with it", async ({ page }) => {
+test("a hidden chat section leaves no toggle on the rail, and persists the key nothing toggles", async ({ page }) => {
   await gotoScenario(page, "sidebar-chat-collapsed");
   await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
-  // The rail toggled two views; the file tree is VS Code's own and is registered
-  // `canToggleVisibility: false`, so there is nothing left for a second button to do.
+  // The rail is a workspace switcher (§4.1/D4): no section toggles at all, retired or otherwise.
+  // Showing and hiding Chats is VS Code's own view menu's job now.
+  await expect(page.getByRole("button", { name: "toggle chats" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
+  // `explorer` is still written, untouched, though nothing toggles it: the id is a persisted
+  // settings key and dropping it from the record would rewrite every existing user's stored
+  // preference on the next save.
+  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
+  expect(persisted).toEqual({ chat: false, explorer: true });
   // The switcher survives the section being hidden - it is not one of the panes.
   await expect(page.getByLabel("active project")).toBeVisible();
 });
@@ -447,6 +452,71 @@ test("workspace rail switches between pinned relay workspaces", async ({ page })
   await expect(page.getByLabel("active project")).toContainText("Side Project");
 });
 
+/**
+ * The other half of the layout contract, and the half the overflow scenario cannot see: with only
+ * a couple of pins, `+` must stay against the last of them rather than drift to the foot of the
+ * rail. A `flex-1` on the pin column is all it takes - the column eats the free space and delivers
+ * `+` next to Settings, where it reads as app chrome instead of the end of the workspace list.
+ * Invisible in an overflowing rail, where the column is full height either way.
+ */
+test("a rail with room to spare keeps `+` against the last pin", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  const lastPin = rail.getByRole("button", { name: "Side" });
+  const add = rail.getByRole("button", { name: "add workspace" });
+  const settings = rail.getByRole("button", { name: "open settings" });
+
+  const [pinBox, addBox, settingsBox] = await Promise.all([
+    lastPin.boundingBox(), add.boundingBox(), settings.boundingBox(),
+  ]);
+
+  expect(addBox!.y - (pinBox!.y + pinBox!.height), "`+` drifted away from the last pin")
+    .toBeLessThan(24);
+  expect(settingsBox!.y - (addBox!.y + addBox!.height), "`+` sank to the footer")
+    .toBeGreaterThan(100);
+});
+
+/**
+ * The rail's layout contract, which only exists once there are more pins than fit: `+` is the end
+ * of the workspace list, so it has to sit under the pins and stay there while they scroll, and the
+ * account/settings footer has to stay pinned to the floor beneath it. Geometry is the assertion
+ * because the defect this guards is geometric - `+` lived *inside* the scroll region and slid out
+ * of reach, and a `flex-1` on the pin column later shoved it down beside Settings. Both render
+ * fine with any number of pins that happen to fit, which is why the scenario overflows on purpose.
+ */
+test("an overflowing rail scrolls its pins under a fixed `+` and footer", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail-overflow");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  const pins = rail.locator("div.overflow-y-auto");
+  const add = rail.getByRole("button", { name: "add workspace" });
+  const settings = rail.getByRole("button", { name: "open settings" });
+
+  await expect(add).toBeVisible();
+  const overflow = await pins.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(overflow, "the scenario's pins all fit, so it proves nothing about overflow").toBeGreaterThan(0);
+
+  const box = async (locator: typeof add) => (await locator.boundingBox())!;
+  const [railBox, pinsBox, addBox, settingsBox] = await Promise.all([
+    box(rail), box(pins), box(add), box(settings),
+  ]);
+
+  expect(addBox.y, "`+` overlaps the pin column instead of following it")
+    .toBeGreaterThanOrEqual(pinsBox.y + pinsBox.height - 1);
+  expect(settingsBox.y, "the footer is not below `+`").toBeGreaterThan(addBox.y + addBox.height);
+  expect(
+    railBox.y + railBox.height - (settingsBox.y + settingsBox.height),
+    "the footer floated off the bottom of the rail",
+  ).toBeLessThan(20);
+
+  // The pins move; `+` does not. Anything else means it is still riding the scroll region.
+  await pins.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const firstPin = rail.getByRole("button", { name: "Team 1", exact: true });
+  await expect
+    .poll(async () => (await firstPin.boundingBox())!.y, { message: "the pin column did not scroll" })
+    .toBeLessThan(pinsBox.y);
+  expect((await add.boundingBox())!.y, "`+` scrolled away with the pins").toBeCloseTo(addBox.y, 0);
+});
+
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await gotoScenario(page, "multi-human-presence");
   await expect(page.getByText("Viewing:")).toBeVisible();
@@ -610,11 +680,11 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
 
   await expect(page.getByLabel("transport")).toContainText("Direct");
 
-  // Relay chrome is absent; exactly one relay entry point remains.
+  // Relay chrome is absent; exactly one relay entry point remains, and it is the rail's `+`.
   await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "add workspace" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "accounts" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "sign in" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "sign in" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 
   // §7.2: local mode's endpoint is the daemon, and the bar keeps naming it.
   await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toBeVisible();
@@ -664,7 +734,7 @@ test("no daemon reachable shows the url, the cadre up hint and a retry", async (
 
   // Not a login problem, and the rail stays interactive outside the overlay.
   await expect(page.getByLabel("relay login")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "sign in" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 });
 
 test("a failed connect shows the reason verbatim and no cadre up hint", async ({ page }) => {
@@ -677,10 +747,10 @@ test("a failed connect shows the reason verbatim and no cadre up hint", async ({
   await expect(panel.getByText("cadre up")).toHaveCount(0);
 });
 
-test("local sign-in modal hosts the shared login panel over the shell", async ({ page }) => {
+test("the rail's add button hosts the shared login panel over the shell with no account", async ({ page }) => {
   await gotoScenario(page, "local-sign-in-modal");
 
-  const dialog = page.getByRole("dialog", { name: "sign in" });
+  const dialog = page.getByRole("dialog", { name: "add workspace" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("relay url")).toBeVisible();
 });

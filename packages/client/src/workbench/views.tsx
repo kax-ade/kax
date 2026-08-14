@@ -94,8 +94,10 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
       viewContainer: container,
       collapsed: false,
       canMoveView: true,
-      // Defaults to false, and the rail's toggle is `closeView`, which does
-      // nothing at all for a view that may not be hidden.
+      // Defaults to false, which would leave this view out of the container's own
+      // "which views are shown" context menu - and that menu is now the only way to
+      // hide or restore Chats, the rail having gone back to being a workspace
+      // switcher with no view toggles in it.
       canToggleVisibility: true,
       renderBody: (body) => addPortal(body, <ChatsView />),
     }),

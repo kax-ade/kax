@@ -4229,6 +4229,35 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * More pins than the rail is tall. The interesting part of the rail's layout is what happens
+     * here: the pin column scrolls, and `+` has to stay out of it - anchored under the viewport's
+     * last visible pin and above the account/settings footer - or "always last in the stack"
+     * becomes "somewhere in the middle of a scroll region", which is what it used to be.
+     */
+    id: "workspace-rail-overflow",
+    title: "Workspace Rail (overflowing)",
+    description: "Twenty pinned workspaces, so the pin column scrolls under a fixed `+` and footer.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      activateRelayAccount(store, RELAY_USER);
+      const workspaces = Array.from({ length: 20 }, (_, index) => ({
+        workspaceId: `workspace-many-${index}`,
+        name: `Team ${index + 1}`,
+        role: "owner" as const,
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [],
+      }));
+      store.getState().setOrgTree({ workspaces }, RELAY_USER.relayUrl);
+      for (const workspace of workspaces) {
+        store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: workspace.workspaceId });
+      }
+      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: workspaces[0].workspaceId });
+      return renderApp(store, controller);
+    },
+  },
+  {
     id: "login-panel",
     title: "Login Panel",
     description: "Desktop browser device-flow login with a fake relay responder.",
@@ -4751,12 +4780,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-sign-in-modal",
-    title: "Local Sign-In Modal",
-    description: "The rail's single relay entry point, opened over a working local shell.",
+    title: "Local Add-Workspace Modal",
+    description:
+      "The rail's single relay entry point - `+` with no account signed in, which opens the "
+      + "add-workspace dialog straight onto the shared login panel.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
-      return <AutoClickByLabel label="sign in">{renderApp(store, controller)}</AutoClickByLabel>;
+      return <AutoClickByLabel label="add workspace">{renderApp(store, controller)}</AutoClickByLabel>;
     },
   },
   {
@@ -4924,7 +4955,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-default",
     title: "Sidebar Default",
-    description: "Rail toggles plus both stacked sections: project switcher, chat list by host, projects tree.",
+    description: "The workspace rail beside the sidebar's contents: project switcher and chat list by host.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
@@ -4951,7 +4982,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-chat-collapsed",
     title: "Sidebar Chat Collapsed",
-    description: "Chat list hidden from the rail; only the project switcher and the projects tree remain.",
+    description: "Chat list hidden from VS Code's own view menu; only the project switcher remains above the file tree.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);

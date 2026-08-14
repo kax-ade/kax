@@ -64,18 +64,21 @@ test("retrying the daemon connection calls controller.connect", async ({ page })
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
 });
 
-test("the rail sign-in opens a dismissible login modal without hiding the shell", async ({ page }) => {
+// The rail's `+` is the only relay entry point now that the footer "Sign in" is gone, so the
+// dismissible-modal-over-a-live-shell behaviour that button owned is this one's to keep.
+test("the rail's add button opens a dismissible sign-in modal without hiding the shell", async ({ page }) => {
   await gotoScenario(page, "local-boot");
-  await expect(page.getByRole("dialog", { name: "sign in" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "add workspace" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "sign in" }).click();
+  await page.getByRole("button", { name: "add workspace" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "sign in" });
+  const dialog = page.getByRole("dialog", { name: "add workspace" });
   await expect(dialog).toBeVisible();
+  // With no account the dialog opens straight onto the shared login panel.
   await expect(dialog.getByLabel("relay url")).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "sign in" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "add workspace" })).toHaveCount(0);
   // The shell is still behind the dismissed dialog, not blanked.
   await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });
@@ -145,22 +148,12 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
     .toBe(dialsBefore + 1);
 });
 
-test("the rail toggles a sidebar section off and persists the choice", async ({ page }) => {
-  await gotoScenario(page, "sidebar-default");
-  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
-
-  await page.getByRole("button", { name: "toggle chats" }).click();
-
-  await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").sidebarSections);
-  // `explorer` is still written, untouched, though nothing toggles it any more: the id is a
-  // persisted settings key and dropping it from the record would rewrite every existing user's
-  // stored preference on the next save.
-  expect(persisted).toEqual({ chat: false, explorer: true });
-
-  await page.getByRole("button", { name: "toggle chats" }).click();
-  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
-});
+/*
+  The rail no longer toggles a section - every icon in it is a workspace - so what this test used
+  to drive is gone. The two halves it protected live on where they can still be reached: the
+  show/hide route itself is VS Code's own view menu, proved end to end in `workbench.spec.ts`, and
+  the persisted shape is asserted on `sidebar-chat-collapsed` in `scenarios.spec.ts`.
+*/
 
 test("choosing a project re-scopes the chat list and persists the selection", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
