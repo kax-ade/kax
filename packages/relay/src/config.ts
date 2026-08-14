@@ -497,9 +497,11 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
       }
     }
   }
-  // Per process, not per deployment. Two relay processes sharing one cursor would each consume
-  // events the other never sees, so each would hold a floor with holes in it - and a hole in a
-  // floor is a live socket that survives its own revocation.
+  // Per process, not per deployment. Two relay processes sharing one cursor row leave it holding
+  // the furthest either has reached rather than either one's own progress, so a process that
+  // restarts resumes past events it never applied. See the "cursor is a maximum too" section of
+  // lifecycle-outbox.ts for what that does and does not cost - the floors survive it, the
+  // guarantee that every event is seen on every node does not.
   const outboxConsumer = outboxConsumerRaw ?? `cadre-relay@${hostname()}`;
   if (outboxConsumer.length > MAX_CONSUMER_NAME_LENGTH) {
     problems.push(
