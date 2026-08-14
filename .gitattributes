@@ -26,6 +26,14 @@ packages/protocol/schema/generated/*.json text eol=lf
 packages/protocol/go/go.mod text eol=lf
 packages/protocol/go/go.sum text eol=lf
 packages/api/go.mod text eol=lf
+packages/api/go.sum text eol=lf
+
+# goose migrations, for the fourth time the same reason. These are `//go:embed`-ed into the
+# binary, so the checked-out bytes are the bytes that run: on a CRLF checkout every
+# `-- +goose Up` annotation gains a trailing \r before goose's parser sees it, and a
+# migration whose annotations do not match is not a migration goose will apply. That fails
+# only on Windows, from a diff that renders identical on screen.
+packages/api/migrations/*.sql text eol=lf
 
 # The cross-language token contract fixture, same guarantee as the protocol artifacts above:
 # packages/api/internal/tokens/contract_test.go byte-compares the committed file against a

@@ -1,0 +1,460 @@
+// Package db is `cadre-api`'s Postgres access: two bounded pools, a startup connectivity
+// check, and the redaction that keeps the connection string out of every error this package
+// can produce.
+//
+// # Why database/sql over pgxpool
+//
+// pgx is the driver either way; the choice is between its native `pgxpool.Pool` and
+// `database/sql` driven through `pgx/v5/stdlib`. This package uses `database/sql`, for one
+// concrete reason: goose applies migrations through a `*sql.DB` and has no pgxpool entry
+// point. Using pgxpool for queries would therefore mean *two* pools against one database --
+// two sets of bounded settings to keep in step, two places for the read-only session setting
+// to be applied or forgotten, and twice the connection budget. pgxpool's advantages (a
+// native protocol-level API, `CopyFrom`, per-connection state hooks) buy nothing here: this
+// slice reads three tables and asserts one row. One pool type, driven by the standard
+// interface every dependency already speaks.
+//
+// # The DSN is a credential
+//
+// Every error returned from this package passes through redactError. pgx's own errors quote
+// the connection string they failed to dial -- password included -- and the natural place to
+// print a startup error is a log line, which is how a database password gets published.
+// Spec 2a shipped exactly that defect and review caught it. So the rule here is not "remember
+// not to log the DSN"; it is that no error carrying it can escape this package.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+// Pool sizing. Deliberately small and explicit, because `database/sql`'s defaults are the
+// wrong shape for a service behind a connection-limited Postgres: MaxOpenConns defaults to
+// *unlimited*, so a request spike opens connections until the server refuses them, which
+// turns a latency blip into `too many clients already` for every other client of the
+// database -- including the relay, which shares this instance (§4.6: shared instance is fine,
+// shared tables are not).
+const (
+	// Enough for the read path this service has plus headroom; far below Postgres's default
+	// max_connections of 100, which the relay is also drawing from.
+	DefaultMaxOpenConns = 10
+	// Idle conns are kept below open conns so a quiet period returns capacity to the server
+	// rather than holding it.
+	DefaultMaxIdleConns = 5
+	// Postgres does not time out an idle client, so without this a connection killed by a
+	// NAT or a failover sits in the pool as a usable-looking corpse until it is next used.
+	DefaultConnMaxIdleTime = 5 * time.Minute
+	// Recycling on age is what makes a failover recover without a restart: a pool of
+	// long-lived connections pinned to the demoted primary otherwise stays pinned.
+	DefaultConnMaxLifetime = 30 * time.Minute
+	// A startup check that hangs is worse than one that fails: a container that never
+	// finishes booting is not restarted by a healthcheck, because it never starts being
+	// checked.
+	DefaultConnectTimeout = 5 * time.Second
+)
+
+// reservedSchema is Prisma's schema, duplicated from internal/config rather than imported so
+// that internal/db does not depend on the configuration package for a validity check it must
+// perform on every Config it is handed, however that Config was built.
+const reservedSchema = "public"
+
+// validateSchemaIdentifier restricts the schema to an identifier needing no quoting, matching
+// internal/config.validateSchemaName. Duplicated for the reason given at its call site: the
+// value is interpolated into DDL, and Config can be built without going through config.Load.
+func validateSchemaIdentifier(name string) error {
+	if len(name) > 63 {
+		return fmt.Errorf("is %d characters; Postgres truncates identifiers at 63", len(name))
+	}
+	if strings.HasPrefix(name, "pg_") {
+		return errors.New(`starts with "pg_", which Postgres reserves`)
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r == '_':
+		case r >= '0' && r <= '9' && i > 0:
+		default:
+			return fmt.Errorf("contains %q; use lower-case letters, digits and underscores", r)
+		}
+	}
+	return nil
+}
+
+// Config is what Open needs. Zero values for the pool fields take the defaults above.
+type Config struct {
+	// URL is the Postgres DSN. Carries a password; never logged, never returned in an error.
+	URL string
+	// Schema is the schema `cadre-api` owns, already validated as a bare lower-case
+	// identifier by internal/config. Interpolated into DDL and into `search_path`, which is
+	// safe precisely because of that validation.
+	Schema string
+
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxIdleTime time.Duration
+	ConnMaxLifetime time.Duration
+	ConnectTimeout  time.Duration
+}
+
+// DB holds the two pools this service needs and the schema it owns.
+//
+// Two pools, not one, because they differ in a way no amount of care in the calling code can
+// enforce: Reader's sessions run with `default_transaction_read_only=on`, so Postgres itself
+// refuses a write on them. See OpenReadOnly.
+type DB struct {
+	// Writer serves the objects `cadre-api` owns: its migrations and the writer-generation
+	// row. Read-write, and scoped by `search_path` to the owned schema only.
+	Writer *sql.DB
+	// Reader serves the identity tables in `public`, which the relay still owns (§10.1:
+	// "deploys read-only against it").
+	//
+	// Its sessions run with `default_transaction_read_only=on`, so Postgres refuses an
+	// ordinary INSERT/UPDATE/DELETE/DDL on them. That is *defence in depth, not a capability
+	// boundary*, and the distinction was corrected in review: a session-level GUC is session
+	// state, so code holding this pool could re-enable writes with `SET
+	// default_transaction_read_only = off` or `SET TRANSACTION READ WRITE`, and the setting
+	// says nothing about temporary objects or a VOLATILE function's side effects.
+	//
+	// The capability boundary is a **database role granted only SELECT** on the relay's tables.
+	// That is a deployment action (a GRANT), not a code change, and it is not part of this
+	// slice; until it exists, "read-only" here means "the code has no write path and the
+	// server rejects the obvious ones", which is what the tests assert.
+	Reader *sql.DB
+
+	schema string
+}
+
+// Schema returns the schema `cadre-api` owns.
+func (d *DB) Schema() string { return d.schema }
+
+// Open builds both pools and proves the connection works before returning.
+//
+// Fails fast and diagnosably: the error names what step failed and what Postgres said, with
+// the DSN removed. It does *not* retry. A supervisor restarting a container that cannot reach
+// its database is the right backoff, and it is visible in the restart count; an in-process
+// retry loop makes the same failure look like a slow boot.
+func Open(ctx context.Context, cfg Config) (*DB, error) {
+	// Both checks are re-done here rather than trusted to internal/config, because a Config is
+	// a plain struct that any caller -- including every test in this repo -- can build by hand,
+	// and internal/config is only on the path when the value came from the environment. An
+	// earlier version checked only for the empty string, which left `Config{Schema: "public"}`
+	// accepted: EnsureSchema and goose would then deliberately operate in Prisma's schema,
+	// creating exactly the drift the whole design exists to avoid. Caught in review.
+	if cfg.Schema == "" {
+		return nil, errors.New("db.Open: Config.Schema is required; without it migrations would " +
+			"land in whatever the server's default search_path is, which is `public`")
+	}
+	if cfg.Schema == reservedSchema {
+		return nil, fmt.Errorf("db.Open: Config.Schema must not be %q -- that is the schema "+
+			"Prisma manages, and objects created there are Prisma drift", reservedSchema)
+	}
+	if err := validateSchemaIdentifier(cfg.Schema); err != nil {
+		// The schema name is interpolated into DDL below, because an identifier cannot be a
+		// bind parameter. This is the injection defence, so it is enforced at the point of use
+		// and not only at the point of configuration.
+		return nil, fmt.Errorf("db.Open: Config.Schema %q is unusable: %w", cfg.Schema, err)
+	}
+
+	writer, err := open(cfg, false)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := open(cfg, true)
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+
+	database := &DB{Writer: writer, Reader: reader, schema: cfg.Schema}
+
+	// Connectivity check, bounded. Both pools, because a working writer says nothing about
+	// the reader: they carry different session parameters, and a `search_path` or a
+	// read-only setting the server rejects would otherwise surface on the first real query.
+	timeout := cfg.ConnectTimeout
+	if timeout <= 0 {
+		timeout = DefaultConnectTimeout
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for _, probe := range []struct {
+		name string
+		pool *sql.DB
+	}{{"writer", writer}, {"reader", reader}} {
+		if err := probe.pool.PingContext(checkCtx); err != nil {
+			_ = database.Close()
+			return nil, fmt.Errorf("cannot reach Postgres on the %s pool (checked for %s): %w",
+				probe.name, timeout, redactError(err, cfg.URL))
+		}
+	}
+	return database, nil
+}
+
+// open builds one pool. readOnly decides whether Postgres will accept a write on it.
+func open(cfg Config, readOnly bool) (*sql.DB, error) {
+	connConfig, err := pgx.ParseConfig(cfg.URL)
+	if err != nil {
+		// pgx quotes the DSN it could not parse. internal/config has already checked the
+		// coarse shape, so this is a spelling pgx dislikes; the reason is kept, the value is
+		// not.
+		return nil, fmt.Errorf("the Postgres connection string is unusable: %w", redactError(err, cfg.URL))
+	}
+
+	if connConfig.RuntimeParams == nil {
+		connConfig.RuntimeParams = map[string]string{}
+	}
+
+	// `search_path` is set to the owned schema *alone* -- `public` is deliberately absent.
+	//
+	// What this buys, precisely: an *unqualified* CREATE in a migration lands in the owned
+	// schema and cannot silently land in the schema Prisma diffs. It also gives effect to the
+	// standing rule from the constraint inventory (§7) that api-schema DDL must not depend on
+	// `public`, since pgcrypto lives there and its functions become unreachable unqualified.
+	//
+	// What it does **not** buy, corrected in review: this is not authorization. `search_path`
+	// is session state that a later statement can change, and a migration can always write
+	// `CREATE TABLE public.x` explicitly. Nothing but role privileges can *prevent* that. The
+	// enforcement that matters is therefore the test -- TestMigrateCreatesNothingInPublic
+	// enumerates every relation in `public` after migrating -- and that test is the fence,
+	// with this setting merely making the default safe.
+	connConfig.RuntimeParams["search_path"] = cfg.Schema
+
+	if readOnly {
+		// `default_transaction_read_only=on` applies to every transaction on the session,
+		// including the implicit one around a bare statement, so an ordinary write on this
+		// pool fails with SQLSTATE 25006. See the DB.Reader doc for what this does and does
+		// not guarantee: it is defence in depth behind a repository that has no write path,
+		// not a capability boundary. A GRANT-limited role is the capability boundary.
+		connConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	}
+
+	// stdlib.OpenDB rather than sql.Open with a registered DSN: RegisterConnConfig stores the
+	// config in a process-global map keyed by a generated name and never releases it, which
+	// leaks an entry per call. OpenDB takes the config directly.
+	pool := stdlib.OpenDB(*connConfig)
+
+	maxOpen := cfg.MaxOpenConns
+	if maxOpen <= 0 {
+		maxOpen = DefaultMaxOpenConns
+	}
+	maxIdle := cfg.MaxIdleConns
+	if maxIdle <= 0 {
+		maxIdle = DefaultMaxIdleConns
+	}
+	if maxIdle > maxOpen {
+		// database/sql silently reduces idle to open, which would make a misconfiguration
+		// invisible; clamping here keeps the two settings coherent and intentional.
+		maxIdle = maxOpen
+	}
+	idleTime := cfg.ConnMaxIdleTime
+	if idleTime <= 0 {
+		idleTime = DefaultConnMaxIdleTime
+	}
+	lifetime := cfg.ConnMaxLifetime
+	if lifetime <= 0 {
+		lifetime = DefaultConnMaxLifetime
+	}
+	pool.SetMaxOpenConns(maxOpen)
+	pool.SetMaxIdleConns(maxIdle)
+	pool.SetConnMaxIdleTime(idleTime)
+	pool.SetConnMaxLifetime(lifetime)
+	return pool, nil
+}
+
+// EnsureSchema creates the owned schema if it is absent.
+//
+// Runs before goose, because goose's version table lives in this schema and goose creates
+// that table before applying any migration -- so "the first migration creates the schema"
+// cannot work. Idempotent, so every boot may call it.
+//
+// The name is interpolated, which is safe only because internal/config restricted it to
+// `[a-z_][a-z0-9_]*`: an identifier cannot be a bind parameter, so validation is the whole
+// defence.
+func (d *DB) EnsureSchema(ctx context.Context) error {
+	if _, err := d.Writer.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+d.schema); err != nil {
+		return fmt.Errorf("cannot create schema %q: %w", d.schema, redactError(err, ""))
+	}
+	return nil
+}
+
+// Ping is the /health probe's round trip: the cheapest statement that proves the connection
+// works. Errors are redacted like everything else here, though the health route discards the
+// reason entirely -- see internal/server.
+func (d *DB) Ping(ctx context.Context) error {
+	var one int
+	if err := d.Reader.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+		return redactError(err, "")
+	}
+	return nil
+}
+
+// Close releases both pools. Safe on a partially constructed DB.
+func (d *DB) Close() error {
+	var errs []error
+	if d.Writer != nil {
+		errs = append(errs, d.Writer.Close())
+	}
+	if d.Reader != nil {
+		errs = append(errs, d.Reader.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// redactPlaceholder is what replaces a connection string inside an error message.
+const redactPlaceholder = "[dsn redacted]"
+
+// redactError strips the connection string from an error's message.
+//
+// Two layers, because pgx reveals the DSN two ways. If `dsn` is non-empty its literal text is
+// replaced -- that catches `pgx.ParseConfig`, which quotes the whole string. Then anything
+// shaped like `scheme://user:password@` is replaced regardless of whether the caller passed
+// a DSN, which catches the errors that quote a *reconstructed* URL, and any future error that
+// embeds a DSN this function was never told about.
+//
+// Returns a plain error rather than wrapping: wrapping would keep the original message
+// reachable through Unwrap and errors.Error, so a caller printing `%+v` or a logger walking
+// the chain would print exactly what this function exists to remove.
+//
+// **That flattening discards the typed error, SQLSTATE included** -- `errors.As(err,
+// **pgconn.PgError)` will not match downstream of this function. That is a real cost, accepted
+// deliberately for the paths that use it (Open, EnsureSchema, Migrate, MigrationVersion,
+// Ping), none of which branches on a SQLSTATE: they either fail startup or feed a
+// three-valued health status. It is *not* used by internal/writergen, whose refusals are its
+// own typed *Refusal and which never handles a DSN. A future caller that needs to distinguish
+// 40001 from 42501 must extract the code before redacting rather than after.
+func redactError(err error, dsn string) error {
+	if err == nil {
+		return nil
+	}
+	message := err.Error()
+	if dsn != "" {
+		message = strings.ReplaceAll(message, dsn, redactPlaceholder)
+	}
+	return errors.New(redactCredentials(message))
+}
+
+// passwordParams are the query-parameter names that carry a secret in a Postgres URL.
+//
+// `?password=` is a real pgx spelling, not a hypothetical: pgx accepts connection settings as
+// URL query parameters, so `postgresql://cadre@host/db?password=secret` is a valid DSN with no
+// userinfo at all. An earlier version of this function scanned only the authority and stopped
+// at the first `/`, which kept that query string verbatim -- the password survived redaction.
+// Caught in review; the fix is to treat the whole URL token as one unit (below) and to test
+// this shape explicitly.
+var passwordParams = []string{"password=", "sslpassword=", "passfile="}
+
+// redactCredentials replaces every URL in a string that carries a credential.
+//
+// The unit of replacement is the whole URL token -- scheme through query string -- not just the
+// authority. Splitting more finely is what let `?password=` through, and a host is not worth
+// the risk of getting the split wrong again. A URL with no credential anywhere in it is kept,
+// because `postgres://db.internal:5432/cadre` tells an operator which host failed and reveals
+// nothing.
+//
+// Hand-rolled rather than regexp: this runs on an error path that may already be a failure
+// under load, and a scanner is clearer than a pattern with this many escapes.
+func redactCredentials(message string) string {
+	const marker = "://"
+	var out strings.Builder
+	rest := message
+	for {
+		at := strings.Index(rest, marker)
+		if at < 0 {
+			out.WriteString(scrubKeywordPasswords(rest))
+			return out.String()
+		}
+		// Walk back over the scheme so `dial error: postgres://u:p@host` keeps the prefix and
+		// loses only the URL.
+		start := at
+		for start > 0 && isSchemeByte(rest[start-1]) {
+			start--
+		}
+		// Consume to the end of the whole URL token. Only whitespace and quoting/bracketing
+		// characters terminate it - deliberately *not* `/` or `?`, which are part of the URL
+		// and which a password may legitimately contain once percent-encoded.
+		end := at + len(marker)
+		for end < len(rest) && !isURLTerminator(rest[end]) {
+			end++
+		}
+		token := rest[at+len(marker) : end]
+		out.WriteString(scrubKeywordPasswords(rest[:start]))
+		if carriesCredential(token) {
+			out.WriteString(redactPlaceholder)
+		} else {
+			out.WriteString(rest[start:end])
+		}
+		rest = rest[end:]
+	}
+}
+
+// carriesCredential reports whether a URL token past its `://` holds a secret.
+func carriesCredential(token string) bool {
+	// Userinfo detection: an `@` **anywhere** in the token means credentials, full stop.
+	//
+	// Two narrower rules were tried and both leaked. Truncating at the first `/` failed on a
+	// password containing `/`; truncating at the first `?` failed on one containing `?`. pgx
+	// accepts both unencoded even though RFC 3986 says they should be percent-encoded, and
+	// every such truncation point pushes the `@` out of view and reports a credentialed DSN as
+	// clean. Each was caught by TestRedactErrorHandlesAwkwardPasswords rather than reasoned
+	// about, which is why the rule is now the crude one.
+	//
+	// The trade is deliberate and one-directional: a URL whose *path or query* contains `@` and
+	// no credentials is now redacted unnecessarily. Over-redacting a host costs a diagnostic;
+	// under-redacting costs a password.
+	if strings.Contains(token, "@") {
+		return true
+	}
+	lowered := strings.ToLower(token)
+	for _, param := range passwordParams {
+		if strings.Contains(lowered, param) {
+			return true
+		}
+	}
+	return false
+}
+
+// scrubKeywordPasswords removes `password=...` from libpq keyword/value DSNs.
+//
+// internal/config only accepts `postgres://` URLs, so a keyword/value DSN cannot arrive through
+// configuration -- but pgx composes and quotes connection text internally, and this costs one
+// scan of an error string. Belt and braces on the path whose whole job is not leaking a secret.
+func scrubKeywordPasswords(fragment string) string {
+	lowered := strings.ToLower(fragment)
+	for _, param := range passwordParams {
+		for {
+			at := strings.Index(lowered, param)
+			if at < 0 {
+				break
+			}
+			end := at + len(param)
+			for end < len(fragment) && !isURLTerminator(fragment[end]) && fragment[end] != '&' {
+				end++
+			}
+			fragment = fragment[:at+len(param)] + redactPlaceholder + fragment[end:]
+			lowered = strings.ToLower(fragment)
+			// Continue past what was just written, so the placeholder is not rescanned.
+			if next := strings.Index(lowered[at+len(param):], param); next < 0 {
+				break
+			}
+		}
+	}
+	return fragment
+}
+
+func isSchemeByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '+' || b == '-' || b == '.'
+}
+
+// isURLTerminator reports whether b ends a URL token inside a prose error message.
+func isURLTerminator(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '"', '\'', ',', ')', ';', '>', '`':
+		return true
+	}
+	return false
+}

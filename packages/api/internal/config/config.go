@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -64,7 +65,26 @@ const (
 	EnvAccessTokenTTL  = "CADRE_API_ACCESS_TOKEN_TTL"
 	EnvSigningKey      = "CADRE_API_SIGNING_KEY"
 	EnvSigningKeyFile  = "CADRE_API_SIGNING_KEY_FILE"
+	EnvDatabaseURL     = "DATABASE_URL"
+	EnvDatabaseSchema  = "CADRE_API_DB_SCHEMA"
 )
+
+// ReservedSchema is the schema Prisma manages, and the one value CADRE_API_DB_SCHEMA may not
+// take.
+//
+// The whole reason `cadre-api` owns a *separate* schema is that Prisma's drift detection
+// inspects only the schema named in its datasource, which is this one. Measured on
+// PostgreSQL 17.10 with Prisma 6.19.3: with a sibling `api` schema present -- tables, index,
+// CHECK constraint, sequence, even a cross-schema foreign key into `public."User"` --
+// `prisma migrate dev` still answers "Already in sync" and `prisma migrate diff` "No
+// difference detected". Point `cadre-api` at `public` instead and every goose-created table
+// becomes drift, which is what makes the `prisma migrate dev` documented at
+// deploy/README.md:640 offer to reset the database. See
+// docs/superpowers/notes/2026-08-15-relay-cross-boundary-constraints.md §9.
+const ReservedSchema = "public"
+
+// MaxSchemaNameLength is Postgres's identifier limit (NAMEDATALEN - 1).
+const MaxSchemaNameLength = 63
 
 // Config is the resolved configuration. Every field is valid by construction: Load either
 // returns one of these or an Error listing everything wrong.
@@ -81,6 +101,16 @@ type Config struct {
 	// SigningKeySeed is a 32-byte Ed25519 seed. Never logged, never served, and not
 	// re-read after startup.
 	SigningKeySeed []byte
+	// DatabaseURL is the Postgres connection string.
+	//
+	// **This field carries a password.** It has no String method, it is never logged, and
+	// the validation below deliberately never echoes it into a problem message - which is
+	// the one rule the rest of this file breaks on purpose for ports and audiences. A
+	// rejected DSN is still a live credential, and config problems go to a log.
+	DatabaseURL string
+	// DatabaseSchema is the Postgres schema `cadre-api` owns. Required, never defaulted,
+	// and never `public`: see ReservedSchema.
+	DatabaseSchema string
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -179,6 +209,29 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	// --- database (§5, §10.1) ---------------------------------------------------------
+	databaseURL := read(EnvDatabaseURL)
+	if databaseURL == "" {
+		fail("%s is required: cadre-api cannot serve /health, apply its own migrations or read "+
+			"the identity tables without Postgres", EnvDatabaseURL)
+	} else if err := validateDatabaseURL(databaseURL); err != nil {
+		// The value is *not* quoted into this message. It holds the database password.
+		fail("%s is not a usable Postgres connection string: %v (value not shown)", EnvDatabaseURL, err)
+	}
+
+	// No default. §10.1's whole safety argument is that goose never creates an object in the
+	// schema Prisma diffs, and a default of "api" here would let a deployment that forgot the
+	// variable quietly satisfy that argument by luck rather than by configuration - or, worse,
+	// let a future change to the default relocate every table without a migration.
+	databaseSchema := read(EnvDatabaseSchema)
+	if databaseSchema == "" {
+		fail(`%s is required and has deliberately no default: it names the schema `+
+			`cadre-api owns, which must not be the one Prisma manages (%q). Set it to "api".`,
+			EnvDatabaseSchema, ReservedSchema)
+	} else if err := validateSchemaName(databaseSchema); err != nil {
+		fail("%s=%q is unusable: %v", EnvDatabaseSchema, databaseSchema, err)
+	}
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -193,7 +246,78 @@ func Load(env Env) (*Config, error) {
 		MachineAudience: machineAudience,
 		AccessTokenTTL:  ttl,
 		SigningKeySeed:  seed,
+		DatabaseURL:     databaseURL,
+		DatabaseSchema:  databaseSchema,
 	}, nil
+}
+
+// validateDatabaseURL checks the shape without ever returning the value in the error.
+//
+// Hand-rolled rather than handed to `pgx.ParseConfig`, for one reason: pgx's parse errors
+// quote the connection string they failed on, and this error text ends up in a startup log
+// line. Spec 2a shipped exactly that bug - a DSN, password included, in a log - and it was
+// caught in review. So the checks here are the coarse ones (is it a Postgres URL, does it
+// name a host), pgx does the real parse later in internal/db, and pgx's error is redacted
+// there rather than trusted.
+func validateDatabaseURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse's error embeds the input, so it is deliberately not wrapped.
+		return errors.New("is not a parseable URL")
+	}
+	switch parsed.Scheme {
+	case "postgres", "postgresql":
+	case "":
+		// A libpq keyword/value DSN ("host=... password=...") is legal for pgx but not
+		// handled here, because telling the two apart without echoing the value is
+		// awkward and one spelling is enough for a service configured from one .env.
+		return fmt.Errorf("has no scheme; use a postgres:// URL")
+	default:
+		return fmt.Errorf("has scheme %q, want postgres:// or postgresql://", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return errors.New("names no host")
+	}
+	// A DSN with no database path connects to a database named after the user, which is
+	// never what a deployment means and produces a confusing "database does not exist".
+	if strings.Trim(parsed.Path, "/") == "" {
+		return errors.New("names no database (the path after the host is empty)")
+	}
+	return nil
+}
+
+// validateSchemaName restricts the schema to an identifier that needs no quoting.
+//
+// Two reasons, and the second is the load-bearing one. An identifier cannot be a bind
+// parameter, so this name is *interpolated* into DDL and into `api.writer_generation`
+// references; restricting it to `[a-z_][a-z0-9_]*` means there is no quoting or escaping
+// question to get wrong, and no injection surface behind a config value. Lower case only
+// because Postgres folds unquoted identifiers to lower case, so accepting "API" here would
+// produce a config that says one thing and a database that contains another.
+func validateSchemaName(name string) error {
+	if name == ReservedSchema {
+		return fmt.Errorf("%q is the schema Prisma manages; cadre-api must own a separate one "+
+			"or every goose-created table becomes Prisma drift", ReservedSchema)
+	}
+	if len(name) > MaxSchemaNameLength {
+		return fmt.Errorf("is %d characters; Postgres truncates identifiers at %d", len(name), MaxSchemaNameLength)
+	}
+	// pg_catalog, pg_toast, pg_temp_*: reserved by Postgres, and CREATE SCHEMA refuses them.
+	if strings.HasPrefix(name, "pg_") {
+		return errors.New(`starts with "pg_", which Postgres reserves`)
+	}
+	for i, r := range name {
+		isLower := r >= 'a' && r <= 'z'
+		isDigit := r >= '0' && r <= '9'
+		switch {
+		case isLower || r == '_':
+		case isDigit && i > 0:
+		default:
+			return fmt.Errorf("contains %q; use lower-case letters, digits and underscores, "+
+				"starting with a letter or underscore, so the name never needs quoting", r)
+		}
+	}
+	return nil
 }
 
 // loadSigningKey resolves the 32-byte Ed25519 seed from exactly one of the two sources.

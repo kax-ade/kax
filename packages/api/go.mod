@@ -1,12 +1,34 @@
 module github.com/AlayaCapybara/gear-cadre/packages/api
 
-// A floor, not a pin. This module is pure stdlib - `crypto/ed25519`, `encoding/json`,
-// `encoding/base64` and `net/http` cover EdDSA JWT signing, JWKS serving and the two
-// routes - so the real floor is whatever release has the packages, which is every
-// supported Go. Go 1.26.4 is what development and CI use; nothing here requires it, and
-// claiming a higher floor would make an older toolchain download a new one to run the
-// suite for no gain.
+// A floor, not a pin, but no longer a floor this module chooses.
 //
-// Deliberately no `require` block: see the comment on `signRaw` in internal/tokens for why
-// a JOSE library was not worth the dependency for the one algorithm this service signs.
-go 1.21
+// Through spec 2b this was `go 1.21` with no `require` block at all: `crypto/ed25519`,
+// `encoding/json`, `encoding/base64` and `net/http` covered EdDSA JWT signing and the two
+// routes, so the floor was "every supported Go" and claiming more would have made an older
+// toolchain download a new one for no gain. Spec 3 added persistence, and
+// `github.com/pressly/goose/v3` declares `go 1.25.7` in its own go.mod - so the floor is
+// raised *by the dependency*, not by anything written here. Development and CI use Go 1.26.4,
+// which satisfies it.
+//
+// Still no JOSE library: see the comment on `signRaw` in internal/tokens for why one was not
+// worth the dependency for the single algorithm this service signs. The two direct
+// dependencies below are the driver and the migration runner, and internal/db explains why
+// `database/sql` through pgx's stdlib shim was chosen over `pgxpool` (goose needs a *sql.DB,
+// and two pools against one database is worse than one).
+go 1.25.7
+
+require (
+	github.com/jackc/pgx/v5 v5.10.0
+	github.com/pressly/goose/v3 v3.27.3
+)
+
+require (
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.2 // indirect
+	github.com/mfridman/interpolate v0.0.2 // indirect
+	github.com/sethvargo/go-retry v0.4.0 // indirect
+	go.uber.org/multierr v1.11.0 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/text v0.40.0 // indirect
+)

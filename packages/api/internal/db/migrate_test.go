@@ -1,0 +1,201 @@
+package db
+
+import (
+	"context"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
+)
+
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// openTestDB brings a freshly created database to migration head and returns the handle.
+func openTestDB(t *testing.T, name string) (*DB, string) {
+	t.Helper()
+	dsn := dbtest.FreshDatabase(t, name)
+	database, err := Open(testContext(t), Config{URL: dsn, Schema: "api"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	return database, dsn
+}
+
+func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
+	database, _ := openTestDB(t, "migrate_head")
+	ctx := testContext(t)
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	version, err := database.MigrationVersion(ctx)
+	if err != nil {
+		t.Fatalf("MigrationVersion: %v", err)
+	}
+	if version < 1 {
+		t.Errorf("version %d after migrating, want at least 1", version)
+	}
+
+	// The expected objects exist, in the owned schema.
+	for _, expected := range []struct{ table, why string }{
+		{"writer_generation", "the §10.1 writer-generation table"},
+		{GooseTableName, "goose's own version table, which must not be in public"},
+	} {
+		var exists bool
+		if err := database.Writer.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM information_schema.tables
+			                WHERE table_schema = $1 AND table_name = $2)`,
+			database.Schema(), expected.table).Scan(&exists); err != nil {
+			t.Fatalf("looking for %s: %v", expected.table, err)
+		}
+		if !exists {
+			t.Errorf("api.%s is missing (%s)", expected.table, expected.why)
+		}
+	}
+
+	// The seeded row: the relay holds the identity group at generation 1, which is what
+	// "cadre-api deploys read-only" means in the database (§10.1).
+	var generation int64
+	var holder string
+	if err := database.Writer.QueryRowContext(ctx,
+		`SELECT generation, holder FROM writer_generation WHERE table_group = 'identity'`,
+	).Scan(&generation, &holder); err != nil {
+		t.Fatalf("reading the seeded identity generation: %v", err)
+	}
+	if generation != 1 || holder != "cadre-relay" {
+		t.Errorf("identity group is generation %d held by %q, want 1 held by \"cadre-relay\": "+
+			"cadre-api must ship holding no writer generation", generation, holder)
+	}
+}
+
+// The fence for the whole design.
+//
+// If goose ever creates an object in `public`, Prisma's drift detection sees it and the
+// `prisma migrate dev` at deploy/README.md:640 offers to reset the database. That is the
+// failure this entire schema-separation approach exists to prevent, so it is asserted
+// directly rather than inferred from the migrations being written correctly.
+func TestMigrateCreatesNothingInPublic(t *testing.T) {
+	database, _ := openTestDB(t, "migrate_public_clean")
+	ctx := testContext(t)
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	for _, probe := range []struct {
+		what  string
+		query string
+	}{
+		// pg_class, not information_schema.tables. The information_schema view omits
+		// materialized views entirely, so `CREATE MATERIALIZED VIEW public.leak` would have
+		// passed this fence while sitting squarely in Prisma's schema -- found in review.
+		// Querying pg_class by relkind covers every relation kind there is: r(table),
+		// v(view), m(materialized view), i(index), S(sequence), f(foreign table),
+		// p(partitioned table), I(partitioned index), c(composite type), t(TOAST).
+		// relkind is Postgres's `"char"` type, which has no unambiguous `||` against text --
+		// hence the explicit cast.
+		{"relations of any kind", `
+			SELECT c.relname || ' (relkind=' || c.relkind::text || ')'
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public'`},
+		{"routines", `SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		              WHERE n.nspname = 'public'`},
+		// A type, domain or enum in public would be just as much drift as a table. Types
+		// implicitly created for a relation are excluded, or every table would be reported
+		// twice -- but no relation should exist here anyway, so the first probe still catches
+		// that case.
+		{"types and domains", `SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+		           WHERE n.nspname = 'public' AND t.typtype IN ('c','d','e','r')
+		             AND (t.typrelid = 0 OR EXISTS (
+		                   SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))`},
+		{"extensions", `SELECT e.extname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+		                WHERE n.nspname = 'public'`},
+	} {
+		rows, err := database.Writer.QueryContext(ctx, probe.query)
+		if err != nil {
+			t.Fatalf("listing %s in public: %v", probe.what, err)
+		}
+		var found []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				t.Fatalf("scanning %s: %v", probe.what, err)
+			}
+			found = append(found, name)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatalf("iterating %s: %v", probe.what, err)
+		}
+		rows.Close()
+		if len(found) > 0 {
+			sort.Strings(found)
+			t.Errorf("migrations created %s in public: %v\n"+
+				"Everything cadre-api owns must live in the %q schema. An object in public is "+
+				"Prisma drift, and `prisma migrate dev` offers to reset the database over it.",
+				probe.what, found, database.Schema())
+		}
+	}
+}
+
+// Boot applies migrations on every start, so running twice must be a no-op rather than an
+// error -- the same property `prisma migrate deploy` has for the relay.
+func TestMigrateIsIdempotent(t *testing.T) {
+	database, _ := openTestDB(t, "migrate_idempotent")
+	ctx := testContext(t)
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("first Migrate: %v", err)
+	}
+	first, err := database.MigrationVersion(ctx)
+	if err != nil {
+		t.Fatalf("MigrationVersion: %v", err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	second, err := database.MigrationVersion(ctx)
+	if err != nil {
+		t.Fatalf("MigrationVersion: %v", err)
+	}
+	if first != second {
+		t.Errorf("version moved from %d to %d on a second Migrate with no new migrations", first, second)
+	}
+
+	// And the seed did not double-insert, which an `INSERT` in a re-run migration would do.
+	var rows int
+	if err := database.Writer.QueryRowContext(ctx,
+		`SELECT count(*) FROM writer_generation WHERE table_group = 'identity'`).Scan(&rows); err != nil {
+		t.Fatalf("counting identity rows: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("%d identity rows after migrating twice, want 1", rows)
+	}
+}
+
+// The writer pool's search_path excludes `public` (see open). That is what makes an
+// unqualified CREATE in a migration land in the owned schema and never in Prisma's, so it is
+// asserted rather than assumed.
+func TestWriterSearchPathExcludesPublic(t *testing.T) {
+	database, _ := openTestDB(t, "searchpath")
+	ctx := testContext(t)
+
+	var searchPath string
+	if err := database.Writer.QueryRowContext(ctx, `SHOW search_path`).Scan(&searchPath); err != nil {
+		t.Fatalf("SHOW search_path: %v", err)
+	}
+	if searchPath != database.Schema() {
+		t.Errorf("writer search_path is %q, want exactly %q; with public on the path an "+
+			"unqualified CREATE could land in the schema Prisma diffs",
+			searchPath, database.Schema())
+	}
+}
