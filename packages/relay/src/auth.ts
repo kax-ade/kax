@@ -47,9 +47,10 @@ export const DEFAULT_UPLINK_AUDIENCE = "cadre-relay-uplink";
 
 /**
  * The durable per-principal authorization floor of §4.3: the lowest `aze` still accepted.
- * The durable store and the epoch outbox stream that feeds it arrive with a later spec;
- * this is the seam they plug into, so that the rejection rule can be written and tested
- * now rather than bolted on next to a Redis client.
+ * A seam rather than a store, so the rejection rule lives here and is testable without
+ * whatever feeds it. `LifecycleOutboxConsumer.floor` in `lifecycle-outbox.ts` is the
+ * implementation that derives the floor from `cadre-api`'s outbox; {@link NO_EPOCH_FLOOR}
+ * is what a relay with no consumer configured runs on.
  */
 export interface EpochFloor {
   /**
@@ -63,7 +64,11 @@ export interface EpochFloor {
   floorFor(principal: Pick<Principal, "kind" | "id">): Promise<number | undefined>;
 }
 
-/** No revocations known, so every epoch passes - the only behaviour available today. */
+/**
+ * No revocations known, so every epoch passes. `RelayAuth`'s default, and what `server.ts`
+ * installs when `CADRE_API_OUTBOX_SCHEMA` is unset - the relay's behaviour before the floor
+ * existed, byte for byte.
+ */
 export const NO_EPOCH_FLOOR: EpochFloor = { floorFor: async () => undefined };
 
 export interface RelayAuthOptions {
