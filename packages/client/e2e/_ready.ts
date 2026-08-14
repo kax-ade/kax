@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { test, type Page } from "@playwright/test";
 
 /** Overrides for the scenario pages that are not served from the dev server's origin. */
 export interface ScenarioOptions {
@@ -6,7 +6,7 @@ export interface ScenarioOptions {
   base?: string;
   /** Extra query parameters, e.g. the palette suite's `mode`. */
   query?: Record<string, string>;
-  /** Milliseconds to wait for the page to become ready. Playwright's default when omitted. */
+  /** Milliseconds to wait for the page to become ready. See {@link reportingTimeout} when omitted. */
   timeout?: number;
 }
 
@@ -32,7 +32,23 @@ export async function gotoScenario(page: Page, id: string, options: ScenarioOpti
  * Every navigation to a scenario goes through here, which is the point: the precondition cannot be
  * forgotten by a spec, because no spec states it. See issue #56.
  */
-export async function waitForScenarioReady(page: Page, timeout?: number): Promise<void> {
+/**
+ * Long enough for any healthy page, short enough that *this* wait is what expires.
+ *
+ * The page's own budget is 2400 frames - ~40 s at 60 Hz - and the spec's default budget is 30 s,
+ * so on a page that never becomes ready Playwright kills the test first and the reporting below
+ * never runs: the failure reads "Test timeout of 30000ms exceeded" and names nothing. Ending five
+ * seconds early costs a passing test nothing (a healthy scenario is ready in about a second) and
+ * buys the step that stalled, which is the whole point of publishing it.
+ */
+function reportingTimeout(): number | undefined {
+  // 0 means "no timeout" in Playwright, and a test that has opted out of one has not asked to be
+  // hurried along here either.
+  const budget = test.info().timeout;
+  return budget === 0 ? undefined : Math.max(1_000, budget - 5_000);
+}
+
+export async function waitForScenarioReady(page: Page, timeout = reportingTimeout()): Promise<void> {
   // One `waitForFunction` rather than "wait for the selector, then read the attribute": the two-step
   // form reads in whatever document exists by the time the read runs, so a navigation landing
   // between them reports the *next* page's state - or throws about a destroyed execution context.
@@ -52,10 +68,11 @@ export async function waitForScenarioReady(page: Page, timeout?: number): Promis
       // stalled. It publishes that continuously instead (`data-scenario-step`), so read it here.
       //
       // Only reachable while the page is still alive, i.e. when *this* wait times out before the
-      // test does - which is the packaged suite, whose 180 s test budget is three times the 60 s it
-      // passes in. When the test timeout is what fires, Playwright has already torn the page down
-      // and the evaluate below fails; the attribute is then still on the failure screenshot and in
-      // the trace, which is why it is published rather than only computed at the end.
+      // test does - which is what `reportingTimeout` above exists to guarantee. If the test
+      // timeout fires first anyway (a spec that navigates late, or one that passes its own
+      // `timeout`), Playwright has already torn the page down and the evaluate below fails; the
+      // attribute is then still on the failure screenshot and in the trace, which is why it is
+      // published rather than only computed at the end.
       const step = await page
         .evaluate(() => document.documentElement.dataset.scenarioStep)
         .catch(() => undefined);
