@@ -57,6 +57,7 @@ import { isWorkbenchStarted } from "./host.js";
 import {
   countLeaves,
   normalizeGeometry,
+  tabIdentity,
   toGroupLayout,
   validateSnapshot,
   LAYOUT_SNAPSHOT_VERSION,
@@ -303,18 +304,27 @@ interface SessionPaneApi {
   setSessionDirty(sessionId: string, dirty: boolean): void;
   isSessionDirty(sessionId: string): boolean;
   /**
-   * Serialize the current editor area. `undefined` when the part has no groups yet.
+   * Serialize the current editor area. `"empty"` when the part has no groups
+   * (nothing to save); `"failed"` when an arrangement exists but could not be
+   * serialized (null geometry, leaf/group mismatch, validation failure) — the
+   * caller must NOT tear the area down, because nothing was saved.
    *
    * A *successful* capture leaves a maximized group un-maximized: reading sizes
    * requires the grid un-maximized, and callers run capture immediately before
    * tearing the area down anyway (spec §6 step 2). Only a failed capture
    * restores the maximize state.
    */
-  captureLayout(): Promise<LayoutSnapshot | undefined>;
+  captureLayout(): Promise<LayoutSnapshot | "empty" | "failed">;
   /**
    * Rebuild the editor area from a snapshot. `guards` are answered by the store —
    * this layer has no roster. Returns what went latent and whether geometry fell
    * back flat (spec §6.5/§7).
+   *
+   * Latent entries are retried on every restore: each `snapshot.latent` tab
+   * that is not also listed in a group (those were just attempted) is opened
+   * into the active group, inactive — a tab leaves latent only by restoring
+   * successfully somewhere (spec §7), and this is the somewhere. Failures
+   * rejoin the report's latent list like any group-tab failure.
    */
   restoreLayout(
     snapshot: LayoutSnapshot,
@@ -337,7 +347,7 @@ const INERT: SessionPaneApi = {
   onDidChangeActiveSession: () => ({ dispose() {} }),
   setSessionDirty: () => {},
   isSessionDirty: () => false,
-  captureLayout: async () => undefined,
+  captureLayout: async () => "empty" as const,
   restoreLayout: async () => ({ latent: [], degradedFlat: false }),
   closeAllEditors: async () => true,
   hasDirtyEditors: () => false,
@@ -790,14 +800,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
         }
         // Every failed exit goes through here: a failed capture must not leave
         // the momentary un-maximize behind — outside the teardown path this
-        // call has no license to change the UI.
-        const bail = (): undefined => {
+        // call has no license to change the UI. `"failed"` is distinct from
+        // `"empty"` so the caller can tell "nothing to save" from "an
+        // arrangement exists but was not saved" and abort the teardown.
+        const bail = (): "failed" => {
           if (maximizedGroup !== null) part.toggleMaximizeGroup();
-          return undefined;
+          return "failed";
         };
         const geometry = normalizeGeometry(groupsService.getLayout());
         const groups = ordered();
-        if (geometry === null || groups.length === 0 || countLeaves(geometry.nodes) !== groups.length) {
+        if (groups.length === 0) return "empty"; // no groups: nothing to capture, nothing to lose
+        if (geometry === null || countLeaves(geometry.nodes) !== groups.length) {
           return bail();
         }
 
@@ -875,7 +888,15 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
               latent.push(tab);
               return;
             }
-            const kind = isSessionViewKind(fields.view) ? fields.view : DEFAULT_SESSION_VIEW_KIND;
+            // An unknown `view` is a newer build's record. Coercing it to chat
+            // would have the next capture rewrite the record as view:"chat" —
+            // silent forward-compat loss. Latent instead, preserved opaquely
+            // exactly like an unknown kind (spec §7).
+            if (!isSessionViewKind(fields.view)) {
+              latent.push(tab);
+              return;
+            }
+            const kind = fields.view;
             const existing = findInput(sessionId, kind);
             await tryOrLatent(tab, () =>
               target.openEditor(existing ?? track(new SessionEditorInput(sessionId, kind)), options),
@@ -905,6 +926,21 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             await openTab(group.tabs[t]!, g, makeActive);
           }
         }
+
+        // spec §7: a tab leaves latent only by restoring successfully somewhere
+        // — so every restore retries the latent list, or a stranded entry would
+        // never be attempted again. Entries also listed in a group were just
+        // attempted above (successes are on screen, failures already in the
+        // report), so only latent-only entries are tried here, into the active
+        // group, inactive. A failure rejoins the report's latent list like any
+        // group-tab failure; a success is on screen, and the next capture's
+        // mergeLatent drops it from the bucket — closing the lifecycle.
+        const inGroups = new Set(snapshot.groups.flatMap((group) => group.tabs.map(tabIdentity)));
+        for (const tab of snapshot.latent) {
+          if (inGroups.has(tabIdentity(tab))) continue;
+          await openTab(tab, snapshot.activeGroup, false);
+        }
+
         const activeTarget = groups[snapshot.activeGroup];
         if (!degradedFlat && activeTarget) groupsService.activateGroup(activeTarget);
         if (!degradedFlat && snapshot.maximizedGroup !== null) {
@@ -972,17 +1008,23 @@ export async function closeSessionEditor(sessionId: string): Promise<void> {
 }
 
 /**
- * Serialize the current editor area (spec §3).
+ * Serialize the current editor area (spec §3). `"empty"` = no groups, nothing
+ * to save; `"failed"` = an arrangement exists but could not be serialized —
+ * the caller must not tear it down, because nothing was saved.
  *
  * A *successful* capture leaves a maximized group un-maximized — reading sizes
  * requires it, and capture is meant to run immediately before the area is torn
  * down (spec §6 step 2). Only a failed capture restores the maximize state.
  */
-export async function captureWorkbenchLayout(): Promise<LayoutSnapshot | undefined> {
+export async function captureWorkbenchLayout(): Promise<LayoutSnapshot | "empty" | "failed"> {
   return (await initSessionPanes()).captureLayout();
 }
 
-/** Rebuild the editor area from a snapshot; returns latent tabs + degradation (spec §7). */
+/**
+ * Rebuild the editor area from a snapshot; returns latent tabs + degradation
+ * (spec §7). Latent entries are retried into the active group — a tab leaves
+ * latent only by restoring successfully somewhere.
+ */
 export async function restoreWorkbenchLayout(
   snapshot: LayoutSnapshot,
   guards: RestoreGuards,

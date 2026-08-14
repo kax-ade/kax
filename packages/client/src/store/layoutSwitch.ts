@@ -23,7 +23,13 @@ export interface RoamingDeps {
 }
 
 export interface SwitchDeps {
-  capture(): Promise<LayoutSnapshot | undefined>;
+  /**
+   * `"empty"` = nothing to capture (no groups yet) — the switch proceeds
+   * without saving. `"failed"` = there WAS an arrangement but it could not be
+   * serialized — the switch must abort, because tearing down an unsaved
+   * arrangement destroys the only copy.
+   */
+  capture(): Promise<LayoutSnapshot | "empty" | "failed">;
   restore(
     snapshot: LayoutSnapshot,
   ): Promise<{ latent: TabRecord[]; degradedFlat: boolean }>;
@@ -80,7 +86,14 @@ export function createLayoutSwitcher(
     // 2. Capture the outgoing project — filed under the ledger's key, which is
     //    what the live layout actually belongs to.
     const captured = await deps.capture();
-    if (captured) {
+    if (captured === "failed") {
+      // Distinct from "empty" on purpose: a failed capture means an
+      // arrangement exists but was NOT saved, so it must not be torn down —
+      // proceeding would close every editor with no bucket to bring them back.
+      console.warn("[cadre] project switch: capture failed, aborting switch");
+      return;
+    }
+    if (captured !== "empty") {
       const existing = deps.loadBucket(liveKey);
       const bucket: LayoutBucket = {
         snapshot: mergeLatent(captured, existing?.snapshot.latent ?? []),

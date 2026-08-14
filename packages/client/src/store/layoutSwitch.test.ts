@@ -246,6 +246,92 @@ describe("layout switcher", () => {
     expect(buckets.get("B")!.snapshot.latent).toEqual([ghost]);
   });
 
+  it("a latent-only tab that restores successfully leaves latent at the next capture (spec §7 lifecycle)", async () => {
+    // Fix 1's other half, pinned at the switcher: `restoreLayout` retries
+    // latent entries into the active group, so a harness restore that
+    // "succeeds" for a latent-listed tab puts it on screen — and the next
+    // capture's REAL mergeLatent must then drop it from the bucket's latent.
+    // Before the retry existed, a latent-only tab was never attempted again
+    // and sat in the bucket forever.
+    const ghost = { kind: "session" as const, sessionId: "s-ghost", view: "chat" };
+    const bWithLatent: LayoutSnapshot = { ...snap("b"), latent: [ghost] };
+    let live: LayoutSnapshot = snap("a");
+    const { deps, buckets } = harness({
+      capture: vi.fn(async () => live),
+      restore: vi.fn(async (s: LayoutSnapshot) => {
+        // Mirrors the fixed panes.tsx: latent entries are attempted into the
+        // active group and, when they open, are simply on screen.
+        live = {
+          ...s,
+          groups: s.groups.map((group, index) =>
+            index === s.activeGroup ? { ...group, tabs: [...group.tabs, ...s.latent] } : group,
+          ),
+          latent: [],
+        };
+        return { latent: [], degradedFlat: false };
+      }),
+    });
+    buckets.set("B", { snapshot: bWithLatent, baseUpdatedAt: null });
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
+    // Capture cycle: switching away captures the live area, ghost included.
+    await switcher.switchTo("A");
+    const after = buckets.get("B")!.snapshot;
+    expect(after.latent).toEqual([]); // left latent by restoring successfully
+    expect(after.groups[0]?.tabs).toContainEqual(ghost); // ...and it is in the layout proper
+  });
+
+  it("a session record with an unknown view stays latent, never coerced (spec §7)", async () => {
+    // Fix 2, pinned at the switcher: the harness restore mirrors the fixed
+    // panes.tsx contract — an unknown `view` is a newer build's record and is
+    // reported latent rather than opened as chat. The switcher must keep it
+    // in the bucket, opaquely, through the next capture cycle: coercion would
+    // have the next capture rewrite it as view:"chat".
+    const futureTab = { kind: "session" as const, sessionId: "s-1", view: "hologram" };
+    const bSnapshot: LayoutSnapshot = {
+      ...snap("b"),
+      groups: [{ tabs: [...snap("b").groups[0]!.tabs, futureTab], active: 0 }],
+    };
+    const { deps, buckets } = harness({
+      restore: vi.fn(async () => ({ latent: [futureTab], degradedFlat: false })),
+    });
+    buckets.set("B", { snapshot: bSnapshot, baseUpdatedAt: null });
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
+    expect(buckets.get("B")!.snapshot.latent).toEqual([futureTab]);
+    await switcher.switchTo("A"); // the capture cycle must not erase or rewrite it
+    expect(buckets.get("B")!.snapshot.latent).toEqual([futureTab]);
+  });
+
+  it("an empty capture proceeds without saving a bucket", async () => {
+    const { deps, buckets, events } = harness({
+      capture: vi.fn(async () => "empty" as const),
+    });
+    await createLayoutSwitcher(deps, "A").switchTo("B");
+    expect(events).toEqual(["key:B", "close"]); // no capture event, no bucket write
+    expect(buckets.size).toBe(0);
+    expect(deps.applyActiveKey).toHaveBeenCalledWith("B");
+  });
+
+  it("a failed capture aborts the switch before anything is torn down", async () => {
+    // The arrangement was NOT saved, so it must not be destroyed: a failed
+    // capture that proceeded would close every editor with no bucket to
+    // restore them from — indistinguishable-from-empty was the defect.
+    const { deps, buckets } = harness({
+      capture: vi.fn(async () => "failed" as const),
+    });
+    const switcher = createLayoutSwitcher(deps, "A");
+    await switcher.switchTo("B");
+    expect(warnSpy).toHaveBeenCalledWith("[cadre] project switch: capture failed, aborting switch");
+    expect(deps.applyActiveKey).not.toHaveBeenCalled();
+    expect(deps.closeAll).not.toHaveBeenCalled();
+    expect(buckets.size).toBe(0);
+    // The queue is not poisoned: a later switch still runs.
+    vi.mocked(deps.capture).mockResolvedValueOnce(snap("a"));
+    await switcher.switchTo("C");
+    expect(deps.applyActiveKey).toHaveBeenCalledWith("C");
+  });
+
   it("waits for the first fetch before resolving the remote, with the 2s budget", async () => {
     const remote: RemoteLayoutEntry = { snapshot: snap("r"), updatedAt: "T5" };
     let fetched = false; // resolveRemote has nothing until the first fetch settles
