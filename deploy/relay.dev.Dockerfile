@@ -29,11 +29,17 @@ COPY packages/relay/package.json packages/relay/
 # packages/relay/web is a lockfile importer; --frozen-lockfile requires its manifest.
 COPY packages/relay/web/package.json packages/relay/web/
 
+# The schema is copied *before* the install: `packages/relay` carries a
+# `postinstall: prisma generate`, so the install itself needs the schema on disk.
+# Copying it afterwards is what broke the production image between #26 and #42.
+COPY packages/relay/prisma packages/relay/prisma
+
 RUN pnpm install --frozen-lockfile --filter cadre-relay...
 
 # The generated Prisma client lands in node_modules, so it belongs to the image.
 # A schema change therefore needs a rebuild (it is a dependency of the client).
-COPY packages/relay/prisma packages/relay/prisma
+# Re-run explicitly: the postinstall above is a pnpm implementation detail, not a
+# guarantee, and this line is what the comment's contract rests on.
 RUN pnpm --filter cadre-relay exec prisma generate
 
 # No empty-directory workaround for WEB_ROOT any more: buildApp skips the static routes
