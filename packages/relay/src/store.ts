@@ -553,7 +553,12 @@ export class InMemoryRelayStore implements RelayStore {
 
   private readonly users = new Map<string, UserRow>();
   private readonly machines = new Map<string, MachineRow>();
-  /** F1: writer leases, kept beside the machine rows so MachineRow stays a routing shape. */
+  /**
+   * F1 writer leases — the in-memory `MachineFence` table (go-services-migration
+   * architecture §5, §10.1.2). Keyed by machine id, and sparse in the same way the table
+   * is: a machine gets an entry when something first claims or refuses a lease for it, and
+   * until then reads as the unclaimed fence.
+   */
   private readonly fences = new Map<string, MachineFenceRow>();
   private readonly invites = new Map<string, InviteRow>();
   private readonly sessions = new Map<string, RegistrySession>();
@@ -727,19 +732,25 @@ export class InMemoryRelayStore implements RelayStore {
     machine.lastSeenAt = lastSeenAt;
   }
 
+  /**
+   * Reads the fence for a machine without creating one, mirroring the table: null when no
+   * such machine, and the unclaimed defaults when the machine exists but nothing has
+   * claimed its lease. Callers that write use {@link upsertFenceRow}.
+   */
   private fenceRow(machineId: string): MachineFenceRow | null {
     if (!this.machines.has(machineId)) return null;
-    let fence = this.fences.get(machineId);
-    if (fence === undefined) {
-      fence = { machineId, fenceEpoch: 0, conflictCount: 0 };
-      this.fences.set(machineId, fence);
-    }
+    return this.fences.get(machineId) ?? { machineId, fenceEpoch: 0, conflictCount: 0 };
+  }
+
+  private upsertFenceRow(fence: MachineFenceRow): MachineFenceRow {
+    this.fences.set(fence.machineId, fence);
     return fence;
   }
 
   async claimMachineFence(input: { machineId: string; fenceEpoch: number; writerId: string; now: number }): Promise<MachineFenceClaim | null> {
-    const fence = this.fenceRow(input.machineId);
-    if (fence === null) return null;
+    const current = this.fenceRow(input.machineId);
+    if (current === null) return null;
+    const fence = this.upsertFenceRow(current);
     const outcome = decideFenceClaim(fence, input);
     if (outcome === "fenced") {
       fence.conflictCount += 1;
@@ -765,8 +776,9 @@ export class InMemoryRelayStore implements RelayStore {
   }
 
   async recordMachineFenceConflict(machineId: string, now: number): Promise<MachineFenceRow | null> {
-    const fence = this.fenceRow(machineId);
-    if (fence === null) return null;
+    const current = this.fenceRow(machineId);
+    if (current === null) return null;
+    const fence = this.upsertFenceRow(current);
     fence.conflictCount += 1;
     fence.conflictAt = now;
     return { ...fence };

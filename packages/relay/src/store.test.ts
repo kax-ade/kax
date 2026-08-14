@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant } from "@cadre/protocol";
@@ -994,6 +995,41 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(collision).toMatchObject({ outcome: "fenced", fence: { fenceEpoch: 2, writerId: "w-a", conflictCount: 1 } });
     });
 
+    // F2 (go-services-migration architecture §10.1.2): the lease lives in its own row now,
+    // and a machine acquires one lazily. Every path therefore has to treat "no fence row"
+    // as the unclaimed fence the pre-split column defaults described.
+    it("treats a machine with no fence row as one holding the default fence", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      // Nothing has claimed or refused anything for this machine, so no fence row exists.
+      expect(await store.getMachineFence(machine.id)).toEqual({
+        machineId: machine.id, fenceEpoch: 0, conflictCount: 0,
+      });
+      // A conflict recorded before any claim still lands, and starts the count at 1.
+      expect(await store.recordMachineFenceConflict(machine.id, 700)).toEqual({
+        machineId: machine.id, fenceEpoch: 0, conflictCount: 1, conflictAt: 700,
+      });
+
+      // ...and a first claim on a fence-row-less machine takes the lease outright, rather
+      // than being fenced by a phantom holder.
+      const other = await makeMachine(store, "pk-fence-lazy");
+      const claim = await store.claimMachineFence({ machineId: other.id, fenceEpoch: 1, writerId: "w-first", now: 800 });
+      expect(claim).toMatchObject({ outcome: "claimed", fence: { fenceEpoch: 1, writerId: "w-first", claimedAt: 800 } });
+      expect(claim!.supersededWriterId).toBeUndefined();
+    });
+
+    // Epoch 0 is the sentinel `decideFenceClaim` reads as "nobody holds this", so a daemon
+    // whose counter file is still at 0 must be admitted, not fenced by its own absence.
+    it("admits an epoch-0 first claim on a machine with no fence row", async () => {
+      const store = await makeStore();
+      const machine = await makeMachine(store);
+      const claim = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 0, writerId: "w-zero", now: 900 });
+      expect(claim).toMatchObject({ outcome: "claimed", fence: { fenceEpoch: 0, writerId: "w-zero", claimedAt: 900 } });
+      // The row now names a holder, so a second process at the same epoch is fenced.
+      const rival = await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 0, writerId: "w-other", now: 950 });
+      expect(rival).toMatchObject({ outcome: "fenced", fence: { fenceEpoch: 0, writerId: "w-zero", conflictCount: 1 } });
+    });
+
     it("records a conflict raised by a rejected HTTP write", async () => {
       const store = await makeStore();
       const machine = await makeMachine(store);
@@ -1055,6 +1091,117 @@ const DB_URL = process.env.DATABASE_URL;
     await prisma.$executeRawUnsafe(`TRUNCATE TABLE "OrgRecoveryShare", "RecoveryShare", "ArchiveKeyWrap", "ArchiveChunk", "SessionArchive", "DeviceAuthRequest", "AuthKey", "WorkspaceInvite", "WorkspaceProjectMember", "WorkspaceProject", "WorkspaceMember", "Workspace", "RefreshToken", "EmailVerification", "UserRecoveryWrap", "Device", "User" RESTART IDENTITY CASCADE;`);
   });
   runStoreSuite(async () => new PrismaRelayStore(prisma));
+
+  /**
+   * F2 (go-services-migration architecture §5, §10.1.2): `Machine` was split into identity
+   * and `MachineFence`. These cases need a real database — the first replays the migration's
+   * own backfill statement, and the second needs genuine concurrent transactions, which the
+   * in-memory store cannot have.
+   */
+  describe("machine writer lease split (F2)", () => {
+    const machineFor = async (store: PrismaRelayStore, key: string) => {
+      const owner = await store.createUserWithPassword({ email: `${key}@e.co`, passwordHash: "h", displayName: "O" });
+      return await store.createMachine(key, "box", owner.id);
+    };
+
+    /** The migration's backfill, read from the migration itself rather than restated here. */
+    const backfillStatement = (): string => {
+      const sql = readFileSync(
+        new URL("../prisma/migrations/20260815090000_f2_machine_fence_split/migration.sql", import.meta.url),
+        "utf8",
+      );
+      const start = sql.indexOf("INSERT INTO \"MachineFence\"");
+      const end = sql.indexOf(";", start);
+      if (start === -1 || end === -1) throw new Error("backfill statement not found in the F2 migration");
+      return sql.slice(start, end);
+    };
+
+    it("backfills a pre-split lease so no machine loses the one it holds", async () => {
+      const store = new PrismaRelayStore(prisma);
+      const held = await machineFor(store, "pk-backfill-held");
+      const never = await machineFor(store, "pk-backfill-never");
+      // Reproduce the pre-split state: the lease lives only in Machine's columns, and the
+      // new table has no row for either machine.
+      await prisma.$executeRawUnsafe(`DELETE FROM "MachineFence" WHERE "machineId" IN ($1, $2)`, held.id, never.id);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "Machine" SET "fenceEpoch" = 9, "fenceWriterId" = 'w-legacy', "fenceClaimedAt" = to_timestamp(1500) AT TIME ZONE 'UTC', "fenceConflictCount" = 4, "fenceConflictAt" = to_timestamp(1600) AT TIME ZONE 'UTC' WHERE "id" = $1`,
+        held.id,
+      );
+
+      await prisma.$executeRawUnsafe(backfillStatement());
+
+      // The holder keeps every field of its lease, so the writer that held it before the
+      // deploy still holds it after.
+      expect(await store.getMachineFence(held.id)).toEqual({
+        machineId: held.id, fenceEpoch: 9, writerId: "w-legacy", claimedAt: 1500_000, conflictCount: 4, conflictAt: 1600_000,
+      });
+      // A machine that never claimed lands on the unclaimed fence — the same answer it gave
+      // before the split, and the same one a missing row gives.
+      expect(await store.getMachineFence(never.id)).toEqual({
+        machineId: never.id, fenceEpoch: 0, conflictCount: 0,
+      });
+      // The superseded writer stays superseded: its old epoch is still fenced afterwards.
+      expect(await store.claimMachineFence({ machineId: held.id, fenceEpoch: 8, writerId: "w-stale", now: 1700 }))
+        .toMatchObject({ outcome: "fenced", fence: { fenceEpoch: 9, writerId: "w-legacy", conflictCount: 5 } });
+    });
+
+    it("is idempotent and never overwrites a lease claimed after the backfill", async () => {
+      const store = new PrismaRelayStore(prisma);
+      const machine = await machineFor(store, "pk-backfill-twice");
+      await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 3, writerId: "w-new", now: 100 });
+      // Machine's columns still hold the pre-split defaults (nothing writes them any more),
+      // so a re-run of the backfill must not drag the lease back to epoch 0.
+      await prisma.$executeRawUnsafe(backfillStatement());
+      expect(await store.getMachineFence(machine.id)).toMatchObject({ fenceEpoch: 3, writerId: "w-new" });
+    });
+
+    /**
+     * The claim is a compare-and-set across two tables now, and Serializable is what makes
+     * it one. Racing writers must not both read the old mark and both conclude they took
+     * the lease. Weakening the transaction (dropping the isolation level, or splitting the
+     * read from the write) makes this case report two winners.
+     */
+    const raceClaims = async (
+      store: PrismaRelayStore,
+      machineId: string,
+      epoch: number,
+      writers: string[],
+    ) => {
+      const results = await Promise.allSettled(
+        writers.map((writerId) => store.claimMachineFence({ machineId, fenceEpoch: epoch, writerId, now: 1000 })),
+      );
+      const winners = results.flatMap((r, i) =>
+        r.status === "fulfilled" && r.value?.outcome === "claimed" ? [writers[i]!] : []);
+      return { winners, results };
+    };
+
+    it("admits exactly one of several writers racing a first claim", async () => {
+      const store = new PrismaRelayStore(prisma);
+      // Repeated: a race that happens to serialize cleanly proves nothing, so several
+      // machines are raced and every one of them must have a single winner.
+      for (let round = 0; round < 4; round += 1) {
+        const machine = await machineFor(store, `pk-race-first-${round}`);
+        const { winners } = await raceClaims(store, machine.id, 1, ["w-1", "w-2", "w-3", "w-4"]);
+        expect(winners).toHaveLength(1);
+        // Whoever won is the writer on record; nobody overwrote them on the way out.
+        expect((await store.getMachineFence(machine.id))!.writerId).toBe(winners[0]);
+      }
+    });
+
+    it("admits exactly one of several writers racing an existing lease", async () => {
+      const store = new PrismaRelayStore(prisma);
+      for (let round = 0; round < 4; round += 1) {
+        const machine = await machineFor(store, `pk-race-held-${round}`);
+        // The post-backfill shape: a fence row already exists, held by an older epoch.
+        await store.claimMachineFence({ machineId: machine.id, fenceEpoch: 1, writerId: "w-old", now: 100 });
+        const { winners } = await raceClaims(store, machine.id, 2, ["w-a", "w-b", "w-c", "w-d"]);
+        expect(winners).toHaveLength(1);
+        const fence = (await store.getMachineFence(machine.id))!;
+        expect(fence.writerId).toBe(winners[0]);
+        expect(fence.fenceEpoch).toBe(2);
+      }
+    });
+  });
 });
 
 describe("InMemoryRelayStore", () => {
