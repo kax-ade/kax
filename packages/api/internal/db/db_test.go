@@ -289,6 +289,48 @@ func TestRedactErrorTerminatesOnRepeatedKeywordParameters(t *testing.T) {
 	}
 }
 
+// libpq's keyword/value syntax is more permissive than the one spelling pgx composes, and the
+// scanner has to cover what it will actually be handed rather than what it expects.
+//
+// Both of these were found in review after the first fix: whitespace is legal around the `=`,
+// so `password = secret` matched nothing at all; and a backslash escapes the next character in
+// an unquoted value, so `password=one\ two` ended the scan at a space that was part of the
+// password.
+func TestRedactErrorRemovesAwkwardlySpelledKeywordPasswords(t *testing.T) {
+	for _, tc := range []struct{ name, message string }{
+		{"space before the equals", `connection failed: host=db password =` + secretPassword},
+		{"space after the equals", `connection failed: host=db password= ` + secretPassword},
+		{"spaces both sides", `connection failed: host=db password = ` + secretPassword + ` dbname=cadre`},
+		{"tab", "connection failed: host=db password\t=\t" + secretPassword},
+		// A backslash escapes the next character, so everything after it is still the password.
+		{"escaped space in an unquoted value",
+			`connection failed: host=db password=one\ ` + secretPassword + ` dbname=cadre`},
+		{"escaped backslash then more password",
+			`connection failed: host=db password=one\\` + secretPassword + ` dbname=cadre`},
+		{"spaced and quoted", `connection failed: host=db password = '` + secretPassword + ` two'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- redactError(errors.New(tc.message), "").Error() }()
+			select {
+			case redacted := <-done:
+				if strings.Contains(redacted, secretPassword) {
+					t.Errorf("a password survived redaction:\n%s", redacted)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("redaction did not terminate")
+			}
+		})
+	}
+
+	// The other direction: prose containing the word must not swallow the diagnostic, because
+	// over-redaction that eats the message is its own failure.
+	kept := redactCredentials("the password is wrong for host=db.internal")
+	if !strings.Contains(kept, "db.internal") {
+		t.Errorf("redaction ate an ordinary sentence:\n%s", kept)
+	}
+}
+
 // libpq permits a single-quoted value, which is how a password containing a space is spelled.
 // The scan stopped at the quote -- a URL terminator -- so `password='secret value'` had the
 // placeholder inserted *before* the quote and left the secret in the message.
@@ -360,4 +402,41 @@ func TestOpenRefusesAnUnsafeSchemaIdentifier(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The scanner runs over arbitrary error text, so it is fuzzed rather than only exampled.
+//
+// `go test` runs the seed corpus on every run, which is what makes this a regression test as
+// well as a fuzz target; `go test -fuzz=Fuzz ./internal/db/` explores beyond it.
+//
+// The seed with the stray `\xd4` is not decoration. It is the input that found a **panic**: the
+// scanner lower-cased with `strings.ToLower`, which turns each invalid UTF-8 byte into a
+// three-byte U+FFFD, so the lowered copy was longer than the original and every index taken from
+// it sliced out of range. A crash on the path that exists to keep a password out of a log.
+func FuzzRedactCredentials(f *testing.F) {
+	for _, seed := range []string{
+		"",
+		"password=x",
+		"password = 'a b'",
+		`password=a\`,
+		"password='",
+		"sslpassword=&",
+		"passfile= \t",
+		"password==",
+		"PASSWORD = X password=y",
+		"postgres://u:p@h/d?password=q",
+		"\xd4pAssfile=",
+		"host=\xff password=\xfe secret",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, message string) {
+		redacted := redactCredentials(message)
+		// The one invariant that holds for every input: a message with no parameter and no URL
+		// in it is returned unchanged, so redaction cannot corrupt an ordinary error.
+		if !strings.Contains(message, "://") && !strings.ContainsAny(message, "=") &&
+			redacted != message {
+			t.Errorf("an ordinary message was rewritten:\n%q ->\n%q", message, redacted)
+		}
+	})
 }

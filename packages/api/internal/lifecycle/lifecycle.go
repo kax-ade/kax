@@ -104,6 +104,7 @@ package lifecycle
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -291,18 +292,45 @@ func (s SeqRef) MarshalJSON() ([]byte, error) {
 }
 
 func (s *SeqRef) UnmarshalJSON(data []byte) error {
-	text := string(data)
-	if text == "null" {
+	if string(data) == "null" {
+		// The JSON convention: null leaves the field as it was. Reached only from a hand-written
+		// row, since this package never writes a null here and omits the field instead.
 		return nil
 	}
-	// Both spellings, deliberately -- see the type doc. `strconv` is stricter than JSON about
-	// what a number may look like, so a float spelling ("1e3") is refused rather than truncated.
-	if len(text) >= 2 && text[0] == '"' && text[len(text)-1] == '"' {
-		text = text[1 : len(text)-1]
+	// Both spellings, deliberately -- see the type doc. The string form is decoded by
+	// encoding/json rather than by trimming quote bytes, which an earlier version did: that
+	// rejected an escaped spelling like "42" instead of reading it as 42, and a
+	// decoder that refuses valid JSON is a consumer that cannot read its own stream.
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		return s.parse(text, data)
 	}
+	// Not a string, so it is the older numeric spelling. Decoded as an integer, which rejects a
+	// float form ("1e3") rather than truncating it.
+	var number int64
+	if err := json.Unmarshal(data, &number); err != nil {
+		return fmt.Errorf("lifecycle: %s is not a sequence reference: %w", data, err)
+	}
+	return s.assign(number, data)
+}
+
+func (s *SeqRef) parse(text string, raw []byte) error {
 	value, err := strconv.ParseInt(text, 10, 64)
 	if err != nil {
-		return fmt.Errorf("lifecycle: %s is not a sequence reference: %w", data, err)
+		return fmt.Errorf("lifecycle: %s is not a sequence reference: %w", raw, err)
+	}
+	return s.assign(value, raw)
+}
+
+// assign refuses a negative reference rather than storing it.
+//
+// `seq` is a BIGSERIAL starting at 1, so a negative value cannot name any announcement. Reading
+// it as-is would hand a consumer a link that silently matches nothing; this package's stance on
+// an undecodable detail is already to report rather than drop, because a row shaped like this
+// was written by something other than internal/lifecycle and that is worth knowing.
+func (s *SeqRef) assign(value int64, raw []byte) error {
+	if value < 0 {
+		return fmt.Errorf("lifecycle: %s is not a sequence reference: seq starts at 1", raw)
 	}
 	*s = SeqRef(value)
 	return nil
@@ -570,17 +598,27 @@ func (v ReapVerdict) OK() bool { return v == ReapAllowed }
 
 // Deletion is the caller's report of the hard delete it performed, in the same transaction.
 //
-// A named type rather than a bare int64 so the argument cannot be transposed with anything else
-// at a call site, and so the only convenient way to build one is from a `sql.Result` the caller
-// actually got back (DeletedRows). A caller can still write `Deletion{Rows: 1}` -- Go has no way
-// to prevent that -- but it has to write it deliberately, which is the difference between a
-// contract and an accident.
+// The count is **unexported**, so outside this package a Deletion can only come from
+// DeletedRows and therefore only from a `sql.Result` the database actually returned. That is as
+// far as a type can go here: `Deletion{Rows: 1}` was constructible by anyone until the field
+// was hidden, which made the whole contract a comment.
+//
+// What it still cannot prove, stated plainly rather than left to be discovered: that the row
+// deleted was *this* subject's. A caller can hand over the result of a statement that deleted
+// something else, and this package cannot check, because checking means reading `public` --
+// which it must not do. The gate went from "assumes a delete happened" to "requires the caller
+// to have measured one", and the remaining gap closes only when this service owns the identity
+// tables and performs the deletion itself.
 type Deletion struct {
-	// Rows is what the caller's `DELETE` reported through sql.Result.RowsAffected. Exactly one
+	// rows is what the caller's `DELETE` reported through sql.Result.RowsAffected. Exactly one
 	// is admissible: the subject names one resource, so zero means the delete did not happen and
 	// more than one means it took something the announcement never named.
-	Rows int64
+	rows int64
 }
+
+// Rows is what the caller's DELETE affected, for logging and for a caller that wants to branch
+// before calling Reap.
+func (d Deletion) Rows() int64 { return d.rows }
 
 // DeletedRows reads a `DELETE`'s affected-row count for Reap.
 //
@@ -599,7 +637,7 @@ func DeletedRows(result sql.Result) (Deletion, error) {
 	if err != nil {
 		return Deletion{}, fmt.Errorf("lifecycle: cannot read how many rows the delete affected: %w", err)
 	}
-	return Deletion{Rows: affected}, nil
+	return Deletion{rows: affected}, nil
 }
 
 // DecideReap answers whether a hard delete may proceed, and if not, why and who is missing.
@@ -630,7 +668,7 @@ func DecideReap(state TombstoneState, required []string, confirmations []Confirm
 	if len(required) == 0 {
 		return ReapNoConfirmersRequired, nil
 	}
-	if deleted.Rows != 1 {
+	if deleted.rows != 1 {
 		return ReapDeletionUnproven, nil
 	}
 
@@ -692,7 +730,7 @@ func (r *ReapRefusal) Error() string {
 	switch {
 	case r.Verdict == ReapDeletionUnproven:
 		return fmt.Sprintf("%s (the caller's DELETE affected %d rows; exactly 1 is required, "+
-			"since `resource.reaped` tells every consumer the row is gone)", base, r.Deleted.Rows)
+			"since `resource.reaped` tells every consumer the row is gone)", base, r.Deleted.rows)
 	case len(r.Missing) > 0:
 		return base + " (waiting on " + strings.Join(r.Missing, ", ") + ")"
 	}

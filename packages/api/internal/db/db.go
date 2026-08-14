@@ -323,6 +323,12 @@ func redactError(err error, dsn string) error {
 // this shape explicitly.
 var passwordParams = []string{"password=", "sslpassword=", "passfile="}
 
+// passwordKeywords are the same names as they appear in a libpq keyword/value string, where the
+// `=` may be surrounded by whitespace. Kept separate from passwordParams because the URL form
+// above has no such latitude: matching a bare name inside a URL would redact a host called
+// `passwordless.internal`.
+var passwordKeywords = []string{"password", "sslpassword", "passfile"}
+
 // redactCredentials replaces every URL in a string that carries a credential.
 //
 // The unit of replacement is the whole URL token -- scheme through query string -- not just the
@@ -418,24 +424,23 @@ func carriesCredential(token string) bool {
 // composes; libpq's tolerance of `password = x` is deliberately not matched, because widening
 // the match to a bare name would redact any prose containing the word.
 func scrubKeywordPasswords(fragment string) string {
-	lowered := strings.ToLower(fragment)
+	lowered := asciiLower(fragment)
 	var out strings.Builder
 	offset := 0
 	for offset < len(fragment) {
-		at, param := -1, ""
-		for _, candidate := range passwordParams {
-			found := strings.Index(lowered[offset:], candidate)
+		valueStart := -1
+		for _, keyword := range passwordKeywords {
+			found := indexAssignment(lowered, offset, keyword)
 			if found < 0 {
 				continue
 			}
-			if at < 0 || offset+found < at {
-				at, param = offset+found, candidate
+			if valueStart < 0 || found < valueStart {
+				valueStart = found
 			}
 		}
-		if at < 0 {
+		if valueStart < 0 {
 			break
 		}
-		valueStart := at + len(param)
 		out.WriteString(fragment[offset:valueStart])
 		out.WriteString(redactPlaceholder)
 		offset = endOfKeywordValue(fragment, valueStart)
@@ -448,22 +453,83 @@ func scrubKeywordPasswords(fragment string) string {
 	return out.String()
 }
 
+// indexAssignment finds `keyword`, optional whitespace, `=`, optional whitespace at or after
+// `from`, and returns where the value begins. -1 if there is no such assignment.
+//
+// The whitespace is why this is not a `strings.Index` of `keyword+"="`. libpq accepts
+// `password = secret`, and the first version of this scanner matched only the spelling pgx
+// composes, so a spaced one passed through untouched with the password in it. Found in review.
+//
+// Requiring the `=` is what keeps prose intact: "the password is wrong" does not match, so an
+// error message that merely mentions the word is still readable.
+func indexAssignment(lowered string, from int, keyword string) int {
+	for search := from; search < len(lowered); {
+		found := strings.Index(lowered[search:], keyword)
+		if found < 0 {
+			return -1
+		}
+		at := search + found
+		i := skipSpaces(lowered, at+len(keyword))
+		if i < len(lowered) && lowered[i] == '=' {
+			return skipSpaces(lowered, i+1)
+		}
+		// Not an assignment: resume after the name, which is what makes this terminate.
+		search = at + len(keyword)
+	}
+	return -1
+}
+
+// asciiLower folds A-Z byte by byte, so the result is **the same length** as its input and an
+// index into one is an index into the other.
+//
+// `strings.ToLower` is not usable here and the difference is a crash, not a nicety: it decodes
+// UTF-8, and every invalid byte becomes U+FFFD, which is three bytes. An error message carrying
+// one stray byte -- a driver quoting bytes from a network, a filename in the wrong encoding --
+// therefore produced a lowered copy *longer* than the original, and every index taken from it
+// then sliced the original out of range. That is a panic on the path whose entire job is to keep
+// a startup or health error from leaking a password, so it turned a redaction into a crash.
+// Found by fuzzing this function; the seed corpus in db_test.go keeps the case.
+//
+// Folding only ASCII is correct for what is matched: the parameter names are ASCII, and a
+// non-ASCII byte cannot be part of one.
+func asciiLower(s string) string {
+	folded := []byte(s)
+	for i, b := range folded {
+		if b >= 'A' && b <= 'Z' {
+			folded[i] = b + ('a' - 'A')
+		}
+	}
+	return string(folded)
+}
+
+func skipSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i
+}
+
 // endOfKeywordValue returns the index just past the value starting at `start`.
 //
-// The quoted case is the one that leaked. libpq spells a value containing spaces
-// `password='secret value'`, and the unquoted scan below stops at `'` because a quote
-// terminates a URL token -- so the placeholder was inserted *before* the opening quote and the
-// secret stayed in the message. A quoted value is therefore consumed whole, honouring libpq's
-// backslash escape so `password='a\'b'` does not end early.
+// Two libpq spellings the first version got wrong, both found in review:
+//
+//   - A **single-quoted** value is how a password containing a space is written. The unquoted
+//     scan below stops at `'` because a quote terminates a URL token, so `password='secret
+//     value'` had the placeholder inserted before the opening quote and kept the secret. A
+//     quoted value is therefore consumed whole.
+//   - A **backslash** escapes the next character in either form, so `password=one\ two` is one
+//     value containing a space. Stopping at that space left `two` -- part of the password -- in
+//     the message.
 func endOfKeywordValue(fragment string, start int) int {
+	const quote, escape = '\'', '\\'
 	i := start
-	if i < len(fragment) && fragment[i] == '\'' {
+	if i < len(fragment) && fragment[i] == quote {
 		for i++; i < len(fragment); i++ {
-			if fragment[i] == '\\' {
+			if fragment[i] == escape {
 				i++ // skip the escaped byte, whatever it is
 				continue
 			}
-			if fragment[i] == '\'' {
+			if fragment[i] == quote {
 				return i + 1
 			}
 		}
@@ -471,8 +537,19 @@ func endOfKeywordValue(fragment string, start int) int {
 		// rather than leaving a tail that may be the secret.
 		return len(fragment)
 	}
-	for i < len(fragment) && !isURLTerminator(fragment[i]) && fragment[i] != '&' {
+	for i < len(fragment) {
+		if fragment[i] == escape {
+			i += 2 // the escaped byte is part of the value even if it is a space
+			continue
+		}
+		if isURLTerminator(fragment[i]) || fragment[i] == '&' {
+			break
+		}
 		i++
+	}
+	if i > len(fragment) {
+		// A trailing backslash escaping nothing.
+		return len(fragment)
 	}
 	return i
 }
