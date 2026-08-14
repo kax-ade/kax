@@ -42,6 +42,41 @@ const FIELDS: Record<string, unknown[]> = {
   archiveRetentionDays: [0, 30, undefined],
 };
 
+/**
+ * The antecedent and consequent of each spliced `if`/`then` rule, so the fuzz can prove it
+ * exercised the rule rather than merely exercising the schema.
+ *
+ * `accepted > 0` is not enough. It shows the base schema is inhabitable, not that any input
+ * ever reached the `if`. A table that only ever produced `scope: "machine"` would leave
+ * RelayFrame's rule completely untested while every count looked healthy — the same class of
+ * false coverage as the vacuous-agreement bug that `accepted` was added to catch, one level
+ * further in.
+ */
+const RULES: Record<string, { fires: (i: Record<string, unknown>) => boolean; holds: (i: Record<string, unknown>) => boolean }> = {
+  // src/binary.ts:74 — a shell.* frame may not carry sessionId.
+  BinaryFrameHeader: {
+    fires: (i) => typeof i["type"] === "string" && (i["type"] as string).startsWith("shell."),
+    holds: (i) => !("sessionId" in i),
+  },
+  // src/events.ts:192 — (kind === "process") === (pid !== undefined).
+  SessionOccupant: {
+    fires: (i) => i["kind"] === "process",
+    holds: (i) => "pid" in i,
+  },
+  // src/relay.ts:287 — scope === "session" requires sessionId.
+  RelayFrame: {
+    fires: (i) => i["scope"] === "session",
+    holds: (i) => "sessionId" in i,
+  },
+  // src/relay.ts:883 — org-key requires a non-blank orgRecoveryPublicKey.
+  WorkspaceArchiveSettingsRequest: {
+    fires: (i) => i["recoveryMode"] === "org-key",
+    holds: (i) => typeof i["orgRecoveryPublicKey"] === "string" && i["orgRecoveryPublicKey"].trim() !== "",
+  },
+};
+
+type Witnesses = { antecedentFalse: number; consequentHeld: number; consequentViolated: number };
+
 describe("differential fuzz: artifact vs zod", () => {
   it("agrees on 20000 structured inputs", async () => {
     const schemas = await collectSchemas();
@@ -59,6 +94,7 @@ describe("differential fuzz: artifact vs zod", () => {
     // actually accepts, so a target whose required fields the table can never satisfy
     // fails here instead of reporting a clean run it never earned.
     const accepted: Record<string, number> = {};
+    const witnesses: Record<string, Witnesses> = {};
 
     for (const name of TARGETS) {
       const schema = (
@@ -68,12 +104,18 @@ describe("differential fuzz: artifact vs zod", () => {
         ([shape, ajv]) => [shape, validatorFor(ajv, name)] as const,
       );
       accepted[name] = 0;
+      witnesses[name] = { antecedentFalse: 0, consequentHeld: 0, consequentViolated: 0 };
+      const rule = RULES[name]!;
       for (let i = 0; i < PER_TARGET; i += 1) {
         const input: Record<string, unknown> = {};
         for (const [field, values] of Object.entries(FIELDS)) {
           const picked = values[Math.floor(random() * values.length)];
           if (picked !== undefined) input[field] = picked;
         }
+        const w = witnesses[name]!;
+        if (!rule.fires(input)) w.antecedentFalse += 1;
+        else if (rule.holds(input)) w.consequentHeld += 1;
+        else w.consequentViolated += 1;
         const byZod = schema.safeParse(input).success;
         if (byZod) accepted[name] += 1;
         for (const [shape, validate] of validators) {
@@ -86,5 +128,16 @@ describe("differential fuzz: artifact vs zod", () => {
     }
     expect(divergences).toEqual([]);
     for (const name of TARGETS) expect(accepted[name], `${name} accepted nothing`).toBeGreaterThan(0);
+
+    // Each rule must have been reached from all three directions, or the run says nothing
+    // about it: the `if` never taken, taken with the consequent satisfied, and taken with it
+    // violated. The third is the one that actually distinguishes an artifact carrying the
+    // rule from one that dropped it.
+    for (const name of TARGETS) {
+      const w = witnesses[name]!;
+      expect(w.antecedentFalse, `${name}: no input left the rule's antecedent false`).toBeGreaterThan(0);
+      expect(w.consequentHeld, `${name}: no input satisfied the rule`).toBeGreaterThan(0);
+      expect(w.consequentViolated, `${name}: no input VIOLATED the rule, so this target cannot tell a spliced artifact from an unspliced one`).toBeGreaterThan(0);
+    }
   }, 60_000);
 });
