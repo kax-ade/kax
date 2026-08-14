@@ -338,10 +338,11 @@ func TestLoadRejectsUnsafeSchemaNames(t *testing.T) {
 	for _, name := range []string{
 		`api; DROP TABLE "User"`,
 		`api"`,
-		"api-two",    // a dash would need quoting
-		"API",        // Postgres folds unquoted identifiers to lower case
-		"2api",       // may not start with a digit
-		"pg_catalog", // reserved by Postgres
+		"api-two",            // a dash would need quoting
+		"API",                // Postgres folds unquoted identifiers to lower case
+		"2api",               // may not start with a digit
+		"pg_catalog",         // reserved by Postgres
+		"information_schema", // a standard schema Postgres already owns
 		"api schema",
 		strings.Repeat("a", MaxSchemaNameLength+1),
 	} {
@@ -378,6 +379,14 @@ func TestLoadRejectsUnusableDatabaseURLs(t *testing.T) {
 		{"no host", "postgresql:///cadre"},
 		{"no database", "postgresql://cadre:pw@localhost:5432"},
 		{"no database with slash", "postgresql://cadre:pw@localhost:5432/"},
+		// Correctly shaped and still unusable. These pass every coarse check here and fail in
+		// the driver, which used to make them a *second* startup failure after this function had
+		// already reported the configuration valid -- exactly what the collect-every-problem
+		// contract at the top of this package exists to prevent. An operator fixing a fresh .env
+		// gets one restart per typo again.
+		{"invalid sslmode", "postgresql://cadre:pw@localhost:5432/cadre?sslmode=bogus"},
+		{"invalid connect_timeout", "postgresql://cadre:pw@localhost:5432/cadre?connect_timeout=soon"},
+		{"invalid target_session_attrs", "postgresql://cadre:pw@localhost:5432/cadre?target_session_attrs=maybe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := minimalEnv()
@@ -386,6 +395,28 @@ func TestLoadRejectsUnusableDatabaseURLs(t *testing.T) {
 				t.Errorf("accepted DATABASE_URL %q", tc.dsn)
 			}
 		})
+	}
+}
+
+// A DSN the driver rejects must be reported without the driver's own words.
+//
+// pgx quotes the connection string it could not parse, so wrapping its error would put the
+// password in the startup log -- the defect spec 2a shipped. The message here is therefore
+// fixed text rather than a redaction of pgx's, because a redaction is a filter that can be
+// wrong and this one would be applied to a message the driver is free to reword.
+func TestLoadDoesNotRepeatTheDriversParseError(t *testing.T) {
+	const password = "sup3rs3cr3t-pgpassword"
+	env := minimalEnv()
+	env[EnvDatabaseURL] = "postgresql://cadre:" + password + "@localhost:5432/cadre?sslmode=bogus"
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("accepted a DSN the driver cannot parse")
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Errorf("the password appears in the configuration error: %v", err)
+	}
+	if strings.Contains(err.Error(), "sslmode=bogus") {
+		t.Errorf("the driver's own text was repeated, which is how the DSN gets into a log: %v", err)
 	}
 }
 

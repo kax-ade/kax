@@ -33,6 +33,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
 // Pool sizing. Deliberately small and explicit, because `database/sql`'s defaults are the
@@ -60,31 +62,12 @@ const (
 	DefaultConnectTimeout = 5 * time.Second
 )
 
-// reservedSchema is Prisma's schema, duplicated from internal/config rather than imported so
-// that internal/db does not depend on the configuration package for a validity check it must
-// perform on every Config it is handed, however that Config was built.
-const reservedSchema = "public"
-
-// validateSchemaIdentifier restricts the schema to an identifier needing no quoting, matching
-// internal/config.validateSchemaName. Duplicated for the reason given at its call site: the
-// value is interpolated into DDL, and Config can be built without going through config.Load.
-func validateSchemaIdentifier(name string) error {
-	if len(name) > 63 {
-		return fmt.Errorf("is %d characters; Postgres truncates identifiers at 63", len(name))
-	}
-	if strings.HasPrefix(name, "pg_") {
-		return errors.New(`starts with "pg_", which Postgres reserves`)
-	}
-	for i, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r == '_':
-		case r >= '0' && r <= '9' && i > 0:
-		default:
-			return fmt.Errorf("contains %q; use lower-case letters, digits and underscores", r)
-		}
-	}
-	return nil
-}
+// The schema rule lives in internal/schema. It was a near-copy of internal/config's here, on
+// the argument that internal/db must not depend on the configuration package for a check it
+// performs on every Config it is handed however that Config was built -- which is right about
+// the dependency and wrong about the duplication: a leaf package with the rule in it satisfies
+// both. The two copies had already drifted in their error wording, and a third and fourth copy
+// (the store constructors) had drifted in substance.
 
 // Config is what Open needs. Zero values for the pool fields take the defaults above.
 type Config struct {
@@ -146,19 +129,11 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 	// earlier version checked only for the empty string, which left `Config{Schema: "public"}`
 	// accepted: EnsureSchema and goose would then deliberately operate in Prisma's schema,
 	// creating exactly the drift the whole design exists to avoid. Caught in review.
-	if cfg.Schema == "" {
-		return nil, errors.New("db.Open: Config.Schema is required; without it migrations would " +
-			"land in whatever the server's default search_path is, which is `public`")
-	}
-	if cfg.Schema == reservedSchema {
-		return nil, fmt.Errorf("db.Open: Config.Schema must not be %q -- that is the schema "+
-			"Prisma manages, and objects created there are Prisma drift", reservedSchema)
-	}
-	if err := validateSchemaIdentifier(cfg.Schema); err != nil {
+	if err := schema.Validate(cfg.Schema); err != nil {
 		// The schema name is interpolated into DDL below, because an identifier cannot be a
 		// bind parameter. This is the injection defence, so it is enforced at the point of use
 		// and not only at the point of configuration.
-		return nil, fmt.Errorf("db.Open: Config.Schema %q is unusable: %w", cfg.Schema, err)
+		return nil, fmt.Errorf("db.Open: Config.Schema %q is unusable: it %w", cfg.Schema, err)
 	}
 
 	writer, err := open(cfg, false)

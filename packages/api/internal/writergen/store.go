@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
 // poisonTimeout bounds the abort statement.
@@ -30,18 +32,28 @@ const bumpLockTimeout = "30s"
 // Store reads and writes the `writer_generation` table in the schema `cadre-api` owns.
 //
 // The schema name is interpolated into every statement because an identifier cannot be a bind
-// parameter. It arrives already validated as `[a-z_][a-z0-9_]*` by internal/config, which is
-// the entire defence and the reason that validation is not cosmetic.
+// parameter, which makes validating it the entire injection defence rather than a cosmetic
+// check.
 type Store struct {
 	schema string
 }
 
-// NewStore builds a Store for a schema. The schema must be a validated bare identifier.
-func NewStore(schema string) *Store {
-	if schema == "" {
-		panic("writergen.NewStore: schema is required")
-	}
-	return &Store{schema: schema}
+// NewStore builds a Store for a schema, and validates it here rather than trusting that it came
+// through internal/config.
+//
+// It previously checked only for the empty string, on the convention that the value had already
+// been validated upstream. That is true of the one path that exists today and it is not a
+// property of this constructor: `NewStore("public")` and `NewStore("information_schema")` were
+// both accepted, and every statement this Store builds would then name a schema Prisma or
+// Postgres owns. A defence that rests on the caller having come through the right door fails
+// when somebody adds a second door. Found in review.
+//
+// Panics rather than returning an error: a store is built once at startup from configuration
+// that is already validated, so a bad name here is a programming error with no degraded mode to
+// offer.
+func NewStore(schemaName string) *Store {
+	schema.MustBeUsable("writergen.NewStore", schemaName)
+	return &Store{schema: schemaName}
 }
 
 func (s *Store) table() string { return s.schema + ".writer_generation" }
@@ -108,11 +120,11 @@ func (s *Store) table() string { return s.schema + ".writer_generation" }
 //     then rolled back, a concurrent `UPDATE` of the same row succeeded immediately instead of
 //     blocking. (Measured on the exclusive lock this call used to take; the release is a
 //     property of the subtransaction rather than of the lock's strength, so the share lock it
-//     takes now is released the same way.) A caller that does this drops the fence while
-//     keeping its "successful"
-//     assertion, and could then commit a stale write. Nothing in `database/sql` creates a
-//     savepoint implicitly, so this is a rule for callers rather than a live defect, and it is
-//     written here because the guarantee above is otherwise easy to over-read.
+//     takes now is released the same way.) A caller that does this drops the fence while keeping
+//     its "successful" assertion, and could then commit a stale write. Nothing in
+//     `database/sql` creates a savepoint implicitly, so this is a rule for callers rather than a
+//     live defect, and it is written here because the guarantee above is otherwise easy to
+//     over-read.
 //  2. **A refusal aborts the transaction, so ignoring the returned error cannot commit.** See
 //     the poisoning below; before that was added, a caller who logged the error and carried on
 //     could still commit a stale write, which made this application-enforced rather than the

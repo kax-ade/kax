@@ -28,6 +28,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
 // Defaults. The audience names and their env var names are the relay's
@@ -81,10 +85,12 @@ const (
 // becomes drift, which is what makes the `prisma migrate dev` documented at
 // deploy/README.md:640 offer to reset the database. See
 // docs/superpowers/notes/2026-08-15-relay-cross-boundary-constraints.md §9.
-const ReservedSchema = "public"
+//
+// Aliases of internal/schema's, which owns the rule now that four call sites share it.
+const ReservedSchema = schema.Reserved
 
 // MaxSchemaNameLength is Postgres's identifier limit (NAMEDATALEN - 1).
-const MaxSchemaNameLength = 63
+const MaxSchemaNameLength = schema.MaxLength
 
 // Config is the resolved configuration. Every field is valid by construction: Load either
 // returns one of these or an Error listing everything wrong.
@@ -228,8 +234,8 @@ func Load(env Env) (*Config, error) {
 		fail(`%s is required and has deliberately no default: it names the schema `+
 			`cadre-api owns, which must not be the one Prisma manages (%q). Set it to "api".`,
 			EnvDatabaseSchema, ReservedSchema)
-	} else if err := validateSchemaName(databaseSchema); err != nil {
-		fail("%s=%q is unusable: %v", EnvDatabaseSchema, databaseSchema, err)
+	} else if err := schema.Validate(databaseSchema); err != nil {
+		fail("%s=%q is unusable: it %v", EnvDatabaseSchema, databaseSchema, err)
 	}
 
 	// --- signing key ------------------------------------------------------------------
@@ -251,14 +257,20 @@ func Load(env Env) (*Config, error) {
 	}, nil
 }
 
-// validateDatabaseURL checks the shape without ever returning the value in the error.
+// validateDatabaseURL checks the DSN without ever returning the value in the error.
 //
-// Hand-rolled rather than handed to `pgx.ParseConfig`, for one reason: pgx's parse errors
-// quote the connection string they failed on, and this error text ends up in a startup log
-// line. Spec 2a shipped exactly that bug - a DSN, password included, in a log - and it was
-// caught in review. So the checks here are the coarse ones (is it a Postgres URL, does it
-// name a host), pgx does the real parse later in internal/db, and pgx's error is redacted
-// there rather than trusted.
+// Two layers, and the split has a reason. The coarse checks are hand-rolled because they can
+// then say *what* is wrong - no scheme, no host, no database - in a sentence that names the
+// problem without quoting the value. The driver's own parse is then run as well, because a DSN
+// that satisfies all of those and still cannot be parsed used to pass Load and fail later in
+// `db.Open`: a second startup failure, one restart after the first, which is precisely what
+// this package's collect-every-problem contract exists to prevent. `?sslmode=bogus` is the
+// example that found it. Added in review.
+//
+// pgx's message is **discarded rather than wrapped or redacted**. It quotes the connection
+// string it could not parse - the defect spec 2a shipped into a log line - and a redaction is a
+// filter that has to keep working against a message the driver is free to reword. Dropping it
+// costs one line of specificity on a path that already names the variable and the shape.
 func validateDatabaseURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -283,42 +295,19 @@ func validateDatabaseURL(raw string) error {
 	if strings.Trim(parsed.Path, "/") == "" {
 		return errors.New("names no database (the path after the host is empty)")
 	}
+	if _, err := pgx.ParseConfig(raw); err != nil {
+		// Deliberately not `%w`, and deliberately not a redaction of pgx's text. See above.
+		return errors.New("has the right shape but the Postgres driver cannot parse it; check " +
+			"the query parameters (sslmode, connect_timeout, target_session_attrs and the rest " +
+			"are validated by the driver). The driver's own message is not repeated here " +
+			"because it quotes the connection string")
+	}
 	return nil
 }
 
-// validateSchemaName restricts the schema to an identifier that needs no quoting.
-//
-// Two reasons, and the second is the load-bearing one. An identifier cannot be a bind
-// parameter, so this name is *interpolated* into DDL and into `api.writer_generation`
-// references; restricting it to `[a-z_][a-z0-9_]*` means there is no quoting or escaping
-// question to get wrong, and no injection surface behind a config value. Lower case only
-// because Postgres folds unquoted identifiers to lower case, so accepting "API" here would
-// produce a config that says one thing and a database that contains another.
-func validateSchemaName(name string) error {
-	if name == ReservedSchema {
-		return fmt.Errorf("%q is the schema Prisma manages; cadre-api must own a separate one "+
-			"or every goose-created table becomes Prisma drift", ReservedSchema)
-	}
-	if len(name) > MaxSchemaNameLength {
-		return fmt.Errorf("is %d characters; Postgres truncates identifiers at %d", len(name), MaxSchemaNameLength)
-	}
-	// pg_catalog, pg_toast, pg_temp_*: reserved by Postgres, and CREATE SCHEMA refuses them.
-	if strings.HasPrefix(name, "pg_") {
-		return errors.New(`starts with "pg_", which Postgres reserves`)
-	}
-	for i, r := range name {
-		isLower := r >= 'a' && r <= 'z'
-		isDigit := r >= '0' && r <= '9'
-		switch {
-		case isLower || r == '_':
-		case isDigit && i > 0:
-		default:
-			return fmt.Errorf("contains %q; use lower-case letters, digits and underscores, "+
-				"starting with a letter or underscore, so the name never needs quoting", r)
-		}
-	}
-	return nil
-}
+// The schema rule lives in internal/schema, because the same name is re-validated by
+// internal/db and by the two store constructors -- see that package's doc for why one
+// implementation rather than four.
 
 // loadSigningKey resolves the 32-byte Ed25519 seed from exactly one of the two sources.
 //
