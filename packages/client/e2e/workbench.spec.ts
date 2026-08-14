@@ -1153,6 +1153,19 @@ test.describe("markdown view modes", () => {
       scroller.dispatchEvent(new Event("scroll"));
     }, top);
 
+  /**
+   * Put the caret in the source half.
+   *
+   * Clicked **near the top-left of the text**, not at Playwright's default centre point. Side by
+   * side halves the editor's width, and at that width the centre of `.view-lines` sits under the
+   * group sash or the vertical scrollbar - both of which take the pointer event, so the click
+   * retries until the test times out. Layout-dependent rather than flaky: it reproduced on every
+   * Linux run of this suite and on none of the wider Windows ones. The offset is inside the first
+   * line's text, so the caret still lands in the document.
+   */
+  const focusSource = (page: Page) =>
+    page.locator(".monaco-editor .view-lines").click({ position: { x: 6, y: 6 } });
+
   async function goSideBySide(page: Page): Promise<void> {
     await gotoScenario(page, "editor-markdown");
     await expect(pane(page)).toHaveCount(1);
@@ -1308,7 +1321,7 @@ test.describe("markdown view modes", () => {
    */
   test("preview to the side reveals the preview when it is already open", async ({ page }) => {
     await goSideBySide(page);
-    await page.locator(".monaco-editor .view-lines").click();
+    await focusSource(page);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -1359,7 +1372,7 @@ test.describe("markdown view modes", () => {
    */
   test("the source half is the real editor, with real dirty state and undo", async ({ page }) => {
     await goSideBySide(page);
-    await page.locator(".monaco-editor .view-lines").click();
+    await focusSource(page);
     // At the *end* of the heading line, not the start: typing before the `#` would stop it being a
     // heading at all, and the assertion below would then be about markdown rather than about the
     // edit reaching the preview.
@@ -1470,7 +1483,7 @@ test.describe("markdown view modes", () => {
   /** Closing one half must dissolve the pair, not leave a preview claiming to be side by side. */
   test("closing the source half leaves the preview alone, in Preview mode", async ({ page }) => {
     await goSideBySide(page);
-    await page.locator(".monaco-editor .view-lines").click();
+    await focusSource(page);
     await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
     await expect(page.locator(".monaco-editor")).toHaveCount(0);
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
