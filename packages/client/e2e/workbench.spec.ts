@@ -163,6 +163,163 @@ test.describe("layout contracts", () => {
     expect(composites[0]).not.toBe("?");
   });
 
+  /**
+   * The sidebar's one divider, which is the only line left outside a focus ring.
+   *
+   * Every other separation in the shell is a fill, but both panes here are
+   * `--card` on a `--card` viewlet, so the boundary between "conversations" and
+   * "files" has nothing to be made of except a rule - `styles.css` draws it as a
+   * 1px `var(--accent)` on the *second* pane's header.
+   *
+   * Measured rather than asserted as a class, because every way it can fail is
+   * silent. `paneview.js` writes `border-top` **inline** from an unmapped theme
+   * id, so a rule of normal weight loses the cascade and paints nothing; a
+   * monaco-vscode-api bump can rename `.split-view-view` and the selector matches
+   * no element; and `:first-child` on the pane rather than its wrapper would put
+   * a second line above Chats, under the EXPLORER title.
+   *
+   * So the whole sidebar is enumerated rather than the two known titles: exactly
+   * one header may carry a line, it must be the second one down, and it has to
+   * differ from the fill behind it once the wash is composited. Checking only
+   * "Chats has none, Files has one" would pass a rule that also drew on a third
+   * section nobody asked about.
+   */
+  test("a divider separates the chat pane from the files pane, and only there", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+
+    /**
+     * Every pane header in the sidebar, in DOM order - which is view order
+     * (`splitview.js:670`) - with its top edge composited over its own fill.
+     */
+    const readEdges = () =>
+      page.evaluate(() => {
+        /**
+         * `rgb(a, b, c)` / `rgba(a, b, c, d)`, which is what Chromium serializes a
+         * computed colour to. `%` is handled anyway: CSS Color 4 permits
+         * `rgb(23 23 28 / 8%)`, and read as a bare number that alpha would be 8,
+         * i.e. an 800% wash and a delta that passes any floor. `ok` is what lets
+         * the caller reject a form this did not understand instead of measuring it.
+         */
+        const parse = (value: string) => {
+          const parts = value.match(/[\d.]+%?/g) ?? [];
+          const channels = parts.slice(0, 3).map(Number);
+          const rawAlpha = parts[3];
+          const a = rawAlpha === undefined
+            ? 1
+            : rawAlpha.endsWith("%")
+              ? Number(rawAlpha.slice(0, -1)) / 100
+              : Number(rawAlpha);
+          const ok = channels.length === 3 && channels.every(Number.isFinite) && a >= 0 && a <= 1;
+          return { rgb: channels, a, ok };
+        };
+        const part = document.querySelector(".part.sidebar");
+        return [...(part?.querySelectorAll<HTMLElement>(".pane-header") ?? [])].map((header) => {
+          const style = getComputedStyle(header);
+          // The line is a **translucent** wash, so the number that matters is what
+          // it composites to over the header's own fill - not its declared
+          // channels, which are the foreground colour and would pass any threshold.
+          const line = parse(style.borderTopColor);
+          const behind = parse(style.backgroundColor);
+          const box = header.getBoundingClientRect();
+          return {
+            title: header.querySelector(".title")?.textContent ?? "?",
+            width: parseFloat(style.borderTopWidth),
+            style: style.borderTopStyle,
+            // Without an opaque, understood fill behind it the composite below is
+            // measuring the wrong pair and would pass on a line nobody can see.
+            measurable: line.ok && behind.ok && behind.a === 1,
+            // A box on its own is not proof of paint: `visibility: hidden` and
+            // `opacity: 0` both leave the geometry and the computed colours
+            // exactly as they are, so the delta below would pass on a line that
+            // renders nothing. Walked up the tree because either can be set on an
+            // ancestor. Occlusion is not chased here - the screenshots are what
+            // rule that out.
+            painted:
+              box.width > 0 &&
+              box.height > 0 &&
+              (() => {
+                for (let node: HTMLElement | null = header; node; node = node.parentElement) {
+                  const s = getComputedStyle(node);
+                  if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) === 0) return false;
+                }
+                return true;
+              })(),
+            delta: Math.max(
+              ...line.rgb.map((channel, i) =>
+                Math.abs(channel * line.a + (behind.rgb[i] ?? 0) * (1 - line.a) - (behind.rgb[i] ?? 0)),
+              ),
+            ),
+          };
+        });
+      });
+
+    /**
+     * The whole measurement, applied at every state the sidebar is put through -
+     * so "the divider survives X" means the same thing after X as before it. A
+     * later check that only asked "is the style still `solid`" would pass on a
+     * line that had gone transparent.
+     */
+    const expectOneDivider = async (when: string) => {
+      const edges = await readEdges();
+      expect(edges.map((edge) => edge.title), `the sidebar is not two panes ${when}`).toEqual(PANES);
+
+      const drawn = edges.filter((edge) => edge.style !== "none" && edge.width > 0);
+      expect(
+        drawn.map((edge) => edge.title),
+        // Named rather than counted: "expected 2 to be 1" would not say which pane grew an edge.
+        `exactly one pane header may carry a divider, and it is the second one down (${when})`,
+      ).toEqual([PANES[1]]);
+
+      const [divider] = drawn;
+      expect(divider!.width, `the divider above ${FILE_PANE} has no width ${when}`).toBeGreaterThanOrEqual(1);
+      expect(divider!.style).toBe("solid");
+      expect(divider!.painted, `the divider's header is not painted ${when}`).toBe(true);
+      expect(
+        divider!.measurable,
+        `the pane header has no opaque fill to measure the divider against ${when}`,
+      ).toBe(true);
+      // `--accent` is an 8% foreground wash, which composites 17-18/255 off the card
+      // in both modes (pixel-probed on `buddy-split`: 229 on 247, and 35 on 18). 8 is
+      // well under that and well over "invisible".
+      expect(
+        divider!.delta,
+        `the divider is the same colour as the header behind it ${when}`,
+      ).toBeGreaterThanOrEqual(8);
+    };
+
+    await expectOneDivider("as the sidebar opens");
+
+    /**
+     * It survives the rail's toggle, because that toggle collapses rather than
+     * removes. `IViewsService.closeView` only hides the *container* when it holds
+     * a single view; with two it calls `setExpanded(false)`, which drops
+     * `.expanded` and the pane body but keeps the header, the wrapper and the
+     * seam between the sections. Driven through the rail's own button so it is
+     * the app's real path being measured, not a service call chosen to agree.
+     */
+    await page.getByRole("button", { name: `toggle ${CHAT_PANE.toLowerCase()}` }).click();
+    await expect(page.locator(".pane-header", { hasText: CHAT_PANE })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expectOneDivider(`with ${CHAT_PANE} collapsed`);
+
+    /**
+     * And it survives the *lined* pane collapsing, which is the state that would
+     * catch a rule keyed on `.pane.expanded`. Collapsing Chats above cannot: the
+     * line lives on Files, which stays expanded throughout, so an
+     * `.expanded`-keyed selector would sail through that check. Files has no rail
+     * toggle - VS Code registers the file tree with `canToggleVisibility: false` -
+     * so this goes through its header, which is how a person would do it anyway.
+     */
+    await page.locator(".pane-header", { hasText: FILE_PANE }).click();
+    await expect(page.locator(".pane-header", { hasText: FILE_PANE })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expectOneDivider("with both panes collapsed");
+  });
+
   test("dragging the sash between two panes resizes both", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
