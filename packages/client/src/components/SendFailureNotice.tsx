@@ -22,7 +22,7 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
     <div
       role="alert"
       aria-label="not sent"
-      className={className ?? "m-2 rounded-md border border-destructive/50 px-3 py-2 text-sm"}
+      className={className ?? "m-2 rounded-md bg-destructive/10 px-3 py-2 text-sm"}
     >
       <div className="flex items-start gap-2">
         <p className="min-w-0 flex-1 text-destructive">
@@ -32,7 +32,7 @@ export function SendFailureNotice({ sessionId, className }: { sessionId: string;
         </p>
         <button
           type="button"
-          className="shrink-0 rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
+          className="shrink-0 rounded px-2 py-0.5 text-[10px] hover:bg-accent"
           onClick={() => setSendFailure(sessionId)}
         >
           Dismiss

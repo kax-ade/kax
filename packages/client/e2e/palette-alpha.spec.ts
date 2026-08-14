@@ -35,8 +35,6 @@ interface Paint {
   background: string;
   /** Its alpha, 0..1. A dropped declaration reads 0 here, which is the defect. */
   alpha: number;
-  /** The computed `border-*-color`, for the destructive borders. */
-  borderTop: string;
 }
 
 async function paintOf(locator: Locator): Promise<Paint> {
@@ -47,7 +45,6 @@ async function paintOf(locator: Locator): Promise<Paint> {
       background: style.backgroundColor,
       // `rgb(a b c)` is opaque; only the four-component form carries an alpha.
       alpha: parts.length > 3 ? parts[3]! : 1,
-      borderTop: style.borderTopColor,
     };
   });
 }
@@ -160,15 +157,19 @@ const MIN_ACCENT_CONTRAST = 1.1;
  * the comparison a comparison of colours - and it is also how these tests know a transition has
  * *settled* rather than guessing at a tolerance.
  */
-async function resolvedToken(page: Page, token: string): Promise<string> {
-  return page.evaluate((name) => {
+async function resolvedColor(page: Page, value: string): Promise<string> {
+  return page.evaluate((css) => {
     const probe = document.createElement("span");
-    probe.style.backgroundColor = `var(${name})`;
+    probe.style.backgroundColor = css;
     document.body.appendChild(probe);
-    const value = getComputedStyle(probe).backgroundColor;
+    const resolved = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return value;
-  }, token);
+    return resolved;
+  }, value);
+}
+
+async function resolvedToken(page: Page, token: string): Promise<string> {
+  return resolvedColor(page, `var(${token})`);
 }
 
 /**
@@ -179,10 +180,14 @@ async function resolvedToken(page: Page, token: string): Promise<string> {
  * `washOverSurface`'s reader deliberately refuses. Polling for the settled value both fixes the race
  * and proves the fill really is the token rather than something that merely looks similar.
  */
-async function hoverToAccent(page: Page, locator: Locator): Promise<void> {
-  const accent = await resolvedToken(page, "--accent");
+async function hoverUntil(page: Page, locator: Locator, value: string): Promise<void> {
+  const settled = await resolvedColor(page, value);
   await locator.hover();
-  await expect.poll(async () => (await paintOf(locator)).background, { timeout: 5_000 }).toBe(accent);
+  await expect.poll(async () => (await paintOf(locator)).background, { timeout: 5_000 }).toBe(settled);
+}
+
+async function hoverToAccent(page: Page, locator: Locator): Promise<void> {
+  await hoverUntil(page, locator, "var(--accent)");
 }
 
 for (const mode of MODES) {
@@ -340,19 +345,41 @@ for (const mode of MODES) {
     await page.screenshot({ path: `screenshots/accent-hover-ghost-${mode}.png` });
   });
 
-  test(`a hovered outline button changes more than its border (${mode})`, async ({ page }) => {
+  /**
+   * The "outline" variant, which no longer has an outline.
+   *
+   * It used to be `border border-input bg-background` - a ring for the shape, an opaque fill that
+   * matched the window behind it. The ring is gone with every other ring in the app, so the whole
+   * resting appearance is now the `bg-accent` wash, and the two claims this test used to spread
+   * across a border and a fill both land on that one wash: it has to be visible at rest, and it has
+   * to move when the pointer arrives. A variant that fails the first is a ghost button wearing the
+   * wrong name; one that fails the second is a button that never acknowledges the pointer.
+   */
+  test(`an outline button reads at rest and darkens on hover (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "focus-ring-normal", mode);
     const button = page.getByRole("button", { name: "Outline", exact: true });
     await expect(button).toBeVisible();
 
-    // `bg-background` at rest, so - unlike the ghost - this one has an opaque fill, and the hover
-    // *replaces* it with a wash over whatever is behind the button. Both the separation from that
-    // surface and the step away from the resting fill are asserted: the second is what a person
-    // actually perceives when the pointer arrives.
-    const rest = await washOverSurface(button);
-    expect((await paintOf(button)).alpha, "an outline button has an opaque fill at rest").toBe(1);
+    // No ring, measured rather than assumed: this is the assertion that fails if someone puts the
+    // border back and the wash below stops being load-bearing.
+    const ring = await button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+    });
+    expect(ring, "an outline button draws no border").toEqual(["0px", "0px", "0px", "0px"]);
 
-    await hoverToAccent(page, button);
+    const rest = await washOverSurface(button);
+    expect((await paintOf(button)).alpha, "the resting fill is the translucent wash").toBeCloseTo(0.08, 2);
+    expect(rest.delta, `rest blended to ${rest.blended} on ${rest.surface}`).toBeGreaterThanOrEqual(
+      MIN_VISIBLE_DELTA,
+    );
+    expect(rest.contrast, `rest blended to ${rest.blended} on ${rest.surface}`).toBeGreaterThanOrEqual(
+      MIN_ACCENT_CONTRAST,
+    );
+
+    // Not `hoverToAccent`: the hover is a *deeper* wash of the same foreground (14% against the
+    // token's 8%), because landing back on `--accent` would mean hovering changed nothing.
+    await hoverUntil(page, button, "color-mix(in srgb, var(--foreground) 14%, transparent)");
     const wash = await washOverSurface(button);
     expect(wash.contrast, `hover blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
       MIN_ACCENT_CONTRAST,
@@ -437,7 +464,7 @@ for (const mode of MODES) {
     await page.screenshot({ path: `screenshots/palette-focus-ring-${mode}.png` });
   });
 
-  test(`a destructive badge has a background and a border (${mode})`, async ({ page }) => {
+  test(`a destructive badge resolves its background (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "sidebar-project-unhealthy", mode);
     // `ProjectActions.ProjectHealthAction` - `bg-destructive/10`, the badge that had no background.
     const badge = page.locator("button[aria-label^='reconnect']").first();
@@ -516,39 +543,37 @@ for (const mode of MODES) {
     expect(unfocused.delta).toBeGreaterThanOrEqual(MIN_VISIBLE_DELTA);
   });
 
-  test(`a destructive border resolves rather than falling back (${mode})`, async ({ page }) => {
-    // `border-destructive/50` on `SendFailureNotice`. `styles.css` defaults *every* element's
-    // border-color to `var(--border)`, so a dropped declaration here does not look like a bug - the
-    // notice keeps a border, just the wrong one. That is why this compares against the token.
+  /**
+   * The failure notice, which was `border border-destructive/50` and is now `bg-destructive/10`.
+   *
+   * The defect this guards against did not change with the treatment: a `color-mix()` the engine
+   * declines to resolve drops the declaration, and the notice then looks like an ordinary paragraph
+   * with the alarm silently removed. What changed is where to look for it - the tint rather than the
+   * edge - and that the old failure mode ("keeps a border, just the `--border` one, because
+   * `styles.css` defaults every element's border-color") is gone: there is no border to inherit a
+   * fallback into. So this compares the resolved fill against the *same mix on a probe*, which is a
+   * stricter statement than the old "differs from `--border`": it says the notice is painted with
+   * this exact colour, not merely with something else.
+   */
+  test(`a destructive notice resolves its tint rather than dropping it (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "session-send-failed", mode);
     const notice = page.locator("[role=alert][aria-label='not sent']");
     await expect(notice).toBeVisible();
-    const measured = await notice.evaluate((element) => {
-      /**
-       * The fallback colour is resolved **by the browser**, not compared as text.
-       *
-       * The first version of this read `--border` off the root and asserted the computed
-       * `border-top-color` differed from it. `--border` is authored as `#26262f` and the computed
-       * value is `rgb(38, 38, 47)`, so the two strings *never* matched and the assertion held no
-       * matter what the border actually was. Painting the token onto a probe element makes the
-       * comparison a comparison of colours.
-       */
-      const probe = document.createElement("span");
-      probe.style.borderTopStyle = "solid";
-      probe.style.borderTopColor = "var(--border)";
-      element.appendChild(probe);
-      const fallback = getComputedStyle(probe).borderTopColor;
-      probe.remove();
-      return { border: getComputedStyle(element).borderTopColor, fallback };
-    });
-    const parts = (measured.border.match(/[\d.]+/g) ?? []).map(Number);
-    expect(parts.length, `border-top-color was ${measured.border}`).toBe(4);
-    expect(parts[3]).toBeCloseTo(0.5, 2);
-    expect(
-      measured.border,
-      `should not have fallen back to the --border token, which resolves to ${measured.fallback}`,
-    ).not.toBe(measured.fallback);
 
-    await page.screenshot({ path: `screenshots/palette-destructive-border-${mode}.png` });
+    const paint = await paintOf(notice);
+    const parts = (paint.background.match(/[\d.]+/g) ?? []).map(Number);
+    expect(parts.length, `background-color was ${paint.background}`).toBe(4);
+    expect(paint.alpha).toBeCloseTo(0.1, 2);
+    expect(paint.background).toBe(
+      await resolvedColor(page, "color-mix(in srgb, var(--destructive) 10%, transparent)"),
+    );
+
+    // A tint has to be a tint: the same visible-difference floor the destructive badge is held to.
+    const wash = await washOverSurface(notice);
+    expect(wash.delta, `notice blended to ${wash.blended} on ${wash.surface}`).toBeGreaterThanOrEqual(
+      MIN_VISIBLE_DELTA,
+    );
+
+    await page.screenshot({ path: `screenshots/palette-destructive-tint-${mode}.png` });
   });
 }

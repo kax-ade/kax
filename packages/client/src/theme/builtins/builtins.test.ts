@@ -38,8 +38,10 @@ describe("BUILTIN_THEMES", () => {
  * Every failure this guards was measured **in the running app** first, by switching theme through
  * the Settings UI and reading composited `getComputedStyle` values: a 4.30 primary-button label in
  * Technical Precision (the same pair colours the user's own chat bubbles), a 3.51 one in Quiet
- * Editorial dark, a 3.93 in Warm Refined - and text-field borders between 1.13 and 1.28, on a
- * composer whose border is the only thing marking where the field is. Those numbers came back
+ * Editorial dark, a 3.93 in Warm Refined - and `--border` between 1.13 and 1.28, measured
+ * then on a composer whose edge was the only thing marking where the field was. Fields are filled
+ * now and that edge is gone, so the pairing is spent on `ui/switch.tsx`'s unchecked track instead -
+ * the floor and the numbers are unchanged, what they buy is a shape rather than a boundary. Those numbers came back
  * identical to the JSON, because every token here is opaque and painted straight onto an opaque
  * surface, which is what makes a file-level test a faithful guard rather than an approximation.
  *

@@ -502,21 +502,58 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // (see `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
   await expect(viewport.locator("[data-turn-speaker]:not(.sr-only)")).toHaveText(["Bea"]);
 
-  // Same side as the agent, different bubble - asserted per channel rather than on a concatenated
-  // string, which would stay green with the fills flattened as long as the borders still differed.
-  const paint = (locator: typeof mine) =>
+  /*
+    Same side as the agent, different bubble - and now the *fill* is the only thing saying so.
+
+    This used to read the border colour, because the two left-hand bubbles were `bg-background` and
+    `bg-muted` and the runtime themes collapse muted/accent/card onto one surface value, leaving the
+    outline to carry it. There are no outlines any more (`components/transcript/parts.tsx`): the
+    other human is a 25% `primary` tint, the agent a neutral `accent` wash, the reader's own turn a
+    solid `primary`. So all three fills must differ from each other, which is a stronger claim than
+    the pair of outline comparisons it replaces - and it fails, rather than passing on a border, if
+    two of the three ever collapse onto one colour again.
+
+    Distinct *declarations* are not enough, though: two of the three are translucent, so what a
+    reader sees is each one composited onto the pane, and `rgba(a, 0.08)` and `rgba(b, 0.25)` are
+    different strings however close their pixels land. This composites them and holds each pair
+    apart by a channel, which is what caught the first attempt at these fills - a 15% tint that
+    separated from the agent's wash by as little as 11/255 in Warm Refined.
+  */
+  const paintOf = (locator: typeof mine) =>
     locator.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return { fill: style.backgroundColor, outline: style.borderTopColor };
+      const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+      const own = parse(getComputedStyle(el).backgroundColor);
+      // The first ancestor that actually paints, which is what a translucent bubble composites onto.
+      let behind: number[] = [255, 255, 255, 1];
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        const candidate = parse(getComputedStyle(node).backgroundColor);
+        if ((candidate[3] ?? 1) === 1 && candidate.length >= 3) { behind = candidate; break; }
+      }
+      const alpha = own.length > 3 ? own[3]! : 1;
+      return {
+        declared: getComputedStyle(el).backgroundColor,
+        composited: [0, 1, 2].map((i) => Math.round(own[i]! * alpha + behind[i]! * (1 - alpha))),
+      };
     });
-  const [minePaint, theirsPaint, agentPaint] = await Promise.all([paint(mine), paint(theirs), paint(agent)]);
-  // The reader's turn is the filled one.
-  expect(minePaint.fill).not.toBe(agentPaint.fill);
-  expect(minePaint.fill).not.toBe(theirsPaint.fill);
-  // The other human's is the outlined one: the runtime themes collapse muted/accent/card onto a
-  // single surface value, so the outline - not the fill - is what has to carry this difference.
-  expect(theirsPaint.outline).not.toBe(agentPaint.outline);
-  expect(theirsPaint.outline).toBe(minePaint.outline);
+  const [minePaint, theirsPaint, agentPaint] = await Promise.all([paintOf(mine), paintOf(theirs), paintOf(agent)]);
+  const declared = [minePaint.declared, theirsPaint.declared, agentPaint.declared];
+  expect(new Set(declared).size, declared.join(" / ")).toBe(3);
+  // None of them may be transparent either: a dropped `color-mix()` reads as a distinct value here
+  // (`rgba(0, 0, 0, 0)`) and would sail through the comparison above.
+  for (const fill of declared) expect(fill).not.toBe("rgba(0, 0, 0, 0)");
+  // 20 of 255 in the widest channel: below the 21 the weakest built-in pair measures, above the 18
+  // the rejected 15% tint reached, so it fails on a regression towards each other without pinning
+  // the exact strengths. Every pair, because "three different" is satisfied by two near-identical
+  // ones and a third far away.
+  const pairs = [["mine", minePaint], ["theirs", theirsPaint], ["agent", agentPaint]] as const;
+  for (let i = 0; i < pairs.length; i++) {
+    for (let j = i + 1; j < pairs.length; j++) {
+      const [aName, a] = pairs[i]!;
+      const [bName, b] = pairs[j]!;
+      const delta = Math.max(...a.composited.map((v, k) => Math.abs(v - b.composited[k]!)));
+      expect(delta, `${aName} rgb(${a.composited}) vs ${bName} rgb(${b.composited})`).toBeGreaterThanOrEqual(20);
+    }
+  }
 
   // Tool machinery stays monospace on the agent's side rather than becoming speech.
   const tool = page.locator("details").filter({ hasText: "Read" }).first();

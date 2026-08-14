@@ -121,7 +121,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
           <input
             id="new-org-project-name"
             aria-label="project name"
-            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
+            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -199,7 +199,7 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
           <input
             id="new-project-path"
             aria-label="project path"
-            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
+            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             placeholder="/absolute/path"
             value={path}
             onChange={(event) => setPath(event.target.value)}

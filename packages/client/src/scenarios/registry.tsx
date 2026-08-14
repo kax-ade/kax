@@ -2219,9 +2219,12 @@ function sidebarFrame(): ReactNode {
 function SidebarPanes() {
   const sections = useSessionState((s) => s.sidebarSections);
   return (
-    <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+    <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
       <ProjectSwitcher />
-      <div className="flex min-h-0 flex-1 flex-col divide-y divide-border">
+      {/* No `divide-y`: it only sets a border *width*, so the colour still comes from the base
+          `* { border-color: var(--border) }` rule and the hairline survives dropping `divide-border`.
+          The sections separate by their own headers, as they do in `AppShell`. */}
+      <div className="flex min-h-0 flex-1 flex-col">
         {sections.chat ? <ChatList onOpenSession={() => {}} /> : null}
       </div>
     </div>
@@ -2712,20 +2715,20 @@ function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
     store,
     controller,
     <div className="grid h-full grid-cols-2 gap-4 p-4 text-sm">
-      <section className="rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Diff tab, no status received
         </h3>
         <DiffSummary worktreeId="worktree-nobody-reported" />
       </section>
-      <section className="rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Share panel, listing failed
         </h3>
         <SharePanel machineId="machine-studio" fetchImpl={failingShares} />
       </section>
-      <section className="col-span-2 flex max-h-64 flex-col rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="col-span-2 flex max-h-64 flex-col rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Chat list, no connection
         </h3>
         <ChatList onOpenSession={() => undefined} heading={false} />

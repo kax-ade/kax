@@ -464,8 +464,9 @@
    here - the host went grey and nothing looked any different. Tinting `SessionPanel` itself was
    the alternative and was rejected: it is the same component in both layouts, so the colour
    belongs to the layout that wants it, not to the panel. Only the direct child is reached, so the
-   composer keeps its own `bg-background` and reads as a white field on the grey column - which is
-   what the reference does with its input too. */
+   composer keeps whatever fill it sets for itself - `bg-accent` now that fields are filled rather
+   than outlined, which composites one step in from this `--card` and one step in from the
+   `--background` the same composer sits on in workbench mode. */
 .monaco-workbench
   [data-layout-mode="buddy"]
   .part.editor

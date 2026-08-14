@@ -25,8 +25,12 @@ const buttonVariants = cva(
           "bg-primary text-primary-foreground shadow hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)]",
         destructive:
           "bg-destructive text-destructive-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--destructive)_88%,#000)]",
+        // "outline" keeps its name and loses its outline: the variant's job is a button that is
+        // present without competing with `default`, and a fill one step off the surface says that
+        // as well as a ring did. `bg-accent` rather than `bg-background` because the latter is
+        // invisible on a white dialog, which is where most of these sit.
         outline:
-          "border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground",
+          "bg-accent shadow-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground",
         secondary:
           "bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
         ghost: "hover:bg-accent hover:text-accent-foreground",

@@ -47,7 +47,7 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
           <Label className="text-xs">Name</Label>
           <input
             aria-label="workspace name"
-            className={`rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
+            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -117,7 +117,7 @@ export function AddCheckoutDialog({ project, onClose }: { project: OrgProjectNod
             <div className="flex gap-2">
               <input
                 aria-label="checkout path"
-                className={`min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
+                className={`min-w-0 flex-1 rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
                 value={path}
                 onChange={(event) => setPath(event.target.value)}
                 placeholder="/absolute/path"

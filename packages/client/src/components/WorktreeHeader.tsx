@@ -28,7 +28,7 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
   const showStatus = project.vcs.capabilities.fileStatus && status;
 
   return (
-    <div className="border-b border-border px-2 py-1">
+    <div className="px-2 py-1">
       <div className="flex items-center gap-2">
         <span className="text-[10px] uppercase text-muted-foreground">{project.vcs.refKind}</span>
         <span className="truncate text-xs font-medium">{worktree.ref}</span>

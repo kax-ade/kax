@@ -19,7 +19,7 @@ function ScenarioIndex({ unknownId }: { unknownId?: string }) {
         </div>
         <ul className="grid gap-2">
           {SCENARIOS.map((scenario) => (
-            <li key={scenario.id} className="rounded-md border border-border bg-card p-3">
+            <li key={scenario.id} className="rounded-md bg-card p-3">
               <a className="font-medium text-primary" href={`?scenario=${encodeURIComponent(scenario.id)}`}>
                 {scenario.title}
               </a>

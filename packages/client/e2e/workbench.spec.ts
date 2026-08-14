@@ -2084,8 +2084,9 @@ test.describe("buddy mode", () => {
    *     `.monaco-workbench`, not beside it.
    *  2. It has to reach the pane's **children**. `SessionPanel` paints its own `bg-background`
    *     root, so tinting only the host left an opaque white sheet over the top of it.
-   *  3. Nothing may paint the ring back. `--border` is the text-field edge, held to 3:1 by
-   *     `theme/contrast.ts`, and drawn round a full-height panel it reads as a black box.
+   *  3. Nothing may paint the ring back. `--border` is held to 3:1 by `theme/contrast.ts`, and a
+   *     colour picked to be readable as a hairline reads as a black box drawn round a full-height
+   *     panel.
    *
    * Resolved against the tokens rather than against literal greys: the palette is a user
    * setting, and `--card`/`--background` invert in dark mode (#16161c on #0e0e12), so an
@@ -2202,13 +2203,13 @@ test.describe("buddy mode", () => {
       sidebarPart: ["0px", "0px", "0px", "0px"],
     });
 
-    // The fourth ring, which is neither a border nor ours: `--border` is still mapped to
-    // `editorGroup.border`, and VS Code spends that on `--separator-border`, painted as a
-    // `::before` down the left edge of every split view after the first. Between buddy's two
-    // columns that is a 1px #8f8f94 hairline in exactly the place the panel rings used to be.
-    // It is already covered - the seam rules above in `styles.css` repaint that pseudo-element in
-    // `--background` to open the 6px gap - but nothing had ever asserted it, and a narrowing of
-    // those selectors would restore the line without touching anything this diff changed.
+    // The fourth ring, which is neither a border nor ours: VS Code spends `editorGroup.border` on
+    // `--separator-border`, painted as a `::before` down the left edge of every split view after
+    // the first. Between buddy's two columns that lands in exactly the place the panel rings used
+    // to be. Two things now say it must be the gap colour - the seam rules in `styles.css` repaint
+    // the pseudo-element `--background`, and `workbench/theme.ts` maps the colour id itself to
+    // `--background` rather than to `--border` - and this asserts the result, which is what neither
+    // of them does. Either one narrowing on its own would still leave the line drawn.
     const seam = await page.evaluate(() => {
       const view = document.querySelector(
         ".part.editor > .content .monaco-grid-branch-node > .monaco-split-view2.horizontal"

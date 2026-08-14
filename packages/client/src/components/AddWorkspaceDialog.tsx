@@ -193,7 +193,7 @@ function WorkspaceCheckbox({
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+    <label className="flex items-center gap-2 rounded-md bg-accent px-3 py-2 text-sm">
       <input
         type="checkbox"
         aria-label={workspace.name}

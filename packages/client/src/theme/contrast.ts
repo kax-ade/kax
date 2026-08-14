@@ -612,10 +612,15 @@ export interface AuditPalette {
  *   type. `--muted-foreground`, `text-ok`, `text-warn` and `text-destructive` are all 10-12px, and
  *   `--primary-foreground` is the label on the primary button *and* the user's own chat bubbles.
  * - **{@link MIN_UI_COMPONENT_CONTRAST} (3, SC 1.4.11)** where the shape carries the meaning. The
- *   border is the whole affordance of a text field - the composer is `border border-border
- *   bg-background`, so with `bg` behind it there is nothing else marking where the field is - and
- *   the accent is the fill of the primary button against the page as well as the first rung of
- *   {@link resolveFocusRing}'s ladder.
+ *   accent is the fill of the primary button against the page as well as the first rung of
+ *   {@link resolveFocusRing}'s ladder, and `border` is now audited for what `--input` does with it:
+ *   `ui/switch.tsx` paints the *unchecked track* `bg-input`, and a switch whose off state is the
+ *   same value as the surface behind it has no off state.
+ *
+ *   `border` used to be here as the edge of a text field - the composer was `border border-border
+ *   bg-background`. Nothing draws that edge any more: fields are filled (`bg-accent` in
+ *   `ui/input.tsx`), and the whole app separates by fill rather than by rules. The floor stays
+ *   because the token still reaches the screen as a *shape*, not because a border does.
  *
  * ## What this list assumes, and where it stops
  *
@@ -686,8 +691,8 @@ export const PALETTE_PAIRS: readonly PalettePair[] = [
   { source: "err", behind: "bg", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on the window" },
   { source: "err", behind: "surface", floor: MIN_BODY_TEXT_CONTRAST, why: "text-destructive on a card" },
   { source: "accentFg", behind: "accent", floor: MIN_BODY_TEXT_CONTRAST, why: "the primary button label, and the user's own chat bubbles" },
-  { source: "border", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the only edge a text field on the window has" },
-  { source: "border", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the only edge a text field on a card has" },
+  { source: "border", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on the window" },
+  { source: "border", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "--input, the unchecked switch track on a card" },
   { source: "accent", behind: "bg", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button against the window, and the focus ring" },
   { source: "accent", behind: "surface", floor: MIN_UI_COMPONENT_CONTRAST, why: "the primary button on a card, and the focus ring" },
 ] as const;

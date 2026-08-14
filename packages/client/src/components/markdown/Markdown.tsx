@@ -292,8 +292,12 @@ function ImagePlaceholder({
   action?: string;
   onActivate?: () => void;
 }) {
+  // `bg-accent`, not `bg-background`: this box is the *substitute* for an image, so it has to read
+  // as an object in the prose. A document renders on `background`, where the old fill was the page
+  // itself and only the border made the placeholder a box; the wash steps in from a page and from
+  // a chat bubble alike.
   const className =
-    "rounded border border-border bg-background px-1 font-mono text-xs text-muted-foreground";
+    "rounded bg-accent px-1 font-mono text-xs text-muted-foreground";
   const body = (
     <>
       {`[image: ${label}]`}
@@ -423,7 +427,7 @@ function Image({
         title={title || raw}
         data-markdown-image="painted"
         data-markdown-image-source={target.kind}
-        className="my-2 max-w-full rounded border border-border"
+        className="my-2 max-w-full rounded"
       />
     );
   }
@@ -606,7 +610,10 @@ function componentsFor(variant: MarkdownVariant): Components {
       const { className, ...stamp } = sourceLineProps(props);
       return (
         <blockquote
-          className={cn("mt-2 border-l-2 border-border pl-3 text-muted-foreground", className)}
+          // The quote bar was the only thing marking a blockquote as quoted, so it becomes a fill
+          // rather than disappearing: the block is inset by its own wash the way the code fences
+          // above it are, which is the same "a surface, not a ring" move the shell makes.
+          className={cn("mt-2 rounded-md bg-accent px-3 py-1.5 text-muted-foreground", className)}
           {...stamp}
         >
           {props.children}
@@ -615,7 +622,10 @@ function componentsFor(variant: MarkdownVariant): Components {
     },
     hr: (props) => {
       const { className, ...stamp } = sourceLineProps(props);
-      return <hr className={cn("my-3 border-border", className)} {...stamp} />;
+      // `border-0` then a 1px fill: an `<hr>` is *content* - the author asked for a break - so it
+      // still draws, but as a wash bar rather than a border, which is the one rule the rest of the
+      // app no longer paints. Preflight gives `hr` a `border-top-width`, so the reset is required.
+      return <hr className={cn("my-3 h-px border-0 bg-accent", className)} {...stamp} />;
     },
     /**
      * The anchor's *colour* is set here rather than in `Link`, because it depends on what is
@@ -653,7 +663,7 @@ function componentsFor(variant: MarkdownVariant): Components {
     pre: ({ children }) => (
       <Fence
         className={cn(
-          "mt-2 whitespace-pre-wrap break-words rounded-md border border-border p-2 font-mono text-xs leading-relaxed text-foreground",
+          "mt-2 whitespace-pre-wrap break-words rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
           codeSurface,
           "[&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit",
         )}
@@ -670,7 +680,7 @@ function componentsFor(variant: MarkdownVariant): Components {
       return (
         <code
           className={cn(
-            "rounded border border-border px-1 py-0.5 font-mono text-[0.9em] text-foreground",
+            "rounded px-1 py-0.5 font-mono text-[0.9em] text-foreground",
             codeSurface,
             className,
           )}
@@ -688,16 +698,23 @@ function componentsFor(variant: MarkdownVariant): Components {
         <div className="mt-2 overflow-x-auto">
           {/* The stamp goes on the `<table>`, which is the element hast produced and so the one
               whose box the source line actually names; the scrolling wrapper is ours. */}
-          <table className={cn("w-full border-collapse text-left", className)} {...stamp}>
+          {/* Zebra rows carry what the cell grid used to. A bordered table reads as a grid; a
+              borderless one with no banding reads as loose columns of text, and wide numeric rows
+              stop being followable across. The header keeps `codeSurface`, so the two together
+              give a table its shape without a single rule. */}
+          <table
+            className={cn("w-full border-collapse text-left [&_tbody_tr:nth-child(odd)]:bg-accent", className)}
+            {...stamp}
+          >
             {props.children}
           </table>
         </div>
       );
     },
     th: ({ children }) => (
-      <th className={cn("border border-border px-2 py-1 font-semibold", codeSurface)}>{children}</th>
+      <th className={cn("px-2 py-1 font-semibold", codeSurface)}>{children}</th>
     ),
-    td: ({ children }) => <td className="border border-border px-2 py-1 align-top">{children}</td>,
+    td: ({ children }) => <td className="px-2 py-1 align-top">{children}</td>,
     // GFM task lists. Already `disabled` when react-markdown emits it; the attribute is repeated
     // so a checkbox in a transcript can never be mistaken for something the reader can answer.
     input: ({ checked, type }) =>

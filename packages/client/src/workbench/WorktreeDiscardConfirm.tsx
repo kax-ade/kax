@@ -50,7 +50,7 @@ export function WorktreeDiscardConfirm() {
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
-            className="h-control rounded-md border border-border px-3 text-sm hover:bg-accent"
+            className="h-control rounded-md bg-accent px-3 text-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]"
             onClick={pending.cancel}
           >
             Cancel

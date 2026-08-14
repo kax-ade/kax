@@ -35,7 +35,11 @@ export function SettingsModal({
   return (
     <Modal open={open} title="Settings" onClose={onClose}>
       <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
-        <nav aria-label="settings sections" className="scrollbar-monaco w-44 shrink-0 overflow-y-auto border-r border-border bg-background/40 p-2">
+        {/* `bg-accent`, not the `bg-background/40` this used to carry beside its rule: the dialog
+            is `bg-background`, so a 40% wash of that token over itself is the same pixels, and with
+            the rule gone the navigation had nothing left to separate it from the section it opens.
+            The translucent accent is the one token that steps in from a dialog surface. */}
+        <nav aria-label="settings sections" className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
           <div className="px-2 pb-2 text-sm font-semibold">Settings</div>
           {SECTIONS.map((s) => (
             <button
@@ -49,7 +53,7 @@ export function SettingsModal({
           ))}
         </nav>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-border px-4 py-2">
+          <div className="flex items-center justify-between px-4 py-2">
             <span className="text-sm font-medium">{current.label}</span>
             <Button variant="ghost" size="icon" aria-label="close settings" onClick={onClose}>
               <span aria-hidden>&times;</span>
