@@ -106,11 +106,9 @@ jobs:
     #
     # MinIO is deliberately absent: archive storage is optional in `config.ts` (all of
     # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET, or none of them), so leaving it out is a
-    # supported deployment rather than a gap. It also keeps this job clear of #25 - compose pins
-    # `minio/minio:RELEASE.2025-06-01T00-00-00Z` and `minio/mc` at the same all-zeros timestamp,
-    # and neither tag exists (`no such manifest`, confirmed from a runner while writing this; the
-    # evidence is on #25). Booting the image against a bare Postgres and Redis rather than through
-    # compose is what keeps this job from inheriting that.
+    # supported deployment rather than a gap - and this job's question is whether the *image*
+    # boots, which is answered without it. The stack as an operator gets it, minio included, is
+    # the `compose` job below (issue #25).
     services:
       postgres:
         image: postgres:17-alpine
@@ -282,3 +280,176 @@ jobs:
       - name: Relay logs
         if: always()
         run: docker logs relay || true
+
+  # Why a second job rather than more steps in the first: the job above answers "does the relay
+  # image build and boot", and this one answers "does `docker compose up` on deploy/ bring the
+  # stack an operator actually deploys". Nothing anywhere asked the second question, and the cost
+  # of that showed up as issue #25 - `deploy/docker-compose.yml` pinned
+  # `minio/minio:RELEASE.2025-06-01T00-00-00Z` and `minio/mc` at the same all-zeros timestamp, a
+  # tag no MinIO release has ever carried. Since `relay` waits on minio, the base compose file
+  # could not start the relay at all, and it stayed that way through every green run of every gate
+  # because none of them ever read the file. Keeping the two separate also keeps the required
+  # check's meaning stable: an infrastructure image going missing upstream fails *this* job, with
+  # a name that says what broke.
+  compose:
+    name: relay stack (compose up)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # `COMPOSE_FILE` is read by compose itself, so every step below is a plain
+      # `docker compose ...` and no two of them can drift onto different `-f` lists. The second
+      # entry is written by the first step; compose only reads it when a command runs.
+      COMPOSE_FILE: deploy/docker-compose.yml:/tmp/compose.ci.yml
+      # Passed explicitly rather than through COMPOSE_ENV_FILES: the `--env-file` flag has been
+      # there for the whole life of compose v2, and a runner whose compose was too old for the
+      # variable would silently fall back to a `deploy/.env` that does not exist - which reads as
+      # "the relay refused its configuration" rather than "CI is misconfigured".
+      ENV_FILE: /tmp/cadre-ci.env
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # `cache-from` without `cache-to`: this builds the same image from the same context as the
+      # job above, so both writing would have them racing to overwrite one another's entry for no
+      # gain. Reading is enough - the `main` push run populates the cache both jobs read.
+      #
+      # The image is tagged and then handed to compose through an override below, rather than let
+      # compose run `build:` itself: compose's builder has no access to the GitHub Actions cache,
+      # so building there would repeat a full pnpm install and three tsc builds that this run has
+      # already paid for.
+      - name: Build the relay image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/relay.Dockerfile
+          load: true
+          push: false
+          tags: cadre-relay:ci
+          cache-from: type=gha
+
+      # A real .env, because that is what an operator writes and what compose reads - the point of
+      # this job is to exercise the documented path, not a special one. Values are the shape
+      # deploy/.env.example asks for.
+      #
+      # CADRE_RELAY_DOMAIN=localhost with no CADDY_TLS_DIRECTIVE is deliberate and is the one
+      # documented case that must not reach the internet: Caddy routes `localhost` to its internal
+      # CA on its own, so no ACME request leaves the runner. Any other name here would have every
+      # run of this job ask Let's Encrypt for a certificate it cannot validate, and rate-limit the
+      # real relay's name if the two ever matched.
+      #
+      # The S3_* trio is set on purpose rather than omitted: with them the archive path is
+      # exercised end to end - minio boots, minio-bucket-init creates the bucket, and the relay's
+      # one-shot HeadBucket at startup either finds it or does not.
+      - name: Write the .env compose reads, and the override naming the built image
+        run: |
+          cat >/tmp/compose.ci.yml <<'EOF'
+          services:
+            relay:
+              image: cadre-relay:ci
+          EOF
+          cat >"$ENV_FILE" <<'EOF'
+          POSTGRES_PASSWORD=cadre-ci-not-a-secret
+          RELAY_JWT_SECRET=ci-only-not-a-secret-ci-only-not-a-secret
+          CADRE_RELAY_DOMAIN=localhost
+          WEB_BASE_URL=https://localhost
+          RELAY_LOG_LEVEL=info
+          REQUIRE_EMAIL_VERIFICATION=false
+          EMAIL_TRANSPORT=console
+          S3_ACCESS_KEY_ID=cadre-ci-access
+          S3_SECRET_ACCESS_KEY=cadre-ci-secret-not-a-secret
+          S3_BUCKET=cadre-archives
+          STUN_URL=stun:127.0.0.1:3478
+          TURN_URL=turn:127.0.0.1:3478
+          TURN_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          EOF
+
+      # `--no-build` turns "compose silently rebuilt the image" into a loud failure: the override
+      # names the tag built above, and if that ever stops matching, this job should say so rather
+      # than quietly spend ten minutes rebuilding it without the cache.
+      #
+      # Not `--wait`: the stack contains a one-shot (`minio-bucket-init`) whose exit is a success,
+      # and the ordering constraints here are exactly what is under test, so the waiting is done
+      # explicitly below where a failure can print the reason.
+      - name: docker compose up
+        run: docker compose --env-file "$ENV_FILE" up -d --no-build
+
+      # Polling the relay's own healthcheck rather than curling it: the relay publishes no port
+      # (issue #59 put caddy in front), so its health *is* the container's health status, and that
+      # is also what `depends_on: condition: service_healthy` reads elsewhere in the file.
+      #
+      # The loop gives up the moment the container stops running, for the reason the boot job
+      # gives: a relay that refused its configuration exits in seconds, and waiting out the full
+      # budget would report a stopwatch instead of the error. `unless-stopped` means a crash-loop
+      # shows as `restarting` rather than `exited`, so that is checked too.
+      - name: Wait for the relay to report healthy
+        run: |
+          cid=$(docker compose --env-file "$ENV_FILE" ps -q relay)
+          for _ in $(seq 1 90); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || echo missing)
+            state=$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || echo missing)
+            if [ "$status" = "healthy" ]; then exit 0; fi
+            if [ "$state" != "running" ] && [ "$state" != "restarting" ]; then
+              echo "::error::the relay container is $state before it reported healthy"
+              break
+            fi
+            sleep 2
+          done
+          echo "::error::the relay did not report healthy within 180s (health=$status state=$state)"
+          exit 1
+
+      # The bucket, not just the container. `mc mb` failing leaves the relay running and healthy
+      # with archives disabled for the life of the process, which is the silent half of #25: the
+      # dead image tag was loud, but a bucket that never got created looks exactly like a working
+      # deployment until someone goes looking for a transcript.
+      #
+      # Both halves are asserted because they can fail independently - bucket-init can exit 0 on a
+      # bucket the relay then cannot see (wrong name, wrong credentials, wrong endpoint), and the
+      # relay's log line is the only place that difference shows.
+      - name: Assert the bucket was provisioned and the relay accepted it
+        run: |
+          dc() { docker compose --env-file "$ENV_FILE" "$@"; }
+          code=$(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -aq minio-bucket-init)")
+          if [ "$code" != "0" ]; then
+            echo "::error::minio-bucket-init exited $code"
+            dc logs minio-bucket-init
+            exit 1
+          fi
+          if ! dc logs relay | grep -q 'archive storage ready'; then
+            echo "::error::the relay did not validate its archive bucket; archives are off"
+            dc logs relay | grep -i archive || true
+            exit 1
+          fi
+
+      # Through caddy, because that is the only way in now (issue #59) and a stack whose relay is
+      # healthy but unreachable is not up. `-k` because the certificate is from Caddy's internal
+      # CA, which nothing on the runner trusts - the assertion is that TLS terminates and the
+      # request reaches the relay, not that a public CA signed it.
+      - name: Assert the relay answers through caddy
+        run: |
+          for _ in $(seq 1 30); do
+            code=$(curl -ksS --connect-timeout 2 --max-time 5 \
+              -o /tmp/health.json -w '%{http_code}' https://localhost/health) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::GET https://localhost/health through caddy answered $code"
+            docker compose --env-file "$ENV_FILE" logs caddy
+            exit 1
+          fi
+          jq -e '.status == "ok" and .checks.postgres == "up" and .checks.redis == "up"' /tmp/health.json \
+            || { echo "::error::/health reported $(cat /tmp/health.json)"; exit 1; }
+
+      - name: Stack state and logs
+        if: always()
+        run: |
+          docker compose --env-file "$ENV_FILE" ps -a
+          docker compose --env-file "$ENV_FILE" logs --tail 200
+
+      # `-v` so a re-run on the same runner - and anyone copying this locally - starts from clean
+      # volumes, which is the condition issue #25 asks for.
+      - name: Tear down
+        if: always()
+        run: docker compose --env-file "$ENV_FILE" down -v
