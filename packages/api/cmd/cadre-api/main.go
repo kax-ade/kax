@@ -1,9 +1,15 @@
 // Command cadre-api is the identity service of the Go services migration (§4.1).
 //
-// In this slice it does two things: publish the Ed25519 public key the relay verifies
-// tokens against, and answer a liveness check. Token *issuance* exists as an internal
-// function with no route in front of it, because there is nothing to authenticate a caller
-// with yet - see internal/server.
+// It publishes the Ed25519 public key the relay verifies tokens against, and answers a
+// liveness check that now reports the state of Postgres. Token *issuance* exists as an
+// internal function with no route in front of it, because there is nothing to authenticate a
+// caller with yet - see internal/server.
+//
+// Persistence arrived in spec 3 slice A and is deliberately lopsided: this process owns the
+// `api` schema outright (its own migrations, the writer-generation row) and reads the identity
+// tables in `public` through a pool Postgres will not let it write. That asymmetry is §10.1's
+// ownership transfer at its first step - "deploys read-only against it, verify equivalence,
+// transfer the writer generation" - and the relay still holds the identity writer generation.
 package main
 
 import (
@@ -17,14 +23,22 @@ import (
 	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/config"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 // How long an in-flight request gets to finish once a shutdown signal arrives. Both routes
 // answer from memory, so this is generous; it exists so a rolling deploy does not sever a
 // JWKS fetch mid-body and leave a relay briefly unable to verify anything.
 const shutdownGrace = 5 * time.Second
+
+// How long the whole database startup sequence gets: connect, migrate, read the writer
+// generation. Generous compared to internal/db's own connect budget, because a migration on a
+// large table is legitimately slow -- but bounded, so a boot that will never finish fails
+// instead of hanging a deploy indefinitely.
+const startupBudget = 2 * time.Minute
 
 func main() {
 	// Log to stderr with no timestamp: the container runtime stamps and collects it, and a
@@ -48,6 +62,46 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
+
+	// Postgres, before the listener: a service that cannot reach its database should fail to
+	// start rather than come up and serve a degraded /health, because a failed start is
+	// visible in a restart count while a degraded probe is only visible to whoever is looking.
+	//
+	// Note what is *not* on any line below: the DSN. Every error out of internal/db is
+	// redacted, and cfg.DatabaseURL is never formatted into a log statement.
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), startupBudget)
+	defer cancelStartup()
+
+	database, err := db.Open(startupCtx, db.Config{URL: cfg.DatabaseURL, Schema: cfg.DatabaseSchema})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = database.Close() }()
+
+	// Applied on every boot, same posture as the relay's `prisma migrate deploy` on start.
+	// Only ever touches the schema cadre-api owns; the identity tables in `public` remain the
+	// relay's, and this service reads them read-only (§10.1).
+	if err := database.Migrate(startupCtx); err != nil {
+		return err
+	}
+	migrationVersion, err := database.MigrationVersion(startupCtx)
+	if err != nil {
+		return err
+	}
+
+	// internal/identity is deliberately *not* constructed here. It has no route in front of it
+	// in this slice, and unlike tokens.NewIssuer below there is no policy for its constructor
+	// to validate at startup - so building one and discarding it would be a line that only
+	// looks like a check. It is wired when the first authenticated route lands.
+
+	// The generation the relay holds, logged so a cutover is auditable from the boot line of
+	// whichever service was running when it happened. Reading it at startup also proves the
+	// migration actually seeded it, rather than discovering that on a later write.
+	generation, err := writergen.NewStore(cfg.DatabaseSchema).Current(
+		startupCtx, database.Writer, writergen.GroupIdentity)
+	if err != nil {
+		return err
+	}
 	// Built here and not used by any route yet - deliberately, and checked at startup so
 	// that an issuer policy the config allows but the issuer refuses fails now rather than
 	// on the first mint attempt in a later slice.
@@ -61,8 +115,14 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Addr:    cfg.Addr,
-		Handler: server.New(server.Config{Signer: signer}),
+		Addr: cfg.Addr,
+		Handler: server.New(server.Config{
+			Signer: signer,
+			// The probe is the pool's own cheapest round trip. It is bounded and cached inside
+			// the reporter, so this route cannot be turned into a database amplifier by an
+			// anonymous caller.
+			Health: server.HealthProbes{Postgres: database.Ping},
+		}),
 		// A client that opens a connection and never finishes its request headers would
 		// otherwise hold a goroutine indefinitely; net/http has no default.
 		ReadHeaderTimeout: 5 * time.Second,
@@ -73,9 +133,13 @@ func run(logger *log.Logger) error {
 
 	// Everything on this line is public: the addr is in the deployment config, `iss` and the
 	// audiences are in every token, and `kid` is in the JWKS this process serves. The seed
-	// is not here and has no String method that could put it here by accident.
-	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s)",
-		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL)
+	// is not here and has no String method that could put it here by accident. Neither is the
+	// DSN: the schema name and the migration version describe the database without naming a
+	// host, a user or a password.
+	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s schema=%q migration=%d "+
+		"identity-writer=%q@%d)",
+		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
+		cfg.DatabaseSchema, migrationVersion, generation.Holder, generation.Generation)
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.
