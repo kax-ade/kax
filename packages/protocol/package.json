@@ -17,7 +17,7 @@
   "files": ["dist"],
   "scripts": {
     "build": "tsup",
-    "generate": "tsx schema/build.ts",
+    "generate": "tsx schema/generate.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.schema.json"
   },
