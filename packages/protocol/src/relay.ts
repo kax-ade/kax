@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { MachineCapabilitiesField } from "./binding.js";
+import { PathStyleField } from "./paths.js";
 import { PresenceViewer, SessionState, stateFromLegacyClass } from "./events.js";
 import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
 
@@ -60,6 +61,13 @@ export const MachineInfo = z.object({
   capabilities: z.array(Vendor).default([]),
   /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
   adapters: MachineCapabilitiesField,
+  /**
+   * How to read this machine's paths — the field a client needs before it can address a single file
+   * on it. Absent means the machine's uplink did not say (a daemon older than the field, or one the
+   * relay heard from before it advertised); readers answer that case with {@link usesWindowsPaths},
+   * never with their own platform. See {@link PathStyle}.
+   */
+  pathStyle: PathStyleField,
 });
 export type MachineInfo = z.infer<typeof MachineInfo>;
 
@@ -206,6 +214,12 @@ export const UplinkHello = z.object({
   capabilities: z.array(Vendor).default([]),
   /** The `(vendor, mode)` refinement of `capabilities`. See {@link MachineCapability}. */
   adapters: MachineCapabilitiesField,
+  /**
+   * This machine's path rules, so a client on the far side of the relay can address its files.
+   * The relay copies it onto {@link MachineInfo} verbatim and never interprets it. See
+   * {@link PathStyle}.
+   */
+  pathStyle: PathStyleField,
 }).merge(WriterLeaseFields);
 export type UplinkHello = z.infer<typeof UplinkHello>;
 

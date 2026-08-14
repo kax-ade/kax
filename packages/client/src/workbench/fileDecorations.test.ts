@@ -54,7 +54,7 @@ describe("worktreeFileDecorations", () => {
         ["wt-main", files(["packages/client/src/main.tsx", "modified"])],
         ["wt-sidebar", files(["packages/client/src/sample.ts", "added"])],
       ]),
-      windows: true,
+      pathStyles: () => "windows",
     });
 
     expect(entries).toEqual([
@@ -70,7 +70,7 @@ describe("worktreeFileDecorations", () => {
       projects: [project()],
       worktrees: new Map([["p-cadre", [worktree()]]]),
       worktreeFiles: new Map([["wt-main", files(["a.ts", "clean"], ["b.ts", "deleted"])]]),
-      windows: true,
+      pathStyles: () => "windows",
     });
 
     expect(entries).toEqual([
@@ -83,7 +83,7 @@ describe("worktreeFileDecorations", () => {
       projects: [project()],
       worktrees: new Map([["p-cadre", [worktree()]]]),
       worktreeFiles: new Map([["wt-main", files(["../elsewhere/secret.ts", "modified"])]]),
-      windows: true,
+      pathStyles: () => "windows",
     });
 
     expect(entries).toEqual([]);
@@ -106,7 +106,7 @@ describe("worktreeFileDecorations", () => {
         ["wt-main", files(["a.ts", "modified"])],
         ["wt-copy", files(["a.ts", "deleted"])],
       ]),
-      windows: true,
+      pathStyles: () => "windows",
     });
 
     // `cadre` sorts before `zeta`, so the primary project's status is the one that stands.
@@ -118,11 +118,32 @@ describe("the published set", () => {
   beforeEach(() => resetFileDecorations());
 
   it("answers for a decorated file and, on Windows, for the same path in another case", () => {
-    setFileDecorations([{ uri: "cadre://studio/c%3A/work/cadre/a.ts", status: "modified" }], true);
+    setFileDecorations([{ uri: "cadre://studio/c%3A/work/cadre/a.ts", status: "modified" }], () => "windows");
 
     expect(fileDecorationFor("cadre://studio/c%3A/work/cadre/a.ts")).toBe("modified");
     expect(fileDecorationFor("cadre://studio/c%3a/Work/Cadre/A.ts")).toBe("modified");
     expect(fileDecorationFor("cadre://studio/c%3A/work/cadre/b.ts")).toBeUndefined();
+  });
+
+  /**
+   * Folding is per machine, and a lookup folds the same way the publish did (#33).
+   *
+   * The URI carries the machine in its authority, which is what lets one published set hold two
+   * machines under two rules - a Windows machine's badge survives a case change, a Linux machine's
+   * does not, and neither answer depends on the OS this client runs on.
+   */
+  it("folds each machine's URIs by that machine's rules", () => {
+    setFileDecorations(
+      [
+        { uri: "cadre://m-win/c%3A/work/cadre/a.ts", status: "modified" },
+        { uri: "cadre://m-posix/srv/cadre/a.ts", status: "added" },
+      ],
+      (machineId) => (machineId === "m-win" ? "windows" : "posix"),
+    );
+
+    expect(fileDecorationFor("cadre://m-win/c%3A/Work/Cadre/A.ts")).toBe("modified");
+    expect(fileDecorationFor("cadre://m-posix/srv/cadre/a.ts")).toBe("added");
+    expect(fileDecorationFor("cadre://m-posix/srv/Cadre/A.ts")).toBeUndefined();
   });
 
   it("announces only what changed, and says nothing when nothing did", () => {

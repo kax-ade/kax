@@ -2,6 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
+  pathStyleForPlatform,
   type BinaryFrameHeaderMsg,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
   MAX_RELAY_FRAME_BYTES,
@@ -236,6 +237,10 @@ export class RelayForwarder {
         type: "uplink.hello", sessions,
         capabilities: advertised?.capabilities ?? this.options.capabilities?.() ?? [],
         ...(adapters.length === 0 ? {} : { adapters }),
+        // Unconditional, unlike `adapters`: how this machine's paths are spelled is not something it
+        // can have nothing to say about, and a client that has to fall back guesses from the OS it
+        // renders on - which is the multi-machine defect this closes (#33, DESIGN.md §8).
+        pathStyle: pathStyleForPlatform(process.platform),
         ...(this.lease ?? {}),
       });
       for (const presence of this.options.listLocalPresence?.() ?? []) {

@@ -1,4 +1,4 @@
-import type { MachineCapability, MachineInfo, Vendor } from "@cadre/protocol";
+import type { MachineCapability, MachineInfo, PathStyle, Vendor } from "@cadre/protocol";
 
 /**
  * What one machine's uplink last said it can run — the relay's in-memory copy of `uplink.hello`.
@@ -25,6 +25,16 @@ import type { MachineCapability, MachineInfo, Vendor } from "@cadre/protocol";
 export interface MachineAdvertisement {
   capabilities: Vendor[];
   adapters?: MachineCapability[];
+  /**
+   * How this machine's paths are spelled — carried through for the same reason `adapters` is, and
+   * with the same silence rule. A client on the far side of the relay cannot open a single file on
+   * a machine whose path rules it has to guess (#33), and the relay is the only hop that could
+   * carry the answer.
+   *
+   * **Never substituted.** Absent means this uplink did not say, and a reader answers that by
+   * looking at the path (`usesWindowsPaths`), not by assuming a default here.
+   */
+  pathStyle?: PathStyle;
 }
 
 /** machineId -> what its uplink advertised. Maintained by the live layer, read by `GET /machines`. */
@@ -55,5 +65,9 @@ export function toMachineInfo(
     // `JSON.stringify` drops it while a structured-clone transport keeps it. Omitting it outright is
     // the only spelling that means "not advertised" identically on both.
     ...(advertised?.adapters === undefined ? {} : { adapters: advertised.adapters }),
+    // Spread for the same reason `adapters` is: an explicit `undefined` key survives a
+    // structured-clone transport and would tell a client "this machine says its style is nothing",
+    // which is not a thing a machine can say.
+    ...(advertised?.pathStyle === undefined ? {} : { pathStyle: advertised.pathStyle }),
   };
 }

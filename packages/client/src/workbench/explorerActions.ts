@@ -26,10 +26,11 @@
  * a merge dispatched at the wrong worktree is not a recoverable mistake.
  */
 
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { usesWindowsPaths, type ProjectInfo, type WorktreeInfo } from "@cadre/protocol";
 import { normalize } from "../fs/sandbox.js";
 import { toCadreUri } from "./fsProvider.js";
 import { isWorkbenchStarted } from "./host.js";
+import type { MachinePathStyles } from "./hostPlatform.js";
 import { byProject } from "./roots.js";
 
 /** What a worktree root can be asked to do. Supplied by the app, never imported. */
@@ -218,6 +219,13 @@ export function resetWorktreeDiscard(): void {
 export function worktreeRootEntries(input: {
   projects: Iterable<ProjectInfo>;
   worktrees: ReadonlyMap<string, readonly WorktreeInfo[]>;
+  /**
+   * How each machine spells its paths, so these URIs are the ones the Explorer actually shows.
+   * The menu is matched with `resource in cadre.mergeableWorktrees`, an exact string comparison
+   * against a URI VS Code got from the tree - so a URI built by a different rule than
+   * `explorerRoots` used offers the action on nothing at all.
+   */
+  pathStyles?: MachinePathStyles;
 }): WorktreeRootEntry[] {
   const entries: WorktreeRootEntry[] = [];
   // First wins on a duplicate URI, matching `explorerRoots`. Two projects
@@ -226,11 +234,15 @@ export function worktreeRootEntries(input: {
   // **acted on** through the other's `worktreeId`. Merge and discard are not
   // operations to resolve by iteration order.
   const seen = new Set<string>();
+  const styleFor = input.pathStyles ?? (() => undefined);
   for (const project of [...input.projects].sort(byProject)) {
+    const style = styleFor(project.machineId);
     for (const worktree of input.worktrees.get(project.projectId) ?? []) {
       const path = normalize(worktree.path);
       if (!path) continue;
-      const uri = toCadreUri(project.machineId, path).toString();
+      // The path that is actually converted decides the fallback, not the project's - a worktree
+      // lives outside the project directory, so it is the one whose shape is the evidence here.
+      const uri = toCadreUri(project.machineId, path, { windows: usesWindowsPaths(style, path) }).toString();
       if (seen.has(uri)) continue;
       seen.add(uri);
       entries.push({

@@ -373,6 +373,9 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
             deps.advertisements.set(machineId, {
               capabilities: parsed.data.capabilities,
               ...(parsed.data.adapters === undefined ? {} : { adapters: parsed.data.adapters }),
+              // Copied, never interpreted: the relay has no opinion on how a machine spells its
+              // paths, it just has to be the hop that carries the answer to a client that does.
+              ...(parsed.data.pathStyle === undefined ? {} : { pathStyle: parsed.data.pathStyle }),
             });
             for (const session of parsed.data.sessions) {
               await upsertSession(machineId, session);

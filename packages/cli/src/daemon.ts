@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { relayAuthenticate, TransportServer, type PeerFactory, type SessionHost } from "@cadre/transport";
-import { PROTOCOL_VERSION, type DaemonInfoResultMsg } from "@cadre/protocol";
+import { PROTOCOL_VERSION, pathStyleForPlatform, type DaemonInfoResultMsg } from "@cadre/protocol";
 import { createSessionHostHandle, locateTranscriptById } from "./host.js";
 import { acquireDaemonLock, type DaemonLock } from "./daemon-control/lock.js";
 import { logPath } from "./daemon-control/paths.js";
@@ -242,6 +242,10 @@ export async function startDaemon(
         // Why a vendor is missing from `capabilities`, for the one reader who can act on it. Omitted
         // when there is nothing missing, so "no news" stays the common case's wire shape.
         ...(unavailable.length === 0 ? {} : { unavailable }),
+        // How to read the paths in every other message this daemon sends. Always stated - unlike
+        // the two fields above there is no "nothing to report" case, and a client that has to guess
+        // guesses from its own OS, which is exactly the defect this ends (#33).
+        pathStyle: pathStyleForPlatform(process.platform),
         // Ids and URLs only — never key material (§7.3).
         bindings: bindings.map((binding) => ({
           bindingId: binding.bindingId,

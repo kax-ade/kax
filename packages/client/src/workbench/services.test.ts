@@ -11,8 +11,13 @@
  * ordered inside one test rather than split across several.
  */
 import { describe, expect, it } from "vitest";
+import type { FileSystem } from "../fs/types.js";
 import { createWorkbenchHost, isWorkbenchStarted, resetWorkbenchHostForTests } from "./host.js";
-import { initWorkbench, resetWorkbenchStartSteps, workbenchStartStep, workbenchReady } from "./services.js";
+import {
+  initWorkbench, registerWorkspaceRoot, registeredRoots, resetWorkbenchFileSystems,
+  resetWorkbenchStartSteps, setWorkbenchFileSystems, setWorkbenchPathStyles, workbenchStartStep,
+  workbenchReady,
+} from "./services.js";
 
 describe("a workbench that fails to start", () => {
   it("is retryable, and says what went wrong until it is retried", async () => {
@@ -92,5 +97,50 @@ describe("a workbench that fails to start", () => {
 
       expect(runs).toBe(2);
     });
+  });
+});
+
+/**
+ * Where a machine's declared path rules actually reach a URI (#33).
+ *
+ * These assertions run under jsdom - a client with **posix** rules - which is the platform that
+ * could not open a Windows machine at all: `registerWorkspaceRoot` threw `path must be absolute:
+ * C:/work/cadre` before the machine had any way to say otherwise, and the Explorer's root list came
+ * back empty.
+ */
+describe("workspace roots follow each machine's path rules", () => {
+  const emptyFs = {
+    readDir: async () => [],
+    readFile: async () => "",
+    writeFile: async () => {},
+    stat: async () => ({ size: 0, isDir: true }),
+  } as unknown as FileSystem;
+
+  function install(styles: Record<string, "windows" | "posix">): void {
+    resetWorkbenchFileSystems();
+    setWorkbenchFileSystems(() => emptyFs);
+    setWorkbenchPathStyles((machineId) => styles[machineId]);
+  }
+
+  it("addresses a Windows machine from a posix client, and a posix machine beside it", async () => {
+    install({ "m-win": "windows", "m-posix": "posix" });
+
+    expect(await registerWorkspaceRoot("m-win", "C:/work/cadre")).toBe("cadre://m-win/c%3A/work/cadre");
+    expect(await registerWorkspaceRoot("m-posix", "/home/me/proj")).toBe("cadre://m-posix/home/me/proj");
+    expect(registeredRoots()).toEqual([
+      "cadre://m-win/c%3A/work/cadre",
+      "cadre://m-posix/home/me/proj",
+    ]);
+  });
+
+  /**
+   * The machine that has not said - an older daemon, or a row that has not arrived yet - still
+   * gets addressable roots, from the path's own shape rather than from this client's platform.
+   */
+  it("falls back to the path when the machine has not said", async () => {
+    install({});
+
+    expect(await registerWorkspaceRoot("m-quiet", "C:/work/cadre")).toBe("cadre://m-quiet/c%3A/work/cadre");
+    expect(await registerWorkspaceRoot("m-quiet", "/srv/app")).toBe("cadre://m-quiet/srv/app");
   });
 });

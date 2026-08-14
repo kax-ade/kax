@@ -61,9 +61,10 @@
  * reconciles what this returns.
  */
 
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { usesWindowsPaths, type ProjectInfo, type WorktreeInfo } from "@cadre/protocol";
 import type { ChatListModel } from "../components/session-list.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
+import type { MachinePathStyles } from "./hostPlatform.js";
 
 /** One Explorer root: where it is, and what it is called. */
 export interface WorkspaceRootSpec {
@@ -97,20 +98,21 @@ export interface ExplorerRootsInput {
    */
   machineNames?: ReadonlyMap<string, string>;
   /**
-   * Fold path case when deduplicating. Windows only, matching `fsProvider`'s
-   * single case-folding policy: folding everywhere would merge `/work/Foo` and
-   * `/work/foo` - two different checkouts on a case-sensitive filesystem - into
-   * one root, and the second tree would simply never appear.
+   * How each machine spells its paths, so deduplication folds case exactly where
+   * that machine does. Windows only, matching `fsProvider`'s single case-folding
+   * policy: folding everywhere would merge `/work/Foo` and `/work/foo` - two
+   * different checkouts on a case-sensitive filesystem - into one root, and the
+   * second tree would simply never appear.
    *
-   * **This is the UI host's OS, not the addressed machine's**, and that is a known
-   * approximation carried over from the code this replaced. `fsProvider` folds
-   * per-machine for *reads* (`machine.windows`), but that flag is discovered by
-   * the provider on first contact and is not in the store, so there is nothing
-   * better to consult at the moment the folder list is computed. The cost is
-   * confined to deduplication: a Windows client driving a case-sensitive machine
-   * merges two roots differing only in case.
+   * **Per machine, not per client.** This used to be one boolean read off the UI
+   * host's OS, stated as a known approximation because the flag "is not in the
+   * store". It is now (`MachineInfo.pathStyle`), so the approximation is gone: a
+   * Windows client no longer merges two case-differing roots on a Linux machine,
+   * and a Linux client no longer keeps `C:/Work` and `C:/work` apart on a Windows
+   * one. A machine that has not said falls back to the path's own shape, never to
+   * the client's platform (#33).
    */
-  windows?: boolean;
+  pathStyles?: MachinePathStyles;
 }
 
 /** The store, narrowed to the one project entry the window is scoped to. */
@@ -162,8 +164,9 @@ export function explorerScope(model: ChatListModel): ExplorerScope {
  * appearing beside it.
  */
 export function explorerRoots(input: ExplorerRootsInput): WorkspaceRootSpec[] {
-  const windows = input.windows ?? false;
-  const fold = (value: string) => (windows ? value.toLowerCase() : value);
+  const styleFor = input.pathStyles ?? (() => undefined);
+  const fold = (machineId: string, value: string) =>
+    usesWindowsPaths(styleFor(machineId), value) ? value.toLowerCase() : value;
   // The machine id folds unconditionally: it becomes a URI authority, which
   // `URI.toString()` lower-cases, so two ids differing only in case are one
   // machine by construction (see `fsProvider.toAuthority`).
@@ -174,7 +177,7 @@ export function explorerRoots(input: ExplorerRootsInput): WorkspaceRootSpec[] {
     if (!machineId || !rawPath) return;
     const path = normalize(rawPath);
     if (!path) return;
-    const key = `${machineId.toLowerCase()}|${fold(path)}`;
+    const key = `${machineId.toLowerCase()}|${fold(machineId, path)}`;
     if (seen.has(key)) return;
     seen.add(key);
     roots.push({ machineId, path, label });
@@ -200,13 +203,15 @@ export function explorerRoots(input: ExplorerRootsInput): WorkspaceRootSpec[] {
     .filter((session) => session.path)
     // Shallowest first, so a session in a subdirectory of another session's cwd
     // is absorbed by it instead of adding a second, nested-looking root.
-    .sort((a, b) => fold(a.path).localeCompare(fold(b.path)));
+    .sort((a, b) => fold(a.machineId, a.path).localeCompare(fold(b.machineId, b.path)));
 
   for (const session of loose) {
     const covered = roots.some(
       (root) =>
         root.machineId.toLowerCase() === session.machineId.toLowerCase() &&
-        isUnderRoot(fold(root.path), fold(session.path)),
+        // Folded by the *session's* machine, which the guard above has already established is the
+        // same machine as the root's - so one style covers both sides of the comparison.
+        isUnderRoot(fold(session.machineId, root.path), fold(session.machineId, session.path)),
     );
     if (covered) continue;
     add(session.machineId, session.path, basename(session.path));

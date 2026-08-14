@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { assertUnderRoot, isUnderRoot, normalizePath } from "./index.js";
+import {
+  PathStyle, PathStyleField, assertUnderRoot, inferPathStyle, isUnderRoot, normalizePath,
+  pathStyleForPlatform, usesWindowsPaths,
+} from "./index.js";
 
 describe("normalizePath", () => {
   it("converts backslashes and collapses . and duplicate separators", () => {
@@ -45,5 +48,57 @@ describe("assertUnderRoot", () => {
   });
   it("throws when it escapes", () => {
     expect(() => assertUnderRoot("/srv/p", "/srv/p/../q")).toThrow(/escapes root/);
+  });
+});
+
+describe("PathStyle", () => {
+  it("names the two path rules and nothing else", () => {
+    expect(PathStyle.parse("windows")).toBe("windows");
+    expect(PathStyle.parse("posix")).toBe("posix");
+    expect(PathStyle.safeParse("darwin").success).toBe(false);
+  });
+
+  it("degrades a style it does not recognise to unknown rather than failing the message", () => {
+    // New daemon, old client: an enum member added later must not take the whole `MachineInfo` down
+    // with it. `.catch(undefined)` is what keeps the additive rule true in that direction.
+    expect(PathStyleField.parse(undefined)).toBeUndefined();
+    expect(PathStyleField.parse("windows")).toBe("windows");
+    expect(PathStyleField.parse("vms")).toBeUndefined();
+  });
+
+  it("maps a Node platform onto a rule, not onto an OS family", () => {
+    expect(pathStyleForPlatform("win32")).toBe("windows");
+    expect(pathStyleForPlatform("linux")).toBe("posix");
+    // macOS is `posix` on purpose: a case-insensitive *volume* is not a case-insensitive *syntax*,
+    // and folding would let /srv/Root/secret pass a root check for /srv/root.
+    expect(pathStyleForPlatform("darwin")).toBe("posix");
+  });
+});
+
+describe("inferPathStyle", () => {
+  it("reads the evidence a POSIX absolute path cannot carry", () => {
+    expect(inferPathStyle("C:/work/cadre")).toBe("windows");
+    expect(inferPathStyle("c:\\work\\cadre")).toBe("windows");
+    expect(inferPathStyle("\\\\server\\share")).toBe("windows");
+    expect(inferPathStyle("//server/share")).toBe("windows");
+    expect(inferPathStyle("/home/me/proj")).toBe("posix");
+    expect(inferPathStyle("")).toBe("posix");
+  });
+});
+
+describe("usesWindowsPaths", () => {
+  it("prefers what the machine said", () => {
+    // The whole point: a machine that says `posix` is read as posix even by a client on Windows,
+    // and one that says `windows` is read as Windows even by a client on Linux.
+    expect(usesWindowsPaths("posix", "/home/me")).toBe(false);
+    expect(usesWindowsPaths("windows", "C:/work")).toBe(true);
+    // Stated over inferred, even where the two disagree: `/c:` is an ordinary directory on a
+    // machine that told us it is posix.
+    expect(usesWindowsPaths("posix", "C:/work")).toBe(false);
+  });
+
+  it("falls back to the path's own shape when the machine did not say", () => {
+    expect(usesWindowsPaths(undefined, "C:/work/cadre")).toBe(true);
+    expect(usesWindowsPaths(undefined, "/home/me/proj")).toBe(false);
   });
 });
