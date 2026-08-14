@@ -30,10 +30,15 @@ test("a renderer that dies is reported with its exit code", async ({ page, conte
   await expect.poll(mine, { timeout: 15_000 }).toBeDefined();
   const crash = mine()!;
   expect(crash.status).toBe("crashed");
-  // 0x80000003, STATUS_BREAKPOINT: `Page.crash` traps. The value matters less than the fact that a
-  // real exit code arrives at all - that is the field #66 needs and Playwright's error does not
-  // carry.
-  expect(crash.errorCode >>> 0).toBe(0x8000_0003);
+  // `Page.crash` traps, and the code the OS puts on a trap is the OS's business: Windows reports
+  // 0x80000003 (STATUS_BREAKPOINT), Linux reports 133 (128 + SIGTRAP). Asserting the Windows value
+  // was asserting the runner, and the suite has run on ubuntu-latest since #33.
+  //
+  // What this test is for is the *field*, not its value: #66 needs a real exit code to arrive at
+  // all, which is what Playwright's bare "Page crashed" does not carry. So: a number, and not the
+  // zero that a missing one would deserialise to.
+  expect(Number.isFinite(crash.errorCode)).toBe(true);
+  expect(crash.errorCode).not.toBe(0);
   expect(crash.freeMemoryMb).toBeGreaterThan(0);
   expect(Date.parse(crash.at)).not.toBeNaN();
 });
