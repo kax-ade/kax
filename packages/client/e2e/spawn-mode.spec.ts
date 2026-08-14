@@ -247,7 +247,18 @@ function compositeHost(manager: SessionManager, seen: ClientCommandMsg[]): Sessi
   };
 }
 
-function daemonInfoAdvertising(adapters: MachineCapability[]): DaemonInfoResultMsg {
+/**
+ * `daemon.info.result`, with the two fields that decide *which* refusal the client draws.
+ *
+ * `capabilities` defaults to both vendors - a machine that can launch everything it has an adapter
+ * for - because that is what makes a missing `claude/pty` pair a `node-pty` fault. The tests that
+ * are about a **missing CLI** override it, since the daemon drops the vendor from `capabilities` and
+ * its `(vendor, mode)` pairs in the same probe pass: the same advertisement, a different cause.
+ */
+function daemonInfoAdvertising(
+  adapters: MachineCapability[],
+  extra: Partial<Pick<DaemonInfoResultMsg, "capabilities" | "unavailable">> = {},
+): DaemonInfoResultMsg {
   return {
     type: "daemon.info.result",
     pid: process.pid,
@@ -264,6 +275,7 @@ function daemonInfoAdvertising(adapters: MachineCapability[]): DaemonInfoResultM
     capabilities: ["claude", "codex"],
     adapters,
     bindings: [],
+    ...extra,
   };
 }
 
@@ -514,7 +526,7 @@ test("a daemon that advertises no pty adapter disables Terminal, and blames the 
 
   await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
   const note = page.getByRole("note", { name: "terminal unavailable on machine" });
-  await expect(note).toContainText("This machine cannot run Claude in a terminal");
+  await expect(note).toContainText("This machine can run Claude, but not in a terminal");
   await expect(note).toContainText("node-pty");
   await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
 
@@ -545,4 +557,39 @@ test("a daemon that advertises the pty adapter still offers Terminal, and it sti
   const summary = await spawnedSummary();
   expect(summary.mode).toBe("pty");
   expect(spawnArgs()).toEqual({ mode: "pty" });
+});
+
+/**
+ * The **third** reason, and the one the shipping copy used to get wrong.
+ *
+ * A machine that cannot launch the vendor's CLI advertises exactly what the test above it
+ * advertises - no `claude/pty` pair - because availability is probed: the daemon drops a vendor from
+ * `capabilities` and drops its `(vendor, mode)` pairs in the same pass. The two are told apart only
+ * by `capabilities`, and explained by `unavailable`, which carries the resolver's own sentence.
+ *
+ * Asserted from the shipping bundle rather than in a component test because that is where the two
+ * cases actually meet: the note is drawn from a roster row the *controller* assembled out of
+ * `daemon.info.result`, and the field it needs was being parsed off the wire and then dropped on the
+ * floor. A component test handed a ready-made prop cannot see that.
+ */
+test("a daemon that cannot find the CLI names the CLI, and never node-pty", async ({ page }) => {
+  const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code "
+    + "(https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the full path of the executable.";
+  await bootAgainstRealDaemon(page, daemonInfoAdvertising(
+    [{ vendor: "codex", mode: "sdk" }],
+    { capabilities: ["codex"], unavailable: [{ vendor: "claude", reason: said }] },
+  ));
+  await openSpawnDialog(page);
+
+  await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
+  const note = page.getByRole("note", { name: "terminal unavailable, no usable cli" });
+  // The consequence, before the reader falls back to Chat and fails there too.
+  await expect(note).toContainText("This machine cannot run Claude at all");
+  await expect(note).toContainText("not in a terminal, and not in a chat");
+  // The daemon's own sentence, carried rather than paraphrased - it names the search and the fixes.
+  await expect(note).toContainText(said);
+  // ...and the diagnosis that would have sent them to a native module is gone.
+  await expect(note).not.toContainText("node-pty");
+  await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
+  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
 });

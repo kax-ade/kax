@@ -8,6 +8,7 @@ import type {
 } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { DirEntry, FileSystem } from "../fs/types.js";
+import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 
 export const FIXED_NOW = "2026-06-15T09:30:00.000Z";
@@ -34,7 +35,12 @@ export function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
 }
 
-export function seedMachines(store: StoreApi<SessionState>, machines: MachineInfo[]): void {
+/**
+ * `MachineRow`, not `MachineInfo`: a local daemon also reports `unavailable` - the vendors it cannot
+ * launch, with the resolver's own reason - and the terminal notes read it to tell a missing CLI from
+ * a missing `node-pty`. A scenario that could not seed it could not pose the case at all.
+ */
+export function seedMachines(store: StoreApi<SessionState>, machines: MachineRow[]): void {
   store.getState().setMachines(machines);
 }
 

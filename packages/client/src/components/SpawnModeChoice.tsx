@@ -1,4 +1,10 @@
-import { advertisesMode, TERMINAL_CAPABLE_VENDORS, type MachineCapability, type Vendor } from "@cadre/protocol";
+import {
+  advertisesMode,
+  TERMINAL_CAPABLE_VENDORS,
+  type MachineCapability,
+  type Vendor,
+  type VendorUnavailable,
+} from "@cadre/protocol";
 import { RadioRow } from "./RadioRow.js";
 
 /**
@@ -91,46 +97,113 @@ export type SpawnInterface = "chat" | "terminal";
  */
 
 /**
- * Why the Terminal option is not on offer - because the two reasons are not interchangeable and the
- * user can act on one of them.
+ * Why the Terminal option is not on offer - because the three reasons are not interchangeable and
+ * only two of them are anything the reader can act on.
  *
  * - `vendor` - no PTY adapter exists for this vendor anywhere, by design. Choosing another machine
  *   changes nothing.
- * - `machine` - the vendor *has* a PTY adapter, and this machine's daemon did not advertise it. That
- *   is a property of that install (`node-pty` failed to load there), so another machine may well
- *   offer it. Only reachable once a daemon advertises modes; before that this case was invisible
- *   until the daemon refused the spawn.
+ * - `cli-missing` - this machine cannot launch the vendor's CLI **at all**, so there is nothing for
+ *   a terminal (or a chat) to attach to. The fix is an install or a path, and it is the reader's to
+ *   make.
+ * - `no-pty-adapter` - the CLI is here and the vendor *has* a PTY adapter, and this machine's daemon
+ *   still advertised none. That is a property of that install (`node-pty` failed to load there), so
+ *   another machine may well offer it.
+ *
+ * **`cli-missing` used to be told as `no-pty-adapter`, and that is the defect this member exists to
+ * end.** Availability is probed rather than assumed since the daemon began reporting `capabilities`
+ * it has actually resolved an executable for, so a machine with no `claude` on it advertises no
+ * `claude/pty` pair - which the two-reason split read as "node-pty failed to load here" and said so.
+ * A reader whose real problem is a CLI they never installed was sent to debug a native module.
  */
-export type TerminalUnavailableReason = "vendor" | "machine";
+export type TerminalUnavailableReason = "vendor" | "cli-missing" | "no-pty-adapter";
 
 export interface TerminalAvailability {
   supported: boolean;
   /** Set only when `supported` is false. */
   reason?: TerminalUnavailableReason;
+  /**
+   * The daemon's **own** sentence for `cli-missing` - the one the spawn would have failed with,
+   * naming the executable it looked for and the two fixes. Present only for a local daemon, which is
+   * the only one that carries `unavailable` (protocol's `VendorUnavailable` says why), so the copy
+   * has to read without it.
+   */
+  detail?: string;
 }
 
 /**
- * Can this machine run this vendor in a terminal?
+ * What a machine said it can run - the three fields of the daemon's one advertisement pass, as a
+ * client reads them back.
  *
- * `adapters` is what the machine advertised - `daemon.info.result.adapters` for a local daemon,
- * `MachineInfo.adapters` for one reached over a relay - and `undefined` when it advertised nothing.
+ * Structurally a `MachineInfo` row, so every call site can pass the roster row it already holds
+ * rather than projecting fields out of it and choosing, per surface, which of them to forget. That
+ * choice is what this shape exists to remove: the surfaces used to take `adapters` alone, which
+ * cannot tell "no PTY adapter here" from "no CLI here" even though the daemon sent both answers.
+ */
+export interface MachineAdvertisement {
+  /**
+   * The vendors this machine can **actually launch** - a registered adapter *and* an executable it
+   * resolved. Required rather than optional: it is the field that separates a missing CLI from a
+   * missing `node-pty`, and a call site allowed to omit it would quietly get the old, wrong answer.
+   * Every roster row has one (`MachineInfo.capabilities` defaults to `[]` on the wire).
+   */
+  capabilities: readonly Vendor[];
+  /** The `(vendor, mode)` refinement, or `undefined` when the machine advertised nothing. */
+  adapters?: MachineCapability[];
+  /** The supported-but-unlaunchable remainder, with the daemon's reason. `daemon.info` only. */
+  unavailable?: readonly VendorUnavailable[];
+}
+
+/**
+ * Can this machine run this vendor in a terminal, and if not, which of the three reasons is it?
+ *
+ * `machine` is what the target machine advertised - the `daemon.info.result` fields for a local
+ * daemon, the `MachineInfo` row for one reached over a relay - and `undefined` when it is not in the
+ * roster at all.
+ *
+ * **The order of the branches is the claim.** `vendor` outranks `cli-missing` because a vendor with
+ * no PTY adapter anywhere has a *permanent* answer, and "install the CLI and you get a terminal"
+ * would be a promise this build cannot keep for it. `cli-missing` outranks `no-pty-adapter` because
+ * a machine that cannot launch the CLI has not said anything about `node-pty` at all - its PTY
+ * adapter is filtered out by the same probe that dropped the vendor from `capabilities`, so reading
+ * that absence as a native-module failure is inventing a fault.
  */
 export function terminalAvailability(
-  adapters: MachineCapability[] | undefined,
+  machine: MachineAdvertisement | undefined,
   vendor: Vendor,
 ): TerminalAvailability {
   const vendorCould = TERMINAL_CAPABLE_VENDORS.includes(vendor);
-  if (adapters === undefined) {
+  const adapters = machine?.adapters;
+  // The daemon's own words when it sent them, because they name the executable it looked for and the
+  // two fixes - which is strictly more than this client can reconstruct.
+  const missing = machine?.unavailable?.find((entry) => entry.vendor === vendor);
+  if (machine === undefined || adapters === undefined) {
     // Not advertised: fall back to the constant, and attribute a refusal to the vendor - which is the
     // only thing that is knowable here, and exactly what this surface said before the field existed.
-    return vendorCould ? { supported: true } : { supported: false, reason: "vendor" };
+    if (!vendorCould) return { supported: false, reason: "vendor" };
+    /*
+      ...except when the machine *named* this vendor as one it cannot launch, which is a statement
+      rather than the silence the fallback exists for - and a shape that is easy to reach: the daemon
+      omits `adapters` when the list is **empty** (`daemon.ts`: "an empty list is the absence of an
+      advertisement, not an advertisement of absence"), so a machine with neither CLI installed sends
+      no `adapters` at all and every vendor in `unavailable`. Read as silence, that machine was
+      offered a terminal and found out from the spawn.
+    */
+    return missing === undefined
+      ? { supported: true }
+      : { supported: false, reason: "cli-missing", detail: missing.reason };
   }
   if (advertisesMode(adapters, vendor, "pty")) return { supported: true };
-  return { supported: false, reason: vendorCould ? "machine" : "vendor" };
+  if (!vendorCould) return { supported: false, reason: "vendor" };
+  if (missing !== undefined) return { supported: false, reason: "cli-missing", detail: missing.reason };
+  // ...and the same conclusion without the daemon's words, which is the relay case: `capabilities`
+  // and `unavailable` partition the supported vendors daemon-side, so a vendor missing from the
+  // first is one the machine cannot launch even where the second was not carried.
+  if (!machine.capabilities.includes(vendor)) return { supported: false, reason: "cli-missing" };
+  return { supported: false, reason: "no-pty-adapter" };
 }
 
-export function machineSupportsTerminal(adapters: MachineCapability[] | undefined, vendor: Vendor): boolean {
-  return terminalAvailability(adapters, vendor).supported;
+export function machineSupportsTerminal(machine: MachineAdvertisement | undefined, vendor: Vendor): boolean {
+  return terminalAvailability(machine, vendor).supported;
 }
 
 /**
@@ -142,7 +215,7 @@ export function machineSupportsTerminal(adapters: MachineCapability[] | undefine
  * and correcting that in an effect would leave one render in which the radio and the outgoing `args`
  * disagree - which is the render the user clicks Spawn in.
  *
- * `adapters` is a **required** parameter rather than an optional one even though `undefined` is a
+ * `machine` is a **required** parameter rather than an optional one even though `undefined` is a
  * legitimate value: every caller has to decide which machine it is asking about, and a defaulted
  * parameter would let a new call site silently fall back to the constant for a machine that had
  * already answered.
@@ -150,9 +223,9 @@ export function machineSupportsTerminal(adapters: MachineCapability[] | undefine
 export function effectiveSpawnInterface(
   vendor: Vendor,
   chosen: SpawnInterface,
-  adapters: MachineCapability[] | undefined,
+  machine: MachineAdvertisement | undefined,
 ): SpawnInterface {
-  return chosen === "terminal" && machineSupportsTerminal(adapters, vendor) ? "terminal" : "chat";
+  return chosen === "terminal" && machineSupportsTerminal(machine, vendor) ? "terminal" : "chat";
 }
 
 /**
@@ -172,13 +245,48 @@ export function effectiveSpawnInterface(
 export function spawnModeArgs(
   vendor: Vendor,
   chosen: SpawnInterface,
-  adapters: MachineCapability[] | undefined,
+  machine: MachineAdvertisement | undefined,
 ): Record<string, unknown> {
-  if (effectiveSpawnInterface(vendor, chosen, adapters) !== "terminal") return {};
+  if (effectiveSpawnInterface(vendor, chosen, machine) !== "terminal") return {};
   return { mode: "pty" };
 }
 
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
+
+/**
+ * What a vendor's CLI is called and how to point CADRE at it - the `cli-missing` sentence's fallback,
+ * for the machines that send no `unavailable` of their own.
+ *
+ * The daemon's own message is better than this in every way when it exists (it knows the platform's
+ * executable name and the exact search it did), so this is only ever the relay case's answer. Kept
+ * to facts the resolvers own: `packages/adapter/src/claude/executable.ts` and
+ * `codex-app-server/executable.ts` look for these executables and read these variables.
+ */
+const VENDOR_CLI: Record<string, { exe: string; env: string }> = {
+  claude: { exe: "claude", env: "CADRE_CLAUDE_PATH" },
+  codex: { exe: "codex", env: "CADRE_CODEX_PATH" },
+};
+
+/**
+ * Which sentence a refusal gets, said once for the screen reader and once for the eye.
+ *
+ * The `aria-label`s are the reason names in English rather than a single "terminal unavailable",
+ * because a disabled option is out of the tab order and this note is the only thing that will be
+ * read out to explain it - and three reasons read out as one word is the same misdirection this
+ * split exists to remove.
+ *
+ * **`cli-missing` is labelled "no usable cli" rather than "cli not installed", and the distinction
+ * is the same one that rewrote the sentence below.** `unavailable[].reason` is whatever the resolver
+ * refused with, and only one of its forms is an absence: it also reports a `.cmd` shim on `PATH`
+ * that Node cannot spawn, and a `CADRE_CLAUDE_PATH` that is set but not absolute. Both of those are
+ * CLIs that *are* installed, so a label promising otherwise would hand a screen-reader user the
+ * wrong diagnosis while the visible text - the daemon's own - had the right one.
+ */
+const UNAVAILABLE_LABELS: Record<TerminalUnavailableReason, string> = {
+  vendor: "terminal unavailable for vendor",
+  "cli-missing": "terminal unavailable, no usable cli",
+  "no-pty-adapter": "terminal unavailable on machine",
+};
 
 /** Ties the disabled Terminal option to the sentence that explains it. */
 const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
@@ -206,25 +314,29 @@ const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
  */
 export function SpawnModeChoice({
   vendor,
-  adapters,
+  machine,
   value,
   onChange,
 }: {
   /** The vendor the surface has already narrowed to - the select above this control. */
   vendor: Vendor;
   /**
-   * What the **target machine** advertised it can execute, or `undefined` when it advertised nothing.
-   * Required rather than optional: the surface above knows which machine it is spawning on, and a
-   * defaulted prop would let it forget to say.
+   * What the **target machine** advertised - its roster row, or `undefined` when it is not in the
+   * roster. Required rather than optional: the surface above knows which machine it is spawning on,
+   * and a defaulted prop would let it forget to say.
+   *
+   * The whole row rather than its `adapters`, because the refusal below has to distinguish a machine
+   * with no PTY adapter from one with no CLI at all, and only `capabilities`/`unavailable` say which.
    */
-  adapters: MachineCapability[] | undefined;
+  machine: MachineAdvertisement | undefined;
   value: SpawnInterface;
   onChange: (next: SpawnInterface) => void;
 }) {
-  const availability = terminalAvailability(adapters, vendor);
+  const availability = terminalAvailability(machine, vendor);
   const supported = availability.supported;
   const selected = value === "terminal" && supported;
   const vendorName = VENDOR_LABELS[vendor] ?? vendor;
+  const cli = VENDOR_CLI[vendor];
   return (
     <div className="flex flex-col gap-1">
       <RadioRow
@@ -254,27 +366,57 @@ export function SpawnModeChoice({
       />
       {!supported ? (
         /*
-          Two different sentences, because there are two different reasons and only one of them is
-          about the vendor. Saying "Only Claude can run in a terminal" over a *Claude* spawn - which
-          is what a single sentence would do on a machine whose `node-pty` failed to load - would be
-          plainly false to the one reader who most needs the truth. `aria-label` follows the reason
-          for the same purpose.
+          Three different sentences, because there are three different reasons and each one sends the
+          reader somewhere else: at the product's boundary, at a package manager, or at a native
+          module. A single sentence would be false to at least two of them - "Only Claude can run in
+          a terminal" over a *Claude* spawn most obviously - and the wrong one of the three is worse
+          than none, which is what this control shipped: it named `node-pty` for a machine that had
+          simply never installed the CLI. `aria-label` follows the reason for the same purpose.
         */
         <p
           id={UNSUPPORTED_NOTE_ID}
           role="note"
-          aria-label={availability.reason === "machine" ? "terminal unavailable on machine" : "terminal unavailable for vendor"}
+          aria-label={UNAVAILABLE_LABELS[availability.reason ?? "vendor"]}
           className="text-[11px] text-muted-foreground"
         >
-          {availability.reason === "machine" ? (
+          {availability.reason === "cli-missing" ? (
+            /*
+              The reason this issue exists, and it is deliberately not about terminals first: a
+              machine that cannot launch the CLI cannot run this vendor *at all*, so a reader told
+              only that the terminal is missing would pick Chat and fail again.
+
+              **The lead-in does not say what went wrong, and that is deliberate** - it was drafted
+              as "CADRE cannot find the `claude` executable" and the first render showed why that is
+              wrong. `unavailable.reason` is whatever the resolver refused with, and "not found on
+              PATH" is only one of them: it also reports a `.cmd` shim Node cannot spawn, and a
+              `CADRE_CLAUDE_PATH` that is set but not absolute. Both are executables CADRE *found*.
+              So this sentence states the consequence, which is true of all of them, and the
+              daemon's own words state the cause - verbatim, because a paraphrase would be this
+              client guessing at a search it did not perform.
+            */
+            <>
+              This machine cannot run {vendorName} at all - not in a terminal, and not in a chat.{" "}
+              {availability.detail ?? (
+                <>
+                  CADRE found no usable <code>{cli?.exe ?? vendor}</code> executable on it: install{" "}
+                  {vendorName} there, or point <code>{cli?.env ?? "the path variable"}</code> at the
+                  executable.
+                </>
+              )}
+            </>
+          ) : availability.reason === "no-pty-adapter" ? (
             /*
               Named by vendor, not by machine. `terminalAvailability` only established that *this
               vendor* has no advertised PTY adapter here - "this machine cannot run a terminal" is
               the same claim only for as long as `claude` is the sole terminal-capable vendor, and
               would become false the day a second one lands. The claim is written to match the check.
+
+              The first clause is new and is what makes `node-pty` an honest thing to name here: this
+              branch is reached only when the machine listed the vendor in `capabilities`, so the CLI
+              really is there and the missing adapter really is the local one.
             */
             <>
-              This machine cannot run {vendorName} in a terminal. Its daemon advertises no{" "}
+              This machine can run {vendorName}, but not in a terminal: its daemon advertises no{" "}
               {vendorName} terminal adapter - usually because <code>node-pty</code> failed to load
               there. Another machine may still offer one.
             </>

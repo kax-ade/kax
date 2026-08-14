@@ -76,12 +76,15 @@ export function SpawnFlow({
    * The machine this spawn is aimed at, and what it says it can execute.
    *
    * The same id every branch below sends the spawn to, so the control cannot offer a mode the target
-   * has not advertised. `undefined` when that machine is not in the roster or advertised nothing -
-   * which `SpawnModeChoice` reads as "not advertised" and answers from its constant, never as "runs
-   * nothing".
+   * has not advertised. `undefined` when that machine is not in the roster - which `SpawnModeChoice`
+   * reads as "not advertised" and answers from its constant, never as "runs nothing".
+   *
+   * The **row**, not its `adapters`: a refusal has to say which of three reasons it is, and the two
+   * that separate a missing CLI from a missing `node-pty` live in `capabilities` and `unavailable`.
+   * Selecting one field was how the control came to blame a native module for an uninstalled CLI.
    */
   const targetMachineId = checkout?.machineId ?? project.machineId;
-  const adapters = useSessionState(useShallow((s) => s.machines.get(targetMachineId)?.adapters));
+  const machine = useSessionState(useShallow((s) => s.machines.get(targetMachineId)));
   const [vendor, setVendor] = useState<Vendor>("claude");
   /**
    * Whether this session is born with a terminal (§7.1) - the choice `SpawnArgs.mode` accepted all
@@ -119,7 +122,7 @@ export function SpawnFlow({
    * reconciles a `terminal` choice with a vendor that has no PTY adapter.
    */
   function modeArgs(): Record<string, unknown> {
-    return spawnModeArgs(vendor, spawnInterface, adapters);
+    return spawnModeArgs(vendor, spawnInterface, machine);
   }
 
   function spawnCurrent() {
@@ -188,8 +191,8 @@ export function SpawnFlow({
             <Label className="text-xs">Interface</Label>
             <SpawnModeChoice
               vendor={vendor}
-              adapters={adapters}
-              value={effectiveSpawnInterface(vendor, spawnInterface, adapters)}
+              machine={machine}
+              value={effectiveSpawnInterface(vendor, spawnInterface, machine)}
               onChange={setSpawnInterface}
             />
             {hasIsolation ? (
@@ -221,7 +224,7 @@ export function SpawnFlow({
               opens instead.
             */}
             <Button disabled={busy} onClick={spawnCurrent}>
-              {effectiveSpawnInterface(vendor, spawnInterface, adapters) === "terminal"
+              {effectiveSpawnInterface(vendor, spawnInterface, machine) === "terminal"
                 ? "Spawn in a terminal"
                 : "Spawn"}
             </Button>

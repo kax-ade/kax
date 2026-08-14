@@ -773,12 +773,40 @@ describe("saying why there is no terminal", () => {
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     store.getState().setMachines([{
       machineId: "local", name: "This machine", online: true, lastSeenAt: "",
+      // `claude` in `capabilities` is what makes `node-pty` the honest diagnosis: this machine
+      // resolved the CLI and still registered no PTY adapter.
       capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "sdk" }],
     }]);
     panel(store, noop());
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
-    expect(note()?.textContent).toMatch(/This machine cannot run Claude in a terminal/i);
+    expect(note()?.textContent).toMatch(/This machine can run Claude, but not in a terminal/i);
+    expect(note()?.textContent).toMatch(/node-pty/);
     expect(note()?.textContent).toMatch(/Another machine may still offer one/i);
+    expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
+  });
+
+  /**
+   * The third reason, on the pane that offers the rebind.
+   *
+   * A machine that cannot launch the CLI advertises no `claude/pty` pair either - the probe drops
+   * both - so this pane used to answer "why is there no Terminal button" with `node-pty`, which is a
+   * native-module hunt for somebody who has simply never installed Claude Code. `capabilities` is
+   * what separates the two, and `unavailable` carries the daemon's own words about it.
+   */
+  it("names the missing CLI, not node-pty, when the machine cannot launch the vendor at all", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
+    store.getState().setMachines([{
+      machineId: "local", name: "This machine", online: true, lastSeenAt: "",
+      capabilities: [], adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    }]);
+    panel(store, noop());
+    expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
+    expect(note()?.textContent).toMatch(/This machine cannot run Claude at all/i);
+    expect(note()?.textContent).toMatch(/nothing to attach a terminal to/i);
+    expect(note()?.textContent).toContain(said);
+    expect(note()?.textContent).not.toMatch(/node-pty/);
     expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
   });
 

@@ -23,8 +23,22 @@ import {
   machineSupportsTerminal,
   spawnModeArgs,
   terminalAvailability,
+  type MachineAdvertisement,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
+
+/**
+ * A machine that can launch every vendor it advertises - the ordinary case, and the one the
+ * `adapters`-only assertions below are about.
+ *
+ * Spelled out rather than defaulted, because `capabilities` is exactly the field these tests exist
+ * to pin: a machine that lists `claude` there and offers no `claude/pty` pair has a `node-pty`
+ * problem, and one that does not list it has no Claude Code at all. Same `adapters`, opposite
+ * diagnosis.
+ */
+function healthy(adapters?: MachineCapability[]): MachineAdvertisement {
+  return { capabilities: ["claude", "codex"], ...(adapters === undefined ? {} : { adapters }) };
+}
 
 function radio(name: string): HTMLButtonElement {
   return screen.getByRole("radio", { name }) as HTMLButtonElement;
@@ -74,25 +88,105 @@ describe("spawnModeArgs", () => {
     const sdkOnly: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }];
 
     // Advertised and present: offered.
-    expect(machineSupportsTerminal(withPty, "claude")).toBe(true);
-    expect(spawnModeArgs("claude", "terminal", withPty)).toEqual({ mode: "pty" });
+    expect(machineSupportsTerminal(healthy(withPty), "claude")).toBe(true);
+    expect(spawnModeArgs("claude", "terminal", healthy(withPty))).toEqual({ mode: "pty" });
 
     // Advertised and absent from the list: refused, and blamed on the machine rather than the vendor -
     // `claude` does have a PTY adapter, this install did not register one.
-    expect(machineSupportsTerminal(sdkOnly, "claude")).toBe(false);
-    expect(terminalAvailability(sdkOnly, "claude")).toEqual({ supported: false, reason: "machine" });
-    expect(spawnModeArgs("claude", "terminal", sdkOnly)).toEqual({});
+    expect(machineSupportsTerminal(healthy(sdkOnly), "claude")).toBe(false);
+    expect(terminalAvailability(healthy(sdkOnly), "claude")).toEqual({ supported: false, reason: "no-pty-adapter" });
+    expect(spawnModeArgs("claude", "terminal", healthy(sdkOnly))).toEqual({});
 
     // Advertised as empty is a statement, not a silence: nothing is offered.
-    expect(machineSupportsTerminal([], "claude")).toBe(false);
+    expect(machineSupportsTerminal(healthy([]), "claude")).toBe(false);
 
     // Not advertised at all: fall back to the vendor constant, exactly as before the field existed.
+    expect(machineSupportsTerminal(healthy(), "claude")).toBe(true);
+    expect(terminalAvailability(healthy(), "claude")).toEqual({ supported: true });
     expect(machineSupportsTerminal(undefined, "claude")).toBe(true);
     expect(terminalAvailability(undefined, "claude")).toEqual({ supported: true });
 
     // A vendor with no PTY adapter anywhere is the vendor's fault however the machine answers.
-    expect(terminalAvailability(sdkOnly, "codex")).toEqual({ supported: false, reason: "vendor" });
+    expect(terminalAvailability(healthy(sdkOnly), "codex")).toEqual({ supported: false, reason: "vendor" });
     expect(terminalAvailability(undefined, "codex")).toEqual({ supported: false, reason: "vendor" });
+  });
+
+  /**
+   * **The third reason, which the two-reason split told as the second one.**
+   *
+   * Availability is probed now: a daemon advertises a vendor in `capabilities` only when it resolved
+   * an executable for it, and it drops that vendor's `(vendor, mode)` pairs with it. So a machine
+   * with no Claude Code produces *exactly* the advertisement a machine whose `node-pty` failed to
+   * load produces - `adapters` without `claude/pty` - and a reader told the second story goes
+   * hunting a native module for a CLI they never installed.
+   *
+   * `capabilities` is what separates them, and it is on the wire in both directions (`daemon.info`
+   * locally, `uplink.hello` -> `MachineInfo` over a relay), so this is a distinction the client can
+   * draw about *any* machine rather than only the one it is sitting at.
+   */
+  it("tells a machine with no CLI apart from a machine with no pty adapter", () => {
+    const sdkOnly: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }];
+    // The same `adapters` in both, and the same missing `claude/pty` pair.
+    const noPty = { capabilities: ["claude", "codex"] as const, adapters: sdkOnly };
+    const noCli = { capabilities: ["codex"] as const, adapters: [{ vendor: "codex", mode: "sdk" } as const] };
+
+    expect(terminalAvailability(noPty, "claude")).toEqual({ supported: false, reason: "no-pty-adapter" });
+    expect(terminalAvailability(noCli, "claude")).toEqual({ supported: false, reason: "cli-missing" });
+    /*
+      Both are still refusals, so neither sends `mode: "pty"` to a daemon that would fail on it.
+      **Not the discriminating assertion** - the adapters-only implementation returned `{}` here too,
+      and saying so is the point: this line guards the args against a *regression* while the two
+      above it are what pin the split. Keeping it unlabelled would leave a reader thinking the
+      diagnosis was covered by an assertion that cannot see it.
+    */
+    expect(spawnModeArgs("claude", "terminal", noCli)).toEqual({});
+  });
+
+  /**
+   * ...and when the daemon said *why*, that sentence is carried rather than paraphrased.
+   *
+   * `daemon.info.result.unavailable` is the resolver's own message - it names the executable it
+   * looked for and the two fixes (install it, or set the path variable) - and it is the one thing
+   * here that no client can reconstruct, because only the daemon performed the search.
+   */
+  it("carries the daemon's own reason for a missing CLI, when the daemon sent one", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const local: MachineAdvertisement = {
+      capabilities: ["codex"],
+      adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    };
+
+    expect(terminalAvailability(local, "claude")).toEqual({ supported: false, reason: "cli-missing", detail: said });
+    // A vendor listed as unavailable that has no PTY adapter anywhere is still the vendor's answer:
+    // "install codex and you get a terminal" is a promise this build cannot keep.
+    expect(terminalAvailability(
+      { capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "pty" }], unavailable: [{ vendor: "codex", reason: said }] },
+      "codex",
+    )).toEqual({ supported: false, reason: "vendor" });
+  });
+
+  /**
+   * **A machine that can run nothing sends no `adapters` at all**, and that shape is a trap.
+   *
+   * The daemon omits the field when the list is empty - deliberately, because "an empty list is the
+   * absence of an advertisement, not an advertisement of absence" for every peer that predates it.
+   * So the machine an issue about missing CLIs is most likely to be about (a fresh box with neither
+   * installed) arrives looking exactly like an ancient daemon, and the compatibility fallback
+   * cheerfully offered it a terminal. `unavailable` is not silence: it names the vendor.
+   */
+  it("does not offer a terminal to a machine that named this vendor as unlaunchable", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe).";
+    const nothingRuns: MachineAdvertisement = {
+      capabilities: [],
+      unavailable: [{ vendor: "claude", reason: said }, { vendor: "codex", reason: "Codex CLI was not found on PATH." }],
+    };
+
+    expect(terminalAvailability(nothingRuns, "claude")).toEqual({ supported: false, reason: "cli-missing", detail: said });
+    expect(spawnModeArgs("claude", "terminal", nothingRuns)).toEqual({});
+    // The silence it is *not*: a daemon that says nothing at all still gets the old benefit of the
+    // doubt, because absent `adapters` has meant "not advertised" since the field shipped.
+    expect(terminalAvailability({ capabilities: [] }, "claude")).toEqual({ supported: true });
   });
 });
 
@@ -101,17 +195,20 @@ describe("spawnModeArgs", () => {
  * so the args are computed from the same state the control renders from. The callers hold this state
  * themselves rather than letting the control own it, because the vendor can change under it.
  */
-function Harness({ vendor, adapters, onArgs }: {
+function Harness({ vendor, adapters, machine, onArgs }: {
   vendor: Vendor;
   /** What the target machine advertised; `undefined` (the default) is "it did not say". */
   adapters?: MachineCapability[];
+  /** The whole roster row, for the cases that turn on `capabilities` or `unavailable`. */
+  machine?: MachineAdvertisement;
   onArgs?: (a: unknown) => void;
 }) {
   const [value, setValue] = useState<SpawnInterface>("chat");
+  const target = machine ?? healthy(adapters);
   return (
     <>
-      <SpawnModeChoice vendor={vendor} adapters={adapters} value={value} onChange={setValue} />
-      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, adapters))}>go</button>
+      <SpawnModeChoice vendor={vendor} machine={target} value={value} onChange={setValue} />
+      <button onClick={() => onArgs?.(spawnModeArgs(vendor, value, target))}>go</button>
     </>
   );
 }
@@ -253,10 +350,66 @@ describe("SpawnModeChoice", () => {
     render(<Harness vendor="claude" adapters={[{ vendor: "claude", mode: "sdk" }]} />);
     expect(radio("Terminal + chat").disabled).toBe(true);
     const note = screen.getByRole("note", { name: "terminal unavailable on machine" });
-    expect(note.textContent).toMatch(/This machine cannot run Claude in a terminal/i);
+    expect(note.textContent).toMatch(/but not in a terminal/i);
     expect(note.textContent).toMatch(/node-pty/);
+    // The CLI *is* here - the machine listed `claude` in `capabilities` - which is what makes naming
+    // a native module honest rather than a guess. Said out loud so the reader does not go and
+    // reinstall a CLI that is already working.
+    expect(note.textContent).toMatch(/This machine can run Claude/i);
     // The vendor sentence would be a lie here, and this is the one place a reader can find out why.
     expect(note.textContent).not.toMatch(/Only Claude can run in a terminal/i);
+  });
+
+  /**
+   * **The misdirection this control shipped with.**
+   *
+   * A machine with no Claude Code advertises the same `adapters` as one whose `node-pty` failed to
+   * load, and this note used to tell both of them the same story: "usually because node-pty failed
+   * to load there". That sends somebody whose `claude` was never installed to debug a native module
+   * - and it withholds the one fact that would fix their machine in a minute.
+   *
+   * So the assertions are two-sided by design: the right words must be here, and `node-pty` must be
+   * **gone**. A sentence that named both would technically contain the truth and still leave the
+   * reader choosing between two hypotheses the daemon had already decided between.
+   */
+  it("names a missing CLI as a missing CLI, and never as node-pty", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH to the full path of the executable.";
+    render(<Harness vendor="claude" machine={{
+      capabilities: ["codex"],
+      adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    }} />);
+
+    expect(radio("Terminal + chat").disabled).toBe(true);
+    const note = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
+    // The consequence a reader has to know *before* falling back to Chat: this machine cannot run
+    // the vendor at all, so the other radio will not save them either. Stated as the consequence
+    // rather than as "not found", because the daemon's reason is sometimes a shim it *did* find.
+    expect(note.textContent).toMatch(/This machine cannot run Claude at all/i);
+    expect(note.textContent).toMatch(/not in a terminal, and not in a chat/i);
+    // The daemon's own sentence, verbatim - the executable it looked for, and the two fixes.
+    expect(note.textContent).toContain(said);
+    // The wrong diagnosis is absent, not merely outweighed.
+    expect(note.textContent).not.toMatch(/node-pty/);
+    expect(note.textContent).not.toMatch(/Only Claude can run in a terminal/i);
+  });
+
+  /**
+   * The same conclusion for a machine across a relay, which carries `capabilities` but no
+   * `unavailable` (protocol's `VendorUnavailable` is `daemon.info` only). The reason still has to be
+   * right; only the daemon's sentence is missing, and the fallback says what to do without it.
+   */
+  it("still names the CLI for a remote machine, which sends no reason of its own", () => {
+    render(<Harness vendor="claude" machine={{
+      capabilities: ["codex"],
+      adapters: [{ vendor: "codex", mode: "sdk" }],
+    }} />);
+
+    const note = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
+    expect(note.textContent).toMatch(/This machine cannot run Claude at all/i);
+    expect(note.textContent).toMatch(/found no usable claude executable/i);
+    expect(note.textContent).toMatch(/CADRE_CLAUDE_PATH/);
+    expect(note.textContent).not.toMatch(/node-pty/);
   });
 
   it("keeps offering terminal to a machine that advertises the pty adapter", async () => {
