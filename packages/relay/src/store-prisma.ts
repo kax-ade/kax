@@ -141,6 +141,20 @@ type PrismaFenceRow = {
   fenceConflictAt: Date | null;
 };
 
+/**
+ * A machine with no `MachineFence` row: no daemon has ever claimed its lease. Reads as the
+ * column defaults the fence carried before the split, so "no row yet" and "a row nobody has
+ * claimed" are indistinguishable to every caller — including `decideFenceClaim`, for which
+ * epoch 0 with no writer id is the sentinel that admits the first claim.
+ */
+const UNCLAIMED_FENCE: PrismaFenceRow = {
+  fenceEpoch: 0,
+  fenceWriterId: null,
+  fenceClaimedAt: null,
+  fenceConflictCount: 0,
+  fenceConflictAt: null,
+};
+
 function toFence(machineId: string, row: PrismaFenceRow): MachineFenceRow {
   const fence: MachineFenceRow = {
     machineId,
@@ -930,18 +944,34 @@ export class PrismaRelayStore implements RelayStore {
   async claimMachineFence(input: { machineId: string; fenceEpoch: number; writerId: string; now: number }): Promise<MachineFenceClaim | null> {
     // Serializable: two hosts racing their claims must not both read the old mark and
     // both conclude they took the lease.
+    //
+    // Since the F2 split the transaction spans two tables — it reads `Machine` (identity,
+    // to tell "no such machine" from "no lease yet") and reads-then-writes `MachineFence`
+    // in the same snapshot. The read and the compare-and-set are still one serializable
+    // unit, so the guarantee is unchanged: of two concurrent claims, one commits and the
+    // other is rejected by Postgres (40001) rather than deciding against a stale mark.
+    // The write is an upsert because a machine enrolled after this migration has no fence
+    // row until its first claim, and once identity moves to `cadre-api` the relay can no
+    // longer assume anything created the row on its behalf.
     return await this.prisma.$transaction(async (tx) => {
-      const row = await tx.machine.findUnique({
+      const machine = await tx.machine.findUnique({
         where: { id: input.machineId },
-        select: FENCE_SELECT,
+        select: { fence: { select: FENCE_SELECT } },
       });
-      if (row === null) return null;
-      const current = toFence(input.machineId, row);
+      if (machine === null) return null;
+      const current = toFence(input.machineId, machine.fence ?? UNCLAIMED_FENCE);
       const outcome = decideFenceClaim(current, input);
       if (outcome === "fenced") {
-        const updated = await tx.machine.update({
-          where: { id: input.machineId },
-          data: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(input.now) },
+        const updated = await tx.machineFence.upsert({
+          where: { machineId: input.machineId },
+          update: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(input.now) },
+          // Unreachable in practice: an unclaimed fence never decides "fenced". Written
+          // out anyway so the upsert is correct rather than merely unexercised.
+          create: {
+            machineId: input.machineId,
+            fenceConflictCount: 1,
+            fenceConflictAt: new Date(input.now),
+          },
           select: FENCE_SELECT,
         });
         return { outcome, fence: toFence(input.machineId, updated) };
@@ -949,13 +979,15 @@ export class PrismaRelayStore implements RelayStore {
       const superseded = outcome === "claimed" && current.writerId !== undefined && current.writerId !== input.writerId
         ? current.writerId
         : undefined;
-      const updated = await tx.machine.update({
-        where: { id: input.machineId },
-        data: {
-          fenceEpoch: input.fenceEpoch,
-          fenceWriterId: input.writerId,
-          fenceClaimedAt: new Date(input.now),
-        },
+      const claimed = {
+        fenceEpoch: input.fenceEpoch,
+        fenceWriterId: input.writerId,
+        fenceClaimedAt: new Date(input.now),
+      };
+      const updated = await tx.machineFence.upsert({
+        where: { machineId: input.machineId },
+        update: claimed,
+        create: { machineId: input.machineId, ...claimed },
         select: FENCE_SELECT,
       });
       return {
@@ -967,20 +999,37 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async getMachineFence(machineId: string): Promise<MachineFenceRow | null> {
-    const row = await this.prisma.machine.findUnique({ where: { id: machineId }, select: FENCE_SELECT });
-    return row === null ? null : toFence(machineId, row);
+    // One round trip that distinguishes the two nulls: no machine (null) from a machine
+    // whose lease has never been claimed (`fence: null` -> the unclaimed defaults).
+    const machine = await this.prisma.machine.findUnique({
+      where: { id: machineId },
+      select: { fence: { select: FENCE_SELECT } },
+    });
+    return machine === null ? null : toFence(machineId, machine.fence ?? UNCLAIMED_FENCE);
   }
 
   async recordMachineFenceConflict(machineId: string, now: number): Promise<MachineFenceRow | null> {
     try {
-      const row = await this.prisma.machine.update({
-        where: { id: machineId },
-        data: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(now) },
+      // A single upsert keeps the increment atomic against concurrent refusals, exactly as
+      // the pre-split single-statement update did. A machine that has never claimed still
+      // records the conflict — the refusal is the operator's evidence, and losing it
+      // because no daemon ever reached the uplink is precisely the case worth seeing.
+      const row = await this.prisma.machineFence.upsert({
+        where: { machineId },
+        update: { fenceConflictCount: { increment: 1 }, fenceConflictAt: new Date(now) },
+        create: {
+          machineId,
+          fenceConflictCount: 1,
+          fenceConflictAt: new Date(now),
+        },
         select: FENCE_SELECT,
       });
       return toFence(machineId, row);
     } catch (error) {
-      if (!isPrismaKnownRequestError(error, "P2025")) throw error;
+      // P2003: the machine id has no identity row, so the insert violates the foreign key.
+      // Before the split the same case surfaced as P2025 on the update. Both mean "no such
+      // machine", and both answer null.
+      if (!isPrismaKnownRequestError(error, "P2025") && !isPrismaKnownRequestError(error, "P2003")) throw error;
       return null;
     }
   }

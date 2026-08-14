@@ -40,12 +40,17 @@ model Machine {
   lastSeenAt  DateTime  @default(now())
   sessions    Session[]
   checkouts   ProjectCheckout[]
+  fence       MachineFence?
 
   // F1 (bundled-daemon design §15): cross-host writer lease. A state dir copied onto a
   // second host duplicates this row's identity, so the relay is the only place that can
   // order the two writers. fenceEpoch is the highest epoch ever claimed over a
   // machine-authenticated uplink; fenceWriterId is the process that claimed it. The
   // conflict columns are the operator-visible record that one identity is in use twice.
+  //
+  // SUPERSEDED by MachineFence, which is what the code reads and writes. These columns are
+  // kept, unread, as the revert path for the expand/contract split (go-services-migration
+  // architecture §10.1.2); a later contract migration drops them.
   fenceEpoch         Int       @default(0)
   fenceWriterId      String?
   fenceClaimedAt     DateTime?
@@ -53,6 +58,36 @@ model Machine {
   fenceConflictAt    DateTime?
 
   @@index([workspaceId])
+}
+
+/**
+ * F1 writer lease, split out of `Machine` (go-services-migration architecture §5, §10.1.2).
+ *
+ * `Machine` has two owners once the Go migration lands: identity (publicKey, name,
+ * ownerUserId, workspaceId) moves to `cadre-api`, while the lease stays with the relay —
+ * it is arbitrated from a machine-authenticated uplink socket and rechecked in-transaction
+ * by archive writes. A per-table writer generation cannot express two owners of one row,
+ * so the row is split instead. One fence row per machine; its absence means "no daemon has
+ * ever claimed this lease" and reads as the all-defaults fence, which is exactly what the
+ * pre-split column defaults said.
+ *
+ * onDelete is **Restrict**, deliberately, and not Cascade. Cascade would let a delete of
+ * the identity row silently take the high-water mark with it, so a machine id that came
+ * back — restored, re-enrolled, or recreated by the future identity owner — would restart
+ * at epoch 0 and a superseded writer's stale lease would be valid again: the ABA case F1
+ * exists to close (§10.1.2). Restrict makes that deletion fail loudly instead, forcing the
+ * identity owner to retire the lease explicitly (the tombstone-then-reap lifecycle of §4.3)
+ * rather than having Postgres drop the evidence on its behalf. Nothing in the relay deletes
+ * a Machine row today, so this costs nothing now and refuses to be silently wrong later.
+ */
+model MachineFence {
+  machineId          String    @id
+  machine            Machine   @relation(fields: [machineId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  fenceEpoch         Int       @default(0)
+  fenceWriterId      String?
+  fenceClaimedAt     DateTime?
+  fenceConflictCount Int       @default(0)
+  fenceConflictAt    DateTime?
 }
 
 model Invite {
