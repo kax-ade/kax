@@ -6,7 +6,7 @@ import { Redis } from "ioredis";
 import { type MachineAdvertisements } from "./advertisements.js";
 import { buildApp } from "./app.js";
 import { loadRelayConfig, RelayConfigError, type RelayConfig } from "./config.js";
-import type { HealthProbe } from "./health.js";
+import type { HealthProbe, OutboxHealth } from "./health.js";
 import { LOG_LEVEL_ENV } from "./logging.js";
 import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
@@ -184,6 +184,20 @@ const app = await buildApp({
     // Absent when REDIS_URL is unset - a single-node relay runs on in-memory presence,
     // and `GET /health` says `disabled` rather than inventing an `up`.
     redis: redisProbe,
+    // Only when the consumer is actually polling. A poll outage does not fail authorization
+    // closed (that would make a Postgres blip a total outage), so a stalled stream would
+    // otherwise be entirely invisible: the relay keeps serving on the floors it already has and
+    // simply stops learning new revocations. Omitted - not `disabled` - when the feature is
+    // unconfigured, so a dormant relay's body is byte for byte what it was before.
+    ...(outbox && outboxPolls
+      ? {
+          outbox: (): OutboxHealth => {
+            const status = outbox.status();
+            if (status.competingWriter) return "conflicted";
+            return status.stale ? "stale" : "ok";
+          },
+        }
+      : {}),
   },
   iceConfig: config.ice,
 });
