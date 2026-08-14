@@ -23,6 +23,7 @@ import {
   machineSupportsTerminal,
   spawnModeArgs,
   terminalAvailability,
+  vendorAvailability,
   type MachineAdvertisement,
   type SpawnInterface,
 } from "./SpawnModeChoice.js";
@@ -187,6 +188,129 @@ describe("spawnModeArgs", () => {
     // The silence it is *not*: a daemon that says nothing at all still gets the old benefit of the
     // doubt, because absent `adapters` has meant "not advertised" since the field shipped.
     expect(terminalAvailability({ capabilities: [] }, "claude")).toEqual({ supported: true });
+  });
+});
+
+/**
+ * **Can this machine run this vendor at all** - the broader question the terminal split was answering
+ * a slice of, and the one the Spawn button never asked.
+ *
+ * `terminalAvailability` has told a `cli-missing` machine apart from a `no-pty-adapter` one since
+ * #49, which is how the dialog came to disable the Terminal radio, print the daemon's own sentence
+ * about an uninstalled CLI, and then offer a live Spawn button underneath it. The refusal is not
+ * about terminals: a machine with no Claude Code refuses an `sdk` binding exactly as readily.
+ *
+ * Split out of the terminal function rather than duplicated beside it, because the two are wired to
+ * different controls on the same dialog - the note and the button - and any divergence renders as a
+ * paragraph explaining a refusal next to a button willing to send it.
+ */
+describe("vendorAvailability", () => {
+  const said = "Claude Code was not found on PATH (looked for claude.exe). Set CADRE_CLAUDE_PATH.";
+
+  it("refuses only on a statement, and treats every shape of silence as a yes", () => {
+    // Named outright, with the resolver's own words - the local daemon's answer.
+    expect(vendorAvailability(
+      { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }], unavailable: [{ vendor: "claude", reason: said }] },
+      "claude",
+    )).toEqual({ available: false, detail: said });
+
+    // Enumerated and left out, with no reason carried - the relay answer, since `VendorUnavailable`
+    // is `daemon.info` only. Still a refusal: `capabilities` and `unavailable` are disjoint halves
+    // of one advertisement, so a vendor missing from a non-empty list is one the machine cannot run.
+    expect(vendorAvailability(
+      { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] },
+      "claude",
+    )).toEqual({ available: false });
+
+    // Listed: runs here, whatever else is missing. (`node-pty` is a terminal question, not this one.)
+    expect(vendorAvailability({ capabilities: ["claude", "codex"], adapters: [{ vendor: "claude", mode: "sdk" }] }, "claude"))
+      .toEqual({ available: true });
+
+    /*
+      The three silences, and the reason this function cannot simply read `capabilities`. `[]` is
+      what a machine that runs nothing sends, *and* what `MachineInfo` defaults the field to for a
+      daemon older than the probe, *and* what the local roster row carries between `connectLocal`
+      seeding it and `daemon.info.result` arriving. Refusing on `[]` would put a dead Spawn button in
+      front of every healthy install for that window, with no sentence that could honestly explain
+      it - a worse failure than the refusal it would be preventing.
+    */
+    expect(vendorAvailability({ capabilities: [] }, "claude")).toEqual({ available: true });
+    expect(vendorAvailability(undefined, "claude")).toEqual({ available: true });
+    // ...and the one `[]` that *is* a claim: a daemon that advertised `(vendor, mode)` pairs has
+    // spoken, so its empty `capabilities` is an answer rather than an absence of one.
+    expect(vendorAvailability({ capabilities: [], adapters: [] }, "claude")).toEqual({ available: false });
+  });
+
+  /**
+   * **The machine this gate deliberately lets through**, asserted so that it is a decision on the
+   * record rather than a case nobody thought of.
+   *
+   * A current daemon across a relay with neither CLI installed sends `capabilities: []`, no
+   * `adapters` (the daemon omits an empty list) and no `unavailable` (it does not cross a relay) -
+   * byte-identical to a daemon older than the probe. Spawn stays live and the refusal arrives from
+   * the daemon, exactly as it did before this gate existed.
+   *
+   * The alternative is worse and is why this is not "fixed": the same reading would kill the button
+   * on every healthy local install for the window between `connectLocal` and `daemon.info.result`,
+   * and on every daemon that predates the field, with no sentence that could honestly explain
+   * either. Closing it takes a field that separates "said nothing" from "runs nothing" off-machine,
+   * which is a protocol change.
+   */
+  it("lets through the one machine the wire cannot distinguish from an old daemon", () => {
+    const remoteWithNothing: MachineAdvertisement = { capabilities: [] };
+    expect(vendorAvailability(remoteWithNothing, "claude")).toEqual({ available: true });
+    expect(vendorAvailability(remoteWithNothing, "codex")).toEqual({ available: true });
+  });
+
+  /**
+   * A machine whose two advertisement fields contradict each other, and the field that wins.
+   *
+   * `{ capabilities: [], adapters: [claude/pty] }` is a pair advertised for a vendor the machine did
+   * not list as runnable. No daemon produces it - the probe that drops a vendor from `capabilities`
+   * drops its pairs in the same pass - but nothing on the wire forbids it, and the two surfaces read
+   * different fields: the Spawn gate reads `capabilities`, the Terminal option reads `adapters`.
+   * Answered independently, the dialog offers a Terminal option above a sentence saying the machine
+   * cannot run the vendor at all.
+   *
+   * `capabilities` wins, because it is the field documented as "can **actually** launch" and it is
+   * the one the button is gated on. Found by review rather than by use.
+   */
+  it("resolves a machine that advertises a pair for a vendor it says it cannot run", () => {
+    const contradictory: MachineAdvertisement = { capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] };
+    expect(vendorAvailability(contradictory, "claude")).toEqual({ available: false });
+    expect(terminalAvailability(contradictory, "claude")).toEqual({ supported: false, reason: "cli-missing" });
+    // ...and the precedence that is *not* disturbed by it: a machine that advertises a `codex/pty`
+    // pair still beats the client's constant, which is the whole reason `adapters` outranks the
+    // table at all.
+    expect(terminalAvailability({ capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "pty" }] }, "codex"))
+      .toEqual({ supported: true });
+  });
+
+  /**
+   * The two functions read one set of fields once, so the note and the button cannot disagree.
+   *
+   * Every `cli-missing` is an unavailable vendor and every unavailable *terminal-capable* vendor is a
+   * `cli-missing` - stated as an assertion rather than as a comment, because the failure mode is
+   * silent: two independent readings of `capabilities`/`unavailable` drift apart in one edge case
+   * and the dialog renders "this machine cannot run Claude" above a button that spawns Claude.
+   */
+  it("agrees with the terminal split about which machines cannot run the vendor", () => {
+    const machines: MachineAdvertisement[] = [
+      { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }], unavailable: [{ vendor: "claude", reason: said }] },
+      { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] },
+      { capabilities: [], unavailable: [{ vendor: "claude", reason: said }] },
+      { capabilities: [], adapters: [] },
+      { capabilities: [] },
+      // The contradictory shape review found: a pair advertised for a vendor `capabilities` omits.
+      // In the list because leaving it out is how the two readings drifted apart unnoticed.
+      { capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] },
+      { capabilities: ["claude", "codex"], adapters: [{ vendor: "claude", mode: "sdk" }] },
+      { capabilities: ["claude", "codex"], adapters: [{ vendor: "claude", mode: "pty" }] },
+    ];
+    for (const machine of machines) {
+      expect([machine, vendorAvailability(machine, "claude").available])
+        .toEqual([machine, terminalAvailability(machine, "claude").reason !== "cli-missing"]);
+    }
   });
 });
 
