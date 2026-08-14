@@ -377,7 +377,7 @@ describe("the four refinement rules", () => {
 - [ ] **Step 3: Run it and watch it fail for the right reason**
 
 Run: `pnpm --filter @cadre/protocol exec vitest run schema/refinements.test.ts`
-Expected: FAIL, listing roughly the 6 negative cases where `ajv true` but `want false` — the emitter drops all four refinements, so ajv is currently permissive where zod is not. **If it passes at this point, something is wrong: the rules are not spliced yet.**
+Expected: FAIL, listing the 8 negative cases where `ajv true` but `zod false` — the emitter drops all four refinements, so ajv is currently permissive where zod is not. **If it passes at this point, something is wrong: the rules are not spliced yet.**
 
 - [ ] **Step 4: Splice the rules in**
 
@@ -765,7 +765,21 @@ if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) await 
 - [ ] **Step 2: Generate the artifacts**
 
 Run: `pnpm --filter @cadre/protocol generate`
-Expected: two lines, each reporting `264 $defs` (or the current census plus hoisted `Shared_*` entries).
+Expected: two lines, each reporting `264 $defs` plus the hoisted `Shared_*` entries.
+
+- [ ] **Step 2a: Confirm the two loaders agree (added during Task 6)**
+
+`pnpm generate` runs under **tsx**; every test runs under **vitest**. Barrel export enumeration order differs between the two loaders, and that order decides which `$def` anchors a shared zod instance. If the artifacts disagree, this task commits a file the test suite never validated — the freshness test in Step 3 would then fail on a clean checkout for no visible reason.
+
+Task 6's hoisting plus `$defs` sorting should make them agree. Verify it rather than assuming:
+
+```bash
+pnpm --filter @cadre/protocol generate
+cp packages/protocol/schema/generated/protocol.schema.json /tmp/from-tsx.json
+pnpm --filter @cadre/protocol exec vitest run schema/generated.test.ts
+```
+
+Expected: the freshness test passes, which is exactly the tsx-vs-vitest comparison (one wrote the file, the other rebuilds and compares). If it fails, the artifact is loader-dependent and that must be fixed before committing anything generated.
 
 - [ ] **Step 3: Write the freshness test**
 
