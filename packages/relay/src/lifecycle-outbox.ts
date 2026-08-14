@@ -40,9 +40,10 @@ import type { EpochFloor, Principal } from "./auth.js";
  * (cursor last) or loses (cursor first), and only redelivery is recoverable. So the cursor is
  * written **after** the work, always, and every action here is idempotent:
  *
- *   - **The floor is a maximum.** `GREATEST(existing, incoming)` in Postgres and `Math.max`
- *     in memory. Applying an event twice computes the same maximum, so a redelivered batch
- *     leaves both the table and the map byte-identical to a single delivery.
+ *   - **The floor is a maximum.** `GREATEST(existing, incoming)` in Postgres, and the map takes
+ *     whatever that returns rather than computing a maximum of its own. Applying an event twice
+ *     computes the same maximum, so a redelivered batch leaves both the table and the map
+ *     byte-identical to a single delivery.
  *   - **The disconnect fires only on a rise.** A redelivered bump does not raise this node's
  *     in-memory floor, so nothing is dropped a second time. That matters beyond tidiness: by
  *     the time a batch is redelivered the principal may have reconnected with a *new* token at
@@ -216,7 +217,9 @@ export interface AuthorizationRevokedEvent {
 }
 
 /**
- * Drops every live socket for a principal. Returns how many were dropped.
+ * Drops the principal's live sockets that no longer clear the floor — judged socket by socket on
+ * the epoch each authenticated with, not "everything in the room", because a client may already
+ * have reconnected with a new token at the new epoch. Returns how many were dropped.
  *
  * Supplied by the caller rather than reached for here, so this file never imports socket.io:
  * `server.ts` passes {@link disconnectPrincipal} from `live.ts`, which owns the rooms.
@@ -305,7 +308,10 @@ const monotonicMs = (): number => performance.now();
 export const MAX_PENDING_DISCONNECTS = 10_000;
 
 /**
- * Consecutive polls in which *every* queued disconnect failed before retries start backing off.
+ * Consecutive flushes in which *every* queued disconnect failed before retries start backing off.
+ *
+ * Flushes rather than polls: a poll flushes once before it reads and once per batch it applies,
+ * so a catch-up against a broken handler reaches the threshold within a single poll.
  *
  * Not 1: a single failure has to retry on the very next poll, because the ordinary case is a
  * transient one — that is what "retries a disconnect that failed" depends on, and delaying it
@@ -423,7 +429,10 @@ export const outboxIsPresent = async (db: OutboxDatabase, schema: string): Promi
 export interface DrainResult {
   /** Events read and applied. */
   applied: number;
-  /** Principals whose floor rose on this node, and were therefore disconnected. */
+  /**
+   * Principals the revocation handler reported dropping at least one socket for. Not the number
+   * whose floor rose: a raised floor with no live socket behind it counts nothing here.
+   */
   revoked: number;
 }
 
@@ -466,7 +475,7 @@ export class LifecycleOutboxConsumer {
   private lastPollAtMonotonic?: number;
   private lastPollError?: string;
   private cursorOvertaken = false;
-  /** Consecutive polls in which every queued disconnect failed. */
+  /** Consecutive flushes in which every queued disconnect failed. */
   private flushFailures = 0;
   /** Monotonic reading before which {@link flushPending} does not call the handler again. */
   private flushNotBefore = 0;
@@ -642,7 +651,8 @@ export class LifecycleOutboxConsumer {
    *
    * Exists because a stalled consumer is otherwise invisible: nothing in the relay's behaviour
    * distinguishes "no revocations happened" from "revocations have stopped arriving", and only
-   * the second is an incident. `server.ts` hands this to `GET /health`, and `start()` logs it.
+   * the second is an incident. `server.ts` hands this to `GET /health`, and `start()` reads it
+   * every tick, logging a line for as long as it reports the stream stale.
    *
    * `now` is a reading of the **monotonic** clock, not of the wall clock, so the staleness
    * window can be tested without waiting for it and cannot be defeated by the system clock
@@ -727,9 +737,13 @@ export class LifecycleOutboxConsumer {
    */
   async drain(): Promise<DrainResult> {
     // Serialised here rather than only in `start()`, because `drain()` is public and `server.ts`
-    // calls it directly as its pre-listen catch-up barrier. Two calls in flight read the same
-    // cursor, do the same work twice, and persist their positions in completion order rather
-    // than stream order — the split-stream failure of the file header, inside one process.
+    // calls it directly as its pre-listen catch-up barrier. Two calls in flight share one
+    // `this.cursor`, so neither skips an event — they read the same batch and do its work twice.
+    // What they do break is the cursor: the one that finishes last assigns its own, older,
+    // position to `this.cursor` and re-reads from there, while `writeCursor`'s GREATEST refuses
+    // to move the durable row back and hands it the higher position instead — so this process
+    // raises {@link OutboxStatus.cursorOvertaken} against itself and logs a competing writer
+    // that does not exist.
     //
     // Queued rather than coalesced: a caller that asked to drain wants the stream drained *as of
     // its call*, and handing it an already-running drain's result would answer a question it did
@@ -918,8 +932,10 @@ export class LifecycleOutboxConsumer {
    * This is what keeps the cursor honest. The cursor may advance past an event whose socket was
    * not dropped — the floor is durable by then, so the *token* is already refused — but the
    * relay must not forget that it still owes the drop, because §2.4 measured that nothing else
-   * ever revalidates a live socket. A failed handler is therefore retried on every poll instead
-   * of being logged and lost. Returns how many principals were actually dropped.
+   * ever revalidates a live socket. A failed handler is therefore retried rather than logged and
+   * lost: on the very next poll, and once every queued disconnect has failed
+   * {@link FLUSH_FAILURES_BEFORE_BACKOFF} flushes running, on the first poll past the backoff
+   * deadline instead. Returns how many principals were actually dropped.
    */
   private async flushPending(): Promise<number> {
     if (this.pending.size === 0 || !this.revocationHandler) return 0;
