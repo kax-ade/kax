@@ -79,6 +79,35 @@ impl ScriptedCli {
     }
 }
 
+/// A session whose **stdin is unwritable while its stdout stays open**.
+///
+/// The half-closed transport is not exotic: a container exec channel, an ssh session, or a plain
+/// pipe whose reader died all produce it, and it is the one failure the writer task is the only
+/// witness to. Returns the CLI's stdout writer so the test can still feed frames in.
+fn scripted_with_dead_stdin(
+    child: Option<tokio::process::Child>,
+    close_grace: Duration,
+) -> (Session, Events, DuplexStream) {
+    let (session_stdin, cli_stdin_reader) = tokio::io::duplex(1 << 16);
+    let (cli_stdout_writer, session_stdout) = tokio::io::duplex(1 << 20);
+    // The child's end of *our* stdin goes away; writes to it now fail.
+    drop(cli_stdin_reader);
+    let (session, events) = Session::over_streams(
+        session_stdin,
+        session_stdout,
+        child,
+        Arc::new(Mutex::new(String::new())),
+        close_grace,
+    );
+    (session, events, cli_stdout_writer)
+}
+
+/// Writes one frame to a raw CLI-side stdout handle.
+async fn feed(stream: &mut DuplexStream, frame: &Value) {
+    stream.write_all(format!("{frame}\n").as_bytes()).await.expect("write to session");
+    stream.flush().await.expect("flush");
+}
+
 fn scripted() -> (Session, Events, ScriptedCli) {
     // Two independent pipes. `duplex` is bidirectional, so one call per direction: writes into `a`
     // are reads out of `b`.
@@ -927,17 +956,20 @@ async fn a_tool_use_block_missing_its_id_is_not_silently_defaulted() {
     session.close().await.expect("close");
 }
 
-/// Two asks that collide on one `tool_use_id` must not make each other unreachable.
+/// Two asks that collide on one `tool_use_id` must not make each other unreachable — and the ask
+/// that loses the collision must be **cancelled and answered**, not forgotten.
 ///
-/// Should never happen — but the old index overwrote each map independently, so a duplicate left
-/// `by_request` holding a stale pair, and cancelling the *first* ask deleted the *second* ask's only
-/// UI-facing handle. The acceptable degradation is "the older ask is forgotten", not "a live ask can
-/// never be answered".
+/// Should never happen: two live asks never share a `tool_use_id` on any recorded build. But the
+/// index has to stay a strict bijection anyway (a stale inverse would make a *live* ask unanswerable
+/// through the only id a UI has), and the eviction that keeps it one is not free: the evicted ask is
+/// still live inside the CLI, which is blocked on it. Finding 3. Before the fix the crate dropped it
+/// silently — no answer, so the CLI waited forever, and no cancellation, so a human's prompt for it
+/// stayed on screen with both of its ids now unknown.
 #[tokio::test]
-async fn a_duplicated_tool_use_id_never_strands_the_live_ask() {
+async fn a_superseded_ask_is_cancelled_and_answered_rather_than_forgotten() {
     let (session, mut events, mut cli) = scripted();
-    for request_id in ["r-1", "r-2"] {
-        cli.send(&json!({
+    let ask = |request_id: &str| {
+        json!({
             "type": "control_request",
             "request_id": request_id,
             "request": {
@@ -946,22 +978,43 @@ async fn a_duplicated_tool_use_id_never_strands_the_live_ask() {
                 "input": {},
                 "tool_use_id": "toolu_dup"
             }
-        }))
-        .await;
-        assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
-    }
+        })
+    };
 
-    // The superseded ask is gone …
+    cli.send(&ask("r-1")).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+    cli.send(&ask("r-2")).await;
+
+    // The prompt is withdrawn *before* the replacement is published, so a UI keyed on the shared
+    // `tool_use_id` closes the dead question before it is handed the live one.
+    match next_event(&mut events).await {
+        Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+            assert_eq!(request_id, "r-1");
+            assert_eq!(tool_use_id, "toolu_dup");
+            assert_eq!(reason, PermissionCancelReason::Superseded);
+        }
+        other => panic!("the superseded ask must be withdrawn, got {other:?}"),
+    }
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+
+    // And the CLI is not left blocked on it: a gate whose question can no longer be routed to a
+    // human is answered closed.
+    let frame = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(frame["response"]["request_id"], "r-1");
+    assert_eq!(frame["response"]["response"]["behavior"], "deny");
+
+    // The superseded ask is no longer answerable …
     assert!(matches!(
         session.respond_permission(PermissionKey::request("r-1"), PermissionResult::allow()),
         Err(ClaudeError::UnknownPermissionRequest(_))
     ));
-    // … and the live one is still answerable through the id a UI actually has.
+    // … and the live one still is, through the id a UI actually has.
     session
         .respond_permission(PermissionKey::tool_use("toolu_dup"), PermissionResult::allow())
         .expect("the surviving ask must remain answerable");
     let frame = cli.next_frame_ignoring_initialize().await;
     assert_eq!(frame["response"]["request_id"], "r-2");
+    assert_eq!(frame["response"]["response"]["behavior"], "allow");
 }
 
 /// A child that outlives its stdout is killed rather than waited on forever.
@@ -1003,6 +1056,284 @@ async fn a_child_that_outlives_its_stdout_is_killed_rather_than_awaited_forever(
         other => panic!("expected Closed, got {other:?}"),
     }
     session.close().await.expect("close after teardown must still succeed");
+}
+
+// ------------------------------------------------------------------------------------------------
+// Second review round (Codex, 2026-08-15). Each test below names the finding it settles, and each
+// one failed before the fix that follows it.
+// ------------------------------------------------------------------------------------------------
+
+/// The CLI announcing that it is answering permissions **itself** must be reported, loudly.
+///
+/// Finding 1's residue. `--setting-sources=` keeps a machine's `~/.claude/settings.json` out of the
+/// session, but the vendor's own docs say the *managed* policy tier is still read from disk — so a
+/// policy-managed `bypassPermissions` can still switch the gate off with no flag of ours able to
+/// stop it. `system/init` carries the mode the CLI actually resolved, which makes the bypass
+/// detectable at runtime, before a single tool has run. Silence here is a session that looks gated
+/// and is not.
+#[tokio::test]
+async fn an_init_frame_that_reports_a_bypassed_gate_says_so() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-1",
+        "permissionMode": "bypassPermissions",
+        "tools": ["Write"]
+    }))
+    .await;
+
+    match next_event(&mut events).await {
+        Event::PermissionGateDisabled { permission_mode } => {
+            assert_eq!(permission_mode, "bypassPermissions");
+        }
+        other => panic!("a bypassed gate must be reported, got {other:?}"),
+    }
+    // The frame itself still reaches the consumer: this is an alarm, not a filter.
+    assert!(matches!(next_event(&mut events).await, Event::Message(Message::System(_))));
+    session.close().await.expect("close");
+}
+
+/// …and the mode the recordings actually carry raises no alarm, so the signal means something.
+#[tokio::test]
+async fn an_init_frame_with_a_gating_mode_raises_no_alarm() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-1",
+        "permissionMode": "default"
+    }))
+    .await;
+    assert!(
+        matches!(next_event(&mut events).await, Event::Message(Message::System(_))),
+        "a gating mode must not be reported as a bypass"
+    );
+    session.close().await.expect("close");
+}
+
+/// An answer the writer could not deliver must be **reported**, not assumed delivered.
+///
+/// Finding 2. `respond_permission` commits the correlation entry (it can never be answered twice)
+/// and then queues the frame; if the writer's stdin has failed by the time the queue drains, the
+/// decision is gone and the id is no longer indexed, so nothing can retry it. Before the fix the
+/// caller held an `Ok` for an approval the CLI never saw and the event stream said nothing at all.
+#[tokio::test]
+async fn an_undelivered_permission_answer_is_reported_rather_than_assumed_delivered() {
+    let (session, mut events, mut cli) = scripted_with_dead_stdin(None, Duration::from_millis(50));
+    feed(&mut cli, &recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+
+    // Accepted — the queue is the only thing that can accept it, and it does.
+    session
+        .respond_permission(PermissionKey::request(ASK_REQUEST_ID), PermissionResult::allow())
+        .expect("the answer is accepted");
+
+    match next_event(&mut events).await {
+        Event::PermissionCancelled { request_id, tool_use_id, reason } => {
+            assert_eq!(request_id, ASK_REQUEST_ID);
+            assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
+            assert_eq!(reason, PermissionCancelReason::SessionEnded);
+        }
+        other => panic!("an undelivered decision must be reported, got {other:?}"),
+    }
+    assert!(matches!(next_event(&mut events).await, Event::Closed { .. }));
+}
+
+/// A stdin failure ends the whole session, rather than half of it.
+///
+/// Finding 5. The writer is the only witness to "stdin died while stdout is fine". Before the fix it
+/// recorded the failure, released the control waiters, and stopped there: pending permission prompts
+/// stayed live with no way to answer them, no `Closed` was emitted, the reader stayed parked on
+/// stdout, and the child outlived the transport for as long as any `Session` handle existed.
+#[tokio::test]
+async fn a_stdin_failure_tears_the_session_down_instead_of_stranding_it() {
+    let child = spawn_sleeper();
+    let (session, mut events, mut cli) =
+        scripted_with_dead_stdin(Some(child), Duration::from_millis(200));
+    feed(&mut cli, &recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+
+    // The first write that discovers the broken pipe. Queuing succeeds; delivery cannot.
+    session.send_user_message("this can never be delivered").expect("queued");
+
+    match next_event(&mut events).await {
+        Event::PermissionCancelled { reason, tool_use_id, .. } => {
+            assert_eq!(reason, PermissionCancelReason::SessionEnded);
+            assert_eq!(tool_use_id, ASK_TOOL_USE_ID);
+        }
+        other => panic!("the stranded prompt must be released, got {other:?}"),
+    }
+    match next_event(&mut events).await {
+        // And the child does not outlive the transport it can no longer be driven over.
+        Event::Closed { status, .. } => assert!(
+            status.as_deref().is_some_and(|s| s.contains("killed after close_grace")),
+            "the child should have been killed, got status {status:?}"
+        ),
+        other => panic!("expected Closed, got {other:?}"),
+    }
+}
+
+/// A cancelled `control_request` must not leave its correlation entry behind.
+///
+/// Finding 7. The entry is inserted before the write and removed only by a response or by teardown,
+/// so a caller who wraps `interrupt()` in a `timeout` leaks one entry per attempt against a child
+/// that never answers. The leak is invisible from outside — except that a *late* answer for that id
+/// is either quietly delivered to a dropped receiver (entry still there) or reported as unknown
+/// (entry gone), which is what this asserts.
+#[tokio::test]
+async fn a_cancelled_control_request_does_not_leak_its_correlation_entry() {
+    let (session, mut events, mut cli) = scripted();
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.interrupt().await }
+    });
+    let frame = cli.next_frame().await;
+    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+
+    // The caller gives up: its future is dropped mid-flight.
+    pending.abort();
+    let _ = pending.await;
+
+    cli.send(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id }
+    }))
+    .await;
+    match next_event(&mut events).await {
+        Event::WireDrift { reason, .. } => assert!(
+            reason.contains("unknown request_id"),
+            "the abandoned entry is still in the map: {reason}"
+        ),
+        other => panic!("expected the answer to find no waiter, got {other:?}"),
+    }
+}
+
+/// A second `close()` must not report success while the child is still alive.
+///
+/// Finding 8. An early-success flag made "close is idempotent" mean "the second caller is told the
+/// session is closed before it is" — and if the first caller is then cancelled, nobody is waiting on
+/// the process at all. Timed rather than instrumented: the lower bound is the safe direction to
+/// assert, and before the fix the second call returned in microseconds.
+#[tokio::test]
+async fn a_second_close_waits_for_the_first_rather_than_reporting_success_early() {
+    let child = spawn_sleeper();
+    let (session_stdin, _cli_stdin_reader) = tokio::io::duplex(1 << 16);
+    let (_cli_stdout_writer, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, _events) = Session::over_streams(
+        session_stdin,
+        session_stdout,
+        Some(child),
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(600),
+    );
+
+    let first = tokio::spawn({
+        let session = session.clone();
+        async move { session.close().await }
+    });
+    // Long enough for the first caller to take the child and enter its grace period.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let started = std::time::Instant::now();
+    session.close().await.expect("second close");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300),
+        "a second close returned after {waited:?}, while the first was still waiting on a live child"
+    );
+    first.await.expect("task").expect("first close");
+}
+
+/// `close()` must emit `Closed` even when there is no child whose death would end the read side.
+///
+/// Finding 9. `over_streams` is public precisely so a caller can drive `claude` over a container
+/// exec or an ssh channel, and those transports do not close their output half just because we
+/// closed our input half. Before the fix `close()` returned `Ok` with the reader still parked, so
+/// the session never reported `Closed` and its event stream never ended — a consumer looping over
+/// events would hang forever on a session it had itself closed.
+#[tokio::test]
+async fn close_emits_closed_even_when_no_child_can_die() {
+    // `_cli` stays alive on purpose: the transport is still open, which is the whole point.
+    let (session, mut events, _cli) = scripted();
+    session.close().await.expect("close");
+
+    let event = tokio::time::timeout(BUDGET, events.next())
+        .await
+        .expect("close must end the read side too")
+        .expect("an event");
+    assert!(matches!(event, Event::Closed { .. }), "expected Closed, got {event:?}");
+    assert!(
+        tokio::time::timeout(BUDGET, events.next()).await.expect("no hang").is_none(),
+        "the stream must end after Closed"
+    );
+}
+
+/// Ending the read side must not throw away what the child already said.
+///
+/// The other half of the finding-9 fix. `close()` now stops the reader, and a reader that stopped
+/// one frame early would drop the `result` frame the CLI flushes on its way out — the frame the
+/// transcript is built from. Hence the ordering the fix relies on: the shutdown signal is raised
+/// only *after* the child has been waited on or killed, and the reader prefers an available line
+/// over the signal.
+#[tokio::test]
+async fn close_does_not_discard_frames_already_on_the_wire() {
+    let (session, mut events, mut cli) = scripted();
+    cli.send(&json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "num_turns": 1,
+        "session_id": "s-1"
+    }))
+    .await;
+    session.close().await.expect("close");
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    assert!(
+        matches!(seen.first(), Some(Event::Message(Message::Result(_)))),
+        "the frame the child flushed before the close must survive it: {seen:?}"
+    );
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+}
+
+/// **Fence, not a fix.** The event channel is deliberately unbounded, and this is what a bound would
+/// break.
+///
+/// Review finding 4 asked for bounds on both queues. Bounding the *event* channel makes the reader
+/// task block in `send` whenever the consumer is behind — and the reader is also the only thing that
+/// dispatches control responses, so a caller that awaits `interrupt()` without concurrently draining
+/// events would wait forever for an answer the reader can no longer deliver. That pattern is not
+/// hypothetical: several tests in this file, and any caller that awaits `set_model` before its event
+/// loop starts, do exactly it. This test pins the property so a future "just add backpressure"
+/// change fails here instead of deadlocking a daemon.
+#[tokio::test]
+async fn a_control_request_settles_while_the_consumer_never_drains_events() {
+    let (session, events, mut cli) = scripted();
+    for i in 0..2048 {
+        cli.send(&json!({ "type": "system", "subtype": "task_notification", "seq": i })).await;
+    }
+
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.interrupt().await }
+    });
+    let frame = cli.next_frame_ignoring_initialize().await;
+    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    cli.send(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id }
+    }))
+    .await;
+
+    settled(pending)
+        .await
+        .expect("task")
+        .expect("a control request must settle even with 2048 events undrained");
+    drop(events);
 }
 
 /// Environment variable that turns this test binary into a long-lived child process.

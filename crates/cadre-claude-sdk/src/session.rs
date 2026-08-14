@@ -5,10 +5,11 @@
 //!
 //! ```text
 //!                    ┌──────────────── Session (Clone, Arc<Inner>) ─────────────────┐
-//!   caller ─send─────▶ to_child: mpsc<String> ──▶ writer task ──▶ child stdin       │
-//!   caller ─respond──▶      (sync, never awaits)                                     │
+//!   caller ─send─────▶ to_child: mpsc<OutFrame> ─▶ writer task ──▶ child stdin       │
+//!   caller ─respond──▶      (sync, never awaits)         │                           │
 //!   caller ─interrupt▶ pending_control: id → oneshot ◀── reader task ◀── child stdout│
-//!                    │ pending_perms:   id ↔ tool_use_id                             │
+//!                    │ pending_perms:   id ↔ tool_use_id  ▲                          │
+//!   caller ─close────▶ shutdown: watch<bool> ─────────────┘                          │
 //!   caller ◀─events──── events: mpsc<Event> ◀────────────┘                           │
 //!                    └──────────────────────────────────────────────────────────────┘
 //! ```
@@ -22,6 +23,23 @@
 //!   task, possibly from another machine, possibly minutes later, and it must not need a runtime
 //!   context or an await point to be delivered. The rejected alternative, an `async fn` that waits
 //!   for the write to flush, would put the human's answer behind the child's stdin backpressure.
+//!   The price of not waiting is that `Ok` means *queued*; the compensating half is that a decision
+//!   the writer could not deliver comes back as an [`Event::PermissionCancelled`] rather than being
+//!   silently assumed to have landed.
+//!
+//! - **Neither queue is bounded, and that is a decision.** Backpressure on the event channel would
+//!   park the reader in `send` — and the reader is also the only task that dispatches control
+//!   responses, so a caller awaiting `interrupt()` without concurrently draining events would wait
+//!   for an answer that can no longer be delivered. The memory bound belongs to the consumer, which
+//!   is the only party that knows what it can afford to keep. Fenced by
+//!   `a_control_request_settles_while_the_consumer_never_drains_events`.
+//!
+//! - **Teardown happens in exactly one place — when the reader stops.** So everything that can end
+//!   a session has to be able to *stop the reader*: the child's stdout closing does it, and for the
+//!   two cases where nothing ever will (a failed stdin, and a transport with no child whose output
+//!   half stays open) the `shutdown` watch does. Half a teardown — the version that released
+//!   control waiters and left prompts live, the child running and `Closed` unemitted — is worse
+//!   than none, because it looks like a working session.
 //!
 //! - **Nothing waits forever on a dead child.** When the reader loop ends it drains
 //!   `pending_control` (every waiter gets [`ClaudeError::ControlRequestAbandoned`]) and
@@ -31,7 +49,8 @@
 //!   unlikely.
 //!
 //! - **Inbound control requests we cannot serve are answered, not dropped.** The CLI blocks on
-//!   them. Silence would look like a stalled tool call.
+//!   them. Silence would look like a stalled tool call. The same rule covers an ask this crate has
+//!   to evict from its index and one nobody is left to approve: both are answered *closed*.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -40,7 +59,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::{ClaudeError, Result};
 use crate::options::ClaudeOptions;
@@ -57,6 +76,43 @@ use crate::wire::{
 /// runs for an hour with a noisy hook writes megabytes. Only the former is diagnostic, and it is
 /// always at the end.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// The permission modes under which the CLI answers tool permissions **itself**.
+///
+/// `bypassPermissions` skips the gate for every tool; `acceptEdits` skips it for the file-editing
+/// ones, which are the tools CADRE most wants a human on. Both mean a `can_use_tool` frame that
+/// never arrives, which is indistinguishable from a session where nothing needed approval — so both
+/// are reported as [`Event::PermissionGateDisabled`] when the CLI announces them on `system/init`.
+///
+/// `default` and `plan` are absent deliberately: neither runs a tool without asking.
+const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits"];
+
+/// How many already-buffered lines the reader will still take after shutdown is requested.
+///
+/// Generous, because the frames a child flushes on its way out are the end of the transcript;
+/// finite, because teardown must not be something a child can postpone by continuing to talk. Only
+/// lines that are *already readable* count against it — the drain stops at the first poll that would
+/// have to wait.
+const SHUTDOWN_DRAIN_LIMIT: usize = 1024;
+
+/// One item of the outbound queue.
+///
+/// A typed queue rather than the bare `String` it started as, for one reason: the writer is the only
+/// task that learns a frame could not be delivered, and for a permission decision that is not a lost
+/// write but a lost *answer* — the correlation entry has already been consumed, so no id resolves it
+/// and nothing can retry it. Carrying the decision's two ids alongside the line is what lets the
+/// writer hand an undelivered answer back to the index, where teardown reports it.
+enum OutFrame {
+    Line {
+        line: String,
+        /// `(request_id, tool_use_id)` when this line is a permission decision, so an undelivered
+        /// one can be reported rather than assumed delivered.
+        answer: Option<(String, String)>,
+    },
+    /// "Close the child's stdin and return." Replaces the earlier empty-line sentinel: a variant
+    /// cannot be confused with a frame at all, which the empty string only *nearly* managed.
+    Stop,
+}
 
 /// A permission request the CLI is waiting on.
 #[derive(Debug, Clone)]
@@ -89,6 +145,19 @@ pub enum Event {
         tool_use_id: String,
         reason: PermissionCancelReason,
     },
+    /// The CLI announced a permission mode under which **it** answers tool permissions, so no
+    /// `can_use_tool` frame will be sent and nothing this crate does can intercept one.
+    ///
+    /// Read off `system/init`, which carries the mode as the CLI actually resolved it. That is the
+    /// only trustworthy source: [`ClaudeOptions::setting_sources`](crate::ClaudeOptions::setting_sources)
+    /// keeps a machine's `~/.claude/settings.json` out of a session, but the vendor documents that
+    /// the *managed* policy tier is still read from disk regardless — so a policy-set
+    /// `bypassPermissions` cannot be excluded by any flag, only detected.
+    ///
+    /// Not fatal here, because a caller may have asked for exactly this. It is reported so that a
+    /// caller who did **not** can stop the session before a tool runs unapproved, rather than
+    /// discovering the gate was open by noticing that it never fired.
+    PermissionGateDisabled { permission_mode: String },
     /// A frame arrived that this crate could not place. The runtime half of the drift alarm —
     /// see the module docs in [`crate::wire`] for the other two halves and what each can prove.
     WireDrift { reason: String, raw: Value },
@@ -136,27 +205,57 @@ struct PermissionIndex {
     by_tool_use: HashMap<String, String>,
 }
 
+/// An ask evicted from [`PermissionIndex`] by a later one carrying the same `request_id` or the
+/// same `tool_use_id`.
+#[derive(Debug, Clone)]
+struct Superseded {
+    request_id: String,
+    tool_use_id: String,
+    /// The control `request_id` now belongs to the *replacement* ask, so it must not be answered:
+    /// an answer addressed to it would resolve a live question instead of the dead one. True only
+    /// for the duplicate-`request_id` collision, where the CLI itself reused the id.
+    request_id_reused: bool,
+}
+
 impl PermissionIndex {
-    /// Insert, evicting any stale inverse first.
+    /// Insert, evicting any stale inverse first, and **report what was evicted**.
     ///
     /// The eviction is not paranoia about the happy path — two live asks never share a
     /// `tool_use_id`. It is about the *unhappy* one: a re-delivered or duplicated ask would leave
     /// `by_tool_use[t] -> r2` while `by_request` still held `r1 -> t`, and then cancelling `r1`
     /// would remove `by_tool_use[t]` and make `r2` permanently unanswerable through the only id a
-    /// UI has. Keeping the two maps a strict bijection at every step makes a duplicate degrade to
-    /// "the older ask is forgotten" — recoverable — instead of "a live ask is unreachable", which
-    /// is a tool call that hangs until the session ends.
-    fn insert(&mut self, request_id: &str, tool_use_id: &str) {
+    /// UI has. Keeping the two maps a strict bijection at every step is what stops "a duplicate
+    /// arrived" from becoming "a live ask is unreachable".
+    ///
+    /// What the bijection costs is the return value. The evicted ask is **still live inside the
+    /// CLI**, which is blocked on it: dropping it silently — the first version of this — meant a
+    /// tool call that hangs for the life of the session and a human prompt that can no longer be
+    /// answered through either id. So eviction is reported, and the caller withdraws the prompt and
+    /// answers the CLI closed.
+    fn insert(&mut self, request_id: &str, tool_use_id: &str) -> Vec<Superseded> {
+        let mut superseded = Vec::new();
         if let Some(previous) = self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string()) {
             if previous != request_id {
-                self.by_request.remove(&previous);
+                if let Some(orphan) = self.by_request.remove(&previous) {
+                    superseded.push(Superseded {
+                        request_id: previous,
+                        tool_use_id: orphan,
+                        request_id_reused: false,
+                    });
+                }
             }
         }
         if let Some(previous) = self.by_request.insert(request_id.to_string(), tool_use_id.to_string()) {
             if previous != tool_use_id {
                 self.by_tool_use.remove(&previous);
+                superseded.push(Superseded {
+                    request_id: request_id.to_string(),
+                    tool_use_id: previous,
+                    request_id_reused: true,
+                });
             }
         }
+        superseded
     }
 
     /// Remove by either id, returning `(request_id, tool_use_id)`.
@@ -182,7 +281,7 @@ impl PermissionIndex {
 }
 
 struct Inner {
-    to_child: mpsc::UnboundedSender<String>,
+    to_child: mpsc::UnboundedSender<OutFrame>,
     pending_control: Mutex<HashMap<String, oneshot::Sender<ControlOutcome>>>,
     permissions: Mutex<PermissionIndex>,
     stderr_tail: Arc<Mutex<String>>,
@@ -196,19 +295,46 @@ struct Inner {
     /// "Refuse new writes." Set by `close()` **and** by the reader teardown, because a session
     /// whose child is gone must refuse writes just as firmly as one closed on purpose.
     closed: AtomicBool,
-    /// "`close()` has already run." Separate from `closed` on purpose. Sharing one flag made
+    /// "`close()` has finished its work." Separate from `closed` on purpose. Sharing one flag made
     /// `close()` a no-op whenever teardown had already set it — so a child that closed its stdout
     /// but did **not** exit skipped both the grace period and the kill, and could never be
     /// terminated at all. Two questions, two flags.
     ///
-    /// **Honesty note: this split is now defence in depth and has no test of its own.** Once
-    /// `teardown` was given a bounded wait and a kill of its own, the symptom above stopped being
-    /// reachable through the public API — a mutation that merges the two flags back together makes
-    /// no test fail (verified with the sweep in `mutation-sweep.py`). It is kept because one flag answering
-    /// two unrelated questions is what allowed the bug in the first place, and because the
-    /// alternative is a `close()` whose contract reads "does its work, unless something else
+    /// Set **after** the child has been waited on or killed, and read under [`Inner::close_lock`],
+    /// which is what makes a concurrent `close()` mean "wait for the one in flight" rather than
+    /// "assume it worked". The earlier version set a `close_started` flag on entry and returned
+    /// `Ok` to every later caller immediately: the session was reported closed while the child was
+    /// still alive, and if the first caller was then cancelled, nothing was waiting on the process
+    /// at all. That half **is** fenced, by
+    /// `a_second_close_waits_for_the_first_rather_than_reporting_success_early`.
+    ///
+    /// **Honesty note: the split from `closed` is defence in depth and still has no test of its
+    /// own.** Once `teardown` was given a bounded wait and a kill, and once every path that sets
+    /// `closed` came to route through it, the symptom above stopped being reachable through the
+    /// public API — a mutation that reads `closed` here instead makes no test fail (verified by
+    /// `mutation-sweep.py`, where it is the one uncovered entry). It is kept because one flag
+    /// answering two unrelated questions is what allowed the bug in the first place, and because
+    /// the alternative is a `close()` whose contract reads "does its work, unless something else
     /// happened to set a flag". Listed as untested rather than presented as fenced.
-    close_started: AtomicBool,
+    close_done: AtomicBool,
+    /// Serializes `close()`. A `tokio::sync::Mutex` because it is held across the grace-period
+    /// await; the work under it is bounded by `close_grace` plus a kill. A caller cancelled while
+    /// holding it releases it without setting `close_done`, so the next caller does the work
+    /// instead of inheriting a half-finished close.
+    close_lock: tokio::sync::Mutex<()>,
+    /// "Stop reading." The only way to end the reader from outside, and the reason it exists is
+    /// that the reader's other two exits — EOF and a read error — are both owned by the *child*.
+    /// A session with no child (`over_streams` over a container exec or an ssh channel) and a
+    /// session whose stdin has failed both leave the reader parked on a stream nobody will ever
+    /// close, which means no teardown: no `Closed`, no released waiters, no cancelled prompts.
+    shutdown: watch::Sender<bool>,
+}
+
+impl Inner {
+    /// Wake the reader so teardown runs. Idempotent, and a no-op once the reader has finished.
+    fn request_shutdown(&self) {
+        let _ = self.shutdown.send(true);
+    }
 }
 
 /// A live `claude` session.
@@ -349,8 +475,9 @@ impl Session {
         W: AsyncWrite + Send + Unpin + 'static,
         R: AsyncRead + Send + Unpin + 'static,
     {
-        let (to_child, to_child_rx) = mpsc::unbounded_channel::<String>();
+        let (to_child, to_child_rx) = mpsc::unbounded_channel::<OutFrame>();
         let (events_tx, events_rx) = mpsc::unbounded_channel::<Event>();
+        let (shutdown, shutdown_rx) = watch::channel(false);
 
         let inner = Arc::new(Inner {
             to_child,
@@ -362,7 +489,9 @@ impl Session {
             child: Mutex::new(child),
             close_grace,
             closed: AtomicBool::new(false),
-            close_started: AtomicBool::new(false),
+            close_done: AtomicBool::new(false),
+            close_lock: tokio::sync::Mutex::new(()),
+            shutdown,
         });
 
         tokio::spawn(writer_task(stdin, to_child_rx, Arc::downgrade(&inner)));
@@ -379,7 +508,11 @@ impl Session {
         // With a `Weak`: dropping the last `Session` drops `Inner`, which drops the sender (ending
         // the writer, which shuts down stdin) *and* drops the `Child` (whose `kill_on_drop` fires).
         // Either path closes the child's stdout, which wakes the reader out of `next_line()`.
-        tokio::spawn(reader_task(stdout, Arc::downgrade(&inner), events_tx));
+        //
+        // The shutdown receiver is passed in rather than read through the `Weak`, for the same
+        // reason: upgrading to await it would keep `Inner` alive across exactly the suspension
+        // point the `Weak` exists to avoid.
+        tokio::spawn(reader_task(stdout, Arc::downgrade(&inner), events_tx, shutdown_rx));
 
         (Session { inner }, Events { rx: events_rx })
     }
@@ -435,13 +568,22 @@ impl Session {
         // cheapest available insurance against a build that starts to care.
         let mut body = serde_json::to_value(&result)?;
         if let Value::Object(map) = &mut body {
-            map.insert("toolUseID".into(), Value::String(tool_use_id));
+            map.insert("toolUseID".into(), Value::String(tool_use_id.clone()));
         }
-        self.write_frame(&Outbound::ControlResponse {
+        let frame = Outbound::ControlResponse {
             response: OutboundControlResponse::Success {
-                request_id,
+                request_id: request_id.clone(),
                 response: Some(body),
             },
+        };
+        // Tagged with the ids it decides, because `take` above has already consumed them: if this
+        // line is never written, the decision is gone and no key resolves it any more. The writer
+        // hands an undelivered answer back to the index so teardown reports it as
+        // [`Event::PermissionCancelled`], instead of leaving the caller holding an `Ok` for an
+        // approval the CLI never saw.
+        self.enqueue(OutFrame::Line {
+            line: serde_json::to_string(&frame)?,
+            answer: Some((request_id, tool_use_id)),
         })
     }
 
@@ -535,6 +677,18 @@ impl Session {
     /// `subtype` is passed separately even though it is inside `request`, because it is what the
     /// error messages name — a failure that says "the set_model control request was refused" is
     /// actionable and one that says "a control request was refused" is not.
+    ///
+    /// # There is no deadline here, and when you need one, impose it
+    ///
+    /// This future settles when the CLI answers, when the answer is unreadable, or when the session
+    /// ends — but a child that stays alive and simply never answers leaves it pending, and so does
+    /// one whose answer arrives as a **truncated line**. A non-JSON line cannot be attributed to a
+    /// request (there is no id to read out of it) and cannot be treated as fatal either: a plugin
+    /// or a shell profile writing to the child's stdout is a mundane misconfiguration, and
+    /// `a_non_json_line_does_not_end_the_session` pins that it is survivable.
+    ///
+    /// So a caller that cannot wait wraps this in [`tokio::time::timeout`]. Doing so is safe:
+    /// dropping the future removes its correlation entry, which it did not always do.
     pub async fn control_request(&self, subtype: &str, request: Value) -> Result<Option<Value>> {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
@@ -550,18 +704,17 @@ impl Session {
             .lock()
             .expect("pending control poisoned")
             .insert(request_id.clone(), tx);
+        // Armed immediately after the insert, so **every** way out of this function removes the
+        // entry: the write failing, the answer arriving, or the caller's future being dropped. The
+        // last one is the one that leaked — a `timeout` around `interrupt()` dropped the receiver
+        // and left the sender in the map until a response or the session's death, so a child that
+        // never answers grew the map by one entry per attempt.
+        let _entry = PendingControl { inner: &self.inner, request_id: &request_id };
 
-        if let Err(e) = self.write_frame(&Outbound::ControlRequest {
+        self.write_frame(&Outbound::ControlRequest {
             request_id: request_id.clone(),
             request,
-        }) {
-            self.inner
-                .pending_control
-                .lock()
-                .expect("pending control poisoned")
-                .remove(&request_id);
-            return Err(e);
-        }
+        })?;
 
         match rx.await {
             Ok(ControlOutcome::Success { response, .. }) => Ok(response),
@@ -597,7 +750,11 @@ impl Session {
     /// case where the answer is always "exit 0". Recorded rather than papered over with a shared
     /// status slot that would still lose the race most of the time.
     pub async fn close(&self) -> Result<()> {
-        if self.inner.close_started.swap(true, Ordering::SeqCst) {
+        // Idempotent by *waiting*, not by returning early. A second caller that was told `Ok` while
+        // the first was still inside the grace period had been told something untrue — and if the
+        // first caller was then cancelled, no caller was waiting on the process at all.
+        let _closing = self.inner.close_lock.lock().await;
+        if self.inner.close_done.load(Ordering::SeqCst) {
             return Ok(());
         }
         self.inner.closed.store(true, Ordering::SeqCst);
@@ -621,6 +778,14 @@ impl Session {
                 _ => child.kill().await?,
             }
         }
+        // Ending the read side is the caller's last outstanding obligation, and it is not optional:
+        // with a child, its death closes stdout and the reader would have woken anyway; with none —
+        // `over_streams` over a container exec or an ssh channel — nothing else ever will, and a
+        // session that returned from `close()` without emitting `Closed` leaves a consumer looping
+        // on an event stream that never ends. Signalled *after* the child has gone, so an orderly
+        // shutdown still reads the frames it flushed on its way out.
+        self.inner.request_shutdown();
+        self.inner.close_done.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -630,10 +795,10 @@ impl Session {
     /// the sender lives in `Inner`, which outlives this call for as long as any clone of the
     /// `Session` exists. The rejected alternative was wrapping the sender in an `Option<Mutex<…>>`
     /// so it could be dropped on demand, which adds a lock to the hot path (`respond_permission`)
-    /// to serve one code path that runs once. So the sentinel: an **empty line**, which no legal
-    /// JSON frame can be, and which the writer treats as "return".
+    /// to serve one code path that runs once. So the sentinel: [`OutFrame::Stop`], which the writer
+    /// treats as "return".
     fn close_writer(&self) {
-        let _ = self.inner.to_child.send(String::new());
+        let _ = self.inner.to_child.send(OutFrame::Stop);
     }
 
     fn write_frame(&self, frame: &Outbound) -> Result<()> {
@@ -654,10 +819,14 @@ impl Session {
     /// report `Closed`). That direction is the safe one: "I am not sure this was delivered" is
     /// recoverable; "it was delivered" when it was not is not.
     fn write_line(&self, line: String) -> Result<()> {
+        self.enqueue(OutFrame::Line { line, answer: None })
+    }
+
+    fn enqueue(&self, frame: OutFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
         }
-        self.inner.to_child.send(line).map_err(|_| ClaudeError::Closed)?;
+        self.inner.to_child.send(frame).map_err(|_| ClaudeError::Closed)?;
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
         }
@@ -665,34 +834,62 @@ impl Session {
     }
 }
 
+/// Removes a control request's correlation entry however the caller leaves.
+///
+/// Deliberately non-panicking on a poisoned lock: this runs in a `Drop`, and a panic there while the
+/// thread is already unwinding aborts the process. A leaked entry is a bounded leak; an abort is the
+/// whole daemon.
+struct PendingControl<'a> {
+    inner: &'a Inner,
+    request_id: &'a str,
+}
+
+impl Drop for PendingControl<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.inner.pending_control.lock() {
+            // Already gone on the normal path: the reader removes the entry when it files the
+            // answer. This is the abandoned path.
+            pending.remove(self.request_id);
+        }
+    }
+}
+
 /// Drains the outbound queue onto the child's stdin.
 ///
 /// Owns the stdin handle outright, so "close stdin" is expressible as "this task returns" and
-/// there is no second owner to race with. The empty-string sentinel is the shutdown signal — a
-/// legal JSON line is never empty, so it cannot be confused with a frame.
+/// there is no second owner to race with. [`OutFrame::Stop`] is the shutdown signal.
 async fn writer_task<W: AsyncWrite + Unpin>(
     mut stdin: W,
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::UnboundedReceiver<OutFrame>,
     weak: Weak<Inner>,
 ) {
     let mut write_failed = false;
-    while let Some(line) = rx.recv().await {
-        if line.is_empty() {
-            break;
-        }
+    // Permission decisions this task accepted and could not deliver.
+    let mut undelivered: Vec<(String, String)> = Vec::new();
+    while let Some(frame) = rx.recv().await {
+        let OutFrame::Line { line, answer } = frame else { break };
         // A write failure normally means the child exited, and the reader reports *that* with the
         // exit status and the stderr tail — so the diagnosis is not duplicated here.
         //
         // But "normally" is not "always". Stdin can fail while stdout stays open (a half-closed
         // pipe, an `over_streams` transport whose two directions are independent), and then the
-        // reader never wakes, nobody sets `closed`, and a control request issued a moment earlier
-        // waits for an answer that can no longer be asked for. So the failure is *recorded* here
-        // and acted on below: not a second diagnosis, just the one thing only this task knows.
+        // reader never wakes on its own. So the failure is *recorded* here and acted on below: not
+        // a second diagnosis, just the one thing only this task knows.
         if stdin.write_all(line.as_bytes()).await.is_err()
             || stdin.write_all(b"\n").await.is_err()
             || stdin.flush().await.is_err()
         {
             write_failed = true;
+            undelivered.extend(answer);
+            // Everything still queued behind it is undeliverable too, and a queued *decision* is
+            // the one kind of loss that cannot be recovered from outside: `respond_permission`
+            // consumed its correlation entry to produce it.
+            rx.close();
+            while let Ok(frame) = rx.try_recv() {
+                if let OutFrame::Line { answer: Some(answer), .. } = frame {
+                    undelivered.push(answer);
+                }
+            }
             break;
         }
     }
@@ -703,16 +900,20 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     if write_failed {
         if let Some(inner) = weak.upgrade() {
             inner.closed.store(true, Ordering::SeqCst);
-            // Same drain-then-drop as `teardown`: the lock is released before the senders are
-            // dropped, so a woken waiter cannot deadlock against us on its way back in.
-            let abandoned: Vec<oneshot::Sender<ControlOutcome>> = inner
-                .pending_control
-                .lock()
-                .expect("pending control poisoned")
-                .drain()
-                .map(|(_, tx)| tx)
-                .collect();
-            drop(abandoned);
+            if !undelivered.is_empty() {
+                let mut index = inner.permissions.lock().expect("permission index poisoned");
+                for (request_id, tool_use_id) in &undelivered {
+                    // Back into the index they go, purely so teardown's drain reports them: the
+                    // decisions are lost, and the consumer that made them has to be told that
+                    // rather than left holding an `Ok`.
+                    let _ = index.insert(request_id, tool_use_id);
+                }
+            }
+            // The rest — releasing control waiters, cancelling prompts, ending the child, emitting
+            // `Closed` — is teardown's job, and teardown runs when the reader stops. Waking it is
+            // the whole of this task's remaining responsibility: doing half the teardown here was
+            // what left prompts live, the child running and `Closed` never emitted.
+            inner.request_shutdown();
         }
     }
 }
@@ -722,17 +923,57 @@ async fn reader_task<R: AsyncRead + Unpin>(
     stdout: R,
     weak: Weak<Inner>,
     events: mpsc::UnboundedSender<Event>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let mut lines = BufReader::new(stdout).lines();
+    // "Shutdown has been requested; read what is already here and then stop." Not a plain `break`,
+    // because the child flushes its last frames — a `result`, the transcript's own end-of-turn
+    // record — and then exits, and `close()` raises the signal the moment it has reaped it. A reader
+    // that stopped on the signal alone threw those away; measured, not imagined, by
+    // `close_does_not_discard_frames_already_on_the_wire`.
+    let mut draining = false;
+    let mut drained = 0usize;
     loop {
+        // Level-triggered: a signal raised while this task was busy dispatching is still seen.
+        draining |= *shutdown.borrow();
         // The only `.await` in this loop happens *before* the `Weak` is upgraded, so the strong
         // reference never spans a suspension point and never keeps `Inner` alive across an idle
         // wait. Everything after the upgrade is synchronous — every dispatch is a channel `send`.
-        let line = match lines.next_line().await {
+        let read = if draining {
+            drained += 1;
+            // A zero timeout polls the read exactly once (tokio documents that the inner future is
+            // polled first and an immediately-ready one wins regardless of the duration), so this
+            // takes what is buffered and gives up the moment there is nothing left. The counter is
+            // the other half: without it a child that keeps talking could postpone its own teardown
+            // indefinitely, which is the same class of bug as the one being fixed.
+            if drained > SHUTDOWN_DRAIN_LIMIT {
+                break;
+            }
+            match tokio::time::timeout(std::time::Duration::ZERO, lines.next_line()).await {
+                Ok(read) => read,
+                Err(_) => break,
+            }
+        } else {
+            // `biased` so an available line always wins the race against a signal raised in the
+            // same breath. `Lines::next_line` is documented cancel-safe, so the losing branch costs
+            // nothing — a partially-read line stays in the `Lines` buffer.
+            tokio::select! {
+                biased;
+                read = lines.next_line() => read,
+                // Either the flag was set or every `Inner` is gone; both mean "wind up". Handled by
+                // going round again in draining mode rather than by breaking here, so the frames
+                // already on the wire are not the price of an orderly close.
+                _ = shutdown.changed() => {
+                    draining = true;
+                    continue;
+                }
+            }
+        };
+        let line = match read {
             Ok(Some(line)) => line,
             Ok(None) => break,
-            // A read error on the child's stdout is the child going away; the teardown below turns
-            // it into the one report everybody gets.
+            // A read error on the child's stdout is the child going away; the teardown below
+            // turns it into the one report everybody gets.
             Err(_) => break,
         };
         let Some(inner) = weak.upgrade() else {
@@ -762,6 +1003,23 @@ async fn reader_task<R: AsyncRead + Unpin>(
         match Inbound::from_value(value) {
             Inbound::KeepAlive => {}
             Inbound::Message(message) => {
+                // `system/init` is where the CLI states the permission mode it actually resolved,
+                // and it arrives before the first tool call of the session — which makes it the one
+                // chance to notice that this session's approvals are being answered by the CLI
+                // rather than by a human, *before* anything has run unapproved.
+                if let Message::System(system) = &message {
+                    if system.subtype == "init" {
+                        if let Some(mode) =
+                            system.extra.get("permissionMode").and_then(Value::as_str)
+                        {
+                            if UNGATED_PERMISSION_MODES.contains(&mode) {
+                                let _ = events.send(Event::PermissionGateDisabled {
+                                    permission_mode: mode.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
                 let _ = events.send(Event::Message(message));
             }
             Inbound::ControlResponse(response) => {
@@ -836,9 +1094,18 @@ async fn reader_task<R: AsyncRead + Unpin>(
                     // this task would publish an approval prompt for a question already answered.
                     // Holding the lock across both makes the responder wait, so it can only observe
                     // the entry after the event is out.
-                    let delivered = {
+                    let (superseded, delivered) = {
                         let mut index = inner.permissions.lock().expect("permission index poisoned");
-                        index.insert(&request_id, &tool_use_id);
+                        let superseded = index.insert(&request_id, &tool_use_id);
+                        // Withdrawn *before* the replacement is published, so a UI keyed on the
+                        // shared id closes the dead question before it is handed the live one.
+                        for evicted in &superseded {
+                            let _ = events.send(Event::PermissionCancelled {
+                                request_id: evicted.request_id.clone(),
+                                tool_use_id: evicted.tool_use_id.clone(),
+                                reason: PermissionCancelReason::Superseded,
+                            });
+                        }
                         let sent = events
                             .send(Event::PermissionRequest(PermissionRequest {
                                 request_id: request_id.clone(),
@@ -848,8 +1115,33 @@ async fn reader_task<R: AsyncRead + Unpin>(
                         if !sent {
                             index.take(&PermissionKey::Request(request_id.clone()));
                         }
-                        sent
+                        (superseded, sent)
                     };
+                    for evicted in superseded {
+                        // The CLI is still blocked on the evicted ask, and no id resolves it any
+                        // more. Answer it closed — except when the collision was on the
+                        // `request_id` itself, where that same id now addresses the *live* ask and
+                        // an answer would resolve the wrong question. Then the withdrawal above is
+                        // all there is; the CLI supplied the ambiguity and it is the only party
+                        // that can end it.
+                        if evicted.request_id_reused {
+                            continue;
+                        }
+                        let frame = Outbound::ControlResponse {
+                            response: OutboundControlResponse::Success {
+                                request_id: evicted.request_id,
+                                response: serde_json::to_value(PermissionResult::deny(
+                                    "denied: this request was superseded by a later one carrying \
+                                     the same tool_use_id, so it can no longer be routed to an \
+                                     approver",
+                                ))
+                                .ok(),
+                            },
+                        };
+                        if let Ok(line) = serde_json::to_string(&frame) {
+                            let _ = inner.to_child.send(OutFrame::Line { line, answer: None });
+                        }
+                    }
                     if !delivered {
                         // The consumer dropped `Events`. Nobody will ever learn this request
                         // exists, and the CLI is blocked on it — so it is answered here, and
@@ -865,7 +1157,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                             },
                         };
                         if let Ok(line) = serde_json::to_string(&frame) {
-                            let _ = inner.to_child.send(line);
+                            let _ = inner.to_child.send(OutFrame::Line { line, answer: None });
                         }
                     }
                 }
@@ -885,7 +1177,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                         },
                     };
                     if let Ok(line) = serde_json::to_string(&frame) {
-                        let _ = inner.to_child.send(line);
+                        let _ = inner.to_child.send(OutFrame::Line { line, answer: None });
                     }
                     let _ = events.send(Event::WireDrift {
                         reason: format!("unserved inbound control request subtype {subtype}"),
@@ -947,7 +1239,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                                 },
                             };
                             if let Ok(line) = serde_json::to_string(&frame) {
-                                let _ = inner.to_child.send(line);
+                                let _ = inner.to_child.send(OutFrame::Line { line, answer: None });
                             }
                         }
                     }
@@ -999,9 +1291,9 @@ async fn teardown(weak: Weak<Inner>, events: mpsc::UnboundedSender<Event>) {
 
     // End the writer, so a child that exited on its own does not leave this task parked in
     // `rx.recv()` for as long as the caller keeps a `Session` handle. Cheap and idempotent: the
-    // sentinel is an empty line, which the writer already treats as "return", and a writer that has
-    // already returned simply never reads it.
-    let _ = inner.to_child.send(String::new());
+    // sentinel is [`OutFrame::Stop`], which the writer already treats as "return", and a writer that
+    // has already returned simply never reads it.
+    let _ = inner.to_child.send(OutFrame::Stop);
 
     // Taken *out* of the mutex before awaiting. A `std::sync::MutexGuard` held across an `.await`
     // makes the future `!Send`, so this would not even compile inside `tokio::spawn` — and the

@@ -163,7 +163,10 @@ fn the_contract_covers_both_directions() {
 /// (`sdk.mjs`, `ProcessTransport.initialize`), in the vendor's order.
 #[test]
 fn the_base_argv_matches_the_vendor_sdk() {
-    let args = ClaudeOptions::new("/nonexistent/claude").gate_tools(false).build_args();
+    let args = ClaudeOptions::new("/nonexistent/claude")
+        .gate_tools(false)
+        .load_ambient_settings()
+        .build_args();
     assert_eq!(
         args,
         vec!["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"],
@@ -206,6 +209,41 @@ fn the_empty_setting_source_list_is_one_argv_entry() {
         .setting_sources(vec!["user".into(), "project".into()])
         .build_args();
     assert!(with.iter().any(|a| a == "--setting-sources=user,project"), "got {with:?}");
+}
+
+/// The **default** keeps the machine's settings out of the session, rather than leaving that to a
+/// caller who remembers to ask.
+///
+/// Finding 1. `gate_tools` defaulted to `true` and `setting_sources` to "load everything", which is
+/// the vendor SDK's default and the wrong one here: this machine's `~/.claude/settings.json` carries
+/// `"permissions": {"defaultMode": "bypassPermissions"}`, and with it loaded the CLI approves tools
+/// itself and never sends `can_use_tool` at all. A caller who did nothing wrong — who took the
+/// documented defaults, which say approvals are intercepted — got an ungated session and no
+/// indication of it. `permissions.allow` entries in the same file do the same thing more quietly, by
+/// pre-approving individual tools.
+#[test]
+fn the_default_options_keep_machine_settings_out_of_the_session() {
+    let args = ClaudeOptions::new("/nonexistent/claude").build_args();
+    assert!(
+        args.iter().any(|a| a == "--setting-sources="),
+        "the default must not let a settings file switch the approval gate off: {args:?}"
+    );
+}
+
+/// Ambient settings remain reachable — they just have to be **asked for**.
+///
+/// The cost of the safe default is real and is why the opt-in exists: with no sources loaded the
+/// session gets no `CLAUDE.md`, no project hooks, no settings-declared MCP servers. A caller that
+/// wants a session which behaves like the user's own `claude` says so, and in saying so accepts that
+/// the machine's settings can now disable the gate.
+#[test]
+fn ambient_settings_are_available_but_have_to_be_asked_for() {
+    let args = ClaudeOptions::new("/nonexistent/claude").load_ambient_settings().build_args();
+    assert!(
+        !args.iter().any(|a| a.starts_with("--setting-sources")),
+        "opting in must omit the flag entirely, which is what makes the CLI load its usual \
+         sources: {args:?}"
+    );
 }
 
 /// Caller-supplied arguments go last, so a caller can always override something the crate built.

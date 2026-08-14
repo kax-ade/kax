@@ -224,6 +224,9 @@ async fn live_permission_round_trip() {
             Event::PermissionCancelled { reason, .. } => {
                 panic!("the CLI withdrew the ask unexpectedly: {reason:?}")
             }
+            Event::PermissionGateDisabled { permission_mode } => {
+                panic!("the CLI resolved permissionMode={permission_mode}: the gate is off")
+            }
             Event::WireDrift { reason, raw } => {
                 eprintln!("WIRE DRIFT: {reason}\n  frame: {raw}");
                 drift.push(reason);
@@ -259,6 +262,88 @@ async fn live_permission_round_trip() {
 
     session.close().await.expect("close");
     let _ = std::fs::remove_file(std::env::temp_dir().join("cadre-live-probe.txt"));
+}
+
+/// The **defaults** gate tool use, on a machine whose own settings say not to.
+///
+/// The other live tests pass `setting_sources(vec![])` explicitly, which means they prove nothing
+/// about what a caller who takes the documented defaults gets. This one takes them: the only
+/// departures from [`ClaudeOptions::new`] are a scratch working directory and a cheap model.
+///
+/// It is the empirical half of review finding 1, and it is worth the tokens because the exposure is
+/// not theoretical on this machine — `~/.claude/settings.json` carries
+/// `"permissions": {"defaultMode": "bypassPermissions"}`. Run against the old default (settings
+/// loaded), the CLI wrote the file itself and this test failed on `the CLI never asked`; the tool
+/// had already run before anything could have approved it.
+#[tokio::test]
+#[ignore = "spawns a real `claude` process and spends API tokens; needs CADRE_CLAUDE_PATH"]
+async fn live_default_options_gate_tool_use() {
+    let path = require_binary!();
+    let (session, mut events) = Session::spawn(
+        ClaudeOptions::new(path)
+            .cwd(std::env::temp_dir())
+            .model("claude-haiku-4-5-20251001"),
+    )
+    .await
+    .expect("spawn");
+
+    let probe = std::env::temp_dir().join("cadre-default-gate-probe.txt");
+    let _ = std::fs::remove_file(&probe);
+    session
+        .send_user_message(
+            "Use the Write tool to create a file named cadre-default-gate-probe.txt whose contents \
+             are exactly: hi. Then stop.",
+        )
+        .expect("queue the turn");
+
+    let mut asked = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let event = match tokio::time::timeout_at(deadline, events.next()).await {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
+            Err(_) => panic!("the live session produced no result within 180 s"),
+        };
+        match event {
+            Event::PermissionRequest(ask) => {
+                assert_eq!(ask.request.tool_name, "Write");
+                asked = true;
+                // Denied, and the turn aborted with it: nothing needs to run for this to have
+                // proved what it is here to prove.
+                session
+                    .respond_permission(
+                        PermissionKey::tool_use(ask.tool_use_id()),
+                        PermissionResult::Deny {
+                            message: "cadre live gate probe".into(),
+                            interrupt: Some(true),
+                        },
+                    )
+                    .expect("the denial must be deliverable");
+                break;
+            }
+            Event::PermissionGateDisabled { permission_mode } => panic!(
+                "the CLI resolved permissionMode={permission_mode} under the crate's defaults — \
+                 the approval gate is off"
+            ),
+            Event::Closed { status, stderr_tail } => {
+                panic!("the child exited before asking: {status:?} {stderr_tail}")
+            }
+            Event::WireDrift { reason, raw } => eprintln!("WIRE DRIFT: {reason}\n  frame: {raw}"),
+            _ => {}
+        }
+    }
+
+    session.close().await.expect("close");
+    assert!(
+        asked,
+        "the CLI never asked for permission under the crate's default options — a settings file \
+         switched the gate off and the session looked gated while it was not"
+    );
+    assert!(
+        !probe.exists(),
+        "the denied Write ran anyway: {} exists",
+        probe.display()
+    );
 }
 
 /// A bad executable path is reported as [`ClaudeError::Spawn`] and names the path.
