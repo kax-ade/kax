@@ -254,6 +254,68 @@ func TestRedactErrorRemovesQueryParameterPasswords(t *testing.T) {
 	}
 }
 
+// A keyword/value DSN can name the same parameter twice -- pgx composes connection text
+// internally and an error can quote a fragment carrying two of them. The first version of
+// scrubKeywordPasswords searched from the *start* of the string on every iteration, so it
+// re-found and re-replaced the first match forever: any error containing a doubled parameter
+// hung the process instead of returning. A startup or health error is on that path.
+//
+// Run in a goroutine with a deadline so the defect fails this test rather than wedging the
+// whole suite. The spinning goroutine outlives the failure, which is acceptable for the few
+// seconds a RED run lasts and is why the timeout is short.
+func TestRedactErrorTerminatesOnRepeatedKeywordParameters(t *testing.T) {
+	for _, tc := range []struct{ name, message string }{
+		{"two password parameters",
+			`connection failed: password=` + secretPassword + ` password=` + secretPassword + `2`},
+		{"password then sslpassword",
+			`connection failed: password=` + secretPassword + ` sslpassword=` + secretPassword + `3`},
+		{"two parameters inside a url token's tail",
+			`dial postgres://db/cadre failed: password=` + secretPassword + ` password=` + secretPassword + `4`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- redactError(errors.New(tc.message), "").Error() }()
+			select {
+			case redacted := <-done:
+				if strings.Contains(redacted, secretPassword) {
+					t.Errorf("a password survived redaction:\n%s", redacted)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("redaction did not terminate: scrubKeywordPasswords loops forever on a " +
+					"fragment carrying the same parameter twice, so any error containing one hangs " +
+					"the caller instead of failing")
+			}
+		})
+	}
+}
+
+// libpq permits a single-quoted value, which is how a password containing a space is spelled.
+// The scan stopped at the quote -- a URL terminator -- so `password='secret value'` had the
+// placeholder inserted *before* the quote and left the secret in the message.
+func TestRedactErrorRemovesQuotedKeywordPasswords(t *testing.T) {
+	for _, tc := range []struct{ name, message string }{
+		{"quoted value with a space",
+			`connection failed: host=db password='` + secretPassword + ` two' dbname=cadre`},
+		{"quoted value containing an escaped quote",
+			`connection failed: host=db password='` + secretPassword + `\'x' dbname=cadre`},
+		{"quoted value at the end of the message",
+			`connection failed: host=db password='` + secretPassword + `'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- redactError(errors.New(tc.message), "").Error() }()
+			select {
+			case redacted := <-done:
+				if strings.Contains(redacted, secretPassword) {
+					t.Errorf("a quoted password survived redaction:\n%s", redacted)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("redaction did not terminate on a quoted value")
+			}
+		})
+	}
+}
+
 // A password containing characters that used to terminate the scan must not truncate it into
 // leaking the rest.
 func TestRedactErrorHandlesAwkwardPasswords(t *testing.T) {
