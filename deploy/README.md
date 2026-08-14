@@ -379,6 +379,218 @@ Two records per request, `incoming request` and `request completed`:
   a credential or a ciphertext into an `Error` message. Structured error properties are
   redacted like any other field.
 
+## Backup and restore
+
+Two volumes hold everything a relay cannot regenerate:
+
+| Volume | Holds | Losing it means |
+| --- | --- | --- |
+| `pgdata` | users, devices, workspaces, machines, shares, archive metadata **and every key wrap** | total loss, including of any archive ciphertext that survives |
+| `miniodata` | archive chunk ciphertext | archived transcripts are gone; the rest of the deployment is fine |
+| `caddydata` | ACME account key + issued certificates | re-issuance, against a limit of 5 certificates per name per week |
+
+Redis has no volume on purpose: presence, socket.io room state and rate-limit counters are
+derived, and the relay degrades to single-node in-memory presence without it.
+
+### Taking a backup
+
+`deploy/backup.sh` runs against a **running** stack and needs no downtime:
+
+```
+deploy/backup.sh
+CADRE_BACKUP_DIR=/srv/cadre-backups CADRE_BACKUP_KEEP=30 deploy/backup.sh
+```
+
+It writes `<CADRE_BACKUP_DIR>/<UTC timestamp>/` containing `postgres.dump` (a `pg_dump
+-Fc` custom-format dump), `minio-data.tar.gz`, `caddy-data.tar.gz` when that volume
+exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
+directory that is renamed only after the manifest is written, so a backup interrupted
+halfway can never be mistaken for one that finished - which is what lets `restore.sh`
+trust what it reads.
+
+Postgres is dumped **before** MinIO, and that order is load-bearing rather than
+incidental; the argument is in the header comment of `backup.sh`. In short: a chunk row is
+written before its object is uploaded and confirmed after, so dumping the database first
+means every *confirmed* chunk in the dump has its ciphertext in the tarball. The reverse
+order would produce confirmed rows pointing at ciphertext no snapshot contains.
+
+Two limits of that argument, both stated in the script and worth knowing here:
+
+- Ordering fixes the create race, not the delete race. An object deleted between the two
+  snapshots leaves a row in the dump with no ciphertext behind it. Only the two GC sweeps
+  in `packages/relay/src/archive/gc.ts` delete objects - unconfirmed chunks, and archives
+  past their retention window - and there is no archive-delete route, so in this stack
+  that window can only lose things already destined for deletion. **Do not add a bucket
+  lifecycle rule to this bucket**; that would put deletions outside the argument.
+- The MinIO tar is taken live. Chunk objects are immutable once written so their bytes
+  cannot be caught half-updated, but MinIO's own `.minio.sys` metadata tree can be. For a
+  strictly quiesced copy, `docker compose stop minio` around the backup; the only cost is
+  that in-flight uploads retry.
+
+**Retention.** `CADRE_BACKUP_KEEP` (default 14) complete backups are kept; older ones are
+pruned after a new one lands, so a failed run never evicts a good copy. Environment
+variables: `CADRE_BACKUP_DIR` (default `deploy/backups/`, gitignored), `CADRE_ENV_FILE`,
+`CADRE_COMPOSE_FILES`, `CADRE_BACKUP_HELPER_IMAGE`.
+
+**Where backups live** is a decision this repo cannot make for you, and the default is
+deliberately the weakest useful one: `deploy/backups/` on the same host, which protects
+against `docker compose down -v`, a bad migration and a fat-fingered `DELETE`, and against
+nothing else. A copy on the machine that is on fire is not a backup. Point
+`CADRE_BACKUP_DIR` at a different filesystem and sync it off-host - the artifacts are
+plain files, so `restic`, `rclone` or `aws s3 sync` from cron all work. Suggested cadence:
+hourly retained for a day, daily retained for a fortnight.
+
+**`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `RELAY_JWT_SECRET` and the
+S3 credentials, and copying it into every backup would replicate all of them into whatever
+off-host store you sync to. Its sha256 goes into the manifest instead and `restore.sh`
+warns on a mismatch. Keep `.env` in a password manager or a secrets store.
+
+### Restoring
+
+```
+deploy/restore.sh deploy/backups/20260814T024715Z          # prompts
+deploy/restore.sh --yes /srv/cadre-backups/20260814T024715Z
+```
+
+This **destroys** the project's current database and object store. Before anything is
+stopped or dropped, the script checksums every artifact against the manifest, reads the
+dump's table of contents with `pg_restore --list`, walks the whole tarball with `tar -tz`,
+and resolves the MinIO container and volume it is going to replace. A restore that
+discovers a truncated dump after it has already dropped the database has turned a
+recoverable outage into an unrecoverable one.
+
+Two things it cannot check for you:
+
+- **Version skew.** The relay image must be no older than the dump - the container runs
+  `prisma migrate deploy` on boot, so an older database under a newer image migrates
+  itself forward, while the reverse leaves rows the code has never heard of. Postgres has
+  the same asymmetry, and `restore.sh` warns when the manifest's server version differs
+  from the one it is restoring into. MinIO's on-disk format is likewise only guaranteed
+  forward; restore under the pinned image or a later one.
+- **There is no rollback.** Postgres is replaced before MinIO, so a failure during the
+  object-store step leaves a restored database beside a half-replaced store. Both halves
+  come from the same backup, so re-running `restore.sh` against the same directory is the
+  recovery - it is idempotent, and the drill below exercised exactly that.
+
+### The drill: what was actually exercised
+
+Run on Docker 29.5.2 against a throwaway `cadre-drill` compose project using the
+production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
+recovery key, a workspace with archiving enabled, an enrolled machine, and a session
+archive with one real secretbox-sealed chunk uploaded through a presigned URL and
+confirmed. Then `docker compose down -v` - both volumes deleted, `docker volume ls`
+confirming neither remained - then `restore.sh`, then read the archive back through
+`GET /archives/:sessionId/contents` and decrypted it with the USK held outside the
+backup:
+
+```
+restore: verified postgres.dump
+restore: verified minio-data.tar.gz
+restore: reading the dump's table of contents
+restore: walking the object-store tarball
+restore: stopping relay and caddy
+restore: starting postgres
+restore: resolving the minio volume
+restore: recreating the database
+restore: restoring postgres dump
+restore: stopping minio and replacing cadre-drill_miniodata
+restore: starting the stack
+restore: done
+
+login              : ok, userId=cmsscbccg0000mk015jrr7l1b (expected cmsscbccg0000mk015jrr7l1b)
+userId matches     : true
+workspaces         : Drill Workspace (cmsscbck90003mk015yxwha24)
+machines           : drill-machine (cmsscbcld0007mk01tqa4wasu)
+archive            : cmsscbclp0009mk0110d5nfax status=complete chunks=1 bytes=233
+unwrap material    : owner@keyId=0
+session key K_s    : unwrapped from ArchiveKeyWrap(owner, keyId=0)
+decrypted transcript (233 bytes):
+  | {"type":"user","message":{"role":"user","content":[{"type":"text","text":"does the backup restore?"}]}}
+  | {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CANARY-9f3c1a: restored transcript line"}]}}
+CANARY present     : yes
+```
+
+Also exercised, each with the running stack left healthy and untouched afterwards:
+
+- restoring the same backup twice (idempotent), and retention pruning to
+  `CADRE_BACKUP_KEEP`;
+- the `.env`-mismatch warning, and the confirmation prompt's abort path;
+- refusal on a corrupted artifact - one byte appended to `postgres.dump` gave
+  `restore: postgres.dump checksum mismatch (manifest 42209538..., file 93fa250b...)`;
+- refusal on an artifact that is *intact but not restorable* - a garbage file with a
+  manifest checksum rewritten to match gave `pg_restore: error: input file does not
+  appear to be a valid archive (too short?)` before anything was stopped or dropped;
+- refusal to write a backup with no object store - with the MinIO container removed but
+  the service still in the compose file, `backup.sh` stopped at `minio is a service in
+  this project but its /data volume could not be resolved`, leaving a `.partial`
+  directory that can never be mistaken for a backup.
+
+### Archive key material: what a backup of these volumes cannot give you
+
+Transcript archival is end-to-end encrypted, and **the relay never holds a key that opens
+anything**. Restoring `pgdata` and `miniodata` restores ciphertext plus the wraps around
+the keys; whether that ciphertext is *readable* depends entirely on secrets that live
+outside this deployment. Three consequences, in descending order of how badly they bite:
+
+1. **Postgres is part of the archive key material, not just its index.** Each chunk is
+   sealed with a per-epoch session key `K_s`, and the only *persisted* form of `K_s`
+   anywhere is the sealed copy inside the `ArchiveKeyWrap` and `KeyGrant` rows - the
+   daemon's `SessionKeyStore` is an in-memory `Map` with no persistence, so nothing
+   regenerates it, and a reader only ever holds `K_s` in memory for as long as it is
+   reading. A backup that covers the object store and skips the database therefore
+   preserves nothing but noise. Measured on the drill stack: with the object intact in
+   MinIO and the chunk row still confirmed, deleting the one `ArchiveKeyWrap` row left
+   `GET /archives/:id/contents` returning `unwrap material : NONE`, and the transcript is
+   unreadable for good. **For archives, back up both or neither is worth taking** - a
+   Postgres-only backup still restores every non-archive thing (users, devices,
+   workspaces, machines, shares), it just restores archives you cannot open.
+2. **The secrets that open the wraps are not yours to back up.** A wrap is sealed to one of
+   three recipients (`packages/relay/src/archive/routes.ts`, `unwrapSessionKey` in
+   `packages/client/src/crypto/archive-reader.ts`):
+   - `owner` → the user's USK. The relay keeps it only re-wrapped, to a device
+     (`UserRecoveryWrap`) and to the printed recovery code (`User.recoveryCodeWrap`), so it
+     is recoverable from a surviving device or that code and from nothing else.
+   - `grant` → a device secret key, on the user's own machine (`~/.cadre/relay.json` for
+     the CLI, the OS keystore for the desktop app).
+   - `org` → the org recovery secret, Shamir-split with each share sealed to an admin
+     device; reconstructing it needs `threshold` admins present (`RecoveryCeremonyDialog`).
+
+   So the operator's job is not to hold these but to make sure enough of them exist:
+   **enable `org-key` recovery mode with a threshold your admins can actually assemble**,
+   and make sure users have recorded their recovery code. Do it before you need it - a
+   wrap is written when a chunk is sealed, so turning on org recovery later does not
+   retroactively wrap archives already written.
+3. **Never delete a superseded org recovery key generation.** Archives stay wrapped to
+   whichever `orgRecoveryPublicKey` was current when they were written, which is why
+   `OrgRecoveryShare` rows carry the generation. Pruning old generations out of the
+   database - or restoring a backup taken before a rotation over one taken after - makes
+   the archives of the other era unopenable. The same reasoning applies to key epochs
+   within an archive: rotation *adds* a `keyId`, and the wraps for earlier epochs must
+   survive or everything written before the rotation is lost.
+
+The blunt version: `deploy/backup.sh` guarantees the ciphertext and the wraps survive. It
+guarantees nothing about anyone still being able to open them, and no change to these
+scripts could.
+
+### What a restore does not recover
+
+- **Anything written since the backup.** RPO is the backup interval, full stop.
+- **Redis.** No volume, not restored: presence, socket.io room state and rate-limit
+  counters start empty. Users show offline until their clients reconnect.
+- **Live state.** Sessions, WebRTC data channels and device-flow codes in progress are
+  gone; clients re-establish.
+- **Chunks uploaded but not confirmed** when the dump was taken, and any object uploaded
+  after it (restored, but with no row referring to it - GC or a storage lifecycle rule
+  cleans those up).
+- **`.env`.** See above. Without it the stack cannot be started at all.
+- **Machine-side state.** `~/.cadre/` on each paired machine holds that machine's identity
+  keypair. Restoring the relay brings the `Machine` row back, but a machine that lost its
+  own state dir has to re-enroll, and its `KeyGrant`-based access to archives goes with the
+  device key it lost.
+- **Plaintext transcripts.** The relay never had them; they live on the machine that ran
+  the session. Restoring the archive restores ciphertext, and see above for what opening
+  it takes.
+
 ## Development
 
 ### Dev stack: source-mounted, self-reloading relay

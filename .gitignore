@@ -21,6 +21,10 @@ dist-engine/
 .env.*
 !.env.example
 
+# Default output of deploy/backup.sh. Database dumps and archive ciphertext, so this is
+# not a "large files" exclusion - it is the same category as .env above.
+deploy/backups/
+
 # Claude local overrides
 .claude/settings.local.json
 # Git worktrees created by Claude Code live here. They are checkouts of this
