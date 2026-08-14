@@ -1,13 +1,22 @@
-import Ajv2020 from "ajv/dist/2020";
 import { describe, expect, it } from "vitest";
+import { SessionSummary } from "../src/index.js";
 import { collectSchemas, emit } from "./emit.js";
+import { compileArtifact, validatorFor } from "./testing.js";
 
 // The only two z.strictObject schemas in the package (src/shell.ts).
 const GENUINELY_CLOSED = ["AgentPtyTarget", "ShellPtyTarget"];
 
-// See the note in compile.test.ts: bare ajv knows no formats, and `strict: true` rejects a
-// schema that names one it does not know.
-const FORMATS = { "date-time": true, email: true, uri: true } as const;
+/** A message from a hypothetical newer peer: valid, plus one field this build never heard of. */
+const FROM_NEWER_PEER = {
+  sessionId: "s1",
+  machineId: "m1",
+  vendor: "claude",
+  cwd: "/tmp/repo",
+  status: "running",
+  startedAt: "2026-01-01T00:00:00Z",
+  lastSeq: 0,
+  futureFieldFromNewerPeer: 42,
+} as const;
 
 describe("unknown-key semantics match zod", () => {
   it("leaves strip-mode schemas permissive in the validation artifact", async () => {
@@ -22,23 +31,19 @@ describe("unknown-key semantics match zod", () => {
 
   it("accepts an unknown field exactly as zod does", async () => {
     const { artifact } = emit(await collectSchemas(), { variant: "permissive" });
-    const ajv = new Ajv2020({ strict: true, formats: FORMATS });
-    ajv.addSchema(artifact, "protocol");
-    const validate = ajv.getSchema("protocol#/$defs/SessionSummary")!;
-    // A newer peer sends a field this build does not know. zod strips it; the
-    // artifact must not reject it, or Go peers break on every TS protocol addition.
-    expect(
-      validate({
-        sessionId: "s1",
-        machineId: "m1",
-        vendor: "claude",
-        cwd: "/tmp/repo",
-        status: "running",
-        startedAt: "2026-01-01T00:00:00Z",
-        lastSeq: 0,
-        futureFieldFromNewerPeer: 42,
-      }),
-    ).toBe(true);
+    const validate = validatorFor(compileArtifact(artifact), "SessionSummary");
+
+    // Both halves are asserted, because the claim is *equivalence*. Checking only the
+    // artifact would leave "exactly as zod does" unverified — and zod is the side that
+    // defines the contract, so a change there is the one that would go unnoticed.
+    const byZod = SessionSummary.safeParse(FROM_NEWER_PEER);
+    expect(byZod.success).toBe(true);
+    // zod strips rather than rejects: it accepts the message and drops the field.
+    expect(byZod.success && "futureFieldFromNewerPeer" in byZod.data).toBe(false);
+
+    // The artifact must therefore accept it too, or a Go peer would reject every
+    // message from a newer TypeScript peer — breaking additive forward compatibility.
+    expect(validate(FROM_NEWER_PEER)).toBe(true);
   });
 
   it("keeps the codegen artifact closed so struct generators have shapes to emit", async () => {
