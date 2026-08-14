@@ -108,7 +108,7 @@ func (s *Store) table() string { return s.schema + ".writer_generation" }
 // done. The lock makes the drain *observable* -- the bump blocks visibly rather than silently
 // racing -- but see Bump for why it does not on its own make the drain finite.
 //
-// This mirrors `claimMachineFence` (`packages/relay/src/store-prisma.ts:930`), whose own
+// This mirrors `claimMachineFence` (`packages/relay/src/store-prisma.ts:944`), whose own
 // comment states the requirement: two racing writers must not both read the old mark and both
 // conclude they hold it. §5 records that property as load-bearing and not to be relaxed.
 //
@@ -253,7 +253,8 @@ func (s *Store) Current(ctx context.Context, db *sql.DB, group TableGroup) (Stat
 // Bump transfers a group to a new holder: the operational step of §10.1's cutover.
 //
 // Deliberately a whole transaction of its own rather than something a writer can do in passing.
-// It takes the same row lock, so it serialises against every in-flight AssertWriter: a bump
+// It takes an *exclusive* lock on the same row -- `FOR UPDATE`, which conflicts with the
+// `FOR SHARE` every in-flight AssertWriter holds -- so it serialises against them: a bump
 // cannot land in the middle of another writer's transaction, it waits for it. That is the
 // "drain in-flight transactions" step being enforced by the database rather than trusted to
 // the operator's timing.
