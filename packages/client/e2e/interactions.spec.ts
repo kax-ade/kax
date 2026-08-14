@@ -238,11 +238,11 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
  */
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
-  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Disconnected");
+  await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 
   await page.getByRole("button", { name: "Connect" }).click();
 
-  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Connected");
+  await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Connected");
   await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");
 });
 
