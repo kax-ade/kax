@@ -118,8 +118,8 @@ func TestWriterAtAStaleGenerationIsRefused(t *testing.T) {
 //
 // Sequence:
 //
-//  1. A writer opens a transaction and asserts its generation. `SELECT ... FOR UPDATE` leaves
-//     it holding a row-level write lock on the generation row.
+//  1. A writer opens a transaction and asserts its generation. `SELECT ... FOR SHARE` leaves
+//     it holding a row-level share lock on the generation row.
 //  2. A concurrent cutover bumps the generation. It must **block** on that lock.
 //  3. While it is blocked, the writer's own write commits -- correctly, because it held the
 //     generation for the entire duration of its transaction.
@@ -159,8 +159,8 @@ func TestAssertWriterIsTransactionalNotAPreCheck(t *testing.T) {
 	case err := <-bumpDone:
 		t.Fatalf("the generation was bumped (err=%v) while a writer's transaction was still "+
 			"open. The assertion took no lock, so it is a check-then-act: a stale writer's "+
-			"write can commit after the handoff. AssertWriter must SELECT ... FOR UPDATE "+
-			"inside the caller's transaction.", err)
+			"write can commit after the handoff. AssertWriter must SELECT ... FOR SHARE "+
+			"inside the caller's transaction, which conflicts with the bump's FOR UPDATE.", err)
 	case <-time.After(graceForAnUnblockedBump):
 		// Still blocked, which is the property under test.
 	}
@@ -399,6 +399,205 @@ func TestARefusedWriterCannotCommitEvenIfItIgnoresTheRefusal(t *testing.T) {
 	}
 	if got := countProbeRows(t, ctx, database); got != 0 {
 		t.Errorf("%d rows committed by a refused writer, want 0", got)
+	}
+}
+
+// The poisoning must not depend on the caller's context still being live.
+//
+// Found in review: `poison` ran its `DO ... RAISE` on the caller's context and discarded the
+// result, so a context cancelled anywhere between the locking read and the poisoning statement
+// meant the statement never reached Postgres -- and `database/sql` refuses a query on a done
+// context *before* touching the connection, leaving the transaction untouched and perfectly
+// committable. The refusal was returned, the caller ignored it as callers are assumed to, and
+// the stale write committed. Poisoning is the whole reason this is database-enforced rather
+// than caller discipline, so it must survive a cancellation.
+func TestPoisoningSurvivesACancelledContext(t *testing.T) {
+	database, store, ctx := newStore(t, "wg_poison_cancelled")
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	cause := errors.New("a refusal")
+	if err := store.poison(cancelled, tx, cause); !errors.Is(err, cause) {
+		t.Errorf("poison returned %v, want the original cause", err)
+	}
+	// The caller ignores the refusal, exactly as the mechanism assumes it might.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+probeTable+` (id) VALUES ('row-cancelled')`); err == nil {
+		t.Error("the write succeeded after a poisoning whose context was cancelled")
+	}
+	if err := tx.Commit(); err == nil {
+		t.Error("Commit succeeded after a poisoning whose context was cancelled. A cancelled " +
+			"context must not decide whether a refused transaction can commit.")
+	}
+	if got := countProbeRows(t, ctx, database); got != 0 {
+		t.Errorf("%d rows committed after a refusal, want 0", got)
+	}
+}
+
+// AssertWriter's own guard clauses must fail closed the same way its refusals do.
+//
+// A claim with no holder returned a plain error and left the transaction committable, so a
+// caller that ignored it wrote to a table group without ever having asserted anything -- the
+// exact outcome the poisoning exists to prevent, reached through the cheapest possible bug (an
+// unset field).
+func TestAnUnusableClaimAlsoAbortsTheTransaction(t *testing.T) {
+	database, store, ctx := newStore(t, "wg_poison_no_holder")
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := store.AssertWriter(ctx, tx, GroupIdentity, Claim{Generation: 1}); err == nil {
+		t.Fatal("a claim with no holder was accepted")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+probeTable+` (id) VALUES ('row-no-holder')`); err == nil {
+		t.Error("the write succeeded after a claim with no holder was refused")
+	}
+	if err := tx.Commit(); err == nil {
+		t.Error("Commit succeeded after a claim with no holder was refused")
+	}
+	if got := countProbeRows(t, ctx, database); got != 0 {
+		t.Errorf("%d rows committed, want 0", got)
+	}
+}
+
+// A refusal whose read failed on the caller's side must abort too.
+//
+// The locking read is the one statement AssertWriter cannot poison *before*, so a cancelled
+// context that stops it produced a bare "cannot read the writer generation" and a transaction
+// the caller could still commit -- a write to a group whose owner was never established.
+func TestAReadThatFailsClosedAbortsTheTransaction(t *testing.T) {
+	database, store, ctx := newStore(t, "wg_poison_read_failed")
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.AssertWriter(cancelled, tx, GroupIdentity, Claim{Generation: 1, Holder: ServiceRelay}); err == nil {
+		t.Fatal("AssertWriter succeeded on a cancelled context")
+	}
+	if err := tx.Commit(); err == nil {
+		t.Error("Commit succeeded after AssertWriter could not read the generation at all")
+	}
+	if got := countProbeRows(t, ctx, database); got != 0 {
+		t.Errorf("%d rows committed, want 0", got)
+	}
+}
+
+// Two writers at the current generation must be able to hold their assertions **at the same
+// time**, not one after the other.
+//
+// `FOR UPDATE` is an exclusive row lock, so it serialised every writer transaction in the whole
+// table group behind one row: writer B could not even assert until writer A committed, which
+// makes the fence a global mutex on the identity tables rather than a generation check.
+// `FOR SHARE` is what the mechanism actually needs -- share locks are mutually compatible, so
+// current-generation writers proceed together, and they still conflict with the `FOR UPDATE`
+// the bump takes, which is the direction that does the fencing
+// (TestAssertWriterIsTransactionalNotAPreCheck).
+//
+// The discriminator is that neither writer commits until *both* have asserted. Under an
+// exclusive lock that is a standoff and this test times out.
+func TestTwoCurrentWritersAssertConcurrently(t *testing.T) {
+	database, store, ctx := newStore(t, "wg_concurrent_assert")
+
+	const writers = 2
+	asserted := make(chan error, writers)
+	committed := make(chan error, writers)
+	release := make(chan struct{})
+
+	for _, id := range []string{"row-a", "row-b"} {
+		go func() {
+			tx, err := database.Writer.BeginTx(ctx, nil)
+			if err != nil {
+				asserted <- err
+				committed <- err
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+
+			if err := store.AssertWriter(ctx, tx, GroupIdentity, Claim{Generation: 1, Holder: ServiceRelay}); err != nil {
+				asserted <- err
+				committed <- err
+				return
+			}
+			asserted <- nil
+
+			<-release // neither may commit until both hold the assertion
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+probeTable+` (id) VALUES ($1)`, id); err != nil {
+				committed <- err
+				return
+			}
+			committed <- tx.Commit()
+		}()
+	}
+
+	for i := 0; i < writers; i++ {
+		select {
+		case err := <-asserted:
+			if err != nil {
+				t.Fatalf("a current-generation writer was refused: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("two writers at the current generation could not hold the assertion at the " +
+				"same time. An exclusive row lock serialises every writer transaction in the " +
+				"table group behind one row, which makes the fence a global mutex; the " +
+				"assertion needs a shared lock, which still conflicts with the bump's exclusive one.")
+		}
+	}
+	close(release)
+
+	for i := 0; i < writers; i++ {
+		select {
+		case err := <-committed:
+			if err != nil {
+				t.Errorf("a concurrent writer failed to commit: %v", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("a concurrent writer never finished")
+		}
+	}
+	if got := countProbeRows(t, ctx, database); got != writers {
+		t.Errorf("%d rows committed, want %d", got, writers)
+	}
+}
+
+// A holder nobody runs under fences both real services out of the group with no valid writer,
+// and nothing about the resulting state says which of the two spellings was the typo.
+//
+// So the holder is a closed vocabulary at the point it is *written*. A misspelled holder
+// presented by a *writer* is already safe -- Decide reports `foreign` and refuses -- but a
+// misspelled holder handed to Bump commits a higher generation naming a service that does not
+// exist, and the only way back is another bump by an operator who has worked out what happened.
+func TestBumpRefusesAnUnknownHolder(t *testing.T) {
+	database, store, ctx := newStore(t, "wg_unknown_holder")
+
+	for _, holder := range []Service{"cadre-ap1", "cadre-relay ", "CADRE-API", "postgres"} {
+		t.Run(string(holder), func(t *testing.T) {
+			if _, err := store.Bump(ctx, database.Writer, GroupIdentity, holder); err == nil {
+				t.Errorf("Bump accepted holder %q, fencing every real writer out of the group", holder)
+			}
+		})
+	}
+
+	// And the generation is untouched, so a refused bump costs nothing.
+	state, err := store.Current(ctx, database.Writer, GroupIdentity)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	if state.Generation != 1 || state.Holder != ServiceRelay {
+		t.Errorf("a refused bump changed the record to %+v", state)
 	}
 }
 

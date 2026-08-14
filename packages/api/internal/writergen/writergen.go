@@ -42,12 +42,45 @@ type TableGroup string
 // of the account surface).
 const GroupIdentity TableGroup = "identity"
 
-// Service is a writer's identity. These two strings are the only legitimate holders, and they
-// match the values seeded by migration 00001 and used in the relay's own logs.
+// Service is a writer's identity, and a closed vocabulary rather than free text.
+//
+// Closed because of what an invented holder does at the moment it is *written*. A bump naming
+// `cadre-ap1` commits a higher generation held by a service that does not exist, so both real
+// services are now stale and neither can write the group -- an outage recoverable only by an
+// operator who works out that the record names a typo. Nothing in the resulting state says
+// which of the two spellings was meant. Store.Bump therefore refuses a Service that is not
+// Known; see the check there for why a *claim* is deliberately not held to the same rule.
+//
+// A named type rather than a bare string so the vocabulary is visible in every signature; the
+// validation is what actually closes it, since Go lets any string constant convert.
+type Service string
+
+// The only legitimate holders. These match the values seeded by migration 00001 and used in
+// the relay's own logs.
 const (
-	ServiceRelay = "cadre-relay"
-	ServiceAPI   = "cadre-api"
+	ServiceRelay Service = "cadre-relay"
+	ServiceAPI   Service = "cadre-api"
 )
+
+// knownServices is the closed set. A new writer arrives here, in one place, alongside the
+// migration that would hand it a generation.
+var knownServices = map[Service]struct{}{
+	ServiceRelay: {},
+	ServiceAPI:   {},
+}
+
+// Known reports whether this is a service the deployment actually runs.
+func (s Service) Known() bool {
+	_, ok := knownServices[s]
+	return ok
+}
+
+// KnownServices lists the vocabulary, for an error message that tells an operator what the
+// valid spellings are instead of only that theirs was wrong.
+func KnownServices() []Service {
+	// Ordered rather than ranged over the map, so the message is stable between runs.
+	return []Service{ServiceAPI, ServiceRelay}
+}
 
 // State is the generation currently on record for a group.
 type State struct {
@@ -56,14 +89,18 @@ type State struct {
 	// because decrementing would let a superseded writer's assertion start matching again,
 	// which is the ABA case the fence design exists to refuse.
 	Generation int64
-	// Holder is the service permitted to write the group at this generation.
-	Holder string
+	// Holder is the service permitted to write the group at this generation. Read from the
+	// database, so it is whatever is stored there -- a value outside the vocabulary is
+	// represented faithfully and compared as unequal, rather than being coerced or rejected on
+	// the read path where the only effect would be to refuse every writer with a less specific
+	// error.
+	Holder Service
 }
 
 // Claim is what a writer presents: the generation it believes is current, and who it is.
 type Claim struct {
 	Generation int64
-	Holder     string
+	Holder     Service
 }
 
 // Verdict is the four-valued outcome, mirroring verifyPresentedLease's holder/ahead/stale/
