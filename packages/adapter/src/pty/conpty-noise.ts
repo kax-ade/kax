@@ -24,6 +24,13 @@ import childProcess from "node:child_process";
  * it: a separate process holds the same OS handle. The only interception point is the moment the
  * handle is handed over — i.e. the `fork` call itself.
  *
+ * ## Two reasons it printed on CI anyway
+ *
+ * The report kept appearing on every windows CI run with this filter in place, and it took two
+ * separate defects to explain it. Both are fixed here, and **either one alone still prints**: the
+ * fork has to be intercepted (below), *and* the capture has to be recognised once Node has
+ * coloured it (see {@link plain}).
+ *
  * ## Why the filter is installed once and left on
  *
  * It used to wrap one **synchronous** call — `child.kill()` — on the argument that node-pty forks
@@ -46,9 +53,8 @@ import childProcess from "node:child_process";
  *
  * Measured, on this repo's node-pty, spawning `cmd.exe` through `spawnShell`: closing before the
  * first data event printed the report **5 times out of 5**; closing after it printed it **0 times
- * out of 5**. That is also why the report shows up on the windows CI runner and not on a developer's
- * machine — a loaded runner reaches `close()` before the shell has echoed anything, and a fast one
- * does not.
+ * out of 5**. That is also why the deferral bites a loaded CI runner and not a developer's machine —
+ * a slow runner reaches `close()` before the shell has echoed anything, and a fast one does not.
  *
  * So the patch goes on when node-pty is loaded and stays on. The property that used to come from the
  * narrow window comes from the **module path** instead, which is the honest guard: everything whose
@@ -90,6 +96,23 @@ const ATTACH_CONSOLE_MESSAGE = "Error: AttachConsole failed";
 const HELPER_MODULE = "conpty_console_list_agent";
 /** The Node footer that closes an uncaught-exception report (`Node.js v26.2.0`). */
 const NODE_FOOTER = /^Node\.js v\d/;
+/** SGR sequences, which is all Node's stack colouring emits. */
+const ANSI = /\u001B\[[0-9;]*m/g;
+
+/**
+ * The capture with its colours removed, **for the decision only** — what gets forwarded is still the
+ * bytes the helper wrote.
+ *
+ * Not cosmetic. Node dims internal stack frames when it thinks the output is a terminal, and
+ * `FORCE_COLOR` — which Playwright sets in its workers, and which is therefore set on every one of
+ * this repo's windows CI runs — makes it think so even through a pipe. Coloured frames read
+ * `ESC[90m    at Module._compile …ESC[39m`, which no longer starts with whitespace, so every
+ * frame failed attribution, the capture counted as "not all ours", and the whole report was
+ * forwarded. That is why this filter looked correct locally and printed on CI anyway.
+ */
+function plain(text: string): string {
+  return text.replace(ANSI, "");
+}
 
 /**
  * Is this line part of the helper's uncaught-exception report?
@@ -98,7 +121,8 @@ const NODE_FOOTER = /^Node\.js v\d/;
  * the `Error:` line, the indented `at …` stack frames, and the Node footer. Indentation covers the
  * caret and the frames together — nothing the helper prints deliberately is indented.
  */
-function belongsToReport(line: string): boolean {
+function belongsToReport(coloured: string): boolean {
+  const line = plain(coloured);
   if (line.trim().length === 0) return true;
   if (line.includes(HELPER_MODULE)) return true;
   if (line.includes("getConsoleProcessList")) return true;
@@ -107,9 +131,10 @@ function belongsToReport(line: string): boolean {
   return NODE_FOOTER.test(line);
 }
 
-function isKnownNoise(text: string): boolean {
+function isKnownNoise(captured: string): boolean {
+  const text = plain(captured);
   if (!text.includes(ATTACH_CONSOLE_MESSAGE) || !text.includes(HELPER_MODULE)) return false;
-  return text.split("\n").every(belongsToReport);
+  return captured.split("\n").every(belongsToReport);
 }
 
 type ForkFn = typeof childProcess.fork;

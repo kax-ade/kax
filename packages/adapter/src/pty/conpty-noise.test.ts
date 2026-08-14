@@ -136,6 +136,40 @@ describe("filterConptyConsoleNoise", () => {
     }
   });
 
+  it.skipIf(!isWin32)("recognises the report after Node has coloured the stack", async () => {
+    // The other half of why this printed on CI. Node dims internal stack frames when it believes it
+    // is writing to a terminal, and `FORCE_COLOR` - set by Playwright in its workers, so set on
+    // every windows CI run here - makes it believe that through a pipe. A dimmed frame starts with
+    // an escape rather than with whitespace, so every frame failed attribution, the capture counted
+    // as "not all ours", and the whole report was forwarded verbatim.
+    const dim = (line: string) => `\u001B[90m${line}\u001B[39m`;
+    const coloured = [
+      "C:\\x\\node_modules\\node-pty\\lib\\conpty_console_list_agent.js:13",
+      "var consoleProcessList = getConsoleProcessList(shellPid);",
+      "                         ^",
+      "",
+      "Error: AttachConsole failed",
+      dim("    at Object.<anonymous> (C:\\x\\node_modules\\node-pty\\lib\\conpty_console_list_agent.js:13:26)"),
+      dim("    at Module._compile (node:internal/modules/cjs/loader:1873:14)"),
+      dim("    at node:internal/main/run_main_module:33:47"),
+      "",
+      "Node.js v26.2.0",
+      "",
+    ].join("\r\n");
+    const { spy, children } = fakeFork();
+    const captured = captureStderr();
+    try {
+      await withFilterOver(spy, async () => {
+        forkNow(HELPER, ["4242"]);
+        children[0]?.child.stderr.end(coloured);
+        await settle();
+      });
+      expect(captured.written()).toBe("");
+    } finally {
+      captured.restore();
+    }
+  });
+
   it.skipIf(!isWin32)("covers a fork node-pty defers to a later turn", async () => {
     // The regression. `WindowsTerminal.kill` queues `_agent.kill()` — and the fork inside it — until
     // the pseudoconsole's first data event, so a terminal closed before it has produced any output
