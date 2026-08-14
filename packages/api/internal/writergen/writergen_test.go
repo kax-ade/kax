@@ -114,7 +114,9 @@ func TestRefusalNamesBothSidesOfTheComparison(t *testing.T) {
 		Current: State{Generation: 2, Holder: ServiceAPI},
 	}
 	message := refusal.Error()
-	for _, want := range []string{"identity", "stale", "generation 1", ServiceRelay, "generation 2", ServiceAPI} {
+	for _, want := range []string{
+		"identity", "stale", "generation 1", string(ServiceRelay), "generation 2", string(ServiceAPI),
+	} {
 		if !strings.Contains(message, want) {
 			t.Errorf("the refusal never mentions %q:\n%s", want, message)
 		}
