@@ -395,3 +395,43 @@ model DeviceAuthRequest {
 
   @@index([userCode])
 }
+
+/// Where this relay has consumed `cadre-api`'s lifecycle outbox to (architecture §4.3).
+///
+/// Relay-owned state, so it lives here in `public` and not in the `api` schema: `api` DDL
+/// must not reference `public` (a cross-schema foreign key is silently cascade-dropped by a
+/// Prisma reset), and the reverse coupling — the relay writing into a schema another service
+/// migrates — is the same mistake pointing the other way.
+///
+/// One row per **consumer**, not per relay deployment. Two relay processes sharing a consumer
+/// id would share one cursor and each would consume events the other never sees, so each
+/// process gets its own; see `CADRE_API_OUTBOX_CONSUMER` in config.ts.
+model LifecycleOutboxCursor {
+  /// Consumer identity, e.g. `cadre-relay@<hostname>`.
+  consumer  String   @id
+  /// Opaque `<commitId>:<seq>` position, exactly as the Go side's `Position.String()` writes
+  /// it. Stored as one string so a cursor cannot be half-updated, and never parsed for
+  /// meaning beyond resuming after it.
+  position  String
+  updatedAt DateTime @updatedAt
+}
+
+/// This relay's durable per-principal authorization floor (architecture §4.3 point 2).
+///
+/// Monotonic: only ever raised, by `GREATEST`, because a floor that can fall lets a token
+/// that was already refused start verifying again. Shared by every relay process against one
+/// database, which is safe precisely because it is a maximum — but each process still applies
+/// every event to its own in-memory copy, which is what makes a live socket get dropped on
+/// the node holding it.
+model AuthorizationFloor {
+  /// "user" | "device" | "machine". Part of the key because user ids and machine ids are
+  /// drawn from the same cuid space in different tables.
+  principalKind String
+  principalId   String
+  /// BigInt to match the outbox's BIGINT: a floor that silently truncated would be a
+  /// revocation quietly undone.
+  epoch         BigInt
+  updatedAt     DateTime @updatedAt
+
+  @@id([principalKind, principalId])
+}
