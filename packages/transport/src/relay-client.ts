@@ -3,7 +3,7 @@ import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import {
-  KeyGrant, OrgEvent, Presence, RelayFrame, SignalMessage,
+  KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RelayFrame, SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
 } from "@cadre/protocol";
 import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
@@ -11,7 +11,7 @@ import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import {
-  BinaryChunkReassembler, chunkBinaryFrame, exceedsDataChannelLimit, isTransportChunk,
+  BinaryChunkReassembler, chunkBinaryFrame, exceedsMessageLimit, frameMayExceed, isTransportChunk,
 } from "./webrtc/chunking.js";
 import { WebRTCDataPath } from "./webrtc/data-path.js";
 import type { PeerFactory } from "./webrtc/types.js";
@@ -212,11 +212,14 @@ export class RelayTransportClient implements SessionTransport {
    * every frame it forwards (`packages/relay/src/live.ts`), and `@cadre/crypto`'s `secretboxSeal`
    * seals a UTF-8 string. The frame is carried byte-exactly; only the 2.6x saving is lost. The same
    * applies when the frame rides the WebRTC data channel, which carries this identical envelope.
+   *
+   * **False means nothing went out**, so a caller with a text encoding to fall back on should use
+   * it. Since §7.13 that covers the frame refused for exceeding the relay's message ceiling with no
+   * split available, not only the "no socket" case.
    */
   sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
     if (!this.socket) return false;
-    this.emitFrame(toBinaryEnvelope(header, payload));
-    return true;
+    return this.emitFrame(toBinaryEnvelope(header, payload));
   }
 
   onBinary(handler: (frame: BinaryFrameMessage) => void): () => void {
@@ -277,13 +280,14 @@ export class RelayTransportClient implements SessionTransport {
     return this.sessionKeys.get(sessionId ?? "");
   }
 
-  private emitFrame(command: ClientCommandMsg): void {
+  /** False means nothing went out — see {@link sendBinary}, whose result this is. */
+  private emitFrame(command: ClientCommandMsg): boolean {
     const socket = this.socket;
-    if (!socket) return;
+    if (!socket) return false;
     const key = this.keyFor(command);
     if (!key) {
       void this.refetchOnce(); // key may have been granted since connect
-      return;
+      return true; // pre-§7.13 behaviour: a key still in flight is a race, not a refusal
     }
     const sealed = secretboxSeal(JSON.stringify(command), key);
     const { scope, sessionId } = this.scopeOf(command);
@@ -293,22 +297,54 @@ export class RelayTransportClient implements SessionTransport {
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     };
     const dataPath = this.dataPath;
-    if (dataPath?.isOpen) {
+    const pathOpen = dataPath?.isOpen === true;
+    // §7.13: measured *before* a path is chosen. The floor has a ceiling too, and an unsplit frame
+    // over it does not get dropped — socket.io closes the socket, taking every other session on it
+    // with it. `frameMayExceed` keeps the ordinary frame off the `JSON.stringify` that only an
+    // oversized one needs; see its comment for why its `false` can be trusted.
+    if (pathOpen || frameMayExceed(frame)) {
       const wire = JSON.stringify(frame);
-      if (!exceedsDataChannelLimit(wire)) {
+      if (exceedsMessageLimit(wire)) {
+        if (this.sendChunked(command)) return true;
+        // Against the *frame* budget, not the server's ceiling: socket.io frames this as
+        // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
+        if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
+          this.refuseOversized(command.type, wire.length);
+          return false;
+        }
+      } else if (pathOpen) {
         try {
           dataPath.send(wire);
-          return;
+          return true;
         } catch { /* raced send: fall through to the floor */ }
-      } else if (this.sendChunked(command)) {
-        return;
       }
     }
     socket.emit("frame", frame);
+    return true;
   }
 
   /**
-   * A bulk payload too large for one SCTP message, split into `transport.chunk` frames (§7.11).
+   * Drop a frame that is over the relay's own ceiling and cannot be split (§7.13).
+   *
+   * Dropping is the *point*. Emitting it would make the relay's socket.io close this connection,
+   * which discards every other session's traffic in flight on it and costs a full redial — a
+   * per-frame problem answered by a per-connection failure. Nothing here can make the oversized
+   * frame arrive, so the choice is only whether losing it also loses everything beside it.
+   *
+   * Loud, because it is not a recoverable race like the other drops in this file: a caller is
+   * waiting for a reply that is never coming, and the only evidence of why is this line.
+   */
+  private refuseOversized(what: string, bytes: number): void {
+    const log = this.options.log ?? ((line: string) => console.error(line));
+    log(
+      `[cadre:relay] refused to send a ${bytes}-byte ${what} frame: over the ` +
+      `${MAX_RELAY_FRAME_BYTES}-byte relay frame budget and not splittable. Dropped ` +
+      `rather than sent, because the relay answers an oversized packet by closing the socket.`,
+    );
+  }
+
+  /**
+   * A bulk payload too large for one message, split into `transport.chunk` frames (§7.11).
    *
    * Only a binary frame can be split — a text command has no reassembly defined for it — and only
    * once: a chunk is itself a `binary.frame`, so re-entering here would recurse. `emitFrame` per
@@ -317,8 +353,8 @@ export class RelayTransportClient implements SessionTransport {
    * reassembles by group id whichever path each chunk took, so a split transfer is not spoiled by
    * finishing on the floor.
    *
-   * False means nothing was sent and the caller must use the floor, which is what happens today
-   * for an oversized frame and remains the behaviour for anything unsplittable.
+   * False means nothing was sent and the caller must use the floor — which since §7.13 means the
+   * floor's own ceiling then decides, rather than the frame going out regardless.
    */
   private sendChunked(command: ClientCommandMsg): boolean {
     if (command.type !== "binary.frame" || isTransportChunk(command.header)) return false;

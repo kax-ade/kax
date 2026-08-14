@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { secretboxSeal, generateSymmetricKey } from "@cadre/crypto";
-import type { BinaryFrameHeaderMsg } from "@cadre/protocol";
+import { MAX_RELAY_FRAME_BYTES, type BinaryFrameHeaderMsg } from "@cadre/protocol";
 import { encodeBinaryFrame, fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
 import {
   BinaryChunkReassembler, CHUNK_PAYLOAD_BYTES, DROP_REPORT_BUDGET, MAX_CHUNK_SEQ,
-  MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
-  utf8ByteLength,
+  MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
+  frameMayExceed, utf8ByteLength, type SealedFrameShape,
 } from "./chunking.js";
 
 const HEADER: BinaryFrameHeaderMsg = { type: "fs.readFile.chunk", requestId: "r-1", seq: 3, final: true };
@@ -35,12 +35,12 @@ describe("utf8ByteLength", () => {
   });
 
   it("decides the fast paths without disagreeing with the slow one", () => {
-    expect(exceedsDataChannelLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES))).toBe(false);
-    expect(exceedsDataChannelLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES + 1))).toBe(true);
+    expect(exceedsMessageLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES))).toBe(false);
+    expect(exceedsMessageLimit("x".repeat(MAX_DATACHANNEL_MESSAGE_BYTES + 1))).toBe(true);
     // 3 bytes per character: just inside on the character count, just outside on the byte count.
     const wide = "€".repeat(Math.floor(MAX_DATACHANNEL_MESSAGE_BYTES / 3) + 1);
     expect(wide.length).toBeLessThan(MAX_DATACHANNEL_MESSAGE_BYTES);
-    expect(exceedsDataChannelLimit(wide)).toBe(true);
+    expect(exceedsMessageLimit(wide)).toBe(true);
   });
 });
 
@@ -77,6 +77,59 @@ describe("the measured data-channel budget", () => {
     for (const frame of framesOf(HEADER, bytes(1024 * 1024))) {
       expect(frame.payload.byteLength).toBeLessThanOrEqual(CHUNK_PAYLOAD_BYTES);
     }
+  });
+});
+
+/**
+ * §7.13. `frameMayExceed` exists so an ordinary frame is not serialized twice, and a sender acts on
+ * its `false` by emitting **without measuring**. So `false` has to mean *certainly under*, not
+ * *probably under*: these check the implication that makes it safe to trust, including against the
+ * routing scope a hostile or merely eccentric peer can put in a frame.
+ */
+describe("frameMayExceed", () => {
+  const frameOf = (over: Partial<SealedFrameShape> = {}): SealedFrameShape => ({
+    ciphertext: "c".repeat(1024), nonce: "n".repeat(32), machineId: "m-1", ...over,
+  });
+  /** What the sender would actually put on the wire for this frame. */
+  const wireOf = (frame: SealedFrameShape): string => JSON.stringify({
+    type: "relay.frame", scope: frame.sessionId === undefined ? "machine" : "session", ...frame,
+  });
+
+  const cases: [string, SealedFrameShape][] = [
+    ["an ordinary machine frame", frameOf()],
+    ["an ordinary session frame", frameOf({ sessionId: "s-1", targetUserId: "u-1" })],
+    ["one just under the limit", frameOf({ ciphertext: "c".repeat(MAX_DATACHANNEL_MESSAGE_BYTES - 4096) })],
+    ["one just over it", frameOf({ ciphertext: "c".repeat(MAX_DATACHANNEL_MESSAGE_BYTES) })],
+    ["a routing scope of kilobytes", frameOf({ machineId: "m".repeat(8192), sessionId: "s".repeat(8192) })],
+    // The worst case for the estimate: every routing character costs six bytes once escaped, so a
+    // bound that charged them at one would say "certainly under" for a frame six times its guess.
+    ["routing ids that are all JSON escapes", frameOf({
+      machineId: "\u0001".repeat(4096), sessionId: "\u0002".repeat(4096), targetUserId: "\u0003".repeat(4096),
+    })],
+    ["routing ids of multi-byte characters", frameOf({ machineId: "中".repeat(4096), sessionId: "😀".repeat(2048) })],
+  ];
+
+  it.each(cases)("is an upper bound for %s", (_name, frame) => {
+    // The implication that matters. The converse is deliberately not asserted: answering `true` for
+    // a frame that turns out to fit costs one `JSON.stringify` and nothing else.
+    if (!frameMayExceed(frame)) {
+      expect(exceedsMessageLimit(wireOf(frame))).toBe(false);
+    }
+  });
+
+  it("still says no for the ordinary frame, or it would buy nothing", () => {
+    expect(frameMayExceed(frameOf())).toBe(false);
+    expect(frameMayExceed(frameOf({ sessionId: "s-1", targetUserId: "u-1" }))).toBe(false);
+  });
+
+  it("says yes for a frame that is over", () => {
+    expect(frameMayExceed(frameOf({ ciphertext: "c".repeat(MAX_DATACHANNEL_MESSAGE_BYTES) }))).toBe(true);
+  });
+
+  it("scales with the limit it is given", () => {
+    const frame = frameOf({ ciphertext: "c".repeat(MAX_DATACHANNEL_MESSAGE_BYTES) });
+    expect(frameMayExceed(frame, MAX_RELAY_FRAME_BYTES)).toBe(false);
+    expect(exceedsMessageLimit(wireOf(frame), MAX_RELAY_FRAME_BYTES)).toBe(false);
   });
 });
 

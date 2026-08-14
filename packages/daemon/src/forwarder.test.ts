@@ -9,7 +9,7 @@ import {
 import type { ClientCommandMsg, DaemonEventMsg, KeyGrant, MachineCapability, RelayFrame, SessionForkEvent, SessionRotateKeyEvent, SessionSummary, Vendor } from "@cadre/protocol";
 import type { BinaryFrameMessage, PeerFactory, ReplyContext } from "@cadre/transport";
 import {
-  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
   fromBinaryEnvelope, toBinaryEnvelope,
 } from "@cadre/transport";
 import { SessionKeyStore } from "./archive/key-store.js";
@@ -904,7 +904,7 @@ describe("RelayForwarder", () => {
 
       const reassembler = new BinaryChunkReassembler();
       const restored = peers[0]!.sent.map((wire) => {
-        expect(exceedsDataChannelLimit(wire)).toBe(false);
+        expect(exceedsMessageLimit(wire)).toBe(false);
         const frame = JSON.parse(wire) as { nonce: string; ciphertext: string };
         const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
           { header: { type: string } };
@@ -952,6 +952,115 @@ describe("RelayForwarder", () => {
       // Exactly one frame, assembled from the retry — the abandoned prefix contributed nothing.
       expect(h.binaries).toHaveLength(1);
       expect(Buffer.from(h.binaries[0]!.frame.payload).equals(Buffer.from(BIG))).toBe(true);
+    });
+  });
+
+  /**
+   * §7.13. The reply direction with **no data channel at all** — relay-only privacy mode, a
+   * restrictive NAT, a peer without `node-datachannel`. Every byte then takes the socket floor, and
+   * an unsplit 1 MiB `fs.readFile` frame there did not merely fail: socket.io answers an oversized
+   * packet by closing the connection, and the daemon's uplink is **one socket for the whole
+   * machine**. One oversized reply to one viewer ended every session for everybody.
+   */
+  describe("oversized bulk payloads on the socket floor", () => {
+    const BIG = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 13 + (i >> 9)) % 256);
+    const BIG_HEADER = { type: "fs.readFile.chunk", requestId: "r-floor", seq: 0, final: true } as const;
+
+    /** A started forwarder with a command in flight from `u-owner`, and no peer backend. */
+    async function onTheFloor(extra: { log?: (line: string) => void } = {}) {
+      const h = makeHarness(extra);
+      await h.forwarder.start();
+      const machineKey = h.openGrant(h.grants().find((g) => g.scope === "machine")!)!;
+      const sealed = secretboxSeal(JSON.stringify({ type: "session.list" }), machineKey);
+      h.socket.emit("frame", {
+        type: "relay.frame", scope: "machine", machineId: "m-relay",
+        senderUserId: "u-owner", nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+      });
+      await settle();
+      return { h, machineKey, ctx: h.handled.at(-1)!.ctx };
+    }
+
+    it("splits a reply that would have closed the uplink, and reassembles byte-identically", async () => {
+      const { h, machineKey, ctx } = await onTheFloor();
+      const before = h.frames().length;
+
+      ctx.replyBinary!(BIG_HEADER, BIG);
+
+      const emitted = h.frames().slice(before);
+      expect(emitted.length).toBeGreaterThan(1);
+      const reassembler = new BinaryChunkReassembler();
+      const restored = emitted.map((frame) => {
+        expect(exceedsMessageLimit(JSON.stringify(frame))).toBe(false);
+        expect(frame.targetUserId).toBe("u-owner"); // still 3R-targeted, chunk by chunk
+        const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+          { header: { type: string } };
+        expect(envelope.header.type).toBe(TRANSPORT_CHUNK);
+        return reassembler.accept(fromBinaryEnvelope(envelope as never)!);
+      }).filter((frame) => frame !== null);
+
+      expect(restored).toHaveLength(1);
+      expect(restored[0]!.header).toEqual(BIG_HEADER);
+      expect(Buffer.from(restored[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+    });
+
+    it("leaves an ordinary reply unsplit", async () => {
+      const { h, machineKey, ctx } = await onTheFloor();
+      const before = h.frames().length;
+
+      ctx.reply({ type: "session.list.result", sessions: [] });
+
+      const emitted = h.frames().slice(before);
+      expect(emitted).toHaveLength(1);
+      expect(JSON.parse(secretboxOpen({ nonce: emitted[0]!.nonce, ciphertext: emitted[0]!.ciphertext }, machineKey)!))
+        .toEqual({ type: "session.list.result", sessions: [] });
+    });
+
+    /**
+     * A broadcast splits too. A group id names one *sender's* transfer, this daemon is one process
+     * minting them from one counter, and every member of the room receives the whole group — so
+     * each of them reassembles the same frame from their own reassembler, exactly as they would a
+     * targeted one. Leaving broadcasts unsplit would have left an oversized one on the old path:
+     * emitted whole, and refused by the relay.
+     */
+    it("splits an untargeted reply as well, keeping it untargeted", async () => {
+      const { h, machineKey, ctx } = await onTheFloor();
+      const before = h.frames().length;
+
+      // The legacy unstamped reply channel: `replyContextFor(undefined)`, no targetUserId.
+      const untargeted = h.forwarder as unknown as {
+        replyContextFor(sender: string | undefined): ReplyContext;
+      };
+      void ctx;
+      untargeted.replyContextFor(undefined).replyBinary!(BIG_HEADER, BIG);
+
+      const emitted = h.frames().slice(before);
+      expect(emitted.length).toBeGreaterThan(1);
+      const reassembler = new BinaryChunkReassembler();
+      const restored = emitted.map((frame) => {
+        expect(exceedsMessageLimit(JSON.stringify(frame))).toBe(false);
+        expect(frame.targetUserId).toBeUndefined(); // still a broadcast, chunk by chunk
+        const envelope = JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!) as
+          { header: { type: string } };
+        return reassembler.accept(fromBinaryEnvelope(envelope as never)!);
+      }).filter((frame) => frame !== null);
+
+      expect(restored).toHaveLength(1);
+      expect(Buffer.from(restored[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+    });
+
+    it("drops an unsplittable reply over the relay ceiling rather than emitting it", async () => {
+      const lines: string[] = [];
+      const { h, ctx } = await onTheFloor({ log: (line) => lines.push(line) });
+      const before = h.frames().length;
+
+      // A `transport.chunk` is never nested, so this one has no split available.
+      ctx.replyBinary!(
+        { type: TRANSPORT_CHUNK, requestId: "chk-huge", seq: 0, final: true },
+        Uint8Array.from({ length: 900 * 1024 }, (_, i) => i % 256),
+      );
+
+      expect(h.frames()).toHaveLength(before); // nothing went out
+      expect(lines.some((line) => line.includes("relay frame budget"))).toBe(true);
     });
   });
 

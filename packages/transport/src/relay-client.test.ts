@@ -5,12 +5,12 @@ import {
   b64, boxSeal, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal,
 } from "@cadre/crypto";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, KeyGrant } from "@cadre/protocol";
+import { MAX_RELAY_FRAME_BYTES, type BinaryFrameHeaderMsg, type ClientCommandMsg, type KeyGrant } from "@cadre/protocol";
 import { type Socket as ClientSocketIo } from "socket.io-client";
 import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayTransportClient } from "./relay-client.js";
 import {
-  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsDataChannelLimit,
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
 } from "./webrtc/chunking.js";
 import type { RtcDataPeer } from "./webrtc/types.js";
 
@@ -588,7 +588,7 @@ describe("RelayTransportClient", () => {
         expect(uplink.frames).toHaveLength(0); // none of it took the relay hop
 
         const envelopes = peer.sent.map((wire) => {
-          expect(exceedsDataChannelLimit(wire)).toBe(false);
+          expect(exceedsMessageLimit(wire)).toBe(false);
           return unsealEnvelope(wire);
         });
         envelopes.forEach((envelope, i) => {
@@ -688,6 +688,100 @@ describe("RelayTransportClient", () => {
         client.sendBinary({ type: TRANSPORT_CHUNK, requestId: "chk-x", seq: 0, final: true }, overSctp);
         await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
         expect(peer.sent).toHaveLength(0);
+      });
+    });
+
+    /**
+     * §7.13. The floor has a ceiling of its own, and until this it was socket.io's unchosen 1 MB
+     * default — under which a 1 MiB `fs.readFile` frame (~1.86 MB sealed and twice base64'd) was
+     * not slow but *fatal*: socket.io answers an oversized packet by closing the connection, and
+     * that connection carries every other session this client has open.
+     *
+     * The server in this suite is a plain `new Server(httpServer)`, i.e. that same default, which
+     * is deliberate: these tests prove the frames leaving this client fit the floor **as it ships
+     * by default**, not merely as the relay now configures it.
+     */
+    describe("oversized payloads on the socket floor", () => {
+      const BIG = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i * 17 + (i >> 5)) % 256);
+      const BIG_HEADER = { type: "fs.readFile.chunk", requestId: "r-floor", seq: 0, final: true } as const;
+
+      const unseal = (frame: unknown) => {
+        const { nonce, ciphertext } = frame as { nonce: string; ciphertext: string };
+        return JSON.parse(secretboxOpen({ nonce, ciphertext }, machineKey)!) as
+          { type: string; header: BinaryFrameHeaderMsg; payloadB64: string };
+      };
+      /** The unsplittable frame the refusal path exists for: a chunk is never nested. */
+      const unsplittable = { type: TRANSPORT_CHUNK, requestId: "chk-huge", seq: 0, final: true } as const;
+      const overCeiling = Uint8Array.from({ length: 900 * 1024 }, (_, i) => i % 256);
+
+      it("splits it with no data path at all, so the relay never sees an oversized packet", async () => {
+        await client.connect();
+        const expected = chunkBinaryFrame(BIG_HEADER, BIG)!.length;
+        expect(expected).toBeGreaterThan(1);
+
+        expect(client.sendBinary(BIG_HEADER, BIG)).toBe(true);
+        await vi.waitFor(() => expect(uplink.frames).toHaveLength(expected));
+
+        for (const frame of uplink.frames) {
+          expect(exceedsMessageLimit(JSON.stringify(frame))).toBe(false);
+        }
+        const reassembler = new BinaryChunkReassembler();
+        const restored = uplink.frames
+          .map((frame) => reassembler.accept(fromBinaryEnvelope(unseal(frame) as never)!))
+          .filter((frame) => frame !== null);
+        expect(restored).toHaveLength(1);
+        expect(restored[0]!.header).toEqual(BIG_HEADER);
+        expect(Buffer.from(restored[0]!.payload).equals(Buffer.from(BIG))).toBe(true);
+      });
+
+      it("leaves the socket alive, so the traffic beside it is untouched", async () => {
+        await client.connect();
+        expect(serverSockets).toHaveLength(1);
+        const chunks = chunkBinaryFrame(BIG_HEADER, BIG)!.length;
+
+        client.sendBinary(BIG_HEADER, BIG);
+        await vi.waitFor(() => expect(uplink.frames).toHaveLength(chunks));
+        client.send({ type: "session.list" });
+
+        // The unrelated command lands on the *same* server socket, and is the command that was
+        // sent rather than merely one more frame. A refused packet would have closed that socket,
+        // and socket.io-client would have healed it by redialling — so a second entry in
+        // `serverSockets` is the signature of the disconnect even when the traffic recovers.
+        await vi.waitFor(() => expect(uplink.frames).toHaveLength(chunks + 1));
+        expect(unseal(uplink.frames.at(-1))).toEqual({ type: "session.list" });
+        expect(serverSockets).toHaveLength(1);
+        expect(serverSockets[0]!.connected).toBe(true);
+      });
+
+      it("drops an unsplittable frame over the relay ceiling instead of letting it close the socket", async () => {
+        const lines: string[] = [];
+        client = new RelayTransportClient({
+          relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+          identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+          log: (line) => lines.push(line),
+        });
+        await client.connect();
+
+        // False, not true: a caller with a text encoding to fall back on has to be able to tell
+        // that nothing went out. Reporting success for a dropped frame is the failure mode that
+        // makes this indistinguishable from a reply that is merely slow.
+        expect(client.sendBinary(unsplittable, overCeiling)).toBe(false);
+
+        await vi.waitFor(() => expect(lines).toHaveLength(1));
+        expect(lines[0]).toContain(`${MAX_RELAY_FRAME_BYTES}-byte relay frame budget`);
+        expect(uplink.frames).toHaveLength(0);
+        expect(serverSockets).toHaveLength(1);
+        expect(serverSockets[0]!.connected).toBe(true);
+      });
+
+      it("still sends a frame that fits, unsplit", async () => {
+        await client.connect();
+        const small = Uint8Array.from({ length: 4096 }, (_, i) => i % 256);
+        client.sendBinary({ type: "fs.readFile.chunk", requestId: "r-small", final: true }, small);
+
+        await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+        expect(unseal(uplink.frames[0]).header.type).toBe("fs.readFile.chunk");
       });
     });
   });

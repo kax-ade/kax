@@ -4,6 +4,7 @@ import {
   PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
   type BinaryFrameHeaderMsg,
   type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse, type KeyGrant,
+  MAX_RELAY_FRAME_BYTES,
   type MachineCapability, type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
 import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
@@ -13,8 +14,8 @@ import {
   secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
 import {
-  BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, exceedsDataChannelLimit,
-  fromBinaryEnvelope, isTransportChunk, toBinaryEnvelope,
+  BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, exceedsMessageLimit,
+  frameMayExceed, fromBinaryEnvelope, isTransportChunk, toBinaryEnvelope,
 } from "@cadre/transport";
 import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
 import type { AdapterAdvertisement } from "./registry.js";
@@ -501,35 +502,55 @@ export class RelayForwarder {
         nonce: sealed.nonce, ciphertext: sealed.ciphertext,
       };
     }
-    if (targetUserId) {
-      const path = this.dataPaths.get(targetUserId);
-      if (path?.isOpen) {
-        const wire = JSON.stringify(frame);
-        if (!exceedsDataChannelLimit(wire)) {
-          try {
-            path.send(wire);
-            return;
-          } catch { /* raced send: fall through to the floor */ }
-        } else if (this.sendChunked(event, targetUserId)) {
+    const path = targetUserId === undefined ? undefined : this.dataPaths.get(targetUserId);
+    const pathOpen = path?.isOpen === true;
+    // §7.13: measured before a path is chosen, because the floor has a ceiling too and an unsplit
+    // frame over it does not get dropped — the relay closes this uplink, which is the *machine's*
+    // one socket. One oversized reply to one user would end every session on this daemon.
+    if (pathOpen || frameMayExceed(frame)) {
+      const wire = JSON.stringify(frame);
+      if (exceedsMessageLimit(wire)) {
+        if (this.sendChunked(event, targetUserId)) return;
+        // Against the *frame* budget, not the server's ceiling: socket.io frames this as
+        // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
+        if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
+          const log = this.options.log ?? ((line: string) => console.error(line));
+          log(
+            `[cadred:relay] refused to send a ${wire.length}-byte ${event.type} frame: over the ` +
+            `${MAX_RELAY_FRAME_BYTES}-byte relay frame budget and not splittable. ` +
+            `Dropped rather than sent, because the relay answers an oversized packet by closing ` +
+            `this uplink and every session on it.`,
+          );
           return;
         }
+      } else if (pathOpen) {
+        try {
+          path.send(wire);
+          return;
+        } catch { /* raced send: fall through to the floor */ }
       }
     }
     socket.emit("frame", frame);
   }
 
   /**
-   * §7.11: a reply too large for one SCTP message, split into `transport.chunk` frames.
+   * §7.11: a reply too large for one message, split into `transport.chunk` frames.
    *
    * This is the direction that matters for the filesystem — `FsManager` streams a file back in
-   * 1 MiB frames, four times the whole data-channel message ceiling, so before this every one of
-   * them fell to the relay socket and the P2P path carried none of the bulk it exists for.
+   * 1 MiB frames, four times the whole per-message ceiling, so before this every one of them fell
+   * to the relay socket, where since §7.13 it would have been refused rather than carried.
    *
    * Only a binary frame splits, and only once: a chunk is a `binary.frame` too, so re-entering
    * here would recurse. Each piece goes back through `sendEvent`, which keeps the socket-floor
    * fallback per chunk; the receiver reassembles by group id whichever path a chunk arrived on.
+   *
+   * **Broadcasts split too**, and the reason is worth stating because it looks unsafe and is not: a
+   * group id names one *sender's* transfer, this daemon is a single process minting them from one
+   * counter, and every member of the room receives the whole group. Each of them reassembles the
+   * same frame independently, from their own reassembler, exactly as they would a targeted one.
+   * There is nothing per-recipient in a group to go missing.
    */
-  private sendChunked(event: DaemonEventMsg, targetUserId: string): boolean {
+  private sendChunked(event: DaemonEventMsg, targetUserId?: string): boolean {
     if (event.type !== "binary.frame" || isTransportChunk(event.header)) return false;
     const payload = base64Decode(event.payloadB64);
     if (!payload) return false;
