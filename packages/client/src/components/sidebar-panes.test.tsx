@@ -58,7 +58,7 @@ const webPlatform: Platform = {
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},
-  openExternal() {},
+  async openExternal() {},
 };
 
 function session(sessionId: string, over: Partial<SessionSummary> = {}): SessionSummary {

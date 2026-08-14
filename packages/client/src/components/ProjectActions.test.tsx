@@ -25,7 +25,7 @@ const webPlatform: Platform = {
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},
-  openExternal() {},
+  async openExternal() {},
 };
 
 const RELAY_URL = "http://relay.test";

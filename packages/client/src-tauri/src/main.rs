@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod argv;
+mod browser;
 mod exec;
 mod node;
 mod paths;
@@ -12,13 +13,14 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-/// The whole boundary between the webview and the engine is these three commands. Deliberately
+/// The whole boundary between the webview and the host is these four commands. Deliberately
 /// small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 ///
 /// A compromised page can call these freely — `app.security.csp` restricts what the window may
 /// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
-/// anything the argv allowlist does not recognise and `reveal_path` refuses anything outside the
-/// state directory — neither trusts its caller.
+/// anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
+/// directory, and `open_external_url` refuses any scheme but http and https — none of them trusts
+/// its caller.
 
 /// Which Node runs the engine (§4.2). This *is* the place the version gate lives: nothing else runs
 /// before it, so a machine with no supported Node has no other way to say so. See `node.rs`.
@@ -91,10 +93,25 @@ fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     reveal::reveal(&safe)
 }
 
+/// Hand a verification URL to the user's default browser (§4.4, issue #47). See `browser.rs` for
+/// why this is an app command rather than the opener plugin's, and what it refuses.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    browser::open_external_url(&url)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![cadre_paths, cadre_exec, reveal_path])
+        // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
+        // free function from here, so the webview gains one narrow verb instead of the plugin's
+        // `open_url` / `open_path` / `reveal_item_in_dir` command surface. `browser.rs` explains.
+        .invoke_handler(tauri::generate_handler![
+            cadre_paths,
+            cadre_exec,
+            reveal_path,
+            open_external_url
+        ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Read/write CADRE's own theme files, under the app config directory and nowhere else. Session and workspace files are deliberately NOT reachable from the webview: every filesystem operation goes to the daemon over the protocol (decisions doc 2026-08-08, D1), which is the only party that knows who is asking. A compromised webview can no longer read the home directory.",
+  "description": "Read/write CADRE's own theme files, under the app config directory and nowhere else. Session and workspace files are deliberately NOT reachable from the webview: every filesystem operation goes to the daemon over the protocol (decisions doc 2026-08-08, D1), which is the only party that knows who is asking. A compromised webview can no longer read the home directory. Opening the sign-in URL in the user's browser (#47) deliberately adds no permission here. What the webview gained is one app command, `open_external_url`, which asks the OS to open an http or https URL in the default browser and refuses every other scheme; that is a real (small) widening, and it is the minimum, because markdown links in a transcript and the relay dashboard already have to open web URLs the app cannot enumerate in advance. What it did NOT gain is the plugin's own surface: `tauri-plugin-opener` is linked as a library rather than registered, so `opener:allow-open-url` (which also lets the caller name the program that opens it), `opener:allow-open-path` and `opener:allow-reveal-item-in-dir` are all absent. See `src/browser.rs`.",
   "windows": ["main"],
   "permissions": [
     "core:default",
