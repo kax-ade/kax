@@ -215,5 +215,15 @@ export const hoistDeepRefs = (
   };
   canonicalise(clone.$defs);
 
-  return clone;
+  // $defs still carries the emitter's insertion order, which follows the export
+  // enumeration order — so two artifacts with identical keys and identical bodies can
+  // still serialise to different bytes, and a committed artifact would churn on export
+  // moves after all. Sorting is what makes the guarantee hold of the file, not just of
+  // the object.
+  return {
+    ...clone,
+    $defs: Object.fromEntries(
+      Object.entries(clone.$defs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ),
+  };
 };
