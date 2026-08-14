@@ -2,10 +2,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import { createLayoutRoaming } from "./layoutRoaming.js";
-import { sealLayout } from "../crypto/layoutSeal.js";
+import { openLayout, sealLayout } from "../crypto/layoutSeal.js";
 import { LAYOUT_SNAPSHOT_VERSION, type LayoutSnapshot } from "../workbench/layoutSnapshot.js";
 
 const usk = generateSigningKeyPair().secretKey;
+/** The scope every blob in this suite is bound to (fix: relay blob-swap, spec §5). */
+const SCOPE = { workspaceId: "ws-1", projectId: "p1" };
 const snap: LayoutSnapshot = {
   v: LAYOUT_SNAPSHOT_VERSION,
   savedAt: "2026-08-13T00:00:00.000Z",
@@ -44,7 +46,7 @@ describe("layout roaming", () => {
     const { roaming } = roamingHarness({
       "GET https://relay/workspaces/ws-1/projects/p1/layout": {
         status: 200,
-        body: { ciphertext: sealLayout(snap, usk), updatedAt: "T1" },
+        body: { ciphertext: sealLayout(snap, usk, SCOPE), updatedAt: "T1" },
       },
     });
     await roaming.prefetch(["org:p1"]);
@@ -90,7 +92,7 @@ describe("layout roaming", () => {
     const { roaming } = roamingHarness({
       "GET https://relay/workspaces/ws-1/projects/p1/layout": {
         status: 200,
-        body: { ciphertext: sealLayout(snap, usk), updatedAt: "T3" },
+        body: { ciphertext: sealLayout(snap, usk, SCOPE), updatedAt: "T3" },
       },
       "PUT https://relay/workspaces/ws-1/projects/p1/layout": { status: 409, body: { updatedAt: "T3" } },
     });
@@ -106,7 +108,7 @@ describe("layout roaming", () => {
     const { roaming } = roamingHarness({
       "GET https://relay/workspaces/ws-1/projects/p1/layout": {
         status: 200,
-        body: { ciphertext: sealLayout(snap, stranger), updatedAt: "T1" },
+        body: { ciphertext: sealLayout(snap, stranger, SCOPE), updatedAt: "T1" },
       },
     });
     await roaming.prefetch(["org:p1"]);
@@ -158,7 +160,7 @@ describe("layout roaming", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ ciphertext: sealLayout(snap, usk), updatedAt: "T1" }),
+          json: async () => ({ ciphertext: sealLayout(snap, usk, SCOPE), updatedAt: "T1" }),
         } as Response;
       }
       return { ok: true, status: 200, json: async () => ({ updatedAt: "T2" }) } as Response;
@@ -253,6 +255,99 @@ describe("layout roaming", () => {
     await vi.waitFor(() => {
       expect(methods.filter((m) => m === "PUT")).toHaveLength(2);
     });
+  });
+
+  it("a blob sealed for another project resolves as foreign (relay blob-swap, spec §5)", async () => {
+    // Same user, same key: without the scope binding this would decrypt fine
+    // and clean-overwrite project p1's layout with p2's.
+    const { roaming } = roamingHarness({
+      "GET https://relay/workspaces/ws-1/projects/p1/layout": {
+        status: 200,
+        body: { ciphertext: sealLayout(snap, usk, { workspaceId: "ws-1", projectId: "p2" }), updatedAt: "T1" },
+      },
+    });
+    await roaming.prefetch(["org:p1"]);
+    expect(roaming.resolveRemote("org:p1")?.snapshot).toBe("foreign");
+  });
+
+  it("rapid same-base pushes: the newer capture wins via the 409 retry (LWW)", async () => {
+    // Rapid A→B→A→B: two captures for one key push with the same base before
+    // the first ack. Unserialized, the older commits, the newer 409s, the
+    // refetch crowns the OLDER as remote-wins — the newest arrangement lost.
+    // Serialized + retried, the newer push 409s against the older's commit,
+    // refetches, and RE-PUTs with the refreshed base: under LWW it IS the
+    // latest write, so it must win.
+    const newer: LayoutSnapshot = {
+      ...snap,
+      groups: [{ tabs: [{ kind: "file", machineId: "m", path: "/newer.ts", pinned: false }], active: 0 }],
+    };
+    let server: { cipher: string; updatedAt: string } | undefined;
+    let stamp = 0;
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET") {
+        if (server === undefined) return { ok: false, status: 404, json: async () => ({}) } as Response;
+        const current = server;
+        return { ok: true, status: 200, json: async () => ({ ciphertext: current.cipher, updatedAt: current.updatedAt }) } as Response;
+      }
+      const body = JSON.parse(init!.body as string) as { ciphertext: string; baseUpdatedAt: string | null };
+      if ((server?.updatedAt ?? null) !== body.baseUpdatedAt) {
+        return { ok: false, status: 409, json: async () => ({}) } as Response;
+      }
+      stamp += 1;
+      server = { cipher: body.ciphertext, updatedAt: `T${stamp}` };
+      const committed = server;
+      return { ok: true, status: 200, json: async () => ({ updatedAt: committed.updatedAt }) } as Response;
+    });
+    const roaming = createLayoutRoaming({
+      relayUrl: "https://relay",
+      getToken: async () => "jwt",
+      workspaceId: "ws-1",
+      usk,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    await roaming.prefetch(["org:p1"]); // 404: gate opens, base is null
+    roaming.push("org:p1", { snapshot: snap, baseUpdatedAt: null });
+    roaming.push("org:p1", { snapshot: newer, baseUpdatedAt: null }); // same base, before any ack
+    await vi.waitFor(() => {
+      expect(roaming.resolveRemote("org:p1")?.updatedAt).toBe("T2");
+    });
+    // The relay holds the NEWER capture, and the cache agrees.
+    expect(openLayout(server!.cipher, usk, SCOPE)).toEqual(newer);
+    expect(roaming.resolveRemote("org:p1")?.snapshot).toEqual(newer);
+  });
+
+  it("a delayed stale GET does not regress a newer cache entry", async () => {
+    let releaseGet!: () => void;
+    const held = new Promise<void>((resolve) => { releaseGet = resolve; });
+    const staleCipher = sealLayout(snap, usk, SCOPE);
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET") {
+        await held; // the prefetch GET is slow...
+        return { ok: true, status: 200, json: async () => ({ ciphertext: staleCipher, updatedAt: "T1" }) } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ updatedAt: "T2" }) } as Response;
+    });
+    const roaming = createLayoutRoaming({
+      relayUrl: "https://relay",
+      getToken: async () => "jwt",
+      workspaceId: "ws-1",
+      usk,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    const prefetching = roaming.prefetch(["org:p1"]); // gate armed at registration
+    const newer: LayoutSnapshot = { ...snap, savedAt: "2026-08-14T00:00:00.000Z" };
+    roaming.push("org:p1", { snapshot: newer, baseUpdatedAt: "T1" }); // ...while a push acks T2
+    await vi.waitFor(() => {
+      expect(roaming.resolveRemote("org:p1")?.updatedAt).toBe("T2");
+    });
+    releaseGet();
+    await prefetching;
+    // One server clock mints both stamps as ISO strings, so lexicographic
+    // comparison is chronological: T1 < T2, the stale GET must not win.
+    expect(roaming.resolveRemote("org:p1")?.updatedAt).toBe("T2");
+    expect(roaming.resolveRemote("org:p1")?.snapshot).toEqual(newer);
   });
 
   it("non-org keys are ignored (cwd: projects do not roam, spec §4)", async () => {

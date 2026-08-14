@@ -1,8 +1,9 @@
 /**
  * Relay tier of per-project layouts (spec §4/§6.1): prefetch-and-cache, the
  * upload gate (no PUT before this session's first authoritative GET), and
- * optimistic-concurrency pushes. The switch path never blocks on this module
- * beyond `awaitFirstFetch`'s bound.
+ * optimistic-concurrency pushes — serialized per project, with one 409 retry,
+ * so the newest capture wins under LWW. The switch path never blocks on this
+ * module beyond `awaitFirstFetch`'s bound.
  */
 import { openLayout, sealLayout } from "../crypto/layoutSeal.js";
 import type { LayoutBucket, RemoteLayoutEntry } from "./layoutBuckets.js";
@@ -35,6 +36,26 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
    * the promise itself is what `awaitFirstFetch` races against its timeout.
    */
   const fetched = new Map<string, Promise<void>>();
+  /**
+   * projectId -> the tail of that key's push chain. Pushes are serialized per
+   * project: two same-base pushes racing (rapid A→B→A→B before the first ack)
+   * can commit the OLDER one and 409 the newer, whose refetch then crowns the
+   * older as remote-wins. Chained, the newer push runs after the older's ack,
+   * 409s against it, and wins via the retry in `pushNow`.
+   */
+  const pushChains = new Map<string, Promise<void>>();
+
+  /**
+   * Monotonic cache writes. `updatedAt` stamps are minted by the one relay
+   * clock as ISO strings, so lexicographic comparison IS chronological
+   * comparison — which is what makes this guard sound. Without it, a delayed
+   * stale GET settling after a push-ack would regress the cache to the older
+   * entry and the next resolve would restore it as remote-wins.
+   */
+  const setCache = (projectId: string, entry: RemoteLayoutEntry): void => {
+    const existing = cache.get(projectId);
+    if (existing === undefined || entry.updatedAt >= existing.updatedAt) cache.set(projectId, entry);
+  };
 
   const headersFor = async (): Promise<Record<string, string>> => ({
     authorization: `Bearer ${await config.getToken()}`,
@@ -55,10 +76,64 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
     }
     if (!response.ok) throw new Error(`layout GET ${response.status}`);
     const body = (await response.json()) as { ciphertext: string; updatedAt: string };
-    const opened = openLayout(body.ciphertext, config.usk);
+    // The expected scope pins the blob to the URL it was served on: a relay
+    // handing project B's ciphertext to project A decrypts fine but opens as
+    // "foreign" (layoutSeal.ts), so it can never clean-overwrite A's layout.
+    const opened = openLayout(body.ciphertext, config.usk, { workspaceId: config.workspaceId, projectId });
     // Unreadable (`null`) is indistinguishable from foreign for safety purposes:
     // something is there that this client must not overwrite. Fail closed.
-    cache.set(projectId, { snapshot: opened === null ? "foreign" : opened, updatedAt: body.updatedAt });
+    setCache(projectId, { snapshot: opened === null ? "foreign" : opened, updatedAt: body.updatedAt });
+  }
+
+  /** One queued push: PUT, and on a 409 refetch + RE-PUT once. Never rejects. */
+  async function pushNow(projectId: string, bucket: LayoutBucket): Promise<void> {
+    const put = async (baseUpdatedAt: string | null): Promise<Response> =>
+      fetchFn(layoutUrl(projectId), {
+        method: "PUT",
+        headers: await headersFor(),
+        body: JSON.stringify({
+          ciphertext: sealLayout(bucket.snapshot, config.usk, { workspaceId: config.workspaceId, projectId }),
+          baseUpdatedAt,
+        }),
+      });
+    try {
+      let response = await put(bucket.baseUpdatedAt);
+      if (response.status === 409) {
+        // Under LWW this push IS the latest write, so it should win: refetch,
+        // then RE-PUT once with the refreshed base (spec §4). On refetch
+        // failure there is no authoritative base to retry with — give up; the
+        // gate stays as-is and a later push re-runs this whole path.
+        const refreshed = await fetchOne(projectId).then(() => true, () => false);
+        if (!refreshed) {
+          console.warn("[cadre] layout push failed", 409);
+          return;
+        }
+        response = await put(cache.get(projectId)?.updatedAt ?? null);
+        if (response.status === 409) {
+          // A second 409 means another writer is outpacing our refetch: remote
+          // wins; refetch so the next resolve picks it up.
+          console.warn("[cadre] layout push lost to a concurrent write, remote wins");
+          void fetchOne(projectId).catch(() => {});
+          return;
+        }
+      }
+      if (!response.ok) {
+        // Fire-and-forget: a failed push never blocks a switch.
+        console.warn("[cadre] layout push failed", response.status);
+        return;
+      }
+      const body = (await response.json()) as { updatedAt: string };
+      // The ack lands only in the cache, never back into the bucket — no
+      // extra wiring needed. On the next switch, resolveLayout sees
+      // local(base=null) vs remote(acked updatedAt, identical content):
+      // remote wins, and the bucket is rewritten with the acked base.
+      // Lineage self-repairs; same content, correct without a callback.
+      setCache(projectId, { snapshot: bucket.snapshot, updatedAt: body.updatedAt });
+    } catch (error) {
+      // Offline push: dropped. The bucket keeps the state; the gate design
+      // means the next successful session pushes it through lineage rules.
+      console.warn("[cadre] layout push failed", error);
+    }
   }
 
   return {
@@ -108,43 +183,10 @@ export function createLayoutRoaming(config: LayoutRoamingConfig): LayoutRoaming 
       const id = projectIdOf(projectKey);
       if (id === undefined) return;
       if (!fetched.has(id)) return; // the upload gate (spec §6.1): no blind writes
-      void (async () => {
-        try {
-          const response = await fetchFn(layoutUrl(id), {
-            method: "PUT",
-            headers: await headersFor(),
-            body: JSON.stringify({
-              ciphertext: sealLayout(bucket.snapshot, config.usk),
-              baseUpdatedAt: bucket.baseUpdatedAt,
-            }),
-          });
-          if (response.status === 409) {
-            // Remote wins; refetch so the next resolve picks it up (spec §4).
-            // On refetch failure the gate stays as-is and the cache stays
-            // stale: the server-side base check is the real protection, and a
-            // later push just re-triggers this refetch — a stale cache costs
-            // at most another 409 round.
-            void fetchOne(id).catch(() => {});
-            return;
-          }
-          if (!response.ok) {
-            // Fire-and-forget: a failed push never blocks a switch.
-            console.warn("[cadre] layout push failed", response.status);
-            return;
-          }
-          const body = (await response.json()) as { updatedAt: string };
-          // The ack lands only in the cache, never back into the bucket — no
-          // extra wiring needed. On the next switch, resolveLayout sees
-          // local(base=null) vs remote(acked updatedAt, identical content):
-          // remote wins, and the bucket is rewritten with the acked base.
-          // Lineage self-repairs; same content, correct without a callback.
-          cache.set(id, { snapshot: bucket.snapshot, updatedAt: body.updatedAt });
-        } catch (error) {
-          // Offline push: dropped. The bucket keeps the state; the gate design
-          // means the next successful session pushes it through lineage rules.
-          console.warn("[cadre] layout push failed", error);
-        }
-      })();
+      // Serialized per project (see `pushChains`); `pushNow` never rejects, so
+      // the chain cannot poison later pushes.
+      const chain = (pushChains.get(id) ?? Promise.resolve()).then(() => pushNow(id, bucket));
+      pushChains.set(id, chain);
     },
   };
 }

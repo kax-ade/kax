@@ -8,6 +8,7 @@ import { createSessionStore } from "./store.js";
 import type { PersistedRelayAccount } from "./context.js";
 import { wireContextLayout, type LayoutWiringEffects } from "./layoutWiring.js";
 import { createLayoutRoaming, type LayoutRoaming, type LayoutRoamingConfig } from "./layoutRoaming.js";
+import { openLayout } from "../crypto/layoutSeal.js";
 import type { LayoutBucket } from "./layoutBuckets.js";
 import type { RestoreGuards } from "../workbench/panes.js";
 import { LAYOUT_SNAPSHOT_VERSION, type LayoutSnapshot } from "../workbench/layoutSnapshot.js";
@@ -273,6 +274,13 @@ describe("wireContextLayout", () => {
     await vi.waitFor(() => expect(roaming!.resolveRemote("org:p1")?.updatedAt).toBe("T1"));
     expect(puts).toHaveLength(1);
     expect(buckets.get(`${RELAY_URL}|org:p1`)?.baseUpdatedAt).toBeNull();
+    // The wiring threads the workspace + project into the seal (spec §5): the
+    // pushed blob opens only under its own scope and is foreign anywhere else.
+    const pushed = (puts[0] as { ciphertext: string }).ciphertext;
+    expect(openLayout(pushed, usk, { workspaceId: "w-1", projectId: "p1" })).toMatchObject({
+      groups: [{ tabs: [{ path: "/live.ts" }] }],
+    });
+    expect(openLayout(pushed, usk, { workspaceId: "w-1", projectId: "p2" })).toBe("foreign");
 
     await wiring.switchTo("org:p1");
     // Resolve saw remote(T1, same content) beat local(base null): the bucket's base is repaired

@@ -193,7 +193,10 @@ it can open:
   that user U keeps a layout for project P in workspace W, the blob's size, and when it changes.
   That is routing-grade metadata, the same class the relay already holds for sessions and
   machines (registry rows, presence, frame routing), and it is the accepted cost of server-side
-  roaming. What it never learns is any path, file name, session id or geometry.
+  roaming. What it never learns is any path, file name, session id or geometry. One further
+  accepted residue: a malicious relay can replay an *old* blob of the correct scope under a
+  fresh `updatedAt` — freshness is relay-asserted, the same trust posture recorded for 3R's
+  relay-stamped identity, and it is not fixable client-side without a trusted time source.
 - The relay-side integration test asserts the stored bytes contain no plaintext path or session
   id from the snapshot.
 
