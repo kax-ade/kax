@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { resolveTestDatabase } from "./test-database.js";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant } from "@cadre/protocol";
@@ -1081,7 +1082,9 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
 
 runStoreSuite(async () => new InMemoryRelayStore());
 
-const DB_URL = process.env.DATABASE_URL;
+const TEST_DB = resolveTestDatabase();
+if (TEST_DB.skipReason !== undefined) console.warn(`[relay tests] DB-live suites skipped: ${TEST_DB.skipReason}`);
+const DB_URL = TEST_DB.url;
 (DB_URL ? describe : describe.skip)("PrismaRelayStore (DB live)", () => {
   let prisma: PrismaClient;
   beforeAll(async () => { prisma = new PrismaClient({ datasources: { db: { url: DB_URL! } } }); });
