@@ -102,5 +102,13 @@ pub enum PermissionCancelReason {
     CancelledByCli,
     /// The child process ended while the request was pending. No answer can ever be delivered, so
     /// anything holding a prompt open for it must be torn down.
+    ///
+    /// Also used for a decision that was accepted by [`crate::Session::respond_permission`] but
+    /// could not be written to a child whose stdin had already failed: the answer is gone, no id
+    /// resolves it any more, and "no answer can ever be delivered" is exactly as true.
     SessionEnded,
+    /// A second ask arrived carrying one of this one's two ids, so this one's entry had to be
+    /// evicted to keep the index a bijection. Rare enough that it should never be seen; reported
+    /// rather than dropped because the evicted ask is still live inside the CLI.
+    Superseded,
 }

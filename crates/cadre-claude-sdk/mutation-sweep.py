@@ -8,7 +8,7 @@ class of bug whose test is easiest to write wrong. Run it after touching `sessio
     python mutation-sweep.py
 
 Each mutation must be reported as caught by a named test. One is knowingly uncovered and says so in
-`Inner::close_started`.
+`Inner::close_done`.
 
 Runs a *targeted* filter per mutation so an unrelated hang cannot stall the sweep, and always
 restores the originals (including on Ctrl-C or an exception).
@@ -42,14 +42,50 @@ MUTATIONS = [
      "a_tool_use_block_missing_its_id"),
     ("the permission index is not a bijection",
      SESSION,
-     "if let Some(previous) = self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string()) {\n            if previous != request_id {\n                self.by_request.remove(&previous);\n            }\n        }",
+     "if let Some(previous) = self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string()) {\n            if previous != request_id {\n                if let Some(orphan) = self.by_request.remove(&previous) {\n                    superseded.push(Superseded {\n                        request_id: previous,\n                        tool_use_id: orphan,\n                        request_id_reused: false,\n                    });\n                }\n            }\n        }",
      "self.by_tool_use.insert(tool_use_id.to_string(), request_id.to_string());",
-     "a_duplicated_tool_use_id"),
+     "a_superseded_ask"),
     ("close() shares one flag with teardown",
      SESSION,
-     "if self.inner.close_started.swap(true, Ordering::SeqCst) {",
-     "if self.inner.closed.swap(true, Ordering::SeqCst) {",
+     "if self.inner.close_done.load(Ordering::SeqCst) {",
+     "if self.inner.closed.load(Ordering::SeqCst) {",
      ""),
+    # ---------------------------------------------------------------- second review round
+    ("close() leaves the read side running",
+     SESSION,
+     "        self.inner.request_shutdown();\n        self.inner.close_done.store(true, Ordering::SeqCst);",
+     "        self.inner.close_done.store(true, Ordering::SeqCst);",
+     "close_emits_closed"),
+    ("close() is idempotent by assuming rather than waiting",
+     SESSION,
+     "let _closing = self.inner.close_lock.lock().await;\n        if self.inner.close_done.load(Ordering::SeqCst) {",
+     "if self.inner.close_done.swap(true, Ordering::SeqCst) {",
+     "a_second_close_waits"),
+    ("shutdown stops the reader instead of draining it",
+     SESSION,
+     "            match tokio::time::timeout(std::time::Duration::ZERO, lines.next_line()).await {\n                Ok(read) => read,\n                Err(_) => break,\n            }",
+     "            break;",
+     "close_does_not_discard"),
+    ("a stdin failure only records itself",
+     SESSION,
+     "            // The rest — releasing control waiters, cancelling prompts, ending the child, emitting\n            // `Closed` — is teardown's job, and teardown runs when the reader stops. Waking it is\n            // the whole of this task's remaining responsibility: doing half the teardown here was\n            // what left prompts live, the child running and `Closed` never emitted.\n            inner.request_shutdown();",
+     "",
+     "a_stdin_failure"),
+    ("an undelivered decision is assumed delivered",
+     SESSION,
+     "            answer: Some((request_id, tool_use_id)),",
+     "            answer: None,",
+     "an_undelivered_permission_answer"),
+    ("an abandoned control request keeps its correlation entry",
+     SESSION,
+     "        let _entry = PendingControl { inner: &self.inner, request_id: &request_id };",
+     "",
+     "a_cancelled_control_request"),
+    ("a bypassed permission gate is not reported",
+     SESSION,
+     "if UNGATED_PERMISSION_MODES.contains(&mode) {",
+     "if false && UNGATED_PERMISSION_MODES.contains(&mode) {",
+     "an_init_frame_that_reports_a_bypassed_gate"),
 ]
 
 

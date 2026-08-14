@@ -49,10 +49,27 @@ pub struct ClaudeOptions {
     /// project or local settings — the only way to keep a machine's `~/.claude/settings.json` out
     /// of a session. `None` omits the flag and the CLI loads its usual sources.
     ///
-    /// Worth knowing what that costs: this machine's user settings carry
-    /// `"defaultMode": "bypassPermissions"`, and with them loaded the CLI approved a `Write` on
-    /// its own and **never sent `can_use_tool` at all**. A gate that a settings file can switch
-    /// off is not a gate, and the caller has to decide that deliberately.
+    /// # Why the empty list is the default
+    ///
+    /// Because the alternative is a gate a text file can switch off. Measured on this machine, with
+    /// the vendor SDK's default of "load everything": `~/.claude/settings.json` carries
+    /// `"permissions": {"defaultMode": "bypassPermissions"}`, the CLI resolved that mode, approved a
+    /// `Write` on its own and **never sent `can_use_tool` at all** — with
+    /// [`ClaudeOptions::gate_tools`] left `true` and nothing anywhere reporting that the session was
+    /// ungated. `permissions.allow` entries do the same thing per-tool and more quietly.
+    ///
+    /// So the safe configuration is the default and the unsafe one is a method call
+    /// ([`ClaudeOptions::load_ambient_settings`]). What that costs is real and is not hidden: with
+    /// no sources loaded there is no `CLAUDE.md` (the vendor documents it as loaded by the `project`
+    /// source), no settings-declared hooks, MCP servers or agents. A caller that needs them asks,
+    /// and in asking accepts the rest.
+    ///
+    /// # What it still cannot do
+    ///
+    /// The vendor's own documentation for the equivalent SDK option says the *managed* policy tier
+    /// "is still read from disk" when the list is empty. A policy-managed bypass therefore cannot be
+    /// excluded by any flag — only detected, which is what [`crate::Event::PermissionGateDisabled`]
+    /// is for.
     pub setting_sources: Option<Vec<String>>,
     /// `--mcp-config <json>`, given as the `mcpServers` map. Serialized as
     /// `{"mcpServers": <value>}`, matching the vendor SDK.
@@ -84,7 +101,11 @@ pub struct ClaudeOptions {
 }
 
 impl ClaudeOptions {
-    /// The defaults CADRE wants: approvals intercepted, handshake sent, nothing else assumed.
+    /// The defaults CADRE wants: approvals intercepted, **nothing on the machine able to switch
+    /// that off**, handshake sent, nothing else assumed.
+    ///
+    /// The second clause is the one that was wrong to begin with. `gate_tools: true` alone reads
+    /// like a guarantee and is not one — see [`ClaudeOptions::setting_sources`] for the measurement.
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
@@ -92,7 +113,7 @@ impl ClaudeOptions {
             model: None,
             permission_mode: None,
             gate_tools: true,
-            setting_sources: None,
+            setting_sources: Some(Vec::new()),
             mcp_servers: None,
             env: BTreeMap::new(),
             extra_args: Vec::new(),
@@ -123,6 +144,22 @@ impl ClaudeOptions {
 
     pub fn setting_sources(mut self, sources: Vec<String>) -> Self {
         self.setting_sources = Some(sources);
+        self
+    }
+
+    /// Let the CLI load its usual `user` / `project` / `local` settings — **and accept that they
+    /// can switch the approval gate off.**
+    ///
+    /// The opposite of the default, and the reason the default is the other way round. What this
+    /// buys: `CLAUDE.md` (which needs the `project` source), settings-declared hooks, MCP servers
+    /// and agents — a session that behaves like the user's own `claude`. What it costs is stated in
+    /// [`ClaudeOptions::setting_sources`]: a `defaultMode` of `bypassPermissions`, or a
+    /// `permissions.allow` entry, and tools run with no `can_use_tool` frame ever sent.
+    ///
+    /// A caller that needs both can name the sources it trusts with
+    /// [`ClaudeOptions::setting_sources`] instead of taking all of them.
+    pub fn load_ambient_settings(mut self) -> Self {
+        self.setting_sources = None;
         self
     }
 

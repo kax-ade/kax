@@ -43,6 +43,13 @@
 //!             let key = PermissionKey::tool_use(ask.tool_use_id());
 //!             session.respond_permission(key, PermissionResult::allow())?;
 //!         }
+//!         // The gate this session was built around is not active. Worth handling explicitly:
+//!         // the default options forbid the settings file that usually causes it, so seeing this
+//!         // means something the crate cannot exclude — a managed policy — switched it off.
+//!         Event::PermissionGateDisabled { permission_mode } => {
+//!             eprintln!("refusing to continue: the CLI resolved {permission_mode}");
+//!             break;
+//!         }
 //!         Event::Closed { .. } => break,
 //!         _ => {}
 //!     }
