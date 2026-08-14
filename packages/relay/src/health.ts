@@ -51,15 +51,20 @@ export type DependencyStatus = "up" | "down" | "disabled";
  *     failing closed would turn a Postgres blip into a total authorization outage. What it does
  *     mean is that *new* revocations are not landing, which is invisible from every other angle
  *     - a stopped stream and an idle one both read as "no events".
- *   - `conflicted` - another process is consuming under the same `CADRE_API_OUTBOX_CONSUMER`,
- *     so neither holds a complete floor. Reported separately from `stale` because the operator
- *     action is completely different: one is "find the transaction or the outage", the other is
- *     "give each relay process its own identity".
+ *   - `overtaken` - a cursor write by this consumer came back holding a higher position than it
+ *     wrote, so something else writes the cursor under this `CADRE_API_OUTBOX_CONSUMER`. Named
+ *     after what was observed rather than after "another process is consuming right now",
+ *     because the detector is one-sided in both directions: two processes writing *equal*
+ *     positions are invisible to it, and once it has fired it does not clear when the other
+ *     process leaves. Reported separately from `stale` because the operator action is completely
+ *     different: one is "find the transaction or the outage", the other is "give each relay
+ *     process its own identity". See `lifecycle-outbox.ts` for what a shared identity does and
+ *     does not cost.
  *
  * Three fixed tokens and nothing else, which is the same allowlist rule the rest of this body
  * follows - the route is unauthenticated, so no principal id and no error text.
  */
-export type OutboxHealth = "ok" | "stale" | "conflicted";
+export type OutboxHealth = "ok" | "stale" | "overtaken";
 
 export interface HealthProbes {
   /** Cheapest round trip that proves the connection works, e.g. `SELECT 1`. */

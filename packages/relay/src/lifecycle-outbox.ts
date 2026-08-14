@@ -80,7 +80,15 @@ import type { EpochFloor, Principal } from "./auth.js";
  *     rather than skipped. Skipping means that principal has no floor at all on this node, so
  *     every token its revocation was supposed to refuse verifies again. (All-NULL is different:
  *     that is the `FULL OUTER JOIN` padding a cursor row against an empty floor table, which is
- *     the ordinary state of a fresh deployment.)
+ *     the ordinary state of a fresh deployment.) The refusal's *message* is part of the fix and
+ *     not decoration: the stream is replayable only **ahead** of the cursor, so a floor whose
+ *     bump the cursor has already passed cannot be rebuilt from it, and telling an operator to
+ *     delete the row would hand them a one-line reopening of this very fail-open — hydration
+ *     would succeed, the relay would come up, and the principal would have no floor. The two
+ *     recoveries that hold are restoring the epoch from `cadre-api`'s `authorization_epoch`
+ *     (the source of truth, and restore-safe — see `lifecycle.go`) or deleting the row *paired
+ *     with* a cursor rewind to before that principal's bump, which is what makes the replay
+ *     real. Deletion is safe only in that pairing, so the message never offers it alone.
  *   - An `authorization.epoch.bumped` carrying no usable epoch **fails the batch**, so the
  *     cursor stays put. `lifecycle_event_bump_has_epoch` and `lifecycle_event_epoch_positive`
  *     make that row unreachable through the migration `cadre-api` ships — but that is a claim
@@ -99,19 +107,38 @@ import type { EpochFloor, Principal } from "./auth.js";
  * # The cursor is a maximum too, because nothing enforces one process per identity
  *
  * `config.ts` documents that two relay processes must not share a `CADRE_API_OUTBOX_CONSUMER`,
- * and documentation is not a mechanism. Sharing one splits the stream: each process consumes
- * events the other never sees, so each ends with a floor full of holes, and a hole in a floor is
- * a live socket that survives its own revocation.
+ * and documentation is not a mechanism. What sharing one actually costs is worth stating exactly,
+ * because the obvious statement — "each consumes events the other never sees" — is not true of
+ * this implementation and would misdirect an operator reading the alarm.
+ *
+ * While both are running, each polls from **its own in-memory cursor**, so each does see every
+ * event. The damage is to the *durable* row: it holds the furthest either has reached, so it is
+ * the pool's progress rather than any one process's, and a process that restarts resumes from a
+ * position it never consumed to. The floors survive even that, for the same two reasons
+ * redelivery is safe — the floor table is shared, every floor is durable *before* the cursor
+ * advances past its event, and hydration reads floor and cursor in one snapshot, so a stored
+ * position implies every floor below it is loadable. What is lost is the invariant those
+ * arguments rest on: that every event is applied on every node. Today the only thing derived
+ * from that invariant and not from the floor table is the disconnect queue, which a restart
+ * moots anyway — so a shared identity is a latent hazard rather than a live fail-open, and the
+ * next thing this consumer learns to derive per node is what makes it a live one.
+ *
+ * That floor-survives argument holds only for a writer that follows this protocol — floor first,
+ * cursor second. A row moved forward **by hand** carries no such ordering, and a cursor pushed
+ * past a bump nobody applied loses that revocation for good, which is why the log says so
+ * separately rather than reassuring the operator about floors in every case.
  *
  * {@link LifecycleOutboxConsumer.writeCursor} therefore refuses to move the row backwards — the
- * same `GREATEST` shape as the floor — and reports the identity as contended when its own write
- * does not take effect, which can only happen if something else wrote a higher position under
- * this name. That does not *repair* a split stream (nothing in one process can), but it turns a
+ * same `GREATEST` shape as the floor — and records {@link OutboxStatus.cursorOvertaken} when its
+ * own write does not take effect, which can only happen if something else wrote a higher position
+ * under this name. That detects the asymmetric case only: two processes writing *equal* positions
+ * are invisible to it, which is why the flag is named for the observation rather than for the
+ * misconfiguration. It does not *repair* anything (nothing in one process can), but it turns a
  * silent misconfiguration into a `/health` degradation and a log line naming the identity. A
- * Postgres advisory lock would go further and evict the loser; it is deliberately not taken
- * here, because a lock held by a process that is wedged rather than dead would stop the
- * surviving relay from consuming at all — trading a detectable misconfiguration for an
- * undetectable outage.
+ * Postgres advisory lock, or a lease with an owner and a fencing token, would go further and
+ * evict the loser; neither is taken here, because a lock held by a process that is wedged rather
+ * than dead would stop the surviving relay from consuming at all — trading a detectable
+ * misconfiguration for an undetectable outage.
  *
  * # What is *not* bounded, and why
  *
@@ -234,7 +261,31 @@ export interface LifecycleOutboxOptions {
    * poll is not an alarm but a stopped stream is.
    */
   staleAfterMs?: number;
+  /**
+   * The clock every *duration* in this class is measured on. Defaults to {@link monotonicMs}.
+   *
+   * Separate from `Date.now()` because the two answer different questions and only one of them
+   * is safe here. An operator needs a wall-clock timestamp to correlate with their logs, so
+   * {@link OutboxStatus.lastSuccessfulPollAt} stays epoch millis. But a wall clock steps
+   * *backwards* — an NTP correction, a VM restored from a snapshot, a host whose drift is being
+   * fixed — and both elapsed-time decisions here fail open when it does: a stale consumer
+   * reports healthy until the clock catches up, and a retry deadline stamped before the step
+   * waits out the step rather than its own delay. Ages and deadlines therefore come off a
+   * source that only ever moves forward.
+   *
+   * Injected only by tests, which need to move it without waiting.
+   */
+  monotonicNow?: () => number;
 }
+
+/**
+ * Milliseconds from an arbitrary origin that cannot run backwards.
+ *
+ * `performance.now()` is monotonic by specification and unaffected by system-clock changes,
+ * which is the entire property being bought. The origin is meaningless, so these numbers are
+ * only ever subtracted from each other and never reported.
+ */
+const monotonicMs = (): number => performance.now();
 
 /**
  * The most disconnects this node will remember it owes.
@@ -268,7 +319,13 @@ const MAX_FLUSH_BACKOFF_MS = 60_000;
 
 /** What an operator, or `GET /health`, can see about this consumer without a database round trip. */
 export interface OutboxStatus {
-  /** When a poll last completed. Undefined until the first one does. */
+  /**
+   * When a poll last completed, in epoch millis. Undefined until the first one does.
+   *
+   * Wall clock, deliberately: this one is *reported*, and an operator correlates it with their
+   * own logs. Every age computed from it uses the monotonic clock instead — see
+   * {@link LifecycleOutboxOptions.monotonicNow}.
+   */
   lastSuccessfulPollAt?: number;
   /**
    * True when neither a poll nor hydration has succeeded within the staleness budget.
@@ -287,8 +344,24 @@ export interface OutboxStatus {
   pendingDisconnects: number;
   /** Principals this node holds a floor for. See the file header on retention. */
   floors: number;
-  /** True once a cursor write was overtaken, i.e. another process holds this consumer identity. */
-  competingWriter: boolean;
+  /**
+   * True once one of this process's cursor writes came back holding a **higher** position than
+   * it wrote — so something else has written the cursor for this consumer identity.
+   *
+   * Named for what it observes rather than for what an operator would like it to mean, because
+   * it is weaker than "another process is consuming right now" at both edges:
+   *
+   *   - It **cannot see an equal write.** Two processes hydrated at the same cursor and reading
+   *     the same batch write the same canonical position, each sees its own text come back, and
+   *     neither is flagged. False here is therefore not evidence that this identity is
+   *     unshared — only a lease with an owner and a fencing token on the row could offer that,
+   *     and the file header explains why this design does not take one.
+   *   - It **does not clear.** The flag is a record that an overtaking write happened, not a
+   *     reading of the present: the durable cursor was left holding a position this process
+   *     never consumed to, and the other process exiting does not undo that. It clears when the
+   *     configuration is fixed and the process restarts.
+   */
+  cursorOvertaken: boolean;
 }
 
 /** Same bounds and same reasons as Go's `DefaultReadLimit` / `MaxReadLimit`. */
@@ -362,6 +435,8 @@ export class LifecycleOutboxConsumer {
   private readonly readLimit: number;
   private readonly log: (line: string) => void;
   private readonly lagWarnMs: number;
+  /** Every duration in this class is measured on this. See {@link LifecycleOutboxOptions.monotonicNow}. */
+  private readonly monotonicNow: () => number;
 
   /** `kind:id` -> floor. Hydrated from the durable table, then raised by the stream. */
   private readonly floors = new Map<string, number>();
@@ -376,18 +451,24 @@ export class LifecycleOutboxConsumer {
   private readonly pending = new Map<string, AuthorizationRevokedEvent>();
   private cursor: OutboxPosition = OUTBOX_START;
   private hydrated = false;
+  /** Fences {@link hydrate} against itself: only the newest call may install. */
+  private hydrations = 0;
   private timer?: NodeJS.Timeout;
   private draining = false;
   private readonly staleAfterMs: number;
   /** Serialises {@link drain}; see the guard there. */
   private drainChain: Promise<unknown> = Promise.resolve();
+  /** Monotonic reading at hydration; seeds the staleness clock. */
   private hydratedAt?: number;
+  /** Epoch millis of the last completed poll — reported, never used to compute an age. */
   private lastSuccessfulPollAt?: number;
+  /** Monotonic reading of the same event, which is what staleness is measured from. */
+  private lastPollAtMonotonic?: number;
   private lastPollError?: string;
-  private competingWriter = false;
+  private cursorOvertaken = false;
   /** Consecutive polls in which every queued disconnect failed. */
   private flushFailures = 0;
-  /** Epoch millis before which {@link flushPending} does not call the handler again. */
+  /** Monotonic reading before which {@link flushPending} does not call the handler again. */
   private flushNotBefore = 0;
 
   /**
@@ -409,6 +490,7 @@ export class LifecycleOutboxConsumer {
     this.log = options.log ?? ((line) => console.warn(line));
     this.lagWarnMs = options.lagWarnMs ?? DEFAULT_LAG_WARN_MS;
     this.staleAfterMs = options.staleAfterMs ?? Math.max(10 * options.pollIntervalMs, 30_000);
+    this.monotonicNow = options.monotonicNow ?? monotonicMs;
   }
 
   private events(): string {
@@ -453,8 +535,26 @@ export class LifecycleOutboxConsumer {
    * bug reachable only by misconfiguration is still a consistency bug, and one statement costs
    * nothing.) Only the relay's own tables are touched, so this works — and the floor it loads
    * still applies — even when `cadre-api` has not created the outbox at all.
+   *
+   * **Re-entrant, and fail-closed while it runs.** `hydrated` is cleared on entry rather than
+   * only on success, so a call that fails cannot leave an earlier call's floor in force behind a
+   * flag that says the map is current: `floorFor` throws — and `checkToken` turns that into a
+   * rejection — from the moment a hydration starts until one succeeds. Nothing rehydrates at
+   * runtime today, so the cost is theoretical and the alternative is not: a floor map that failed
+   * to refresh, still being answered from, is exactly the "reads as though nothing was revoked"
+   * shape the rest of this file refuses.
+   *
+   * Concurrent calls are fenced by a generation rather than serialised, because a boolean cleared
+   * on entry says nothing about which snapshot wins. Two hydrations in flight each read their own,
+   * and installing on completion order lets the one that started *earlier* land last — a floor
+   * lowered to a value the table has already moved past, which is the fail-open direction. A
+   * superseded hydration therefore installs nothing and leaves the newer floor alone.
    */
   async hydrate(): Promise<void> {
+    // Before the query, not after it. See the doc comment: a failed refresh must not leave the
+    // previous snapshot enforced under a flag that claims it is current.
+    const generation = (this.hydrations += 1);
+    this.hydrated = false;
     // `present` is a constant *inside* the joined subquery, so it is NULL on exactly the rows
     // the FULL OUTER JOIN invented and non-NULL on every real floor row. Without it, "the floor
     // columns are all NULL" is ambiguous between "there are no floor rows" and "there is a floor
@@ -478,8 +578,8 @@ export class LifecycleOutboxConsumer {
       this.consumer,
     );
     // Built aside and installed only on success, so a refusal cannot leave half a floor behind
-    // for a later `hydrate()` to find. (`hydrated` stays false either way, which is what
-    // actually keeps `floorFor` failing closed; this is belt as well as braces.)
+    // for a later `hydrate()` to find. (`hydrated` was cleared on entry, which is what actually
+    // keeps `floorFor` failing closed; this is belt as well as braces.)
     const loaded = new Map<string, number>();
     let stored: string | undefined;
     for (const row of rows) {
@@ -498,11 +598,25 @@ export class LifecycleOutboxConsumer {
       if (row.principalId === null) missing.push('"principalId"');
       if (row.epoch === null) missing.push('"epoch"');
       if (missing.length > 0) {
+        // The remedy is spelled out because the obvious one is unsafe, and an operator staring
+        // at a relay that will not start reaches for the obvious one. Deleting the row makes
+        // hydration succeed immediately, which looks like a fix and is a permanent fail-open:
+        // the stream is only replayable *ahead* of the cursor, so a floor whose bump the cursor
+        // has already passed is not rebuildable from it. See the file header.
         throw new Error(
           `lifecycle outbox: the authorization floor row for ${String(row.principalKind)}:` +
             `${String(row.principalId)} has NULL ${missing.join(", ")}. Refusing to hydrate: an unusable ` +
-            "floor must reject, not read as \"nothing was revoked for this principal\". Repair or delete " +
-            'the row in "AuthorizationFloor" — it can be rebuilt from the outbox stream.',
+            'floor must reject, not read as "nothing was revoked for this principal". This relay stays ' +
+            "unavailable until the row is recovered, and deleting it is not on its own a recovery: once " +
+            "this consumer's cursor is past the bump that wrote the row, nothing replays that event, so " +
+            "a deleted row leaves the principal with no floor at all and the tokens its revocation " +
+            'refused verify again. Recover either by restoring "epoch" from cadre-api\'s ' +
+            "authorization_epoch table, which is the source of truth for this principal and survives a " +
+            "restore intact, or - with the relay stopped, since a running one would write the cursor " +
+            'forward again - by deleting this row *and* rewinding this consumer\'s row in ' +
+            "\"LifecycleOutboxCursor\" to a position before that principal's bump, which is what makes " +
+            "the replay that rebuilds it real. The rewind is not optional: deleting alone is the fix " +
+            "that looks like one.",
         );
       }
       loaded.set(`${row.principalKind!}:${row.principalId!}`, epochAsNumber(row.epoch!));
@@ -511,10 +625,15 @@ export class LifecycleOutboxConsumer {
     // beginning would be a redelivery storm; resuming from zero *silently* would be worse.
     const resume = stored === undefined ? OUTBOX_START : parsePosition(stored);
 
+    // A newer hydration has already installed a fresher snapshot: this one's is stale by
+    // definition, and installing it would lower floors that have since risen. Returning without
+    // touching `hydrated` is correct in both directions - the newer call set it if it succeeded,
+    // and left it clear if it did not.
+    if (generation !== this.hydrations) return;
     this.floors.clear();
     for (const [key, epoch] of loaded) this.floors.set(key, epoch);
     this.cursor = resume;
-    this.hydratedAt = Date.now();
+    this.hydratedAt = this.monotonicNow();
     this.hydrated = true;
   }
 
@@ -525,19 +644,27 @@ export class LifecycleOutboxConsumer {
    * distinguishes "no revocations happened" from "revocations have stopped arriving", and only
    * the second is an incident. `server.ts` hands this to `GET /health`, and `start()` logs it.
    *
-   * Takes the clock as an argument so the staleness window can be tested without waiting for it.
+   * `now` is a reading of the **monotonic** clock, not of the wall clock, so the staleness
+   * window can be tested without waiting for it and cannot be defeated by the system clock
+   * stepping backwards. See {@link LifecycleOutboxOptions.monotonicNow}.
    */
-  status(now = Date.now()): OutboxStatus {
+  status(now = this.monotonicNow()): OutboxStatus {
     // Hydration seeds the clock: it is the last moment this node is known to have read the
     // stream's state. Without it a relay would report stale for its first poll interval.
-    const lastKnownGood = this.lastSuccessfulPollAt ?? this.hydratedAt;
+    //
+    // The *later* of the two, not the poll with hydration as a fallback. `stale` is documented
+    // as "neither a poll nor hydration has succeeded within the budget", and a precedence rule
+    // does not say that: a successful rehydration after a long-ago poll would still report a
+    // stalled stream, which is the doc claiming a property the code did not have.
+    const marks = [this.lastPollAtMonotonic, this.hydratedAt].filter((mark) => mark !== undefined);
+    const lastKnownGood = marks.length === 0 ? undefined : Math.max(...marks);
     return {
       ...(this.lastSuccessfulPollAt === undefined ? {} : { lastSuccessfulPollAt: this.lastSuccessfulPollAt }),
       stale: lastKnownGood === undefined || now - lastKnownGood > this.staleAfterMs,
       ...(this.lastPollError === undefined ? {} : { lastPollError: this.lastPollError }),
       pendingDisconnects: this.pending.size,
       floors: this.floors.size,
-      competingWriter: this.competingWriter,
+      cursorOvertaken: this.cursorOvertaken,
     };
   }
 
@@ -619,7 +746,10 @@ export class LifecycleOutboxConsumer {
   private async drainOnce(): Promise<DrainResult> {
     try {
       const result = await this.pollStream();
+      // Both clocks, for their two different jobs: the wall clock is what an operator reads, the
+      // monotonic one is what staleness is measured from.
       this.lastSuccessfulPollAt = Date.now();
+      this.lastPollAtMonotonic = this.monotonicNow();
       this.lastPollError = undefined;
       return result;
     } catch (err) {
@@ -726,8 +856,10 @@ export class LifecycleOutboxConsumer {
           `lifecycle outbox: ${EPOCH_BUMPED} at ${formatPosition(event.position)} for ` +
             `${event.subjectKind}:${event.subjectId} carries epoch ${String(event.epoch)}, which is not a ` +
             "generation number. Refusing to advance the cursor past a revocation this relay cannot apply: " +
-            `inspect it with SELECT * FROM ${this.events()} WHERE seq = ${event.position.seq}, then repair ` +
-            "the row. Revocations after it are not landing until this is cleared.",
+            `inspect it with SELECT * FROM ${this.events()} WHERE seq = ${event.position.seq}, then set its ` +
+            "epoch to the one that principal actually holds, which is its row in " +
+            `${this.schema}.authorization_epoch - a lower guess is a revocation that silently does not ` +
+            "hold, since the floor is a maximum. Revocations after it are not landing until this is cleared.",
         );
       }
       const durable = epochAsNumber(await this.upsertFloor(event.subjectKind, event.subjectId, event.epoch));
@@ -794,7 +926,7 @@ export class LifecycleOutboxConsumer {
     // A handler that is gone rather than busy would otherwise be called once per principal per
     // poll, forever. See FLUSH_FAILURES_BEFORE_BACKOFF for why this cannot start at the first
     // failure.
-    if (Date.now() < this.flushNotBefore) return 0;
+    if (this.monotonicNow() < this.flushNotBefore) return 0;
     let revoked = 0;
     let failures = 0;
     let successes = 0;
@@ -832,8 +964,9 @@ export class LifecycleOutboxConsumer {
         // Measured from the moment the flush *finished*, not from when it started. A fully
         // failed flush of a large queue can itself take longer than the delay, and scheduling
         // from the start would leave the deadline already expired on return — defeating the
-        // backoff in exactly the case it exists for.
-        this.flushNotBefore = Date.now() + delay;
+        // backoff in exactly the case it exists for. On the monotonic clock, so a wall clock
+        // that steps back ten minutes does not turn a 60s deferral into a ten-minute one.
+        this.flushNotBefore = this.monotonicNow() + delay;
       }
     } else {
       this.flushFailures = 0;
@@ -887,6 +1020,17 @@ export class LifecycleOutboxConsumer {
    * `RETURNING` makes the detection free: the row can only come back holding something other
    * than what we wrote if it already held a *higher* position, and this process never writes
    * backwards, so that is another writer under our name.
+   *
+   * What that detection is **not** is a test for whether this identity is shared, which is why
+   * {@link OutboxStatus.cursorOvertaken} is named after the observation instead of after the
+   * misconfiguration. Two processes that hydrated at the same cursor and read the same batch
+   * write the same canonical text, so each sees its own write come back and neither is flagged;
+   * they can run under one identity indefinitely — each doing the whole stream's work, neither
+   * owning the row it writes — with nothing here noticing. Detecting *that* needs an
+   * owner and a fencing token in the row — a lease — and the trade-off above (a wedged holder
+   * stopping the healthy relay from consuming at all) is the reason this design does not take
+   * one. So the flag catches the asymmetric case only, and the symmetric one is left to the
+   * operator giving each process a distinct identity.
    */
   private async writeCursor(position: OutboxPosition): Promise<void> {
     const wanted = formatPosition(position);
@@ -915,15 +1059,22 @@ export class LifecycleOutboxConsumer {
     // Rising edge only: this repeats on every poll while the clash lasts, and a line per poll
     // would bury the rest of the log. `status()` carries the standing state, and `/health`
     // reports it for as long as it holds.
-    const first = !this.competingWriter;
-    this.competingWriter = true;
+    const first = !this.cursorOvertaken;
+    this.cursorOvertaken = true;
     if (first) {
       this.log(
         `[relay] lifecycle outbox: the cursor for consumer "${this.consumer}" is at ${stored}, ahead of the ` +
-          `${wanted} this process just consumed to. Another process is using the same ` +
-          "CADRE_API_OUTBOX_CONSUMER, so each is consuming events the other never sees and neither holds " +
-          "a complete authorization floor - a live socket can survive its own revocation. Give every relay " +
-          "process a distinct consumer identity.",
+          `${wanted} this process just consumed to, so something else writes this cursor - another relay ` +
+          "process on the same CADRE_API_OUTBOX_CONSUMER, or a hand-edited row. The row now records the " +
+          "furthest any writer has reached rather than this process's own progress, so after a restart " +
+          "this node resumes past events it never applied. If the other writer is a consumer process, " +
+          "the floors themselves survive that - the floor table is shared and every floor is durable " +
+          "before that process advances the cursor past its event - and what is lost is the guarantee " +
+          "that every event is seen on every node, which the disconnect half of revocation is built on. " +
+          "If the row was moved by hand, not even that holds: a cursor pushed past a bump nobody applied " +
+          "loses that revocation permanently. Give every relay process a distinct consumer identity, and " +
+          "do not edit this row forward. The symmetric case - two processes writing equal positions - " +
+          "cannot be detected here at all.",
       );
     }
   }

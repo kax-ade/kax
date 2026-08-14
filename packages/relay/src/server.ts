@@ -193,7 +193,7 @@ const app = await buildApp({
       ? {
           outbox: (): OutboxHealth => {
             const status = outbox.status();
-            if (status.competingWriter) return "conflicted";
+            if (status.cursorOvertaken) return "overtaken";
             return status.stale ? "stale" : "ok";
           },
         }

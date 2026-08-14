@@ -231,8 +231,8 @@ describe("GET /health", () => {
       expect(res.json()).toEqual({ status: "degraded", checks: { postgres: "up", redis: "up", outbox: "stale" } });
     });
 
-    it("distinguishes a contended consumer identity from a stalled stream", async () => {
-      const server = await build({ postgres: up, redis: up, outbox: () => "conflicted" });
+    it("distinguishes an overtaken cursor from a stalled stream", async () => {
+      const server = await build({ postgres: up, redis: up, outbox: () => "overtaken" });
 
       const res = await server.inject({ method: "GET", url: "/health" });
 
@@ -240,7 +240,7 @@ describe("GET /health", () => {
       // the stuck transaction" - so it must not be flattened into `stale`.
       expect(res.json()).toEqual({
         status: "degraded",
-        checks: { postgres: "up", redis: "up", outbox: "conflicted" },
+        checks: { postgres: "up", redis: "up", outbox: "overtaken" },
       });
     });
 

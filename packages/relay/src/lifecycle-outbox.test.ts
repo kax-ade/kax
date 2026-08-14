@@ -4,7 +4,7 @@ import { PrismaClient } from "@prisma/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK, type JWTVerifyGetKey, type KeyLike } from "jose";
 import { Server } from "socket.io";
 import { io as ioc, type Socket } from "socket.io-client";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TOKEN_AUDIENCE, NO_EPOCH_FLOOR, RelayAuth } from "./auth.js";
 import {
   LifecycleOutboxConsumer,
@@ -285,16 +285,24 @@ const scriptedDb = (script: {
 
 const scriptedConsumer = (
   db: OutboxDatabase,
-  overrides: Partial<{ log: (line: string) => void; readLimit: number; staleAfterMs: number }> = {},
+  overrides: Partial<{
+    log: (line: string) => void;
+    readLimit: number;
+    staleAfterMs: number;
+    pollIntervalMs: number;
+    monotonicNow: () => number;
+    consumer: string;
+  }> = {},
 ): LifecycleOutboxConsumer =>
   new LifecycleOutboxConsumer({
     db,
     schema: "api",
-    consumer: "cadre-relay@scripted",
-    pollIntervalMs: 10,
+    consumer: overrides.consumer ?? "cadre-relay@scripted",
+    pollIntervalMs: overrides.pollIntervalMs ?? 10,
     log: overrides.log ?? (() => undefined),
     ...(overrides.readLimit === undefined ? {} : { readLimit: overrides.readLimit }),
     ...(overrides.staleAfterMs === undefined ? {} : { staleAfterMs: overrides.staleAfterMs }),
+    ...(overrides.monotonicNow === undefined ? {} : { monotonicNow: overrides.monotonicNow }),
   });
 
 describe("hydrating the durable floor", () => {
@@ -363,6 +371,126 @@ describe("hydrating the durable floor", () => {
     await consumer.hydrate();
     expect(formatPosition(consumer.position())).toBe("7:1");
     expect(consumer.floorOf({ kind: "user", id: "u-nobody" })).toBeUndefined();
+  });
+
+  /**
+   * Round-3 finding 1, and the assertion really is on the *message*, because the message was the
+   * defect: the refusal above fails closed correctly, and then tells the operator to delete the
+   * row because "it can be rebuilt from the outbox stream". It cannot, once the cursor is past
+   * the bump that wrote it. `user:42` is bumped at 100:7, the cursor reaches 500:2, the row goes
+   * unreadable; an operator who follows the message deletes the row, hydration then succeeds,
+   * resumes at 500:2 and never replays 100:7 - and every token the revocation was supposed to
+   * refuse verifies again. Guidance that reopens the fail-open the code just closed is worse
+   * than no guidance, because it carries the code's authority.
+   */
+  it("does not offer a recovery that reopens the fail-open the refusal just closed", async () => {
+    const { db } = scriptedDb({
+      // The cursor is far past the bump that wrote this floor: replay will not revisit it.
+      cursor: "500:2",
+      floors: [{ principalKind: "user", principalId: "u-42", epoch: null }],
+    });
+
+    const message = await scriptedConsumer(db)
+      .hydrate()
+      .then(
+        () => "",
+        (err: unknown) => String(err),
+      );
+    expect(message).not.toBe("");
+
+    expect(
+      message,
+      "the refusal claims the floor row can be rebuilt from the outbox stream. It cannot once the " +
+        "cursor is past the event that wrote it - nothing re-reads a position the cursor has passed.",
+    ).not.toMatch(/rebuilt from the outbox stream/i);
+    expect(
+      message,
+      "the refusal offers deletion as a standalone remedy. Deleting the row past its bump leaves " +
+        "the principal with no floor at all, which is the fail-open this refusal exists to prevent.",
+    ).not.toMatch(/repair or delete/i);
+
+    // What a safe recovery actually is: the authoritative epoch on the Go side, or a cursor
+    // rewind that makes the replay the message currently assumes real.
+    expect(message, "the refusal does not name the authoritative source of the epoch").toMatch(
+      /authorization_epoch/,
+    );
+    expect(message, "the refusal does not mention rewinding the cursor").toMatch(/LifecycleOutboxCursor/);
+    expect(message).toMatch(/replay/i);
+  });
+
+  /**
+   * Round-3 finding 4. `hydrate()` never reset `hydrated`, so its own comment - "`hydrated` stays
+   * false either way, which is what actually keeps `floorFor` failing closed" - was true only of
+   * the first call. A second call that fails left `hydrated === true` with the floors from the
+   * first still installed, so the seam that is supposed to fail closed would keep answering from
+   * a snapshot it has just failed to refresh. No production path rehydrates today; this pins the
+   * posture before one does.
+   */
+  it("stops answering from a stale floor when a later hydration fails", async () => {
+    const { db } = scriptedDb({
+      cursor: "7:1",
+      floors: [{ principalKind: "user", principalId: "u-rehydrated", epoch: "3" }],
+    });
+    const consumer = scriptedConsumer(db);
+    await consumer.hydrate();
+    expect(await consumer.floor.floorFor({ kind: "user", id: "u-rehydrated" })).toBe(3);
+
+    const working = db.$queryRawUnsafe.bind(db);
+    db.$queryRawUnsafe = (async <T,>(query: string, ...values: unknown[]): Promise<T> => {
+      if (query.includes('FROM (SELECT "position"')) throw new Error("connection reset by peer");
+      return await working<T>(query, ...values);
+    }) as OutboxDatabase["$queryRawUnsafe"];
+
+    await expect(consumer.hydrate()).rejects.toThrow(/connection reset/);
+    await expect(
+      consumer.floor.floorFor({ kind: "user", id: "u-rehydrated" }),
+      "a failed rehydration left the previous floor in force and `hydrated` true, so the seam that " +
+        "is documented to fail closed answers from a snapshot it could not refresh",
+    ).rejects.toThrow(/hydrated/);
+  });
+
+  /**
+   * The Codex pass on the finding-4 fix: "re-entrant" is a claim about *concurrent* calls too,
+   * and clearing a boolean on entry does not make one. Two hydrations in flight each read their
+   * own snapshot, and whichever *finishes* last installs - so a slow one that read an older
+   * table can overwrite a newer floor with a lower one, which is the fail-open direction. The
+   * install is therefore fenced by a generation, and a superseded hydration installs nothing.
+   */
+  it("does not let a slow hydration install a snapshot a newer one has replaced", async () => {
+    const floors: ScriptedFloorRow[] = [{ principalKind: "user", principalId: "u-raced", epoch: "1" }];
+    const { db } = scriptedDb({ cursor: "7:1", floors });
+    const consumer = scriptedConsumer(db);
+
+    let releaseSlow!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    let reads = 0;
+    const original = db.$queryRawUnsafe.bind(db);
+    db.$queryRawUnsafe = (async <T,>(query: string, ...values: unknown[]): Promise<T> => {
+      if (!query.includes('FROM (SELECT "position"')) return await original<T>(query, ...values);
+      const mine = (reads += 1);
+      // The snapshot is taken now; only the *return* is held, which is where the two calls
+      // overlap on a real connection pool.
+      const rows = await original<T>(query, ...values);
+      if (mine === 1) await held;
+      return rows;
+    }) as OutboxDatabase["$queryRawUnsafe"];
+
+    const slow = consumer.hydrate();
+    // The floor rises in the table while the first hydration is still in flight, and a second
+    // hydration reads and installs the new value.
+    floors[0] = { principalKind: "user", principalId: "u-raced", epoch: "9" };
+    await consumer.hydrate();
+    expect(consumer.floorOf({ kind: "user", id: "u-raced" })).toBe(9);
+
+    releaseSlow();
+    await slow;
+    expect(
+      consumer.floorOf({ kind: "user", id: "u-raced" }),
+      "a hydration that started earlier finished later and installed its stale snapshot, lowering " +
+        "a floor that had already been raised - every token between the two epochs verifies again",
+    ).toBe(9);
   });
 });
 
@@ -506,22 +634,26 @@ describe("the consumer's own observability", () => {
   it("reports when its last successful poll was, so a stalled stream is visible", async () => {
     let broken = false;
     const { db } = scriptedDb({ events: [bumpRow("1", "u-observed", "1")], failReads: () => broken });
-    const consumer = scriptedConsumer(db, { staleAfterMs: 60_000 });
+    const clock = { now: 5_000 };
+    const consumer = scriptedConsumer(db, { staleAfterMs: 60_000, monotonicNow: () => clock.now });
     await consumer.hydrate();
 
     expect(consumer.status().lastSuccessfulPollAt).toBeUndefined();
     await consumer.drain();
     const healthy = consumer.status();
+    // Reported in wall-clock millis, because that is what an operator correlates with their own
+    // logs - while the window below is measured on the monotonic clock. See finding 3.
     expect(healthy.lastSuccessfulPollAt).toBeTypeOf("number");
+    expect(healthy.lastSuccessfulPollAt!).toBeGreaterThan(1_600_000_000_000);
     expect(healthy.stale).toBe(false);
 
     // A failing poll does not move the mark, and past the budget the status says so.
     broken = true;
     await expect(consumer.drain()).rejects.toThrow();
     expect(consumer.status().lastSuccessfulPollAt).toBe(healthy.lastSuccessfulPollAt);
-    expect(consumer.status(healthy.lastSuccessfulPollAt! + 59_000).stale).toBe(false);
+    expect(consumer.status(clock.now + 59_000).stale).toBe(false);
     expect(
-      consumer.status(healthy.lastSuccessfulPollAt! + 61_000).stale,
+      consumer.status(clock.now + 61_000).stale,
       "a consumer that has not completed a poll for longer than its budget still reports healthy",
     ).toBe(true);
   });
@@ -558,6 +690,144 @@ describe("the consumer's own observability", () => {
         ? ([{ ready: rounded, withheld: 0n, oldest: 0 }] as T)
         : await original<T>(query, ...values)) as OutboxDatabase["$queryRawUnsafe"];
     await expect(consumer.lag()).rejects.toThrow(/exact integer/);
+  });
+
+  /**
+   * The Codex pass on the finding-3 fix. `stale` is documented as "neither a poll nor hydration
+   * has succeeded within the staleness budget", and the code read the poll mark with hydration
+   * only as a *fallback* - so once any poll had completed, a later successful hydration could not
+   * clear the alarm. A hydration reads the floor and the cursor in one snapshot, which is exactly
+   * the "this node has read the stream's state" event the budget is about; the two marks are a
+   * maximum, not a precedence.
+   */
+  it("counts a successful rehydration as a fresh read, which is what the status contract claims", async () => {
+    const clock = { now: 1_000 };
+    const { db } = scriptedDb({ cursor: "7:1", floors: [] });
+    const consumer = scriptedConsumer(db, { staleAfterMs: 60_000, monotonicNow: () => clock.now });
+    await consumer.hydrate();
+    await consumer.drain();
+
+    clock.now += 61_000;
+    expect(consumer.status().stale).toBe(true);
+
+    clock.now += 1_000;
+    await consumer.hydrate();
+    expect(
+      consumer.status().stale,
+      "a hydration that just re-read the floor and the cursor left the consumer reported as stale, " +
+        "because the poll mark took precedence over the newer one",
+    ).toBe(false);
+  });
+
+  /**
+   * Round-3 finding 2. The cursor write detects one thing and one thing only: a write of ours
+   * that came back holding a *higher* position. That is not "another process is consuming right
+   * now", in either direction.
+   *
+   *   - False negative: two processes hydrated at the same cursor and consuming the same batch
+   *     both write the same canonical position, so both see their own text come back and neither
+   *     notices the other. They can run like that indefinitely.
+   *   - Sticky: nothing clears the flag when the other process leaves, so the state outlives the
+   *     condition a name like "competing writer" would promise.
+   *
+   * Neither is fixed by a better detector short of an owner and a fencing token on the row, which
+   * this design deliberately does not take (see the file header on advisory locks). So the state
+   * is named for what it actually observes, and this case pins both edges so the name cannot
+   * drift back into a claim about the present.
+   */
+  it("reports an overtaking write it observed, not a competitor it is watching", async () => {
+    const events: ScriptedEventRow[] = [bumpRow("1", "u-shared-a", "1")];
+    const { db, state } = scriptedDb({ events });
+    const first = scriptedConsumer(db, { consumer: "cadre-relay@shared" });
+    const second = scriptedConsumer(db, { consumer: "cadre-relay@shared" });
+    await first.hydrate();
+    await second.hydrate();
+
+    // Both consume the same event and write the same position. Nothing is overtaken, so nothing
+    // is flagged - and two processes really are sharing one identity.
+    await first.drain();
+    await second.drain();
+    expect(state.cursor).toBe("300:1");
+    expect(first.status().cursorOvertaken).toBe(false);
+    expect(
+      second.status().cursorOvertaken,
+      "a second process on the same identity was detected while it was writing equal positions - " +
+        "which this detector cannot see, so the state must not be named as if it could",
+    ).toBe(false);
+
+    // Now the other process runs ahead, and our write does not take. That is what is detectable.
+    state.cursor = "900:1";
+    events.push(bumpRow("2", "u-shared-b", "1"));
+    await second.drain();
+    expect(second.status().cursorOvertaken, "an overtaken cursor write was not reported at all").toBe(true);
+
+    // And it stays reported once the row is back under this process's control: the flag records
+    // an observation, not a live condition. Deliberate - the durable cursor carried a position
+    // this process never consumed to, and that is not undone by the other process exiting.
+    state.cursor = "300:2";
+    events.push(bumpRow("3", "u-shared-c", "1"));
+    await second.drain();
+    expect(state.cursor).toBe("300:3");
+    expect(
+      second.status().cursorOvertaken,
+      "the observation was cleared by a later successful write, so the operator loses the only " +
+        "record that this identity was shared",
+    ).toBe(true);
+  });
+
+  /**
+   * Round-3 finding 3. Both elapsed-time decisions in this class were `Date.now()` arithmetic,
+   * and a wall clock steps backwards: an NTP correction, a VM restored from a snapshot, an
+   * operator fixing a drifted host. Backwards, `now - lastKnownGood` goes negative, so a dead
+   * consumer reports healthy until the clock catches up; and a backoff deadline stamped before
+   * the step expires by the size of the step rather than by its own delay. Reporting keeps epoch
+   * millis - an operator needs a wall-clock timestamp - but the *ages* come off a monotonic
+   * source.
+   */
+  it("measures staleness and backoff on a clock that cannot run backwards", async () => {
+    const clock = { now: 10_000 };
+    const { db } = scriptedDb({ events: [bumpRow("1", "u-clock", "1")] });
+    let attempts = 0;
+    const consumer = scriptedConsumer(db, {
+      staleAfterMs: 60_000,
+      // Large enough that the armed backoff is the 60s ceiling, so nothing about this case
+      // depends on how long it takes to run.
+      pollIntervalMs: 60_000,
+      monotonicNow: () => clock.now,
+    });
+    consumer.revocationHandler = () => {
+      attempts += 1;
+      throw new Error("socket.io is unreachable");
+    };
+    await consumer.hydrate();
+    // Three consecutive total failures is what arms the deferral.
+    for (let poll = 0; poll < 3; poll += 1) await consumer.drain();
+    const armed = attempts;
+    expect(armed).toBe(3);
+
+    const wallClock = Date.now.bind(Date);
+    const stepped = vi.spyOn(Date, "now").mockImplementation(() => wallClock() - 600_000);
+    try {
+      // Ten minutes of wall clock have just evaporated. Sixty-one seconds of real time then
+      // pass, which is past the staleness budget, and no poll has completed in them.
+      clock.now += 61_000;
+      expect(
+        consumer.status().stale,
+        "a consumer that has not completed a poll for over its budget reports healthy because the " +
+          "wall clock stepped backwards - the outage is invisible for as long as the step",
+      ).toBe(true);
+
+      // And past the deferral's own ceiling, the retry lands rather than waiting out the step.
+      clock.now += 61_000;
+      await consumer.drain();
+      expect(
+        attempts,
+        "the 60s retry deferral was stretched by the size of the backwards step, because its " +
+          "deadline was stamped in wall-clock time",
+      ).toBeGreaterThan(armed);
+    } finally {
+      stepped.mockRestore();
+    }
   });
 });
 
@@ -1477,12 +1747,12 @@ const DB_URL = TEST_DB.url;
         "neither will read them again from this row.",
     ).toBe("400:9");
     expect(
-      behind.status().competingWriter,
-      "nothing noticed that a second process holds this consumer identity",
+      behind.status().cursorOvertaken,
+      "nothing noticed that this process's cursor write had been overtaken under its own identity",
     ).toBe(true);
     expect(lines.join("\n")).toMatch(/cadre-relay@contended/);
-    // The node that is genuinely ahead is not accused of contending with itself.
-    expect(ahead.status().competingWriter).toBe(false);
+    // The node that is genuinely ahead is not accused of being overtaken by itself.
+    expect(ahead.status().cursorOvertaken).toBe(false);
 
     // A position equal to the stored one is not contention either - and a stored value that is
     // numerically equal but written differently is canonicalised rather than reported, which is
@@ -1506,8 +1776,8 @@ const DB_URL = TEST_DB.url;
     await equal.drain();
     expect(await cursorRow("cadre-relay@contended")).toBe("400:9");
     expect(
-      equal.status().competingWriter,
-      "a cursor equal to the one already stored was reported as a second process holding the identity",
+      equal.status().cursorOvertaken,
+      "a cursor equal to the one already stored was reported as an overtaking write",
     ).toBe(false);
   }, 60_000);
 
