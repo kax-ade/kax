@@ -147,8 +147,36 @@ describe("explorerRoots", () => {
       worktrees: new Map(),
       sessions: [],
     };
-    expect(explorerRoots({ ...input, windows: true })).toHaveLength(1);
-    expect(explorerRoots({ ...input, windows: false })).toHaveLength(2);
+    expect(explorerRoots({ ...input, pathStyles: () => "windows" })).toHaveLength(1);
+    expect(explorerRoots({ ...input, pathStyles: () => "posix" })).toHaveLength(2);
+  });
+
+  /**
+   * Per machine, which is the whole point of carrying the style on the wire (#33).
+   *
+   * One list, two machines, opposite rules: the Windows machine's two case-differing checkouts are
+   * one root, the Linux machine's two are two. Neither answer is available to a client that reads
+   * its own OS - it would get one of the pair wrong whichever platform it was on.
+   */
+  it("folds each machine's paths by that machine's rules, in one list", () => {
+    const roots = explorerRoots({
+      projects: [
+        project({ projectId: "p-w1", machineId: "m-win", path: "C:/work/cadre" }),
+        project({ projectId: "p-w2", machineId: "m-win", path: "C:/Work/Cadre" }),
+        project({ projectId: "p-p1", machineId: "m-posix", path: "/srv/cadre" }),
+        project({ projectId: "p-p2", machineId: "m-posix", path: "/srv/Cadre" }),
+      ],
+      worktrees: new Map(),
+      sessions: [],
+      pathStyles: (machineId) => (machineId === "m-win" ? "windows" : "posix"),
+    });
+
+    // Ordered by `byProject` - one name here, so by machine - which is why m-posix leads.
+    expect(roots.map((root) => `${root.machineId}|${root.path}`)).toEqual([
+      "m-posix|/srv/cadre",
+      "m-posix|/srv/Cadre",
+      "m-win|C:/work/cadre",
+    ]);
   });
 
   it("normalizes paths and drops the ones that normalize to nothing", () => {

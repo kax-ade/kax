@@ -222,6 +222,44 @@ describe("relay live layer", () => {
     expect(advertisements.get(machineId)).toEqual({ capabilities: ["claude"], adapters: [] });
   });
 
+  /**
+   * The path rules have to survive the hop for the same reason the adapters do (#33).
+   *
+   * A relay client has never had a socket to this machine and cannot sniff its OS; without this the
+   * client falls back to the platform it is rendering on, and a Linux desktop cannot open a single
+   * file on a Windows machine. Absent stays absent - an older daemon says nothing, and a relay that
+   * invented a default would be making the same guess one hop earlier.
+   */
+  it("carries the hello path style through, and leaves it absent when the uplink says nothing", async () => {
+    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
+    const client = connect(userToken);
+    await once(client, "connect");
+    const initialOnline = registryEvent<{ type: string; machine: { machineId: string } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    const machine = connect(machineToken);
+    await once(machine, "connect");
+    await initialOnline;
+
+    const declared = registryEvent<{ type: string; machine: { machineId: string; pathStyle?: unknown } }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    machine.emit("uplink", { type: "uplink.hello", sessions: [], capabilities: ["claude"], pathStyle: "windows" });
+    expect((await declared).machine.pathStyle).toBe("windows");
+    expect(advertisements.get(machineId)).toEqual({ capabilities: ["claude"], pathStyle: "windows" });
+
+    const silent = registryEvent<{ type: string; machine: Record<string, unknown> }>(
+      client,
+      (event) => event.type === "registry.machine.online" && event.machine.machineId === machineId,
+    );
+    machine.emit("uplink", { type: "uplink.hello", sessions: [], capabilities: ["claude"] });
+    expect(Object.prototype.hasOwnProperty.call((await silent).machine, "pathStyle")).toBe(false);
+    expect(advertisements.get(machineId)).toEqual({ capabilities: ["claude"] });
+  });
+
   it("ignores cross-machine advertisements", async () => {
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const machine = connect(machineToken);

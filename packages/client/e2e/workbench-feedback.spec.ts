@@ -30,11 +30,18 @@ test.describe("worktree status in the Explorer", () => {
 
     // The file the daemon reported as modified, in the worktree it belongs to - not in the primary
     // checkout, whose copy of the same relative path is untouched.
+    //
+    // Compared **separator- and case-insensitively**, because the path in this label is spelled by
+    // VS Code's own `ILabelService`, which formats for the OS the *window* is on: `C:\work\...` in
+    // a Windows browser, `c:/work/...` in a Linux one, for the same file on the same machine. That
+    // is a per-window formatting rule with no per-authority hook (the same limitation `fsProvider`
+    // records for the `PathCaseSensitive` capability), so asserting one spelling asserted which
+    // runner CI happened to use. What this test is about - which worktree's copy is marked, and
+    // that it is marked Modified - is untouched by the comparison.
     const sample = explorerRow(page, "sample.ts");
-    await expect(sample).toHaveAttribute(
-      "aria-label",
-      "C:\\work\\cadre-sidebar\\packages\\client\\src\\sample.ts • Modified",
-    );
+    await expect
+      .poll(async () => (await sample.getAttribute("aria-label"))?.replace(/\\/g, "/").toLowerCase())
+      .toBe("c:/work/cadre-sidebar/packages/client/src/sample.ts • modified");
     // A badge of its own, rather than the inherited "contains changes" mark a folder gets.
     await expect(sample).toHaveClass(/monaco-decoration-itemBadge-/);
 

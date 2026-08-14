@@ -257,6 +257,129 @@ describe("cadre:// URI encoding", () => {
   });
 });
 
+/**
+ * #33: the path rules belong to the machine that owns the path, and to nothing else.
+ *
+ * These run under jsdom, whose `navigator` reports no platform and a `jsdom` user agent - i.e. a
+ * **posix client**. That is the half that was broken: `toUriPath("C:/work/cadre")` threw
+ * `path must be absolute`, the workbench never booted, and every session on a Windows machine was
+ * unopenable from Linux or macOS. `withPlatform` then re-runs the same assertions with each
+ * platform forced, because "the answer does not depend on the reader" is the actual claim.
+ */
+describe("path rules come from the machine, not from the client", () => {
+  function withPlatform(platform: string, fn: () => void): void {
+    const original = Object.getOwnPropertyDescriptor(globalThis.navigator, "platform");
+    Object.defineProperty(globalThis.navigator, "platform", { value: platform, configurable: true });
+    try {
+      fn();
+    } finally {
+      if (original) Object.defineProperty(globalThis.navigator, "platform", original);
+      else Reflect.deleteProperty(globalThis.navigator as unknown as object, "platform");
+    }
+  }
+
+  const platforms = ["Win32", "Linux x86_64", "MacIntel"];
+
+  it("a client of any platform addresses a Windows machine's path", () => {
+    for (const platform of platforms) {
+      withPlatform(platform, () => {
+        expect(toUriPath("C:/work/cadre", { windows: true })).toBe("/c:/work/cadre");
+        expect(toCadreUri("m-1", "C:/work/cadre", { windows: true }).toString())
+          .toBe("cadre://m-1/c%3A/work/cadre");
+        expect(fromUriPath("/c:/work/cadre", { windows: true })).toBe("C:/work/cadre");
+      });
+    }
+  });
+
+  it("a client of any platform addresses a posix machine's path", () => {
+    for (const platform of platforms) {
+      withPlatform(platform, () => {
+        expect(toUriPath("/home/me/proj", { windows: false })).toBe("/home/me/proj");
+        // `/c:` is an ordinary directory on a machine that said it is posix, so its case survives
+        // - a Windows client used to upper-case it into a drive letter.
+        expect(fromUriPath("/c:/data", { windows: false })).toBe("/c:/data");
+      });
+    }
+  });
+
+  /**
+   * The machine that has not said - an older daemon, or a row that has not arrived yet.
+   *
+   * The rule is stated rather than accidental: the *path* decides, because a drive letter is
+   * evidence a POSIX absolute path cannot carry. What it must never be is the reader's platform,
+   * which is why the same expectations are run under all three.
+   */
+  it("falls back to the path's own shape, not to the client's platform", () => {
+    for (const platform of platforms) {
+      withPlatform(platform, () => {
+        expect(toUriPath("C:/work/cadre")).toBe("/c:/work/cadre");
+        expect(toUriPath("/home/me/proj")).toBe("/home/me/proj");
+        expect(fromUriPath("/c:/work/cadre")).toBe("C:/work/cadre");
+        expect(fromUriPath("/home/me/proj")).toBe("/home/me/proj");
+        expect(toCadreUri("m-1", "C:/work/cadre").toString()).toBe("cadre://m-1/c%3A/work/cadre");
+      });
+    }
+  });
+
+  /**
+   * Routing, not just conversion: a posix client reads a file on a Windows machine.
+   *
+   * The provider is constructed with `windows: false` - the capability bit a Linux client would
+   * really have - while the machine says otherwise, which is exactly the mixed fleet #33 describes.
+   */
+  it("reads a Windows machine's file from a client whose own rules are posix", async () => {
+    const fs = new FakeFs([WIN_ROOT], { [`${WIN_ROOT}/a.ts`]: "let a = 1;\n" });
+    const registry = new MachineFileSystemRegistry();
+    registry.register("m-win", { fs, roots: [WIN_ROOT], windows: true });
+    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+
+    const resource = toCadreUri("m-win", `${WIN_ROOT}/a.ts`, { windows: true });
+    expect(new TextDecoder().decode(await provider.readFile(resource))).toBe("let a = 1;\n");
+    // And the machine's folding is the machine's: a differently-cased path is inside the root, so
+    // it reaches the seam (which then answers for the file itself) rather than being refused at the
+    // boundary the way a posix machine's would be.
+    expect(await codeFrom(provider.stat(toCadreUri("m-win", "C:/WORK/cadre/a.ts", { windows: true }))))
+      .toBe(FileSystemProviderErrorCode.FileNotFound);
+  });
+
+  /**
+   * The lossy corner of the URI form, read from the roots instead of from the resource.
+   *
+   * `toUriPath` spells the Windows path `C:/work` as `/c:/work` - which is also exactly how a POSIX
+   * machine's top-level directory named `c:` is spelled. So a provider that inferred from the
+   * *resource* would call both "windows", convert this machine's `/c:/repo/a.ts` to `C:/repo/a.ts`,
+   * and match it against no root at all: every file under that root refused. The machine's own
+   * roots are in filesystem form - the form registration inferred from - so reading them keeps the
+   * two ends of the round trip agreeing.
+   */
+  it("reads an unadvertised machine's rules from its roots, not from the ambiguous URI", async () => {
+    const fs = new FakeFs(["/c:/repo"], { "/c:/repo/a.ts": "posix\n" });
+    const registry = new MachineFileSystemRegistry();
+    // No `windows` on the machine: an older daemon, or a row that has not arrived.
+    registry.register("m-quiet", { fs, roots: ["/c:/repo"] });
+    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+
+    const resource = toCadreUri("m-quiet", "/c:/repo/a.ts", { windows: false });
+    expect(new TextDecoder().decode(await provider.readFile(resource))).toBe("posix\n");
+  });
+
+  /**
+   * The other direction, and the reason it is not merely cosmetic.
+   *
+   * A Windows client must not fold a posix machine's paths: folding would let `/srv/Root/secret`
+   * pass a root check for `/srv/root`, which is a boundary failure rather than a display one.
+   */
+  it("refuses a case-folded escape on a posix machine even from a Windows client", async () => {
+    const fs = new FakeFs(["/srv/root"], { "/srv/Root/secret": "s" });
+    const registry = new MachineFileSystemRegistry();
+    registry.register("m-posix", { fs, roots: ["/srv/root"], windows: false });
+    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: true });
+
+    expect(await codeFrom(provider.stat(toCadreUri("m-posix", "/srv/Root/secret", { windows: false }))))
+      .toBe(FileSystemProviderErrorCode.NoPermissions);
+  });
+});
+
 describe("MachineFileSystemRegistry", () => {
   it("resolves case-insensitively and refuses colliding ids", () => {
     const registry = new MachineFileSystemRegistry();
@@ -776,6 +899,28 @@ describe("toProviderError", () => {
     expect(codeOf(toProviderError(new Error("os error 183"), { windows: true }))).toBe(
       FileSystemProviderErrorCode.FileExists,
     );
+  });
+
+  /**
+   * A caller that does not know the machine trusts only the numbers that agree on both platforms.
+   *
+   * The rejected alternatives are instructive. Falling back to `navigator.platform` is the reader's
+   * OS answering a question about the writer's - the #33 assumption. Taking the *union* of the two
+   * tables looks safe (no number appears in two rules) but is not: the columns list the numbers we
+   * recognise, not the ones that exist, so POSIX 5 (EIO) would come back as Win32 ACCESS_DENIED.
+   */
+  it("reads an os error only where both platforms agree, when nobody said which machine it is", () => {
+    // 2 is "not found" on both, so it is answerable with no platform at all.
+    expect(codeOf(toProviderError(new Error("os error 2")))).toBe(FileSystemProviderErrorCode.FileNotFound);
+    // 5, 17 and 183 each mean different things per platform: unknown, not a confident wrong answer.
+    expect(codeOf(toProviderError(new Error("os error 5")))).toBe(FileSystemProviderErrorCode.Unknown);
+    expect(codeOf(toProviderError(new Error("os error 17")))).toBe(FileSystemProviderErrorCode.Unknown);
+    expect(codeOf(toProviderError(new Error("os error 183")))).toBe(FileSystemProviderErrorCode.Unknown);
+    // ...and the wording, which is what these messages usually carry, still resolves either way.
+    expect(codeOf(toProviderError(new Error("Access is denied. (os error 5)"))))
+      .toBe(FileSystemProviderErrorCode.NoPermissions);
+    expect(codeOf(toProviderError(new Error("Permission denied (os error 13)"))))
+      .toBe(FileSystemProviderErrorCode.NoPermissions);
   });
 
   it("passes an already-translated provider error through unchanged", () => {

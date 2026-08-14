@@ -105,6 +105,23 @@ describe("relay schemas", () => {
     expect(MachineInfo.safeParse({ ...base, capabilities: [], adapters: [{ vendor: "claude" }] }).success).toBe(false);
   });
 
+  /**
+   * The field a client needs before it can address one file on a machine (#33).
+   *
+   * Absent is the case that matters: it has to survive parsing and stay `undefined`, because a
+   * reader that resolved the silence to its own platform is the defect this field ends — a Linux
+   * client deciding a Windows machine's `C:/work` is not an absolute path.
+   */
+  it("carries a machine's path rules, absently for a daemon that predates them", () => {
+    const base = { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: "2026-06-10T12:00:00.000+00:00" };
+    expect(MachineInfo.parse({ ...base }).pathStyle).toBeUndefined();
+    expect(MachineInfo.parse({ ...base, pathStyle: "windows" }).pathStyle).toBe("windows");
+    expect(MachineInfo.parse({ ...base, pathStyle: "posix" }).pathStyle).toBe("posix");
+    // A style added later must not take the machine's whole row down with it on an older client.
+    expect(MachineInfo.parse({ ...base, pathStyle: "vms" }).pathStyle).toBeUndefined();
+    expect(MachineInfo.safeParse({ ...base, pathStyle: "vms" }).success).toBe(true);
+  });
+
   it("accepts uplink messages", () => {
     const hello = {
       type: "uplink.hello",
@@ -124,6 +141,9 @@ describe("relay schemas", () => {
     const modal = { ...hello, capabilities: ["claude"], adapters: [{ vendor: "claude", mode: "pty" }] };
     expect(UplinkHello.parse(modal)).toEqual(modal);
     expect(UplinkHello.parse(capableHello).adapters).toBeUndefined();
+    // The path rules ride the same hello, so the relay has them to copy onto `MachineInfo`.
+    expect(UplinkHello.parse({ ...hello, pathStyle: "windows" }).pathStyle).toBe("windows");
+    expect(UplinkHello.parse(hello).pathStyle).toBeUndefined();
   });
 
   it("carries an optional writer lease on uplink.hello (F1)", () => {

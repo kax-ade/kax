@@ -28,6 +28,8 @@
 import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/common/lifecycle";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
+import { usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+
 import type { FileSystem } from "../fs/types.js";
 import { normalize } from "../fs/sandbox.js";
 import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
@@ -116,6 +118,36 @@ export function setWorkbenchFileSystems(factory: MachineFileSystemFactory): void
 }
 
 /**
+ * How a machine spells its paths, from the roster the store holds (`MachineInfo.pathStyle`).
+ *
+ * Injected like the filesystem factory and for the same reason - this module never imports the
+ * store - but kept **separate** from it, because the two answer for different sets: a machine can
+ * have a filesystem here before its roster row has arrived, and a roster row exists for machines
+ * whose files nobody has opened. Folding them into one factory would make a missing row look like
+ * a missing filesystem, which the Explorer renders as an absent tree.
+ *
+ * Read on every operation rather than captured, so a row that arrives after the first read (the
+ * local daemon's `daemon.info.result` lands after `connectLocal` seeds the roster) is picked up
+ * without re-registering anything.
+ *
+ * `undefined` means the machine has not said - not "posix". Every consumer resolves that through
+ * `usesWindowsPaths`, which reads the path rather than this client's platform (#33).
+ */
+export type MachinePathStyleFactory = (machineId: string) => PathStyle | undefined;
+
+let pathStyleFor: MachinePathStyleFactory = () => undefined;
+
+/** Install the path-style lookup. Called once at boot by `main.tsx`, and per scenario. */
+export function setWorkbenchPathStyles(factory: MachinePathStyleFactory): void {
+  pathStyleFor = factory;
+}
+
+/** Windows path rules for this machine's path? The machine's answer, else the path's own shape. */
+function machineWindows(machineId: string, path: string): boolean {
+  return usesWindowsPaths(pathStyleFor(machineId), path);
+}
+
+/**
  * One machine's filesystem plus the roots the Explorer may address on it.
  *
  * The roots are *not* a sandbox - the daemon's are, and they are the ones that decide (§2.3).
@@ -153,7 +185,7 @@ export async function registerWorkspaceRoot(machineId: string, root: string): Pr
   const machine = machineFor(machineId);
   if (!machine) return undefined;
   machine.roots.add(key);
-  return toCadreUri(machineId, root).toString();
+  return toCadreUri(machineId, root, { windows: machineWindows(machineId, key) }).toString();
 }
 
 /** Test seam: forget every registered machine and root, as a fresh page would. */
@@ -165,15 +197,29 @@ export function resetWorkbenchFileSystems(): void {
 export function registeredRoots(): string[] {
   const out: string[] = [];
   for (const [machineId, machine] of machines) {
-    for (const root of machine.roots) out.push(toCadreUri(machineId, root).toString());
+    for (const root of machine.roots) {
+      out.push(toCadreUri(machineId, root, { windows: machineWindows(machineId, root) }).toString());
+    }
   }
   return out;
 }
 
-/** The provider's view of a machine: its filesystem and the roots it may address. */
-function resolveMachine(machineId: string): { fs: FileSystem; roots: string[] } | undefined {
+/**
+ * The provider's view of a machine: its filesystem, the roots it may address, and how it spells
+ * them. The style is resolved per call rather than stored on the entry, because a roster row can
+ * arrive after the machine's filesystem was first registered.
+ */
+function resolveMachine(machineId: string): { fs: FileSystem; roots: string[]; windows?: boolean } | undefined {
   const machine = machines.get(machineId.toLowerCase());
-  return machine ? { fs: machine.fs, roots: [...machine.roots] } : undefined;
+  if (!machine) return undefined;
+  const style = pathStyleFor(machineId);
+  return {
+    fs: machine.fs,
+    roots: [...machine.roots],
+    // Left absent when the machine has not said, so the provider infers from the resource rather
+    // than being handed this client's platform as if it were an answer.
+    ...(style === undefined ? {} : { windows: style === "windows" }),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +300,7 @@ async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
     const path = normalize(root.path);
     if (!path) continue;
     if (!(await registerWorkspaceRoot(root.machineId, path))) continue;
-    const uri = toCadreUri(root.machineId, path);
+    const uri = toCadreUri(root.machineId, path, { windows: machineWindows(root.machineId, path) });
     // The final say on identity is the URI string, not the spec: that is what
     // VS Code compares folders by, and it lower-cases the authority.
     const key = uri.toString();
@@ -445,7 +491,8 @@ export async function revealInExplorer(machineId: string, path: string): Promise
     const explorer = (await getService(IExplorerService)) as unknown as {
       select(resource: URI, reveal?: boolean | string): Promise<void>;
     };
-    await explorer.select(toCadreUri(machineId, normalize(path)), true);
+    const target = normalize(path);
+    await explorer.select(toCadreUri(machineId, target, { windows: machineWindows(machineId, target) }), true);
   } catch (err) {
     // A reveal is an affordance, not an operation: failing it must not break
     // opening the session that asked for it.
@@ -837,7 +884,10 @@ export async function openFileEditor(machineId: string, path: string): Promise<v
   await workbenchReady();
   const { getService, IEditorService } = await import("@codingame/monaco-vscode-api");
   const editorService = await getService(IEditorService);
-  await editorService.openEditor({ resource: toCadreUri(machineId, path), options: { pinned: true } });
+  await editorService.openEditor({
+    resource: toCadreUri(machineId, path, { windows: machineWindows(machineId, path) }),
+    options: { pinned: true },
+  });
 }
 
 /**

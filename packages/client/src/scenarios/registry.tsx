@@ -14,7 +14,9 @@ import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, RelayUser, SessionState } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
-import { resetWorkbenchFileSystems, setWorkbenchFileSystems, syncWorkspaceRoots } from "../workbench/services.js";
+import {
+  resetWorkbenchFileSystems, setWorkbenchFileSystems, setWorkbenchPathStyles, syncWorkspaceRoots,
+} from "../workbench/services.js";
 import { isWorkbenchStarted } from "../workbench/host.js";
 import { applyWorkbenchTheme, watchWorkbenchTheme } from "../workbench/theme.js";
 import type { Platform } from "../platform/types.js";
@@ -22,7 +24,7 @@ import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
 import { buildChatListModel } from "../components/session-list.js";
-import { detectWindows } from "../workbench/fsProvider.js";
+import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
 import { WorktreeDiscardConfirm } from "../workbench/WorktreeDiscardConfirm.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
@@ -280,10 +282,16 @@ const App = lazy(async () => {
 });
 
 
+/**
+ * The relay-mode roster. All three are Windows machines, which is what their fixtures' `C:/work`
+ * and `D:/work` paths have always meant - it is only now *said* rather than left for the client to
+ * guess from the OS it is rendering on (#33). A scenario page opened from Linux therefore renders
+ * these machines' trees exactly as one opened from Windows does.
+ */
 const MACHINES = [
-  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"]),
-  machine("machine-laptop", "Travel Laptop", true, ["codex"]),
-  machine("machine-lab", "Offline Lab Box", false, ["claude"]),
+  machine("machine-studio", "Studio Workstation", true, ["claude", "codex"], "windows"),
+  machine("machine-laptop", "Travel Laptop", true, ["codex"], "windows"),
+  machine("machine-lab", "Offline Lab Box", false, ["claude"], "windows"),
 ];
 
 /** A project on the one machine a local context has - `machineId` matches `LOCAL_MACHINE`. */
@@ -319,7 +327,16 @@ const LOCAL_WORKTREE: WorktreeInfo = {
   lastActivityAt: "2026-06-15T09:00:00.000Z",
 };
 
-/** Local mode with no relay account: one daemon, one synthesized machine, one project. */
+/**
+ * Local mode with no relay account: one daemon, one synthesized machine, one project.
+ *
+ * The machine row is {@link LOCAL_MACHINE} **unadorned**, and that is the interesting half: it is
+ * the client-side literal `connectLocal` seeds, so it claims no path style until the daemon's
+ * `daemon.info.result` upgrades it - and an older daemon never does. This scenario therefore holds
+ * the workbench to the stated fallback: `C:/work/cadre` is opened by reading the path, not by
+ * reading the OS the page is rendered on (#33). The relay-mode roster covers the other half, where
+ * the machine did say.
+ */
 function seedLocalMode(store: StoreApi<SessionState>): void {
   seedMachines(store, [LOCAL_MACHINE]);
   store.getState().setTransportMode({ mode: "direct" });
@@ -381,6 +398,7 @@ function publishWorktreeRoots(store: StoreApi<SessionState>): void {
     worktreeRootEntries({
       projects: scenarioScope(store.getState()).projects,
       worktrees: store.getState().worktrees,
+      pathStyles: pathStylesOf(store.getState().machines),
     }),
   );
 }
@@ -392,14 +410,15 @@ function publishWorktreeRoots(store: StoreApi<SessionState>): void {
  */
 function publishScenarioFileDecorations(store: StoreApi<SessionState>): void {
   const state = store.getState();
+  const pathStyles = pathStylesOf(state.machines);
   setFileDecorations(
     worktreeFileDecorations({
       projects: scenarioScope(state).projects,
       worktrees: state.worktrees,
       worktreeFiles: state.worktreeFiles,
-      windows: detectWindows(),
+      pathStyles,
     }),
-    detectWindows(),
+    pathStyles,
   );
 }
 
@@ -432,7 +451,7 @@ export function scenarioWorkspaceSource(): {
     worktrees: state?.worktrees ?? new Map(),
     sessions: scope.sessions,
     machineNames: new Map([...(state?.machines ?? [])].map(([id, machine]) => [id, machine.name])),
-    windows: detectWindows(),
+    pathStyles: pathStylesOf(state?.machines),
   });
   // Scenarios have no daemon to name the local machine, so the active session's
   // machine stands in for it - that is the machine whose files a scenario can
@@ -475,6 +494,14 @@ function installMemoryFileSystem(
   const fs = memoryFileSystem(files, binary);
   resetWorkbenchFileSystems();
   setWorkbenchFileSystems(() => fs);
+  /**
+   * The same lookup the app installs, over the scenario's own roster.
+   *
+   * Without it the scenario page would be the one client in the repo still deciding path rules
+   * some other way, and the e2e suite - which runs on whatever OS CI is on - would be evidence
+   * about the runner rather than about the machines the fixtures describe (#33).
+   */
+  setWorkbenchPathStyles((machineId) => pathStylesOf(activeScenarioStore?.getState().machines)(machineId));
 }
 
 /** The fixture PNG as bytes. Shared with `markdown-document`, which paints the same swatch. */

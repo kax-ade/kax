@@ -1,5 +1,6 @@
 import type {
   MachineInfo,
+  PathStyle,
   PresenceViewer,
   SessionEventMsg,
   SessionSummary,
@@ -96,6 +97,13 @@ export function machine(
   name: string,
   online: boolean,
   capabilities: Vendor[],
+  /**
+   * How this machine spells its paths. Stated by the fixtures rather than defaulted, because the
+   * fixtures' `C:/work/cadre` is a claim about the *machine*, and leaving it to be inferred is what
+   * made the whole workbench suite a statement about the OS the browser happened to be on (#33).
+   * Omit it to fixture the machine that has not said - a daemon older than the field.
+   */
+  pathStyle?: PathStyle,
 ): MachineInfo {
   return {
     machineId: id,
@@ -103,6 +111,7 @@ export function machine(
     online,
     lastSeenAt: FIXED_NOW,
     capabilities,
+    ...(pathStyle === undefined ? {} : { pathStyle }),
   };
 }
 

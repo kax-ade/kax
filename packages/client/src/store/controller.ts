@@ -1182,6 +1182,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
           ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),
+          // Spread for the same reason `adapters` is, and with the same meaning: until this result
+          // lands the local row says nothing about its path rules, and the workbench reads them off
+          // the paths themselves rather than off the OS the window is drawn on (#33).
+          ...(event.pathStyle === undefined ? {} : { pathStyle: event.pathStyle }),
         }], "local");
       }
     }

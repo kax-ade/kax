@@ -131,32 +131,31 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-  # Windows, not ubuntu, and this is a finding rather than a preference.
+  # ubuntu, and that is now a statement about the product rather than about the
+  # runner.
   #
-  # The first run of this workflow put the suite on ubuntu-latest: 115 passed,
-  # 88 failed, and every one of the 88 died the same way -
+  # This job ran on windows-latest for exactly one reason. The first run of the
+  # workflow put it on ubuntu-latest: 115 passed, 88 failed, and every one of the
+  # 88 died the same way -
   #
   #   [cadre] the scenario page could not start the workbench
   #   Error: path must be absolute: C:/work/cadre
   #
-  # - thrown by `toUriPath` in src/workbench/fsProvider.ts. That function picks
-  # posix or Windows path rules from `detectWindows()`, which reads
-  # `navigator.platform`: the OS running the *UI*. The paths it converts come
-  # from the daemon, i.e. the OS running the *session*. Under Chromium on Linux
-  # the scenario fixtures' `C:/work/cadre` takes the posix branch, has no
-  # leading "/", and throws, so the workbench never boots and everything
-  # downstream times out.
+  # - thrown by `toUriPath` in src/workbench/fsProvider.ts, which picked posix or
+  # Windows path rules from `navigator.platform`: the OS running the *UI*, while
+  # the paths it converts come from a daemon, i.e. the OS running the *session*.
+  # A Linux or macOS client could not open any session on a Windows machine.
   #
-  # That is a real product defect, not a fixture quirk - a Linux or macOS
-  # client attached to a Windows machine hits it for every session - and it is
-  # tracked in #33. It cannot be fixed here: the protocol has no field for a
-  # machine's path flavour, so there is nothing yet to thread through. Nothing
-  # is skipped or retried to get this green; the full 205 tests run, on the
-  # platform whose semantics the fixtures encode. Move this back to
-  # ubuntu-latest when #33 lands.
+  # #33 fixed that at the source: a machine states its own path rules on the wire
+  # (`MachineInfo.pathStyle`), the client reads them per session, and a machine
+  # that has not said is answered from the path's own shape - never from the
+  # platform the browser is on. The scenario fixtures now *declare* the Windows
+  # machines their `C:/work/cadre` paths always implied, so this suite says the
+  # same thing on either runner. Running it on Linux is what keeps that true:
+  # were the client to start consulting its own OS again, this job goes red.
   e2e:
     name: client e2e (playwright)
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       # Pin where Playwright unpacks Chromium so the cache path is one literal
@@ -202,11 +201,12 @@ jobs:
           path: .playwright-browsers
           key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
 
-      # No `--with-deps`: that flag exists to apt-install shared libraries on
-      # Linux and does nothing for a Windows runner. A cache hit makes this a
-      # no-op; a miss downloads Chromium into the pinned path above.
+      # `--with-deps` on Linux: the browser bundle is cached, but the apt
+      # libraries Chromium links against are part of the runner image and are
+      # not, so a cache hit still needs them present. The flag is a no-op when
+      # they already are, and the browser download itself is skipped on a hit.
       - name: Install Chromium
-        run: pnpm --filter @cadre/client exec playwright install chromium
+        run: pnpm --filter @cadre/client exec playwright install --with-deps chromium
 
       # `reuseExistingServer` is off under CI (playwright.config.ts), so
       # Playwright starts its own vite on port 3100 and the worktree port
