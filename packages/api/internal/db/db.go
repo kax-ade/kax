@@ -423,27 +423,83 @@ func carriesCredential(token string) bool {
 // internal/config only accepts `postgres://` URLs, so a keyword/value DSN cannot arrive through
 // configuration -- but pgx composes and quotes connection text internally, and this costs one
 // scan of an error string. Belt and braces on the path whose whole job is not leaking a secret.
+//
+// # One forward pass, with an explicit offset
+//
+// The first version rewrote the string in place and searched the *rewritten* string from index
+// zero on every iteration, so a fragment carrying the same parameter twice
+// (`password=one password=two`) re-found and re-replaced the first match forever. The `next`
+// guard computed the right thing and the loop body ignored it, so it never fired. Any error
+// text containing a doubled parameter therefore hung its caller -- and the callers here are
+// startup and /health. Found in review; TestRedactErrorTerminatesOnRepeatedKeywordParameters
+// is the regression.
+//
+// Hence the shape below: the input is never mutated, the scan resumes from an offset that
+// **strictly increases** every iteration (the value may be empty, but the parameter name that
+// precedes it is not), and the output is built once. Termination is a property of the loop
+// rather than of the data.
+//
+// The parameter name must be spelled `name=` with no spaces around the `=`, which is what pgx
+// composes; libpq's tolerance of `password = x` is deliberately not matched, because widening
+// the match to a bare name would redact any prose containing the word.
 func scrubKeywordPasswords(fragment string) string {
 	lowered := strings.ToLower(fragment)
-	for _, param := range passwordParams {
-		for {
-			at := strings.Index(lowered, param)
-			if at < 0 {
-				break
+	var out strings.Builder
+	offset := 0
+	for offset < len(fragment) {
+		at, param := -1, ""
+		for _, candidate := range passwordParams {
+			found := strings.Index(lowered[offset:], candidate)
+			if found < 0 {
+				continue
 			}
-			end := at + len(param)
-			for end < len(fragment) && !isURLTerminator(fragment[end]) && fragment[end] != '&' {
-				end++
-			}
-			fragment = fragment[:at+len(param)] + redactPlaceholder + fragment[end:]
-			lowered = strings.ToLower(fragment)
-			// Continue past what was just written, so the placeholder is not rescanned.
-			if next := strings.Index(lowered[at+len(param):], param); next < 0 {
-				break
+			if at < 0 || offset+found < at {
+				at, param = offset+found, candidate
 			}
 		}
+		if at < 0 {
+			break
+		}
+		valueStart := at + len(param)
+		out.WriteString(fragment[offset:valueStart])
+		out.WriteString(redactPlaceholder)
+		offset = endOfKeywordValue(fragment, valueStart)
 	}
-	return fragment
+	if offset == 0 {
+		// Nothing matched; return the input rather than a copy of it.
+		return fragment
+	}
+	out.WriteString(fragment[offset:])
+	return out.String()
+}
+
+// endOfKeywordValue returns the index just past the value starting at `start`.
+//
+// The quoted case is the one that leaked. libpq spells a value containing spaces
+// `password='secret value'`, and the unquoted scan below stops at `'` because a quote
+// terminates a URL token -- so the placeholder was inserted *before* the opening quote and the
+// secret stayed in the message. A quoted value is therefore consumed whole, honouring libpq's
+// backslash escape so `password='a\'b'` does not end early.
+func endOfKeywordValue(fragment string, start int) int {
+	i := start
+	if i < len(fragment) && fragment[i] == '\'' {
+		for i++; i < len(fragment); i++ {
+			if fragment[i] == '\\' {
+				i++ // skip the escaped byte, whatever it is
+				continue
+			}
+			if fragment[i] == '\'' {
+				return i + 1
+			}
+		}
+		// Unterminated quote: everything after it is part of the value, so redact to the end
+		// rather than leaving a tail that may be the secret.
+		return len(fragment)
+	}
+	for i < len(fragment) && !isURLTerminator(fragment[i]) && fragment[i] != '&' {
+		i++
+	}
+	return i
 }
 
 func isSchemeByte(b byte) bool {
