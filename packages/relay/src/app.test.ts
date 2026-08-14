@@ -1,3 +1,4 @@
+import { SignJWT } from "jose";
 import nacl from "tweetnacl";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -189,6 +190,120 @@ describe("relay app", () => {
   it("rejects registry reads without a token", async () => {
     const res = await app.inject({ method: "GET", url: "/machines" });
     expect(res.statusCode).toBe(401);
+  });
+
+  /**
+   * Every other bearer test here sends a token minted by `/auth/verify`, which always carries a
+   * well-formed `kind`. So the routes were only ever asked "is this signed?" and never "is this the
+   * kind of principal I accept?" — deleting the `kind` guard in `checkToken` changed no test's
+   * result. These forge tokens with the relay's own secret and a hand-written claim set: the
+   * signature is genuine, only the shape is wrong.
+   *
+   * The two groups below are not equally load-bearing, and the split is deliberate:
+   *
+   * - `KIND_AGNOSTIC` routes read `readBearerPrincipal` and accept a principal of either kind, so
+   *   they hand a shapeless principal straight to the role resolver. These are the ones whose 401
+   *   *only* the `kind` guard produces — deleting it turns each into a 200.
+   * - `USER_ONLY` routes read `readUserPrincipal`, which fails closed on an absent `kind` by itself
+   *   (`undefined !== "user"`). Their 401 is still correct to assert, but it survives deletion of
+   *   the guard, so it is not evidence about it. Listing them separately keeps the strong
+   *   assertions from being diluted by the weak ones.
+   */
+  describe("bearer tokens with a confused kind claim", () => {
+    async function forge(claims: Record<string, unknown>, subject: string): Promise<string> {
+      return await new SignJWT(claims)
+        .setProtectedHeader({ alg: "HS256" })
+        .setSubject(subject)
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(SECRET);
+    }
+
+    /** Something real to leak: the admin owns a machine with a session, so a 200 is not an empty list. */
+    async function realTargets(): Promise<{ adminToken: string; adminId: string; machineId: string }> {
+      const adminToken = await authenticate(app, adminKp);
+      const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+      const machine = await store.createMachine("pk-shape", "shape-box", admin.id);
+      await store.upsertSession({
+        sessionId: "s-shape", machineId: machine.id, state: "alive" as const, status: "running",
+        encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+      });
+      return { adminToken, adminId: admin.id, machineId: machine.id };
+    }
+
+    const KIND_AGNOSTIC = (machineId: string) => [
+      "/machines",
+      `/machines/${machineId}/sessions`,
+      "/users",
+      "/ice-servers",
+    ];
+    const USER_ONLY = ["/workspaces"];
+
+    it("serves a forged-but-well-formed user token, so the refusals below are the kind guard", async () => {
+      const { machineId, adminId } = await realTargets();
+      const wellFormed = await forge({ kind: "user" }, adminId);
+      for (const url of [...KIND_AGNOSTIC(machineId), ...USER_ONLY]) {
+        const res = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${wellFormed}` } });
+        expect(res.statusCode, url).toBe(200);
+      }
+      const machines = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${wellFormed}` } });
+      expect(machines.json()).toEqual([expect.objectContaining({ machineId })]);
+    });
+
+    it("refuses a correctly signed token with no kind claim on every bearer route", async () => {
+      const { machineId, adminId } = await realTargets();
+      const noKind = await forge({}, adminId);
+      for (const url of [...KIND_AGNOSTIC(machineId), ...USER_ONLY]) {
+        const res = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${noKind}` } });
+        expect(res.statusCode, url).toBe(401);
+        expect(res.json(), url).toEqual({ error: "unauthorized" });
+      }
+    });
+
+    it("refuses correctly signed tokens whose kind claim is null or unrecognised", async () => {
+      const { machineId, adminId } = await realTargets();
+      for (const claims of [{ kind: null }, { kind: "admin" }, { kind: "root" }, { kind: 1 }, { kind: ["user"] }]) {
+        const token = await forge(claims, adminId);
+        for (const url of [...KIND_AGNOSTIC(machineId), ...USER_ONLY]) {
+          const res = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
+          expect(res.statusCode, `${url} with kind=${JSON.stringify(claims.kind)}`).toBe(401);
+        }
+      }
+    });
+
+    it("refuses a kind-less token minted for a machine subject", async () => {
+      // The *other* direction of the same confusion: with no `kind`, the
+      // `principal.kind === "machine"` self-service branches stop matching and the machine id is
+      // resolved as if it were a user id.
+      //
+      // `/machines` is the assertion that pins the guard here, and it is the surprising one: a
+      // machine id resolves to no role, so the role-filtered branch answers `200 []` rather than
+      // refusing. "An empty list instead of a 401" is a silent authentication bypass — the caller
+      // is admitted, and only the emptiness of the workspace hides it. The two `:id`-scoped routes
+      // below answer 401 either way (a machine id is nobody's user id, so the ladder finds
+      // nothing); they are kept as boundary assertions, not as evidence about the guard.
+      const { machineId } = await realTargets();
+      for (const claims of [{}, { kind: null }, { kind: "Machine" }]) {
+        const token = await forge(claims, machineId);
+        const label = JSON.stringify(claims);
+        for (const url of ["/machines", `/machines/${machineId}/sessions`, `/machines/${machineId}/owner`]) {
+          const res = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
+          expect(res.statusCode, `${url} with ${label}`).toBe(401);
+        }
+      }
+
+      // Control: the same forging with `kind: "machine"` is served its own machine and sessions.
+      const wellFormed = await forge({ kind: "machine" }, machineId);
+      const ok = await app.inject({
+        method: "GET", url: `/machines/${machineId}/sessions`,
+        headers: { authorization: `Bearer ${wellFormed}` },
+      });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json()).toEqual([expect.objectContaining({ sessionId: "s-shape" })]);
+      const self = await app.inject({ method: "GET", url: "/machines", headers: { authorization: `Bearer ${wellFormed}` } });
+      expect(self.statusCode).toBe(200);
+      expect(self.json()).toEqual([expect.objectContaining({ machineId })]);
+    });
   });
 
   /**

@@ -1,3 +1,4 @@
+import { SignJWT } from "jose";
 import nacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
 import { RelayAuth } from "./auth.js";
@@ -23,6 +24,20 @@ function flipSignatureBit(token: string): string {
   const bytes = Buffer.from(signature, "base64url");
   bytes[0] ^= 0b1;
   return `${header}.${payload}.${bytes.toString("base64url")}`;
+}
+
+/**
+ * Sign a token with the relay's own secret but an arbitrary claim set.
+ *
+ * `issueToken` always writes a well-formed `kind`, so no test built on it can reach the
+ * `kind` guard in `checkToken` — which is why deleting that guard survived the whole suite.
+ * These tokens are cryptographically indistinguishable from real ones; only their shape
+ * differs, so a `null` here is the guard talking and not a signature failure.
+ */
+async function forge(claims: Record<string, unknown>, subject: string | null = "u-1"): Promise<string> {
+  let jwt = new SignJWT(claims).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime("1h");
+  if (subject !== null) jwt = jwt.setSubject(subject);
+  return await jwt.sign(SECRET);
 }
 
 describe("RelayAuth", () => {
@@ -61,6 +76,46 @@ describe("RelayAuth", () => {
     const auth = new RelayAuth(SECRET, 0);
     const token = await auth.issueToken({ kind: "machine", id: "m-1" });
     expect(await auth.checkToken(token)).toBeNull();
+  });
+
+  describe("token shape confusion", () => {
+    it("accepts a forged-but-well-formed token, so the rejections below are the kind guard", async () => {
+      const auth = new RelayAuth(SECRET);
+      expect(await auth.checkToken(await forge({ kind: "user" }, "u-7"))).toEqual({ kind: "user", id: "u-7" });
+      expect(await auth.checkToken(await forge({ kind: "machine" }, "m-7"))).toEqual({ kind: "machine", id: "m-7" });
+    });
+
+    it("rejects a token with no kind claim at all", async () => {
+      const auth = new RelayAuth(SECRET);
+      expect(await auth.checkToken(await forge({}))).toBeNull();
+    });
+
+    it("rejects a token whose kind claim is null", async () => {
+      const auth = new RelayAuth(SECRET);
+      expect(await auth.checkToken(await forge({ kind: null }))).toBeNull();
+    });
+
+    it("rejects tokens carrying an unrecognised kind", async () => {
+      const auth = new RelayAuth(SECRET);
+      // "admin"/"root" are the interesting ones: a caller who can pick the claim would pick a
+      // privileged-sounding value. "User"/"USER" guard against a case-insensitive comparison.
+      for (const kind of ["admin", "root", "relay", "", "User", "USER", "user "]) {
+        expect(await auth.checkToken(await forge({ kind }))).toBeNull();
+      }
+    });
+
+    it("rejects tokens whose kind claim is not a string", async () => {
+      const auth = new RelayAuth(SECRET);
+      for (const kind of [1, 0, true, false, ["user"], { kind: "user" }]) {
+        expect(await auth.checkToken(await forge({ kind }))).toBeNull();
+      }
+    });
+
+    it("rejects a token with a valid kind but no subject", async () => {
+      const auth = new RelayAuth(SECRET);
+      expect(await auth.checkToken(await forge({ kind: "user" }, null))).toBeNull();
+      expect(await auth.checkToken(await forge({ kind: "user", sub: 42 }, null))).toBeNull();
+    });
   });
 
   it("prunes expired challenges on create", () => {

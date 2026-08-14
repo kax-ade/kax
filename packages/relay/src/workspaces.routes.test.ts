@@ -454,6 +454,188 @@ describe("workspace routes", () => {
     expect(await deps.store.findWorkspaceMember(workspaceId, attacker.userId)).toBeNull();
   });
 
+  /**
+   * The suite tested the role lattice exhaustively in `effective-role.test.ts` and authentication
+   * exhaustively here, but almost never the wiring between them: nearly every mutating request in
+   * this file is made *as the owner*, so the guard is satisfied and its strictness is unobserved.
+   * Weakening `canManage` to `canRead` on `POST /workspaces/:id/members` changed no test's result.
+   *
+   * Each case below therefore runs the same request three ways — owner (allowed), member and viewer
+   * (refused). All three are load-bearing: a `member` refusal pins both `canManage`→`canWrite` and
+   * `canManage`→`canRead`, a `viewer` refusal pins only the latter but is the role a share/invite
+   * hands out most freely, and the owner control is what distinguishes "the guard holds" from "the
+   * route is broken for everyone". These routes answer a uniform 401 rather than 403 — see
+   * `sendUnauthorized` — so a caller cannot tell "not yours" from "does not exist"; that is the
+   * status asserted.
+   */
+  describe("manage-guarded workspace routes refuse callers below admin", () => {
+    async function tiered(app: FastifyInstance) {
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const viewer = await loggedIn(app, "viewer@test.co", "Viewer");
+      const target = await loggedIn(app, "target@test.co", "Target");
+      const outsider = await loggedIn(app, "outsider@test.co", "Outsider");
+      const workspaceId = await createWorkspace(app, owner.token);
+      for (const [who, role] of [[member, "member"], [viewer, "viewer"], [target, "member"]] as const) {
+        const add = await app.inject({
+          method: "POST",
+          url: `/workspaces/${workspaceId}/members`,
+          headers: { authorization: `Bearer ${owner.token}` },
+          payload: { userId: who.userId, role },
+        });
+        expect(add.statusCode).toBe(200);
+      }
+      return { owner, member, viewer, target, outsider, workspaceId };
+    }
+
+    it("POST /workspaces/:id/members", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, outsider, workspaceId } = await tiered(app);
+      const add = (token: string, userId: string, role = "member") => app.inject({
+        method: "POST",
+        url: `/workspaces/${workspaceId}/members`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { userId, role },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await add(caller.token, outsider.userId)).statusCode).toBe(401);
+        // ...and the same route is how a non-manager would promote *themselves*, which is the
+        // reason the guard is `canManage` and not `canWrite`.
+        expect((await add(caller.token, caller.userId, "admin")).statusCode).toBe(401);
+      }
+      expect(await deps.store.findWorkspaceMember(workspaceId, outsider.userId)).toBeNull();
+      expect((await deps.store.findWorkspaceMember(workspaceId, member.userId))?.role).toBe("member");
+      expect((await deps.store.findWorkspaceMember(workspaceId, viewer.userId))?.role).toBe("viewer");
+
+      // The control asserts the *effect*, not the status: a route that answered 200 and wrote
+      // nothing would satisfy a status-only check while the deny assertions above still passed.
+      expect((await add(owner.token, outsider.userId)).statusCode).toBe(200);
+      expect((await deps.store.findWorkspaceMember(workspaceId, outsider.userId))?.role).toBe("member");
+    });
+
+    it("PATCH /workspaces/:id/members/:userId", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, target, workspaceId } = await tiered(app);
+      const patch = (token: string, userId: string, role = "admin") => app.inject({
+        method: "PATCH",
+        url: `/workspaces/${workspaceId}/members/${userId}`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { role },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await patch(caller.token, target.userId)).statusCode).toBe(401);
+        expect((await patch(caller.token, caller.userId)).statusCode).toBe(401);
+      }
+      expect((await deps.store.findWorkspaceMember(workspaceId, target.userId))?.role).toBe("member");
+      expect((await deps.store.findWorkspaceMember(workspaceId, member.userId))?.role).toBe("member");
+      expect((await deps.store.findWorkspaceMember(workspaceId, viewer.userId))?.role).toBe("viewer");
+
+      const allowed = await patch(owner.token, target.userId);
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.json()).toMatchObject({ userId: target.userId, role: "admin" });
+    });
+
+    it("DELETE /workspaces/:id/members/:userId", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, target, workspaceId } = await tiered(app);
+      const remove = (token: string, userId: string) => app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${userId}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await remove(caller.token, target.userId)).statusCode).toBe(401);
+      }
+      expect(await deps.store.findWorkspaceMember(workspaceId, target.userId)).not.toBeNull();
+
+      expect((await remove(owner.token, target.userId)).statusCode).toBe(200);
+      expect(await deps.store.findWorkspaceMember(workspaceId, target.userId)).toBeNull();
+    });
+
+    it("PATCH /workspaces/:id", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      const rename = (token: string, name: string) => app.inject({
+        method: "PATCH",
+        url: `/workspaces/${workspaceId}`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { name },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await rename(caller.token, "Denied")).statusCode).toBe(401);
+      }
+      expect((await deps.store.findWorkspace(workspaceId))?.name).toBe("Core");
+
+      expect((await rename(owner.token, "Renamed")).statusCode).toBe(200);
+      expect((await deps.store.findWorkspace(workspaceId))?.name).toBe("Renamed");
+    });
+
+    it("DELETE /workspaces/:id", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      const destroy = (token: string) => app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await destroy(caller.token)).statusCode).toBe(401);
+      }
+      expect(await deps.store.findWorkspace(workspaceId)).not.toBeNull();
+
+      expect((await destroy(owner.token)).statusCode).toBe(200);
+      expect(await deps.store.findWorkspace(workspaceId)).toBeNull();
+    });
+
+    it("POST /workspaces/:id/invites", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      const mint = (token: string, role: string) => app.inject({
+        method: "POST",
+        url: `/workspaces/${workspaceId}/invites`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { role },
+      });
+
+      for (const caller of [member, viewer]) {
+        // An invite is a bearer credential that grants workspace membership at a role the minter
+        // picks, so a non-manager minting one is a membership-granting escalation.
+        for (const role of ["admin", "viewer"]) {
+          const denied = await mint(caller.token, role);
+          expect(denied.statusCode).toBe(401);
+          // The body carries no `code`: a refusal that still minted the row and merely declined to
+          // return it would leave a usable credential behind, and the store exposes no way to
+          // enumerate invites, so the response is the only place that can be checked.
+          expect(denied.json()).toEqual({ error: "unauthorized" });
+        }
+      }
+
+      // The control redeems the invite, so a 200 with an unusable code cannot pass for success.
+      const minted = await mint(owner.token, "viewer");
+      expect(minted.statusCode).toBe(200);
+      const redeemer = await loggedIn(app, "redeemer@test.co", "Redeemer");
+      const consume = await app.inject({
+        method: "POST",
+        url: "/invites/workspace/consume",
+        headers: { authorization: `Bearer ${redeemer.token}` },
+        payload: { code: minted.json().code },
+      });
+      expect(consume.statusCode).toBe(200);
+      expect((await deps.store.findWorkspaceMember(workspaceId, redeemer.userId))?.role).toBe("viewer");
+    });
+  });
+
   it("does not rewrite an existing role when an invite is consumed", async () => {
     const app = await appFor(makeDeps());
     const owner = await loggedIn(app, "owner@test.co", "Owner");

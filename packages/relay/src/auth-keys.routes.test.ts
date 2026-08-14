@@ -137,6 +137,116 @@ describe("auth-key routes", () => {
     expect(denied.statusCode).toBe(401);
   });
 
+  /**
+   * `rejects non-manager auth-key creation` above uses a *viewer*, which pins `canManage`→`canRead`
+   * but not `canManage`→`canWrite`: a `member` is the tightest refusal, and `GET`/`DELETE` on the
+   * auth-key collection had no non-manager caller at all. An auth key is a bearer secret that
+   * enrolls a machine into the workspace at a role the minter picks, so listing them (names,
+   * lifetimes, remaining uses) and revoking them are manage-tier operations too — revocation in
+   * particular is a denial-of-service on every machine still enrolling with that key.
+   *
+   * Uniform 401, not 403, per `sendUnauthorized`.
+   */
+  describe("manage-guarded auth-key routes refuse callers below admin", () => {
+    async function tiered(app: FastifyInstance) {
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const viewer = await loggedIn(app, "viewer@test.co", "Viewer");
+      const workspaceId = await createWorkspace(app, owner.token);
+      for (const [who, role] of [[member, "member"], [viewer, "viewer"]] as const) {
+        const add = await app.inject({
+          method: "POST",
+          url: `/workspaces/${workspaceId}/members`,
+          headers: { authorization: `Bearer ${owner.token}` },
+          payload: { userId: who.userId, role },
+        });
+        expect(add.statusCode).toBe(200);
+      }
+      return { owner, member, viewer, workspaceId };
+    }
+
+    it("POST /workspaces/:id/auth-keys", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      const mint = (token: string, role: string) => app.inject({
+        method: "POST",
+        url: `/workspaces/${workspaceId}/auth-keys`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { name: "Denied", role, maxUses: 1 },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await mint(caller.token, "admin")).statusCode).toBe(401);
+        expect((await mint(caller.token, "member")).statusCode).toBe(401);
+      }
+      expect(await deps.store.listAuthKeys(workspaceId)).toEqual([]);
+
+      // The control enrolls with the key it got back, so a 200 carrying an inert token cannot pass
+      // for success while the deny assertions above stay green.
+      const minted = await mint(owner.token, "member");
+      expect(minted.statusCode).toBe(200);
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        payload: { authKey: minted.json().authKey, publicKey: "machine-pk-1", name: "dev-box" },
+      });
+      expect(enroll.statusCode).toBe(200);
+      expect(enroll.json()).toMatchObject({ workspaceId, role: "member" });
+    });
+
+    it("GET /workspaces/:id/auth-keys", async () => {
+      const app = await appFor(makeDeps());
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      await createAuthKey(app, owner.token, workspaceId, { role: "member", maxUses: 1 });
+
+      for (const caller of [member, viewer]) {
+        const denied = await app.inject({
+          method: "GET",
+          url: `/workspaces/${workspaceId}/auth-keys`,
+          headers: { authorization: `Bearer ${caller.token}` },
+        });
+        expect(denied.statusCode).toBe(401);
+        expect(denied.json()).toEqual({ error: "unauthorized" });
+      }
+
+      const allowed = await app.inject({
+        method: "GET",
+        url: `/workspaces/${workspaceId}/auth-keys`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.json()).toHaveLength(1);
+    });
+
+    it("DELETE /workspaces/:id/auth-keys/:keyId", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const { owner, member, viewer, workspaceId } = await tiered(app);
+      const key = await createAuthKey(app, owner.token, workspaceId, { role: "member", maxUses: 0 });
+      const revoke = (token: string) => app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/auth-keys/${key.info.id}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      for (const caller of [member, viewer]) {
+        expect((await revoke(caller.token)).statusCode).toBe(401);
+      }
+      expect((await deps.store.listAuthKeys(workspaceId))[0]?.revokedAt).toBeUndefined();
+      // The key still works, which is the property the refusal protects.
+      const enroll = await app.inject({
+        method: "POST",
+        url: "/enroll/machine",
+        payload: { authKey: key.authKey, publicKey: "machine-pk-1", name: "dev-box" },
+      });
+      expect(enroll.statusCode).toBe(200);
+
+      expect((await revoke(owner.token)).statusCode).toBe(200);
+      expect((await deps.store.listAuthKeys(workspaceId))[0]?.revokedAt).toEqual(expect.any(Number));
+    });
+  });
+
   it("refuses an auth key that would carry workspace ownership", async () => {
     // The CLI refuses `--role owner` too, but a client-side refusal is not a boundary: this route
     // is reachable with any workspace admin's bearer token, and the role is what a machine enrols
