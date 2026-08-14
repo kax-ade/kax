@@ -51,8 +51,23 @@ export function ConnectionBar() {
       <span className="font-display text-base font-semibold tracking-tight">Gear Cadre</span>
       {/* `role="status"`: the connection changes on its own, and it decides whether anything else in
           the app can do anything at all. The dot stays decorative - the word beside it is the cue,
-          so the state does not depend on telling two shades of amber apart. */}
-      <span role="status" aria-label="daemon connection" className="inline-flex items-center gap-1.5">
+          so the state does not depend on telling two shades of amber apart.
+
+          The name says *what this region reports*, not what the connection runs over (#58). It was
+          `daemon connection`, which a relay workspace announced over the relay endpoint beside it -
+          the accessible name contradicting the visible text §7.2 had just corrected.
+
+          Static, not context-derived, for two reasons. This is a live region: a name that changes
+          under the reader on every context switch re-identifies the thing they are listening to,
+          which is worse than a stable one. And a transport-naming name would be a *second* copy of
+          "which endpoint is this", next to the `url` §7.2 pinned character-for-character to what
+          `connectActive` dials - a fresh chance for the two to disagree, which is the class of bug
+          that change existed to close. The transport is already announced once, by the chip below.
+
+          `state`, not `status`: a name should not repeat its element's role, and a reader that
+          speaks the role of a live region would say "connection status, status". `state` is this
+          file's own word for it (see `CONNECTION_TEXT`) and the repo's elsewhere (`daemon state`). */}
+      <span role="status" aria-label="connection state" className="inline-flex items-center gap-1.5">
         <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
         <span className={cn("text-xs", DOT[connection] ?? "text-muted-foreground")}>
           {CONNECTION_TEXT[connection] ?? connection}

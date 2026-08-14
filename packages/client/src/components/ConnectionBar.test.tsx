@@ -64,13 +64,43 @@ describe("ConnectionBar", () => {
     const store = createSessionStore();
     const view = render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
-    const status = screen.getByRole("status", { name: "daemon connection" });
+    const status = screen.getByRole("status", { name: "connection state" });
     expect(status.textContent).toBe("Disconnected");
 
     for (const [state, text] of [["connecting", "Connecting"], ["reconnecting", "Reconnecting"], ["connected", "Connected"], ["error", "Connection failed"]] as const) {
       store.getState().setConnection(state);
       view.rerender(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
-      expect(screen.getByRole("status", { name: "daemon connection" }).textContent).toBe(text);
+      expect(screen.getByRole("status", { name: "connection state" }).textContent).toBe(text);
+    }
+  });
+
+  /**
+   * #58. The region was named `daemon connection`, so a relay workspace announced a *daemon*
+   * connection over an endpoint §7.2 had just corrected to the relay's: the visible text was right
+   * and the accessible name contradicted it.
+   *
+   * The name is deliberately **static and transport-free**. Making it follow the active context
+   * would put a second copy of "which endpoint is this" beside the URL - the one thing §7.2 pinned
+   * character-for-character to what `connectActive` dials - and hand a screen-reader user a live
+   * region whose *name* changes underneath them on every context switch. The transport is already
+   * announced, once, by the `transport` chip.
+   */
+  it("names the status region without asserting a transport, in either context", () => {
+    const store = createSessionStore();
+    const account = relayAccount();
+    store.getState().addRelayAccount(account);
+    store.getState().ensureContextForAccount(account);
+
+    for (const contextId of ["local", account.relayUrl]) {
+      store.getState().setActiveScope({ contextId });
+      const view = render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
+
+      const status = screen.getByRole("status", { name: "connection state" });
+      expect(status.getAttribute("aria-label")).not.toMatch(/daemon|relay|p2p|machine/i);
+      // A name must not repeat its own role: "connection status" on a `role="status"` element
+      // reads back as "connection status, status" wherever the role is spoken.
+      expect(status.getAttribute("aria-label")).not.toMatch(/\bstatus\b/i);
+      view.unmount();
     }
   });
 
