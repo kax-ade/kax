@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -192,11 +193,16 @@ func TestDecideReap(t *testing.T) {
 	live := TombstoneState{Exists: true, Announced: Position{CommitID: 100, Seq: 42}}
 	relay := []string{"cadre-relay"}
 
+	// deleted is what a caller reports after a correct DELETE. Named rather than repeated in
+	// every case, since only the two cases about the deletion count vary it.
+	deleted := Deletion{Rows: 1}
+
 	cases := []struct {
 		name          string
 		state         TombstoneState
 		required      []string
 		confirmations []Confirmation
+		deleted       Deletion
 		want          ReapVerdict
 		wantMissing   []string
 	}{
@@ -269,11 +275,49 @@ func TestDecideReap(t *testing.T) {
 			required: nil,
 			want:     ReapNoConfirmersRequired,
 		},
+		{
+			// `resource.reaped` means "the row is gone". A caller whose DELETE matched nothing
+			// has not made that true, and a consumer acting on the event would drop the
+			// dependents of a live principal.
+			name:          "a delete that affected no rows is refused even when everyone confirmed",
+			state:         live,
+			required:      relay,
+			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
+			deleted:       Deletion{Rows: -1}, // -1 stands for "reported zero"; see the loop below
+			want:          ReapDeletionUnproven,
+		},
+		{
+			name:          "a delete that affected several rows took something unannounced",
+			state:         live,
+			required:      relay,
+			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
+			deleted:       Deletion{Rows: 2},
+			want:          ReapDeletionUnproven,
+		},
+		{
+			// Already-reaped is diagnosed before the deletion count, because a second reap of
+			// the same resource always reports zero rows and "already reaped" is the cause
+			// while "deleted nothing" is only its symptom.
+			name:     "already reaped outranks the deletion count",
+			state:    TombstoneState{Exists: true, Announced: Position{Seq: 42}, Reaped: true},
+			required: relay,
+			deleted:  Deletion{Rows: -1},
+			want:     ReapAlreadyReaped,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict, missing := DecideReap(tc.state, tc.required, tc.confirmations)
+			// The zero value means "this case is not about the deletion count", so it stands
+			// for a correct single-row delete; -1 is how a case asks for a reported zero.
+			reported := tc.deleted
+			switch reported {
+			case Deletion{}:
+				reported = deleted
+			case Deletion{Rows: -1}:
+				reported = Deletion{Rows: 0}
+			}
+			verdict, missing := DecideReap(tc.state, tc.required, tc.confirmations, reported)
 			if verdict != tc.want {
 				t.Errorf("verdict %q, want %q", verdict, tc.want)
 			}
@@ -300,6 +344,7 @@ func TestReapRefusalRetryability(t *testing.T) {
 		ReapNotTombstoned:        false,
 		ReapAlreadyReaped:        false,
 		ReapNoConfirmersRequired: false,
+		ReapDeletionUnproven:     false,
 	}
 	for verdict, want := range retryable {
 		refusal := &ReapRefusal{Subject: Subject{Kind: KindMachine, ID: "m_1"}, Verdict: verdict}
@@ -321,5 +366,88 @@ func TestReapRefusalRetryability(t *testing.T) {
 	}
 	if !strings.Contains(withMissing.Error(), "waiting on cadre-relay") {
 		t.Errorf("an unconfirmed refusal must name who it waits on; got %q", withMissing.Error())
+	}
+}
+
+// --- the JSON the consumer parses ----------------------------------------------------------
+
+// `announcedSeq` must reach the consumer as a decimal string.
+//
+// The consumer is JavaScript, `seq` is a BIGSERIAL, and `JSON.parse` silently rounds a number
+// above 2^53-1. A rounded value would leave the one field whose whole job is to be compared for
+// equality against an announcement comparing unequal to it -- a reap that can never be
+// correlated with its tombstone, with nothing reporting the loss. The relay already reads
+// `commit_id` and `epoch` as text for the same reason.
+func TestAnnouncedSeqIsCarriedAsAString(t *testing.T) {
+	// Above 2^53-1, so a JSON number would not survive the round trip through a JS consumer.
+	const beyondSafe = int64(1)<<53 + 7
+
+	encoded, err := json.Marshal(Detail{AnnouncedSeq: SeqRef(beyondSafe)})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"announcedSeq":"9007199254740999"}`
+	if string(encoded) != want {
+		t.Errorf("Detail encodes as %s, want %s -- a JSON number is rounded by the consumer's "+
+			"JSON.parse, so the link between a reap and its announcement silently stops matching",
+			encoded, want)
+	}
+
+	var decoded Detail
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if decoded.AnnouncedSeq != SeqRef(beyondSafe) {
+		t.Errorf("round trip produced %d, want %d", decoded.AnnouncedSeq, beyondSafe)
+	}
+
+	// Absent rather than "0" when there is no announcement to name, so every other event type is
+	// unchanged on the wire.
+	empty, err := json.Marshal(Detail{ActorUserID: "usr_1"})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(empty), "announcedSeq") {
+		t.Errorf("an event with no announcement carries %s", empty)
+	}
+}
+
+// Rows written before the encoding changed carry a JSON number, and an outbox has no delete
+// path: a consumer that cannot read an old row is worse than one that reads it as what it is.
+func TestAnnouncedSeqAcceptsTheOlderNumericSpelling(t *testing.T) {
+	var decoded Detail
+	if err := json.Unmarshal([]byte(`{"announcedSeq":42}`), &decoded); err != nil {
+		t.Fatalf("a pre-existing outbox row is now undecodable: %v", err)
+	}
+	if decoded.AnnouncedSeq != 42 {
+		t.Errorf("decoded %d, want 42", decoded.AnnouncedSeq)
+	}
+	// And nonsense is still refused rather than silently read as zero, which would claim the
+	// event completes announcement 0.
+	if err := json.Unmarshal([]byte(`{"announcedSeq":"not a number"}`), &decoded); err == nil {
+		t.Error("an unreadable announcement reference decoded successfully")
+	}
+}
+
+// The epoch is a BIGINT and the consumer has no integer type. Refused at the writing end, where
+// the message names the reason, rather than left to surface as a floor the relay reads as NaN.
+func TestAnEpochBeyondTheConsumersRangeIsRefused(t *testing.T) {
+	err := validateAppend(appendSpec{
+		Type: EventEpochBumped, Subject: Subject{Kind: KindUser, ID: "usr_1"},
+		Reason: ReasonSuspended, Epoch: MaxSafeEpoch + 1,
+	})
+	if err == nil {
+		t.Fatal("an epoch above the safe-integer range was accepted; a JavaScript consumer would " +
+			"round it, and a floor that rounds down is a revocation that stops holding")
+	}
+	if !strings.Contains(err.Error(), "JavaScript") {
+		t.Errorf("the refusal does not explain itself: %v", err)
+	}
+	// And the boundary itself is still usable.
+	if err := validateAppend(appendSpec{
+		Type: EventEpochBumped, Subject: Subject{Kind: KindUser, ID: "usr_1"},
+		Reason: ReasonSuspended, Epoch: MaxSafeEpoch,
+	}); err != nil {
+		t.Errorf("the largest representable epoch was refused: %v", err)
 	}
 }

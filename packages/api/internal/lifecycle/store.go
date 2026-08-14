@@ -298,6 +298,10 @@ func (s *Store) CurrentEpoch(ctx context.Context, q Querier, subject Subject) (i
 //     a rolled-back transaction burns its sequence value.
 //   - **Advance the cursor only past events you have finished with**, and commit the cursor
 //     after the work.
+//   - **A cursor from another cluster is refused, not read as idle.** An empty batch is checked
+//     against the transaction watermark, and a cursor above it fails with a *CursorAheadError.
+//     See checkCursorAgainstWatermark: this is the logical-restore case, which used to present
+//     as a stream that was permanently and silently empty.
 //
 // # The withholding rule, and what it costs
 //
@@ -391,7 +395,78 @@ func (s *Store) Read(ctx context.Context, q Querier, after Position, limit int) 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("lifecycle: reading the outbox after %s: %w", after, err)
 	}
+	if len(events) == 0 {
+		// Only an empty batch can be the stranded case, so the check costs nothing on the path
+		// that is doing work: a returned event proves the cursor is below the watermark, since
+		// that is the predicate the query just applied. See checkCursorAgainstWatermark.
+		if err := s.checkCursorAgainstWatermark(ctx, q, after); err != nil {
+			return nil, err
+		}
+	}
 	return events, nil
+}
+
+// CursorAheadError is the cursor that cannot be from this cluster.
+//
+// Distinguishable on purpose -- `errors.As` -- because the operator action is specific and
+// nothing else in this package produces it: reset the consumer's cursor to Start and let the
+// floor be rebuilt from the stream. Carrying both numbers means the log line proves the
+// diagnosis rather than asserting it.
+type CursorAheadError struct {
+	// Cursor is the position the consumer asked to resume after.
+	Cursor Position
+	// Watermark is `pg_snapshot_xmin(pg_current_snapshot())` at the moment of the check.
+	Watermark uint64
+}
+
+func (e *CursorAheadError) Error() string {
+	return fmt.Sprintf(
+		"lifecycle: the stored cursor %s is ahead of this cluster's transaction watermark (%d), "+
+			"so it cannot have come from this cluster's own stream -- every event will be filtered "+
+			"out and the stream will look permanently idle. A logical restore (pg_dump/pg_restore) "+
+			"produces exactly this: restored rows keep their original commit ids while the new "+
+			"cluster's counter starts over low. Reset this consumer's cursor to the start of the "+
+			"stream; the authorization epochs are ordinary data and survived the restore intact",
+		e.Cursor, e.Watermark)
+}
+
+// checkCursorAgainstWatermark turns the silent version of a stranded cursor into a loud one.
+//
+// The invariant it tests: Read releases only events **strictly below** the watermark, and the
+// watermark is non-decreasing within one cluster because a new transaction always takes a higher
+// id. So a cursor this cluster's own Read produced is always below the current watermark, and a
+// cursor above it did not come from here. `xid8` makes that comparison meaningful -- it is a
+// plain unsigned 64-bit value, not the 32-bit `xid` whose comparison is circular, verified on
+// PostgreSQL 17.10: `'4294967296'::xid8 > '5'::xid8` is true, so an ordinary 32-bit wraparound
+// moves the epoch and leaves the ordering intact rather than folding it.
+//
+// Deliberately `>` and not `>=`: equality is unreachable through the same argument (the cursor's
+// commit id was below the watermark when it was read, and the watermark only rises), so treating
+// it as an anomaly would only add a way to be wrong.
+//
+// One extra round trip per *empty* read. An idle consumer is polling anyway, and the alternative
+// -- carrying the watermark out of the main query -- means a LEFT JOIN whose columns are all
+// nullable, which complicates the decode path for every row to serve the case that has no rows.
+func (s *Store) checkCursorAgainstWatermark(ctx context.Context, q Querier, after Position) error {
+	if after == Start {
+		// The beginning of the stream is below every watermark by construction, and a fresh
+		// consumer must not pay for a check that cannot fire.
+		return nil
+	}
+	var watermarkText string
+	if err := q.QueryRowContext(ctx,
+		`SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&watermarkText); err != nil {
+		return fmt.Errorf("lifecycle: cannot read the transaction watermark after an empty read at %s: %w",
+			after, err)
+	}
+	watermark, err := parseCommitID(watermarkText)
+	if err != nil {
+		return fmt.Errorf("checking the cursor %s: %w", after, err)
+	}
+	if after.CommitID > watermark {
+		return &CursorAheadError{Cursor: after, Watermark: watermark}
+	}
+	return nil
 }
 
 // LagReport is what a consumer should alarm on.
