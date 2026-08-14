@@ -1187,9 +1187,10 @@ export class InMemoryRelayStore implements RelayStore {
     return row ? { ...row } : null;
   }
 
+  /** Claims the token for one caller: null means it was already spent. */
   async revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null> {
     const row = this.refreshTokens.get(tokenHash);
-    if (!row) return null;
+    if (!row || row.revokedAt !== undefined) return null;
     row.revokedAt = now;
     return { ...row };
   }
