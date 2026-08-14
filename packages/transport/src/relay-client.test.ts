@@ -5,12 +5,16 @@ import {
   b64, boxSeal, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal,
 } from "@cadre/crypto";
-import { MAX_RELAY_FRAME_BYTES, type BinaryFrameHeaderMsg, type ClientCommandMsg, type KeyGrant } from "@cadre/protocol";
+import {
+  MAX_RELAY_FRAME_BYTES,
+  type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
+} from "@cadre/protocol";
 import { type Socket as ClientSocketIo } from "socket.io-client";
 import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayTransportClient } from "./relay-client.js";
 import {
-  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, exceedsMessageLimit,
+  BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit,
+  textFromFrame,
 } from "./webrtc/chunking.js";
 import type { RtcDataPeer } from "./webrtc/types.js";
 
@@ -783,6 +787,108 @@ describe("RelayTransportClient", () => {
         await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
         expect(unseal(uplink.frames[0]).header.type).toBe("fs.readFile.chunk");
       });
+    });
+  });
+
+  /**
+   * §7.14. The text path in both directions. A command over the relay's frame budget — a
+   * multi-megabyte paste into a prompt is the realistic one — used to be dropped by this client,
+   * and an event over it used to be dropped by the daemon.
+   *
+   * The server here is a plain `new Server(httpServer)` with socket.io's own `1e6` default, so
+   * "the frames leaving this client fit" is measured against the floor as it ships, not as the
+   * relay configures it.
+   */
+  describe("oversized text frames", () => {
+    const bigInput = (bytes: number): ClientCommandMsg => ({
+      type: "session.input", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1",
+      text: "p".repeat(bytes),
+    });
+
+    /**
+     * The command the daemon would end up with, given the frames this client emitted. Keyed the way
+     * the daemon keys it — by the frame's own scope — so a chunk sealed under the wrong key would
+     * fail here exactly as it would there.
+     */
+    function rebuild(frames: unknown[]): unknown[] {
+      const reassembler = new BinaryChunkReassembler();
+      const out: unknown[] = [];
+      for (const frame of frames) {
+        expect(exceedsMessageLimit(JSON.stringify(frame), MAX_RELAY_FRAME_BYTES)).toBe(false);
+        const { nonce, ciphertext, sessionId } = frame as { nonce: string; ciphertext: string; sessionId?: string };
+        const message = JSON.parse(secretboxOpen({ nonce, ciphertext }, sessionId === undefined ? machineKey : sessionKey)!) as
+          { type: string };
+        if (message.type !== "binary.frame") { out.push(message); continue; }
+        const complete = reassembler.accept(fromBinaryEnvelope(message as never)!);
+        if (complete) out.push(JSON.parse(textFromFrame(complete)!));
+      }
+      return out;
+    }
+
+    it("splits a command over the budget, and leaves the socket carrying everything else", async () => {
+      await client.connect();
+      client.send(bigInput(2 * 1024 * 1024));
+
+      await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(1));
+      client.send({ type: "session.list" });
+      // The unrelated command lands on the *same* socket: a refused packet would have closed it,
+      // and socket.io-client would have healed that by redialling — a second entry in
+      // `serverSockets` is the signature even when the traffic recovers.
+      await vi.waitFor(() => expect(rebuild(uplink.frames).length).toBe(2));
+      expect(rebuild(uplink.frames)).toEqual([bigInput(2 * 1024 * 1024), { type: "session.list" }]);
+      expect(serverSockets).toHaveLength(1);
+      expect(serverSockets[0]!.connected).toBe(true);
+    });
+
+    /** Only what would otherwise be dropped is split: this one crosses whole today, and still does. */
+    it("leaves a command the floor can already carry whole", async () => {
+      await client.connect();
+      client.send(bigInput(400 * 1024));
+
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+      expect(rebuild(uplink.frames)).toEqual([bigInput(400 * 1024)]);
+    });
+
+    it("hands onEvent the event the daemon sent, not the chunks it arrived in", async () => {
+      const events: DaemonEventMsg[] = [];
+      await client.connect();
+      client.onEvent((event) => events.push(event));
+      const event = {
+        type: "session.event", sessionId: "s-1", seq: 412, ts: "2026-08-14T00:00:00.000Z",
+        event: { kind: "tool_result", data: { output: "x".repeat(2 * 1024 * 1024) } },
+      };
+
+      for (const chunk of chunkTextFrame(JSON.stringify(event), { machineId: MACHINE_ID, sessionId: "s-1" })!) {
+        const sealed = secretboxSeal(JSON.stringify(chunk), sessionKey);
+        serverSockets[0]!.emit("frame", {
+          type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1",
+          nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+        });
+      }
+
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]).toEqual(event);
+    });
+
+    it("refuses a binary frame smuggled inside a text carrier", async () => {
+      const events: DaemonEventMsg[] = [];
+      const binaries: unknown[] = [];
+      await client.connect();
+      client.onEvent((event) => events.push(event));
+      client.onBinary((frame) => binaries.push(frame));
+      const smuggled = { type: "binary.frame", header: { type: "pty.output", requestId: "r-x" }, payloadB64: "AAAA" };
+
+      for (const chunk of chunkTextFrame(JSON.stringify(smuggled), { machineId: MACHINE_ID, sessionId: "s-1" })!) {
+        const sealed = secretboxSeal(JSON.stringify(chunk), sessionKey);
+        serverSockets[0]!.emit("frame", {
+          type: "relay.frame", scope: "session", machineId: MACHINE_ID, sessionId: "s-1",
+          nonce: sealed.nonce, ciphertext: sealed.ciphertext,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(events).toHaveLength(0);
+      expect(binaries).toHaveLength(0);
     });
   });
 
