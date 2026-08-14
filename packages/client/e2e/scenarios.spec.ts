@@ -24,7 +24,7 @@ function bubbleOf(text: Locator): Locator {
  * daemon-unavailable panel and the settings dialog.
  */
 function connectionBar(page: Page): Locator {
-  return page.getByRole("status", { name: "daemon connection" }).locator("xpath=..");
+  return page.getByRole("status", { name: "connection state" }).locator("xpath=..");
 }
 
 async function expandDetails(details: Locator): Promise<void> {
@@ -592,7 +592,7 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
 test("a relay workspace's bar names the relay, not the local daemon", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
 
-  await expect(page.getByRole("status", { name: "daemon connection" })).toHaveText("Disconnected");
+  await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
   await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
   await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
   // The account is signed in here - the relay was simply never dialled - so nothing says otherwise.
