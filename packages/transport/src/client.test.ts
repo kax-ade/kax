@@ -247,6 +247,61 @@ describe("TransportClient.send before the socket opens", () => {
     expect(fake.sent.map((raw) => JSON.parse(raw).type)).toEqual(["client.hello", "session.list"]);
   });
 
+  /**
+   * The ordering defect behind "the terminal sometimes does not open".
+   *
+   * A caller that sends `client.hello` after `connect()` resolves is **not** first on the wire: the
+   * buffer is flushed inside the socket's own `open` listener, a microtask ahead of the caller's
+   * continuation. So a command issued during the handshake - a click on "New terminal" while the app
+   * was still connecting - reached the daemon on a connection with no identity, and the shell
+   * authorizer refuses that permanently (`no-identity`). The handshake belongs to establishing the
+   * connection, not to the first thing sent over it.
+   */
+  it("introduces the connection before releasing anything held during the handshake", async () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", {
+      socketFactory: () => fake.socket,
+      handshake: () => ({ type: "client.hello", userId: "u-1", name: "U" }),
+    });
+    const connected = client.connect();
+
+    // The click that lands a few milliseconds early.
+    client.send({ type: "shell.open" });
+    fake.open();
+    await connected;
+
+    expect(fake.sent.map((raw) => JSON.parse(raw).type)).toEqual(["client.hello", "shell.open"]);
+  });
+
+  /**
+   * Found by review, and older than the handshake: `settle()` cancels the connect deadline *before*
+   * the flush, so a throwing first write left `connect()` pending with nothing able to settle it.
+   */
+  it("rejects the dial rather than hanging when the first write throws", async () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", {
+      socketFactory: () => fake.socket,
+      handshake: () => { throw new Error("no identity to introduce"); },
+    });
+    const connected = client.connect();
+
+    fake.open();
+
+    await expect(connected).rejects.toThrow("no identity to introduce");
+  });
+
+  it("sends no introduction when none was given", async () => {
+    const fake = connectingSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const connected = client.connect();
+
+    client.send({ type: "session.list" });
+    fake.open();
+    await connected;
+
+    expect(fake.sent.map((raw) => JSON.parse(raw).type)).toEqual(["session.list"]);
+  });
+
   it("drops held commands when the connection fails rather than replaying them onto the next socket", async () => {
     const fake = connectingSocket();
     const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });

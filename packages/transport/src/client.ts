@@ -95,11 +95,30 @@ export class TransportClient {
 
   private readonly connectTimeoutMs: number;
 
+  /**
+   * The command that introduces this connection, sent **before anything else on it**.
+   *
+   * A `client.hello` sent by the caller after `connect()` resolves is not first on the wire: the
+   * buffer above is flushed inside the `open` handler, and the caller's continuation is a microtask
+   * behind it. So a command issued while the socket was still opening overtook the hello and reached
+   * the daemon on a connection with no identity — which the shell authorizer refuses outright
+   * (`no-identity`), permanently, for a click the user made a few milliseconds too early.
+   *
+   * Passing it here instead makes the identity part of *establishing* the connection rather than the
+   * first thing sent over it, which is what the daemon has always assumed.
+   */
+  private readonly handshake: (() => ClientCommandMsg | undefined) | undefined;
+
   constructor(
     private readonly url: string,
-    options: { socketFactory?: SocketFactory; connectTimeoutMs?: number } = {},
+    options: {
+      socketFactory?: SocketFactory;
+      connectTimeoutMs?: number;
+      handshake?: () => ClientCommandMsg | undefined;
+    } = {},
   ) {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.handshake = options.handshake;
     this.socketFactory =
       options.socketFactory ??
       ((u) => {
@@ -133,7 +152,26 @@ export class TransportClient {
         "open",
         () => {
           settle();
-          this.flushPending(socket);
+          try {
+            this.flushPending(socket);
+          } catch (err) {
+            /**
+             * The first write on a socket that has just opened failed.
+             *
+             * `settle()` has already cancelled the connect deadline, so before this the throw left
+             * `connect()` pending **forever** - no timeout, no rejection, and a caller (`connectLocal`,
+             * and through it the boot path) waiting on a promise nothing could ever settle. The
+             * handshake supplier added a second way to reach that state, but the queued sends below
+             * it were always one; either way the connection is not usable and the dial has to say so.
+             */
+            this.connectErrored = true;
+            this.pending = [];
+            try { socket.close(); } catch { /* already gone */ }
+            const reason = err instanceof Error ? err.message : String(err);
+            this.announceClose({ reason: `the daemon connection failed on open: ${reason}` });
+            reject(err instanceof Error ? err : new Error(reason));
+            return;
+          }
           resolve();
         },
         { once: true },
@@ -212,7 +250,15 @@ export class TransportClient {
     return this.refusal;
   }
 
+  /**
+   * Introduce the connection, then release everything held during the handshake — in that order.
+   *
+   * The order is the whole point; see {@link handshake}. Called from the `open` listener and
+   * nowhere else, so this runs exactly once per socket, before `connect()` resolves.
+   */
   private flushPending(socket: ClientSocket): void {
+    const hello = this.handshake?.();
+    if (hello !== undefined) socket.send(encodeFrame(hello));
     const queued = this.pending;
     this.pending = [];
     for (const command of queued) socket.send(encodeFrame(command));
