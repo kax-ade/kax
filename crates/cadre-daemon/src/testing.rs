@@ -224,18 +224,36 @@ pub struct FakeAdapterOptions {
 pub struct FakeAdapter {
     options: FakeAdapterOptions,
     sessions: Mutex<Vec<Arc<FakeSession>>>,
+    /// Every `start` call's options, in order.
+    ///
+    /// `sessions` already counts the starts; this records what they were *asked for*. The
+    /// difference matters for exactly one class of test — a gate that must refuse before the
+    /// adapter runs, and must otherwise pass the caller's arguments through untouched. Counting
+    /// sessions proves the first half; only the arguments prove the second, and a fence tested
+    /// only by its refusals is a fence that could be refusing everything.
+    starts: Mutex<Vec<SpawnOptions>>,
 }
 
 impl FakeAdapter {
     #[must_use]
     pub fn new(options: FakeAdapterOptions) -> Arc<Self> {
-        Arc::new(Self { options, sessions: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            options,
+            sessions: Mutex::new(Vec::new()),
+            starts: Mutex::new(Vec::new()),
+        })
     }
 
     /// Every session this adapter started, oldest first.
     #[must_use]
     pub fn sessions(&self) -> Vec<Arc<FakeSession>> {
         self.sessions.lock().unwrap().clone()
+    }
+
+    /// The options every `start` was called with, oldest first. See [`FakeAdapter::starts`].
+    #[must_use]
+    pub fn starts(&self) -> Vec<SpawnOptions> {
+        self.starts.lock().unwrap().clone()
     }
 
     /// The most recently started session, which is the one a single-spawn test means.
@@ -268,7 +286,10 @@ impl AgentAdapter for FakeAdapter {
         self.options.probe.clone()
     }
 
-    async fn start(&self, _opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
+    async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
+        // Recorded before the configured failure, so a test can tell "was never asked" from
+        // "was asked and refused" — which is the distinction a spawn gate is made of.
+        self.starts.lock().unwrap().push(opts);
         if let Some(message) = &self.options.start_error {
             return Err(AgentError::new(message.clone()));
         }
