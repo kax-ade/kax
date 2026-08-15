@@ -86,3 +86,22 @@ pub fn artifact_path(file: &str) -> PathBuf {
 pub fn vectors_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/protocol/schema/vectors")
 }
+
+/// How *this* machine spells its paths, for the messages that declare it.
+///
+/// The field exists because a client may be on a different machine than the daemon, so reading the
+/// reader's own platform is the bug rather than the answer (issue #33). Every message this daemon
+/// sends that carries the field should fill it from here rather than leaving it `None`: absent is
+/// a defined value meaning "did not say", and it puts the far side back on the shape-guessing
+/// fallback this field exists to retire.
+///
+/// The compile-time `cfg!` is the whole rule — a daemon cannot change which OS it is running on,
+/// and this mirrors `pathStyleForPlatform` in `packages/protocol/src/paths.ts`.
+#[must_use]
+pub fn host_path_style() -> generated::PathStyle {
+    if cfg!(windows) {
+        generated::PathStyle::Windows
+    } else {
+        generated::PathStyle::Posix
+    }
+}

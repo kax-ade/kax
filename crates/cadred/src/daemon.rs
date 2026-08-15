@@ -291,6 +291,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 state_dir: state_dir.to_string_lossy().into_owned(),
                 log_file: crate::paths::log_path(&state_dir).to_string_lossy().into_owned(),
                 nonce: nonce.clone(),
+                // Stated, never inferred — the same reason it is stated on the uplink hello: a
+                // client reading this over a relay is not necessarily on this machine's OS.
+                path_style: Some(cadre_protocol::host_path_style()),
                 cadre_version: crate::CADRE_VERSION.to_string(),
                 protocol_version: cadre_transport::PROTOCOL_VERSION.to_string(),
                 // The protocol requires this field and there is no Node under this daemon. The

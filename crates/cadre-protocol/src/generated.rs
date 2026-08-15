@@ -1165,6 +1165,8 @@ pub struct DaemonInfoResult {
     #[serde(rename = "nodeVersion")]
     pub node_version: String,
     pub nonce: String,
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path_style: Option<PathStyleField>,
     pub pid: i64,
     pub port: i64,
     #[serde(rename = "protocolVersion")]
@@ -2168,6 +2170,8 @@ pub struct MachineInfo {
     pub machine_id: MachineId,
     pub name: String,
     pub online: bool,
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path_style: Option<PathStyleField>,
 }
 
 /// `#/$defs/MachineJoin`
@@ -2469,6 +2473,18 @@ pub struct OrgWorkspaceNode {
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
 }
+
+/// `#/$defs/PathStyle`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PathStyle {
+    #[serde(rename = "windows")]
+    Windows,
+    #[serde(rename = "posix")]
+    Posix,
+}
+
+/// `#/$defs/PathStyleField`
+pub type PathStyleField = PathStyle;
 
 /// `#/$defs/PermissionDecision`
 ///
@@ -4522,6 +4538,8 @@ pub struct UplinkHello {
     pub capabilities: Vec<Vendor>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub path_style: Option<PathStyleField>,
     pub sessions: Vec<RegistrySession>,
     pub r#type: String,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
