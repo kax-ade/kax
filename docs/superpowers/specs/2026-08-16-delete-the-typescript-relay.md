@@ -40,6 +40,10 @@ The machinery divides into two piles, and conflating them overstates the saving:
 
 So the honest figure is **~1,443 lines deleted and ~902 lines rewritten smaller**, not 2,345 lines of pure saving.
 
+**Measured outcome (2026-08-16), replacing the estimate above for the second pile.** Both files were deleted outright rather than rewritten: `baseline_test.go` had already absorbed their function, and better — `equivalence_test.go` permitted a fixture to be *narrower* than reality, a whole class of missing column it could not fail on, while the baseline check fails on any difference outside a three-table allow-list and additionally covers types, sequences, extensions and the `Down` path. Retiring the transcribed fixtures alongside them came to **1,553 lines deleted against 345 added, net −1,208**, and touched no calling test: the four `Create*Tables` helpers now bring the database to migration head, so every DB-backed suite runs against the real schema instead of a transcription of it. Two mutations confirm that is real rather than nominal — dropping a `NOT NULL` in the baseline fails the drift check, and demoting a `UNIQUE` index fails `internal/accounts` with `42P10`.
+
+One capability was genuinely lost and is fenced separately: those files ran `prisma migrate deploy` live, so they would have noticed a **new** Prisma migration landing. The frozen reference cannot. `dbtest/reference_freshness_test.go` counts the migration directories and pins the newest name, needs neither Prisma nor a database, and is written to skip once `packages/relay` is gone.
+
 **One thing it is not safe to delete early, and the reason is stronger than it first looked.** The fence has a second function: it prevents two writers while the TypeScript relay still writes `Session`, `SessionArchive` and `ArchiveChunk`. That function is real until the relay *process* is gone — not until traffic is cut.
 
 It also turns out to be the only mechanism available for proving the process **is** gone. The relay implements no graceful shutdown — no signal handler in `packages/relay/src`, and `sh` as PID 1 in its container, so `docker stop` cannot demonstrate that node finished a write (§2.7, §5 step 8). Bumping the generation away from `cadre-relay` before stopping it makes any surviving write fail its assertion instead of landing. So the machinery this section deletes as unnecessary insurance is, at the last moment before its removal, the thing that makes its own removal safe. §5 orders it accordingly.
@@ -227,7 +231,7 @@ The channel already exists. The 2026-08-14 architecture §5 established a Redis 
 
 Prisma owns 26 tables in `public`; goose owns 5 in a configurable `api` schema. The split is not a preference — `migrations/00001_writer_generation.sql` states its reason: *"an unqualified CREATE lands there and cannot land in `public` — the schema Prisma diffs."* With Prisma gone the reason is gone. End state: **one schema, one migration tool, 23 + 4 tables** (`writer_generation` leaves with the fence).
 
-The collapse is verified, not trusted, and the verification must outlive the tool it was derived from. A reference dump was taken on 2026-08-16 by applying all 23 Prisma migrations to a throwaway `cadre_baseline_test`:
+The collapse is verified, not trusted, and the verification must outlive the tool it was derived from. A reference dump was taken on 2026-08-16 by applying all 22 Prisma migrations to a throwaway `cadre_baseline_test`:
 
 ```
 docker exec cadre-dev-postgres-1 pg_dump -U cadre -d cadre_baseline_test \
