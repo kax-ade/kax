@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -41,9 +40,9 @@ import (
 //     head-of-line blocking, documented at length on lifecycle.Store.Read, delays only the
 //     *disconnect*.
 //   - **No durable cursor, and no hydration.** Both exist over there to stop a restart losing
-//     floors the cursor has already passed. Nothing here is derived from the stream and kept, so
-//     a restart has nothing to lose: see Prime for why this watcher starts at the head of the
-//     stream rather than replaying it.
+//     floors the cursor has already passed. Nothing this relay *authorizes* against is derived
+//     from the stream, so a restart has nothing to lose: see Prime for why this watcher starts at
+//     the head of the stream rather than replaying it.
 //   - **No malformed-event class.** The `epoch` column is never consulted -- see sweep -- so an
 //     event carrying a nonsensical epoch cannot install a nonsensical floor, and the stall the
 //     TypeScript consumer accepts to avoid that is not needed.
@@ -53,6 +52,30 @@ import (
 // `cadre-api`, and a relay handshake is far rarer than a request. The other cost is real and
 // stated where it is decided (cmd/cadre-relay): a floor that cannot be read fails **closed**, so
 // while Postgres is unreachable no new connection is admitted.
+//
+// # The one thing that *is* kept in memory, and the race it closes
+//
+// A handshake reads the floor and then joins its room, and those are two steps. Between them a
+// bump can commit and be swept -- and the sweep finds an empty room, because the connection has
+// not joined yet. The token check passed against the old floor, the sweep passed over an empty
+// room, nothing re-reads a consumed event, and the socket lives on below the floor. That is the
+// exact hole this file exists to close, reopened one instruction later. `lifecycle-outbox.ts`
+// argues the equivalent race away with an event-loop ordering property; Go has real parallelism
+// and no such argument is available.
+//
+// So the sweep **remembers** the notice it applied, keyed by room, and a handshake re-checks that
+// memory *after* joining. Publish, then re-check. One of the two always sees the other:
+//
+//   - If the sweep's membersIn ran after the join, it saw the connection and dropped it.
+//   - If it ran before, then -- since both take the hub's mutex -- membersIn happened before the
+//     join, the remember happened before membersIn, and so the post-join re-check sees the
+//     notice.
+//
+// The memory is not an authority and is never consulted to *admit* anything: the floor remains
+// the live read. It costs one small entry per principal revoked while this process runs, which
+// is bounded by the revocations of one process's lifetime rather than by the user table --
+// nothing is replayed at boot, so a long-lived deployment accumulates only what actually
+// happened to it. Nothing evicts, deliberately: an eviction is the race back again.
 //
 // # The poll loop fails open, because it is not the floor
 //
@@ -115,6 +138,9 @@ type RevocationWatcher struct {
 
 	mu     sync.Mutex
 	primed bool
+	// notices is the highest notice applied per room, and the whole of what this watcher keeps.
+	// See the file header for the race it closes and why it is not an authority.
+	notices map[string]RevokedEvent
 	// reported mirrors cursor for Status, so an operator asking where the stream is does not
 	// block behind a poll that is waiting on the database -- which is precisely when they ask.
 	reported lifecycle.Position
@@ -144,7 +170,7 @@ func NewRevocationWatcher(config RevocationConfig) (*RevocationWatcher, error) {
 	if lagWarn <= 0 {
 		lagWarn = DefaultRevocationLagWarn
 	}
-	return &RevocationWatcher{
+	watcher := &RevocationWatcher{
 		server:   config.Server,
 		store:    config.Store,
 		reader:   config.Reader,
@@ -152,7 +178,16 @@ func NewRevocationWatcher(config RevocationConfig) (*RevocationWatcher, error) {
 		interval: interval,
 		limit:    config.ReadLimit,
 		lagWarn:  lagWarn,
-	}, nil
+		notices:  make(map[string]RevokedEvent),
+	}
+	// The server consults this watcher on every handshake, after the connection joins its room.
+	// See Server.dropIfRevoked and the file header.
+	//
+	// The *first* watcher wins rather than the newest: a second one over the same server is a
+	// test replaying the stream (revocation_test.go), and letting it take over would swap the
+	// running relay's guard for one that has consumed nothing.
+	config.Server.revocations.CompareAndSwap(nil, watcher)
+	return watcher, nil
 }
 
 // Prime places the cursor at the head of the settled stream. Call it **before** the listener
@@ -332,7 +367,7 @@ func (w *RevocationWatcher) apply(ctx context.Context, e lifecycle.Event) (int, 
 //
 //   - **Redelivery is invisible.** A replayed event re-reads the same epoch and finds every
 //     remaining connection already above it, so nothing is dropped twice. There is no "did this
-//     rise on this node" bookkeeping to get wrong, and therefore no in-memory floor map.
+//     rise on this node" bookkeeping to get wrong.
 //   - **A batch that arrives late is not stale.** If two bumps are delivered together, the first
 //     already sweeps against the second's epoch. The second then finds nothing left to do.
 //   - **A malformed event cannot mis-sweep.** The `epoch` column is never read, so a row with a
@@ -348,25 +383,46 @@ func (w *RevocationWatcher) apply(ctx context.Context, e lifecycle.Event) (int, 
 // matching the token rule: once a principal has a floor, a token that omits the claim must not
 // be a way around it.
 //
-// The empty-room check comes first so that the ordinary case -- a bump for a principal that is
-// not connected to this node -- costs no query at all.
+// # The epoch is read before the room is looked at, and that ordering is load-bearing
+//
+// Reading the room first and skipping the query when it is empty would be cheaper -- most bumps
+// are for principals not connected to this node -- and it would reopen the publish race the file
+// header describes, because an empty room would leave nothing remembered for the handshake that
+// is halfway through joining it. Bumps are rare; the query is a primary-key probe.
 func (w *RevocationWatcher) sweep(ctx context.Context, subject lifecycle.Subject, room string, reason lifecycle.Reason) (int, error) {
-	members := w.server.hub.membersIn(room)
-	if len(members) == 0 {
-		return 0, nil
-	}
 	floor, err := w.store.CurrentEpoch(ctx, w.reader, subject)
 	if err != nil {
 		return 0, err
 	}
 	if floor <= 0 {
-		// An epoch bump event with no epoch row behind it. Unreachable through
-		// lifecycle.BumpEpoch, which writes both in one transaction; if it happens, dropping
-		// every connection because the floor read as "nothing revoked" would be the wrong
-		// direction, and the token check is unaffected either way.
-		return 0, fmt.Errorf("relay: %s has an epoch bump event but no row in authorization_epoch", subject)
+		// An epoch bump event with no row behind it. Unreachable through lifecycle.BumpEpoch,
+		// which writes both in one transaction, so this is an inconsistency in a database this
+		// service only reads.
+		//
+		// Logged and **passed over**, not failed. The table is the authority: it says this
+		// principal has no floor, which is also what every token check for it will conclude, so
+		// there is no connection this sweep could honestly drop. Refusing to advance the cursor
+		// would leave a poison pill that stops every *later* revocation from reaching a live
+		// socket, in exchange for enforcing a revocation the authority does not claim.
+		w.log.Error("relay: an epoch bump event has no row in authorization_epoch, so no floor is "+
+			"enforced for this principal and nothing is being disconnected for it. The relay reads "+
+			"this table and does not write it; the inconsistency is in cadre-api's data",
+			"principal", subject.String(), "reason", string(reason))
+		return 0, nil
 	}
 
+	notice := RevokedEvent{
+		Type:          "authorization.revoked",
+		PrincipalKind: string(subject.Kind),
+		PrincipalID:   subject.ID,
+		Epoch:         floor,
+		Reason:        string(reason),
+	}
+	// Remembered *before* the room is read. See the file header: this is the half of the
+	// publish-then-re-check pair that a handshake in flight will find.
+	w.remember(room, notice)
+
+	members := w.server.hub.membersIn(room)
 	doomed := make([]*Conn, 0, len(members))
 	for _, conn := range members {
 		// A connection that is already going away is still in its room until its read loop
@@ -389,29 +445,48 @@ func (w *RevocationWatcher) sweep(ctx context.Context, subject lifecycle.Subject
 		return 0, nil
 	}
 
-	payload := event("revoked", RevokedEvent{
-		Type:          "authorization.revoked",
-		PrincipalKind: string(subject.Kind),
-		PrincipalID:   subject.ID,
-		Epoch:         floor,
-		Reason:        string(reason),
-	})
+	payload := event("revoked", notice)
 	for _, conn := range doomed {
 		conn.send(payload)
 	}
-	// The close is handed to its own goroutine, for the same reason `live-core.ts` defers it to
-	// a `setTimeout(0)`: closeWith waits for the queued `revoked` to reach the wire (bounded by
-	// CloseDrainTimeout), and a peer that has stopped reading would otherwise hold the poll loop
-	// -- and therefore every other principal's revocation -- for two seconds each.
-	go func() {
-		for _, conn := range doomed {
-			conn.closeWith(CloseRevoked, "revoked")
-		}
-	}()
+	// One goroutine **per connection**, not one for the batch.
+	//
+	// Deferred at all for the same reason `live-core.ts` defers its close to a `setTimeout(0)`:
+	// closeWith waits for the queued `revoked` to reach the wire (bounded by CloseDrainTimeout),
+	// and a peer that has stopped reading would otherwise hold the poll loop -- and therefore
+	// every other principal's revocation -- for two seconds. One goroutine for the whole batch
+	// merely moved that off the poll loop: the closes would still be serial, so the last of N
+	// wedged peers would stay fully live, still sending frames, for N x CloseDrainTimeout. Caught
+	// by an independent review.
+	for _, conn := range doomed {
+		go conn.closeWith(CloseRevoked, "revoked")
+	}
 
 	w.log.Info("relay: revoked a principal's live connections",
 		"principal", subject.String(), "epoch", floor, "reason", string(reason), "dropped", len(doomed))
 	return len(doomed), nil
+}
+
+// remember records the highest notice applied to a room.
+//
+// A maximum, not an assignment, for the reason the floor itself is one: events can be applied in
+// any order and more than once, and a notice that could go *down* would tell a joining connection
+// it clears a floor it does not.
+func (w *RevocationWatcher) remember(room string, notice RevokedEvent) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if previous, ok := w.notices[room]; ok && previous.Epoch >= notice.Epoch {
+		return
+	}
+	w.notices[room] = notice
+}
+
+// notice reports the highest notice this watcher has applied to a room.
+func (w *RevocationWatcher) notice(room string) (RevokedEvent, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	notice, ok := w.notices[room]
+	return notice, ok
 }
 
 // roomForSubject maps an outbox subject onto the room its connections hold, and reports whether
