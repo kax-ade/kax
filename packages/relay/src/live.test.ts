@@ -286,7 +286,7 @@ describe("relay live layer", () => {
    * invented a default would be making the same guess one hop earlier.
    */
   it("carries the hello path style through, and leaves it absent when the uplink says nothing", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");

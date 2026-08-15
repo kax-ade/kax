@@ -36,11 +36,42 @@ const UNPORTABLE = [
   { needle: ".brand", why: "branding is a TypeScript-only type-level marker" },
 ] as const;
 
+/**
+ * Sites where an unportable construct is deliberate, keyed by the *exact* source line rather than
+ * by file or construct: a second `.catch(` anywhere — including elsewhere in `paths.ts` — still
+ * trips the guard, the same reason `fence.test.ts` keys its exemptions by schema name too.
+ *
+ * `PathStyleField` degrades an unrecognised path style to `undefined` so that a newer daemon
+ * naming a style this build has never heard of cannot fail the whole message and take a machine's
+ * row with it (the additive rule, decisions §8). JSON Schema has no fallback keyword, so the
+ * artifact describes the strict two-value enum instead — meaning a Go or Rust peer generated from
+ * it *rejects* exactly the value the TypeScript peer degrades.
+ *
+ * That divergence is the documented gap. It is dormant only because the enum is closed at
+ * "windows" | "posix" today — and dormant is not the same as safe: it fires precisely when a third
+ * style is introduced, which is the moment the fallback exists to survive. A generated peer reading
+ * a daemon's `uplink.hello` directly rejects the whole message on a style it does not know, where
+ * this package degrades the field and carries on. (Through the relay the field is erased before it
+ * travels, so the exposure is the direct daemon-to-peer path, not the relayed one.)
+ *
+ * Closing it is a decision between modelling the fallback in the artifact and dropping `.catch()`
+ * from the wire — not something to settle silently inside a test exemption, and it wants settling
+ * before a generated Go or Rust peer is relied on in production.
+ *
+ * The first entry is the doc comment that explains the second; the guard matches source text and
+ * does not know a comment from code.
+ */
+const EXEMPT = new Set([
+  "paths.ts:* `.catch(undefined)` rather than a bare `.optional()`: an enum is a closed set on the wire, so a",
+  "paths.ts:export const PathStyleField = PathStyle.optional().catch(undefined);",
+]);
+
 describe("portability guards", () => {
   it("the source uses no construct the artifact cannot express", async () => {
     const hits: string[] = [];
     for (const { file, text } of await sources()) {
       text.split(/\r?\n/).forEach((line, index) => {
+        if (EXEMPT.has(`${file}:${line.trim()}`)) return;
         for (const { needle, why } of UNPORTABLE) {
           if (line.includes(needle)) hits.push(`${file}:${index + 1} uses ${needle} — ${why}`);
         }

@@ -619,8 +619,12 @@ export const createLiveCore = (hub: LiveHub, deps: LiveDeps): LiveCore => {
             deps.advertisements.set(machineId, {
               capabilities: parsed.data.capabilities,
               ...(parsed.data.adapters === undefined ? {} : { adapters: parsed.data.adapters }),
-              // Copied, never interpreted: the relay has no opinion on how a machine spells its
-              // paths, it just has to be the hop that carries the answer to a client that does.
+              // Copied, never interpreted — for the two styles this build knows. `PathStyleField`
+              // is `.catch(undefined)`, so a style named by a newer daemon has already become
+              // `undefined` by the time it reaches here and the spread below omits it: the relay
+              // does not forward an unrecognised style, it erases it, and a newer client on the far
+              // side reads that as "did not say". Deliberate — it keeps one unknown value from
+              // failing a whole machine row — but it does mean this hop is not transparent.
               ...(parsed.data.pathStyle === undefined ? {} : { pathStyle: parsed.data.pathStyle }),
             });
             for (const session of parsed.data.sessions) {
