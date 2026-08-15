@@ -6,6 +6,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use cadre_protocol::binding::{
+    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
+};
 use cadre_protocol::generated::{
     EventKind, PermissionDecision, PermissionDecisionScope, Role, SessionInput,
     SessionLifecycleChange, SessionMode, SessionSpawn, SessionState, SessionStatus, SessionSummary,
@@ -36,11 +39,6 @@ impl SessionManager {
     // -------------------------------------------------------------- spawning
 
     /// `session.spawn`.
-    ///
-    /// **Not ported from the TypeScript, and it is a fence rather than a nicety:** the reserved
-    /// vendor-flag and reserved-arg checks (`reservedCliFlag` / `reservedSpawnArg`) that refuse a
-    /// caller-supplied `--session-id`, `--resume` or `persistSession: false`. They live in
-    /// `packages/protocol/src/binding.ts`, which the protocol crate does not carry. See `lib.rs`.
     pub(crate) async fn spawn(&self, command: SessionSpawn, ctx: &ReplyContext) {
         let adapter_id = command.args.adapter_id.clone();
         let mode = command.args.mode;
@@ -53,6 +51,42 @@ impl SessionManager {
             self.inner.with_state(|state| {
                 state.spawn_requests.insert(session_id.clone(), request_id);
             });
+        }
+        // The reserved vendor-flag namespace (§3.1), enforced here because *here* is where every
+        // caller arrives. `cadre run` refuses these in its own passthrough, which binds only
+        // `cadre run`; the desktop app, a script or a relay peer sending `session.spawn` directly
+        // went straight past it. First of the checks on purpose: it is a statement about the
+        // request itself, true whether or not this daemon happens to have an adapter for the
+        // vendor — and a caller who is told "no pty adapter" for a request that was invalid anyway
+        // goes looking for a machine that has one.
+        //
+        // **Two gates cover every command line this daemon builds**, and the list is short enough
+        // to state: `adapter.start` is reached from exactly [`Self::start_managed`], whose callers
+        // are this method, `takeover` and the fork path — and the last two build `args` themselves
+        // out of daemon-owned fields, so no caller `cliArgs` reaches them. A T1 rebind relaunches
+        // the stored args and is checked where the tier is decided; it is **not ported here** (see
+        // `lib.rs`), so this crate has one gate for the one door it opens. **A new caller of
+        // `start_managed` that forwards caller args must add a check, or move both to
+        // `start_managed`.**
+        //
+        // Read from `args.extra` because that is where a passthrough key lands: `cliArgs` and
+        // `persistSession` are unmodelled, and `reserved_keys_are_never_modelled_fields` in the
+        // protocol crate is the fence that keeps it true.
+        if let Some(flag) = reserved_cli_flag(command.vendor, &command.args.extra) {
+            let message = reserved_cli_flag_refusal(flag, command.vendor);
+            self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+            return;
+        }
+        // The other escape hatch, checked in the same breath and for the same reason. `cliArgs` is
+        // raw argv; `args` itself is a passthrough record that every adapter spreads into the
+        // vendor's own option intake, so a key there reaches the vendor just as directly.
+        // `persistSession: false` is the one that matters today: it switches off the transcript
+        // durability layers 2 and 3 are built on, and unlike the PTY spelling of the same
+        // capability it fails as silence.
+        if let Some(key) = reserved_spawn_arg(command.vendor, &command.args.extra) {
+            let message = reserved_spawn_arg_refusal(key, command.vendor);
+            self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+            return;
         }
         // Resolved by mode when the caller named one. Reading `mode` straight into the recorded
         // binding while resolving the adapter by vendor alone made `session.spawn` with

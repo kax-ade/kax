@@ -14,12 +14,21 @@
 //! generator and byte-compares, so a stale `generated.rs` fails the suite exactly the way a
 //! stale artifact fails `generated.test.ts` on the TypeScript side.
 //!
-//! [`legacy`] is the one deliberate exception, and the one place this crate goes further than
-//! the Go runner. `stateFromLegacyClass` (`packages/protocol/src/events.ts:209`) is a
-//! `z.preprocess` transform that no JSON Schema construct can express; Go therefore skips the
-//! 15 corpus vectors whose verdict depends on it. Here it is hand-ported — the only hand-port
-//! in the crate — and those 15 vectors are executed rather than skipped. See [`legacy`] for
-//! what that costs.
+//! [`legacy`] and [`binding`] are the two deliberate exceptions, and they are exceptions for
+//! the same reason: the artifact describes message *shapes*, and neither a preprocess transform
+//! nor a table of vendor CLI flags is a shape.
+//!
+//! [`legacy`] is where this crate goes further than the Go runner. `stateFromLegacyClass`
+//! (`packages/protocol/src/events.ts:209`) is a `z.preprocess` transform that no JSON Schema
+//! construct can express; Go therefore skips the 15 corpus vectors whose verdict depends on it.
+//! Here it is hand-ported and those 15 vectors are executed rather than skipped.
+//!
+//! [`binding`] is `packages/protocol/src/binding.ts`'s *arithmetic and tables* — rebind tiers,
+//! the per-vendor mode table, the reserved-flag namespace, endpoint redaction. Its schemas are
+//! in [`generated`] like everything else and are not redefined there. It exists because a
+//! consumer of this crate needs more than a parser: `cadre-daemon`'s spawn could not refuse a
+//! `--session-id` smuggled through `cliArgs` while the function that decides that had no Rust
+//! spelling. See both modules for what a second implementation costs.
 //!
 //! # What the types do and do not enforce
 //!
@@ -35,6 +44,7 @@
 //! The same applies to the four cross-field refinements and to the `format` keyword. See
 //! `README.md` for the full list of what does not survive the trip.
 
+pub mod binding;
 pub mod codegen;
 pub mod generated;
 pub mod legacy;

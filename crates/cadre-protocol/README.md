@@ -11,7 +11,7 @@ foreign consumer can agree with an artifact by accident — the same misreading 
 emitter and the reader — and only a second, independently written one makes that unlikely.
 
 ```sh
-cargo test -p cadre-protocol                        # 36 tests: conformance, freshness, types, unit
+cargo test -p cadre-protocol                        # 85 tests: conformance, freshness, types, unit
 cargo clippy -p cadre-protocol --all-targets        # clean, including -W clippy::pedantic
 cargo run  -p cadre-protocol --bin generate         # rewrites src/generated.rs
 ```
@@ -35,6 +35,7 @@ Hand-written by necessity, and only here:
 |---|---|
 | `src/codegen.rs` | the generator |
 | `src/legacy.rs` | the `z.preprocess` transform; **no** JSON Schema construct expresses it |
+| `src/binding.rs` | `binding.ts`'s arithmetic and tables — rebind tiers, the per-vendor mode table, the reserved vendor-flag namespace, endpoint redaction. A schema describes a message's shape and has nowhere to put "`-r<uuid>` is `--resume`". Its *schemas* are generated like everything else and are not redefined there |
 | `src/serde_support.rs` | three serde helpers; `Option<T>` gets three of the four presence x nullness cells wrong |
 | `tests/*` | the runners |
 
@@ -194,10 +195,17 @@ Things measured while building this that are worth someone else's attention.
 ## What is not here
 
 The artifact describes JSON message *shapes*. Binary framing (`src/binary.ts`), the version
-handshake (`src/version.ts`) and the ~30 exported helper predicates that decide roles, capability
-matching and rebind tiers have no representation in it, so they have none here either. An
+handshake (`src/version.ts`) and the ~30 exported helper predicates that decide roles and
+capability matching have no representation in it, so they have none here either. An
 implementation built from this crate alone validates messages correctly and still cannot talk to a
 TypeScript peer.
+
+`binding.ts`'s share of those predicates is the **one exception**, and it is hand-ported for a
+reason worth stating: `cadre-daemon`'s `session.spawn` could not refuse a `--session-id` smuggled
+through `args.cliArgs` while the table that decides it existed only in TypeScript, and that is a
+security fence rather than a convenience. `src/binding.rs` carries it, with the same
+second-implementation exposure `src/legacy.rs` records — a flag added to `RESERVED_CLI_FLAGS` in
+zod and not here is invisible to every test in this repo.
 
 `jsonschema` is a **dev-dependency**: validation happens in the tests, and the shipped crate is
 types plus one transform. Making it a real dependency would mean embedding the 135 KB artifact in

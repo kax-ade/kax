@@ -73,10 +73,12 @@
 //!
 //! **Not ported** — each is a named subsystem with its own test file, and none is stubbed:
 //!
-//! - `manager.rebind.test.ts` / `manager.binding.test.ts` — T0/T1 rebind, `rebindTier`, the
-//!   binding record. Needs `packages/protocol/src/binding.ts` (tier arithmetic, `modeRefusal`,
-//!   `reservedCliFlag`, `endpointEnv`, `redactEndpoint`), which the protocol crate does not carry:
-//!   it generates types from the JSON Schema artifact, and none of those are types.
+//! - `manager.rebind.test.ts` / `manager.binding.test.ts` — T0/T1 rebind, the binding record, the
+//!   `session.rebind` command and the `binding_changed` event. The *arithmetic* those need is no
+//!   longer missing (`cadre_protocol::binding` now carries `rebind_tier`, `mode_refusal`,
+//!   `endpoint_env`, `redact_endpoint` and `mcp_names`); what is absent is the manager half —
+//!   nothing here records a `BindingSpec`, prices a target against it, or relaunches an agent
+//!   under a new one.
 //! - `manager.pty.test.ts` / `manager.pty-approval.test.ts` — the terminal channel. `pty/bridge.ts`
 //!   is outside the four files this pass covers, and `pty.input`'s §7.2 R3 arbitration is a
 //!   *consequence* of the lease rather than a second lease.
@@ -88,10 +90,18 @@
 //! - `manager.mirror.test.ts` is *partially* covered: registration, materialisation, eviction and
 //!   `dropMirror` are here; the discovery source that feeds them is `mirror-discovery.ts`.
 //!
-//! The reserved-flag fences (`reservedCliFlag`, `reservedSpawnArg`) are part of spawn and are
-//! **not** implemented, for the same reason as the rebind tier — they live in `binding.ts`. That is
-//! a security fence, so it is called out here rather than left to be discovered: a spawn through
-//! this crate does not yet refuse `--session-id` smuggled through `cliArgs`.
+//! The reserved-flag fences (`reservedCliFlag`, `reservedSpawnArg`) **are** implemented, and the
+//! scope of that claim is worth stating precisely because it used to be a hole: `session.spawn`
+//! refuses a caller-supplied identity or approval-gate flag in `args.cliArgs` — including the
+//! spellings a whole-token comparison misses (`--resume=x`, `-r<uuid>`, a `-pc` cluster, a bare
+//! `--`) — and refuses `args.persistSession: false`, before it resolves an adapter. The tables and
+//! the scanner live in `cadre_protocol::binding`; `tests/spawn_fence.rs` is the port of
+//! `manager.pty.test.ts`'s "the daemon owns the identity-flag namespace" block.
+//!
+//! **The second gate is not here, because the door it guards is not here.** In TypeScript the same
+//! check runs again where a T1 rebind relaunches stored args; this crate ports no rebind, so there
+//! is one gate for the one path that calls `adapter.start` with caller-supplied args. A rebind
+//! ported later must add it back — the rule is about launching a process, not about one command.
 
 pub mod adapter;
 pub mod contact_channel;
