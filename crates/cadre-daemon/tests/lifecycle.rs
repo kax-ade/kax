@@ -1,0 +1,826 @@
+//! `manager.lifecycle.test.ts`, plus the parts of `manager.spawn.test.ts` and
+//! `manager.mirror.test.ts` this crate carries: spawn, the derived state, teardown, discovered
+//! mirrors, and write-intent awakening.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, FixedProbe, MutableProbe};
+use cadre_daemon::{AgentAdapter, SpawnOptions};
+use cadre_protocol::generated::{
+    ClientCommand, EventKind, SessionAttach, SessionInput, SessionMode, SessionOccupant,
+    SessionOccupantKind, SessionRename, SessionSpawn, SessionState, SessionStatus, SessionTakeover,
+    SpawnArgs, Vendor,
+};
+use common::{ctx, quiet_ctx, spawn_args, spawn_command, Harness, HarnessOptions, Sink};
+use serde_json::json;
+
+fn attach(session_id: &str) -> ClientCommand {
+    ClientCommand::SessionAttach(SessionAttach {
+        r#type: SessionAttach::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        from_seq: 0,
+    })
+}
+
+fn input(session_id: &str, text: &str) -> ClientCommand {
+    ClientCommand::SessionInput(SessionInput {
+        r#type: SessionInput::TYPE.to_string(),
+        session_id: session_id.to_string(),
+        user_id: "u-1".to_string(),
+        text: text.to_string(),
+        client_msg_id: "m-1".to_string(),
+    })
+}
+
+// ------------------------------------------------------------------ spawn
+
+#[tokio::test]
+async fn emits_created_then_ended_around_an_agent_that_exits() {
+    let h = Harness::build(HarnessOptions {
+        scripted: vec![(EventKind::AssistantText, json!({ "text": "hi" }))],
+        keep_open: false,
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.settle().await;
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string(), "ended".to_string()]);
+}
+
+/// A spawn announces itself before the agent's first event, and the summary it carries is derived
+/// rather than stored: `alive` for exactly as long as the process runs.
+#[tokio::test]
+async fn a_spawned_session_reads_alive_and_carries_its_mode() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    let summary = h.manager.list_session_summaries().pop().unwrap();
+    assert_eq!(summary.session_id, "s-1");
+    assert_eq!(summary.state, SessionState::Alive);
+    assert_eq!(summary.mode, Some(SessionMode::Sdk));
+    assert_eq!(summary.tracked, Some(true));
+    assert!(summary.conversation_id.is_some());
+}
+
+#[tokio::test]
+async fn the_first_event_is_the_spawned_status() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.settle().await;
+    let status = h.out.session_events(EventKind::Status).remove(0);
+    assert_eq!(status.seq, 0);
+    assert_eq!(status.event.data.unwrap(), json!({ "phase": "spawned" }));
+}
+
+#[tokio::test]
+async fn refuses_a_spawn_for_a_vendor_with_no_adapter() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.to_string(),
+                machine_id: "m".to_string(),
+                vendor: Vendor::Codex,
+                cwd: Some("/x".to_string()),
+                args: SpawnArgs { adapter_id: None, ..spawn_args() },
+                conversation_id: None,
+                request_id: None,
+                target: None,
+            }),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    assert!(h.out.error_text().contains("no adapter for vendor codex"), "{}", h.out.error_text());
+    assert!(h.manager.list_sessions().is_empty());
+}
+
+/// A refusal carries the spawn's own `requestId`, because a pre-session refusal names a session
+/// nobody has ever heard of. The id is minted before the first refusal for exactly this reason.
+#[tokio::test]
+async fn a_refused_spawn_answers_its_request_id() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.to_string(),
+                machine_id: "m".to_string(),
+                vendor: Vendor::Claude,
+                cwd: None,
+                args: spawn_args(),
+                conversation_id: None,
+                request_id: Some("req-7".to_string()),
+                target: None,
+            }),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    let error = h.out.session_events(EventKind::Error).pop().unwrap();
+    assert_eq!(error.request_id.as_deref(), Some("req-7"));
+    assert_eq!(error.seq, cadre_daemon::manager::OUT_OF_BAND_SEQ);
+}
+
+/// And a *successful* spawn answers it exactly once, from the `created` lifecycle.
+#[tokio::test]
+async fn a_successful_spawn_answers_its_request_id_once() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.to_string(),
+                machine_id: "m".to_string(),
+                vendor: Vendor::Claude,
+                cwd: Some("/x".to_string()),
+                args: spawn_args(),
+                conversation_id: None,
+                request_id: Some("req-9".to_string()),
+                target: None,
+            }),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    let answered: Vec<Option<String>> = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            cadre_protocol::generated::DaemonEvent::SessionLifecycle(l) => Some(l.request_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answered, vec![Some("req-9".to_string())]);
+}
+
+/// Invariant I1: a caller may continue a conversation, but not run a second agent for one this
+/// daemon is already executing.
+#[tokio::test]
+async fn refuses_a_second_binding_for_a_live_conversation() {
+    let h = Harness::build(HarnessOptions {
+        session_ids: vec!["s-1", "s-2"],
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    let conversation_id =
+        h.manager.list_session_summaries().pop().unwrap().conversation_id.unwrap();
+    h.out.clear();
+    h.manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.to_string(),
+                machine_id: "m".to_string(),
+                vendor: Vendor::Claude,
+                cwd: Some("/x".to_string()),
+                args: spawn_args(),
+                conversation_id: Some(conversation_id.clone()),
+                request_id: None,
+                target: None,
+            }),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    assert!(
+        h.out.error_text().contains("already has a live binding (session s-1)"),
+        "{}",
+        h.out.error_text()
+    );
+    assert_eq!(h.manager.list_sessions(), vec!["s-1".to_string()]);
+}
+
+// -------------------------------------------------------------- modifiedAt
+
+/// The roster's "last worked on" for a session cadred itself runs, published on the messages the
+/// daemon already sends rather than broadcast per event.
+#[tokio::test]
+async fn advances_modified_at_with_each_event_and_never_walks_backwards() {
+    let clock = Arc::new(Mutex::new("2026-06-15T09:00:00.000Z".to_string()));
+    let reader = clock.clone();
+    let h = Harness::build(HarnessOptions {
+        now: Arc::new(move || reader.lock().unwrap().clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    let modified = || h.manager.list_session_summaries().pop().unwrap().modified_at.unwrap();
+    // Spawning is itself work, so a session with no events yet is dated, not left blank.
+    assert_eq!(modified(), "2026-06-15T09:00:00.000Z");
+
+    *clock.lock().unwrap() = "2026-06-15T09:04:00.000Z".to_string();
+    h.manager.handle(input("s-1", "hi"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert_eq!(modified(), "2026-06-15T09:04:00.000Z");
+
+    *clock.lock().unwrap() = "2026-06-15T09:09:00.000Z".to_string();
+    h.manager.handle(input("s-1", "again"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert_eq!(modified(), "2026-06-15T09:09:00.000Z");
+
+    // The daemon's clock is a wall clock and can step back under NTP; the row must not.
+    *clock.lock().unwrap() = "2026-06-15T09:06:00.000Z".to_string();
+    h.manager.handle(input("s-1", "after a clock step"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert_eq!(modified(), "2026-06-15T09:09:00.000Z");
+    assert_eq!(
+        h.manager.list_session_summaries().pop().unwrap().started_at,
+        "2026-06-15T09:00:00.000Z"
+    );
+}
+
+// ---------------------------------------------------------------- teardown
+
+#[tokio::test]
+async fn stop_tears_down_a_session_and_prunes_its_summary() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager.stop("s-1").await;
+    assert_eq!(h.adapter.last_session().unwrap().stops(), 1);
+    assert!(h.manager.list_sessions().is_empty());
+    assert!(h.manager.list_session_summaries().is_empty());
+}
+
+#[tokio::test]
+async fn stop_all_tears_down_every_session() {
+    let h = Harness::build(HarnessOptions {
+        session_ids: vec!["s-1", "s-2"],
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert_eq!(h.manager.list_sessions().len(), 2);
+    h.manager.stop_all().await;
+    assert_eq!(h.adapter.sessions().iter().map(|s| s.stops()).sum::<usize>(), 2);
+    assert!(h.manager.list_sessions().is_empty());
+    assert!(h.manager.list_session_summaries().is_empty());
+}
+
+/// Retiring a conversation must take the derived axes with it. Leaving `origins: spawned` behind
+/// would make a later rediscovery of the same transcript read `alive` on the strength of a session
+/// that has ended.
+#[tokio::test]
+async fn stop_releases_the_origin_claim_on_the_session_id() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    assert!(h.manager.is_claimed("s-1"));
+    h.manager.stop("s-1").await;
+    assert!(!h.manager.is_claimed("s-1"));
+}
+
+#[tokio::test]
+async fn stop_releases_the_turn_lease() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager
+        .handle(
+            ClientCommand::TurnAcquire(cadre_protocol::generated::TurnAcquire {
+                r#type: cadre_protocol::generated::TurnAcquire::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+            }),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.manager.stop("s-1").await;
+    assert_eq!(h.timers.armed(), 0, "the lease timer must not outlive the session");
+}
+
+// ------------------------------------------------------------ list / attach
+
+#[tokio::test]
+async fn session_list_replies_to_the_requester_only() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+                r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
+            }),
+            &ctx("test", None, &replies),
+        )
+        .await;
+    let events = replies.events();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        cadre_protocol::generated::DaemonEvent::SessionListResult(result) => {
+            assert_eq!(result.sessions.len(), 1);
+            assert_eq!(result.sessions[0].session_id, "s-1");
+            assert_eq!(result.sessions[0].cwd, "/x");
+            assert_eq!(result.sessions[0].machine_id, "m");
+        }
+        other => panic!("expected session.list.result, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn attach_replays_buffered_events_to_the_requester_only() {
+    let h = Harness::build(HarnessOptions {
+        scripted: vec![(EventKind::AssistantText, json!({ "text": "hi" }))],
+        ..HarnessOptions::default()
+    });
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.settle().await;
+    let replies = Sink::new();
+    h.manager.handle(attach("s-1"), &ctx("test", None, &replies)).await;
+    assert_eq!(replies.session_events(EventKind::AssistantText).len(), 1);
+}
+
+#[tokio::test]
+async fn attach_to_an_unknown_session_answers_the_requester_alone() {
+    let h = Harness::build(HarnessOptions::default());
+    let replies = Sink::new();
+    let broadcast_before = h.out.len();
+    h.manager.handle(attach("nope"), &ctx("test", None, &replies)).await;
+    assert!(replies.error_text().contains("unknown session nope"));
+    assert_eq!(h.out.len(), broadcast_before, "a refusal must not reach every client");
+}
+
+#[tokio::test]
+async fn rename_publishes_the_new_name() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager
+        .handle(
+            ClientCommand::SessionRename(SessionRename {
+                r#type: SessionRename::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                name: "the good one".to_string(),
+            }),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    assert_eq!(h.manager.list_session_summaries().pop().unwrap().name, "the good one");
+}
+
+// ----------------------------------------------------------------- mirrors
+
+fn factory(adapter: Arc<FakeAdapter>) -> cadre_daemon::MirrorFactory {
+    Arc::new(move |_offset| {
+        let adapter = adapter.clone();
+        Box::pin(async move { adapter.start(SpawnOptions::default()).await })
+    })
+}
+
+fn process_occupant() -> SessionOccupant {
+    SessionOccupant {
+        kind: SessionOccupantKind::Process,
+        pid: Some(4821),
+        cwd: Some("/x".to_string()),
+        detail: None,
+        proc_start: None,
+    }
+}
+
+/// A deferred mirror is on the roster immediately and costs no tailer until the first attach.
+#[tokio::test]
+async fn a_deferred_mirror_is_listed_before_it_is_materialised() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    assert!(h.manager.is_deferred_mirror("mirror-1"));
+    assert!(h.manager.list_sessions().is_empty(), "no tailer yet");
+    let summary = h.manager.list_session_summaries().pop().unwrap();
+    assert_eq!(summary.state, SessionState::Occupied);
+    assert_eq!(summary.tracked, Some(false));
+    // **No mode.** A conversation nothing of CADRE's is executing has no binding.
+    assert_eq!(summary.mode, None);
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string()]);
+}
+
+#[tokio::test]
+async fn the_first_attach_materialises_the_tailer() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert!(!h.manager.is_deferred_mirror("mirror-1"));
+    assert_eq!(h.manager.list_sessions(), vec!["mirror-1".to_string()]);
+    assert_eq!(h.adapter.sessions().len(), 1, "exactly one tailer");
+}
+
+/// Concurrent attaches produce exactly one tailer. Two would be two readers of one file, each
+/// consuming seqs the other does not know about.
+#[tokio::test]
+async fn concurrent_attaches_produce_exactly_one_tailer() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    let alice = quiet_ctx("c-1", Some(("u-1", "Alice")));
+    let bob = quiet_ctx("c-2", Some(("u-2", "Bob")));
+    let a = h.manager.handle(attach("mirror-1"), &alice);
+    let b = h.manager.handle(attach("mirror-1"), &bob);
+    tokio::join!(a, b);
+    assert_eq!(h.adapter.sessions().len(), 1);
+}
+
+/// An **origin** question: evicting a row discovery created is a cache decision, where retiring one
+/// CADRE spawned would end a session somebody is using.
+#[tokio::test]
+async fn drop_mirror_refuses_to_retire_a_spawned_session() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.handle(spawn_command(), &quiet_ctx("test", None)).await;
+    h.manager.drop_mirror("s-1").await;
+    assert_eq!(h.manager.list_sessions(), vec!["s-1".to_string()]);
+}
+
+#[tokio::test]
+async fn drop_mirror_retires_a_discovered_one() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.manager.drop_mirror("mirror-1").await;
+    assert!(h.manager.list_session_summaries().is_empty());
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string(), "ended".to_string()]);
+}
+
+/// The live-tailer cap is enforced across all vendors at once, and only unattached mirrors are
+/// candidates: concurrency among *attached* ones is user-driven.
+#[tokio::test]
+async fn materialising_past_the_cap_evicts_the_least_recently_attached_unwatched_mirror() {
+    let h = Harness::build(HarnessOptions {
+        max_live_mirrors: 1,
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    for id in ["mirror-1", "mirror-2"] {
+        h.manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            "/x",
+            factory(h.adapter.clone()),
+            None,
+            None,
+            None,
+        );
+    }
+    h.manager.handle(attach("mirror-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.manager.handle(cadre_protocol::generated::ClientCommand::SessionDetach(
+        cadre_protocol::generated::SessionDetach {
+            r#type: cadre_protocol::generated::SessionDetach::TYPE.to_string(),
+            session_id: "mirror-1".to_string(),
+        },
+    ), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.out.clear();
+    h.manager.handle(attach("mirror-2"), &quiet_ctx("c-2", Some(("u-2", "Bob")))).await;
+    assert!(h.manager.is_deferred_mirror("mirror-1"), "the unwatched one went back to deferred");
+    assert_eq!(h.manager.list_sessions(), vec!["mirror-2".to_string()]);
+    // Eviction is a cache decision: it emits nothing. A lifecycle change here would tell every
+    // client a conversation ended when it merely stopped being watched.
+    assert!(h.out.lifecycle_changes().is_empty());
+    assert_eq!(h.manager.list_session_summaries().len(), 2, "and both stay on the roster");
+}
+
+// -------------------------------------------------------- derived liveness
+
+/// State is derived, which would make it *silent* without a refresh sweep: the process occupying a
+/// discovered conversation exits and nothing tells anybody, so a roster keeps offering to stop a
+/// process that is already gone.
+#[tokio::test]
+async fn refresh_liveness_broadcasts_an_occupied_to_dead_transition() {
+    let probe = MutableProbe::new(Some(process_occupant()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+    h.out.clear();
+    probe.set(None);
+    h.manager.refresh_liveness().await;
+    assert_eq!(probe.refreshes(), 1);
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string()]);
+}
+
+#[tokio::test]
+async fn refresh_liveness_says_nothing_when_nothing_changed() {
+    let probe = MutableProbe::new(Some(process_occupant()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.out.clear();
+    h.manager.refresh_liveness().await;
+    assert!(h.out.lifecycle_changes().is_empty());
+}
+
+/// **No probe is no signal, and no signal reads `dead`.** The cautious-looking alternative would
+/// make every discovered conversation permanently read-only, which is the old model's defect.
+#[tokio::test]
+async fn a_discovered_conversation_with_no_probe_reads_dead() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+}
+
+// ------------------------------------------------------------ write intent
+
+/// Sending the first message to a `dead` conversation *awakens* it and then delivers, in that order,
+/// with no prompt. Awakening is a resume in place at the same id, so there is one entry and one
+/// history — never a fork.
+#[tokio::test]
+async fn typing_into_a_dead_conversation_awakens_it_and_delivers() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    h.manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+    assert_eq!(h.manager.list_sessions(), vec!["mirror-1".to_string()], "one entry, not a fork");
+    assert_eq!(h.adapter.last_session().unwrap().sent(), vec!["hello".to_string()]);
+    // The awakener becomes the owner of the conversation they resumed.
+    assert!(h.manager.is_claimed("mirror-1"));
+}
+
+/// **Exactly one awakening per message.** Without the retry flag a resumed agent that fails leaves
+/// the conversation `dead` again, and the retry awakens a second time, which awakens a third,
+/// unbounded — measured, it exhausted a test worker's heap.
+#[tokio::test]
+async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
+    let failing = FakeAdapter::new(FakeAdapterOptions {
+        id: "fake".to_string(),
+        start_error: Some("resume refused".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(failing.clone());
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| common::T.to_string());
+    let manager = cadre_daemon::SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let started = failing.clone();
+    manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        Arc::new(move |_offset| {
+            let started = started.clone();
+            Box::pin(async move { started.start(SpawnOptions::default()).await })
+        }),
+        None,
+        None,
+        None,
+    );
+    manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert!(
+        out.error_text().contains("resume refused"),
+        "the failure is reported: {}",
+        out.error_text()
+    );
+    assert!(
+        out.error_text().contains("could not be resumed, so your message was not delivered"),
+        "and so is the message that was lost: {}",
+        out.error_text()
+    );
+    // Released, so discovery can list the transcript again rather than losing it forever to a
+    // `taken_over` claim for a resume that failed once.
+    assert!(!manager.is_claimed("mirror-1"));
+}
+
+/// An observer cannot awaken a conversation: resuming it is a write.
+#[tokio::test]
+async fn an_observer_cannot_awaken_a_dead_conversation() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.manager.set_default_role("u-1", cadre_protocol::generated::Role::Observer);
+    let replies = Sink::new();
+    h.manager
+        .handle(input("mirror-1", "hello"), &ctx("c-1", Some(("u-1", "Alice")), &replies))
+        .await;
+    assert!(replies.errors().contains(&"observer role is read-only".to_string()));
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+}
+
+/// An `occupied` conversation is unwritable, and the refusal names the process so a client can offer
+/// take-over rather than a shrug.
+#[tokio::test]
+async fn typing_into_an_occupied_conversation_is_refused_by_name() {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    assert!(h.out.error_text().contains("pid 4821"), "{}", h.out.error_text());
+    assert!(h.out.error_text().contains("taking it over will stop that process"));
+}
+
+/// §5(b): take-over of an occupied conversation stops the process first, and **refuses** if it will
+/// not stop. `force` does not override this — it exists for interrupting a person, not for
+/// escalating to a kill.
+#[tokio::test]
+async fn take_over_of_an_occupied_conversation_refuses_an_unstoppable_process() {
+    let probe = FixedProbe::refusing(Some(process_occupant()), "pid 4821 is still writing");
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionTakeover(SessionTakeover {
+                r#type: SessionTakeover::TYPE.to_string(),
+                session_id: "mirror-1".to_string(),
+                user_id: "u-1".to_string(),
+                client_msg_id: "m".to_string(),
+                force: true,
+            }),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert!(
+        replies.error_text().contains("take-over refused: pid 4821 is still writing"),
+        "{}",
+        replies.error_text()
+    );
+    assert_eq!(probe.stopped().len(), 1, "it asked");
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied, "and did not awaken");
+}
+
+#[tokio::test]
+async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() {
+    let probe = MutableProbe::new(Some(process_occupant()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.manager
+        .handle(
+            ClientCommand::SessionTakeover(SessionTakeover {
+                r#type: SessionTakeover::TYPE.to_string(),
+                session_id: "mirror-1".to_string(),
+                user_id: "u-1".to_string(),
+                client_msg_id: "m".to_string(),
+                force: false,
+            }),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+    assert_eq!(h.manager.list_sessions(), vec!["mirror-1".to_string()]);
+}
+
+// ------------------------------------------------------------ mark helpers
+
+#[tokio::test]
+async fn mark_status_flips_a_mirror_and_broadcasts_once() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.out.clear();
+    h.manager.mark_status("mirror-1", SessionStatus::Ended);
+    h.manager.mark_status("mirror-1", SessionStatus::Ended);
+    assert_eq!(h.out.lifecycle_changes(), vec!["ended".to_string()], "a repeat says nothing");
+}
+
+/// `mark_modified` is deliberately silent: a broadcast per write would put the whole roster on the
+/// wire at the rate an agent appends to a file. It rides the messages the daemon already sends.
+#[tokio::test]
+async fn mark_modified_is_silent_and_monotonic() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    h.out.clear();
+    h.manager.mark_modified("mirror-1", "2026-06-20T00:00:00.000Z");
+    assert!(h.out.events().is_empty());
+    assert_eq!(
+        h.manager.list_session_summaries().pop().unwrap().modified_at.unwrap(),
+        "2026-06-20T00:00:00.000Z"
+    );
+    h.manager.mark_modified("mirror-1", "2026-06-01T00:00:00.000Z");
+    assert_eq!(
+        h.manager.list_session_summaries().pop().unwrap().modified_at.unwrap(),
+        "2026-06-20T00:00:00.000Z",
+        "a stat racing a newer one cannot walk it backwards"
+    );
+}

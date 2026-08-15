@@ -1,0 +1,51 @@
+# `cadre-daemon` — the session state machine: `packages/daemon/src/{manager,session,registry,
+# contact-channel}.ts` in Rust.
+#
+# This is the arbitration core of cadred. What it owns: who may write to a conversation (roles and
+# the turn lease), what is executing a conversation (the derived state), who answered which
+# permission prompt (the audit ledger), and the numbered event stream every client replays from.
+#
+# **What it deliberately does not own is listed in `lib.rs` under "Not ported".** A crate that
+# stubs a subsystem it has not read is a place for a wrong assumption to be committed, and the
+# manager has nineteen of them; naming the gap is worth more than an empty function with the right
+# signature.
+#
+# Notably **absent** from the dependency list:
+#
+# - `indexmap`. `AdapterRegistry` needs insertion order (`resolveForMode` documents "with several
+#   candidates, registration order decides") and a `Vec` of pairs with replace-in-place gives
+#   exactly `Map.set` semantics for the handful of adapters a daemon registers. A B-tree ordered by
+#   id would be a *different* order, silently.
+# - `tokio-util`. The one cancellable thing here is a timer, and `Timers` is injected precisely so
+#   a test can drive it by hand; the default implementation is a `select!` over a sleep and a
+#   `oneshot`.
+# - `dashmap` / `parking_lot`. One `std::sync::Mutex` guards the whole state, and the invariant that
+#   makes that safe (never held across an `.await`, never held while a handler runs) is a property
+#   of the *code shape*, not of the lock type. See `lib.rs`.
+[package]
+name = "cadre-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's session state machine: turn arbitration, role enforcement, the permission ledger and the replayable event stream."
+
+[dependencies]
+cadre-protocol = { path = "../cadre-protocol" }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+# Timestamps are ISO-8601 strings on the wire (`Timestamp` is a bare `String` in the protocol
+# crate, deliberately — see its manifest). They still have to be *compared*: a turn lease expires,
+# a summary's `modifiedAt` must never walk backwards, and a parked sender name has a TTL. chrono is
+# the parse/format half of that, and it is already pinned by the workspace for `cadre-archive`.
+chrono = { workspace = true }
+# Default id generator only (`newId`/`newConversationId` are injected everywhere it matters).
+uuid = { workspace = true }
+
+[dev-dependencies]
+# `test-util` is not in tokio's `full`; the escalation and turn-lease tests need a hand-driven
+# clock rather than a real 30-second wait. (The `Timers` injection covers most of it; this covers
+# the rest.)
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,266 @@
+//! Shared harness for the manager's integration tests.
+//!
+//! The TypeScript equivalents all begin with the same fifteen lines (a `FakeAdapter`, a registry, a
+//! collected `out`, `seqIds`, a frozen clock) and then `await flush()` after every command. There is
+//! no `flush` here: `SessionManager::handle` awaits everything it starts, so an assertion after it
+//! observes a settled state. The one exception is an event pushed into a live agent's queue *after*
+//! the spawn, which travels on the pump task — [`Harness::settle`] is for exactly that, and is used
+//! nowhere else.
+
+#![allow(dead_code)]
+
+use std::sync::{Arc, Mutex};
+
+use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, ManualTimers, seq_ids};
+use cadre_daemon::{AdapterRegistry, Deps, ReplyContext, SessionManager};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, EventKind, Presence, SessionEvent, SessionSpawn, Turn, Viewer,
+};
+
+pub const T: &str = "2026-06-09T00:00:00.000Z";
+
+/// A collected event sink. Cloneable, so the same sink can back both `on_event` and a `ReplyContext`.
+#[derive(Clone, Default)]
+pub struct Sink(Arc<Mutex<Vec<DaemonEvent>>>);
+
+impl Sink {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&self, event: DaemonEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    #[must_use]
+    pub fn events(&self) -> Vec<DaemonEvent> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    /// Events pushed after index `from`.
+    #[must_use]
+    pub fn since(&self, from: usize) -> Vec<DaemonEvent> {
+        self.0.lock().unwrap().iter().skip(from).cloned().collect()
+    }
+
+    #[must_use]
+    pub fn turns(&self) -> Vec<Turn> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::Turn(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn presence(&self) -> Vec<Presence> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::Presence(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn session_events(&self, kind: EventKind) -> Vec<SessionEvent> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::SessionEvent(s) if s.event.kind == kind => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn errors(&self) -> Vec<String> {
+        self.session_events(EventKind::Error)
+            .into_iter()
+            .filter_map(|e| {
+                e.event.data?.get("message").and_then(|m| m.as_str()).map(str::to_string)
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn error_text(&self) -> String {
+        self.errors().join(" | ")
+    }
+
+    #[must_use]
+    pub fn lifecycle_changes(&self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::SessionLifecycle(l) => Some(
+                    serde_json::to_value(l.change)
+                        .ok()?
+                        .as_str()
+                        .map(str::to_string)?,
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A context whose replies land in `sink`, identified as `(user_id, name)`.
+#[must_use]
+pub fn ctx(connection_id: &str, user: Option<(&str, &str)>, sink: &Sink) -> ReplyContext {
+    let sink = sink.clone();
+    ReplyContext {
+        connection_id: connection_id.to_string(),
+        identity: user.map(|(user_id, name)| Viewer {
+            user_id: user_id.to_string(),
+            name: name.to_string(),
+        }),
+        binding_id: None,
+        reply: Arc::new(move |event| sink.push(event)),
+    }
+}
+
+/// A context that drops its replies — for a command whose broadcast is what is under test.
+#[must_use]
+pub fn quiet_ctx(connection_id: &str, user: Option<(&str, &str)>) -> ReplyContext {
+    ctx(connection_id, user, &Sink::new())
+}
+
+pub struct Harness {
+    pub manager: SessionManager,
+    pub out: Sink,
+    pub adapter: Arc<FakeAdapter>,
+    pub timers: Arc<ManualTimers>,
+}
+
+/// The knobs the ~20 TypeScript harnesses vary between them.
+pub struct HarnessOptions {
+    pub scripted: Vec<(EventKind, serde_json::Value)>,
+    pub keep_open: bool,
+    pub session_ids: Vec<&'static str>,
+    pub turn_timeout_ms: u64,
+    pub now: Arc<dyn Fn() -> String + Send + Sync>,
+    pub contact_channel: Option<Arc<dyn cadre_daemon::ContactChannel>>,
+    pub liveness: Option<Arc<dyn cadre_daemon::LivenessProbe>>,
+    pub session_scoped_approvals: bool,
+    pub respond_permission_error: Option<String>,
+    pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
+    pub max_live_mirrors: usize,
+}
+
+impl Default for HarnessOptions {
+    fn default() -> Self {
+        Self {
+            scripted: Vec::new(),
+            keep_open: true,
+            session_ids: vec!["s-1"],
+            turn_timeout_ms: 60_000,
+            now: Arc::new(|| T.to_string()),
+            contact_channel: None,
+            liveness: None,
+            session_scoped_approvals: false,
+            respond_permission_error: None,
+            stall: None,
+            max_live_mirrors: 8,
+        }
+    }
+}
+
+impl Harness {
+    /// A manager with one `fake` adapter registered and nothing spawned.
+    #[must_use]
+    pub fn build(options: HarnessOptions) -> Self {
+        let adapter = FakeAdapter::new(FakeAdapterOptions {
+            id: "fake".to_string(),
+            scripted: options
+                .scripted
+                .iter()
+                .map(|(kind, data)| cadre_daemon::NormalizedEvent::new(*kind, data.clone()))
+                .collect(),
+            keep_open: options.keep_open,
+            session_scoped_approvals: options.session_scoped_approvals,
+            respond_permission_error: options.respond_permission_error.clone(),
+            stall: options.stall.clone(),
+            ..FakeAdapterOptions::default()
+        });
+        let mut registry = AdapterRegistry::new();
+        registry.register(adapter.clone());
+        let timers = ManualTimers::new();
+        let mut deps = Deps::new(Arc::new(registry));
+        deps.new_id = seq_ids(&options.session_ids);
+        deps.now = options.now.clone();
+        deps.timers = timers.clone();
+        deps.turn_timeout_ms = options.turn_timeout_ms;
+        deps.contact_channel = options.contact_channel.clone();
+        deps.liveness = options.liveness.clone();
+        deps.max_live_mirrors = options.max_live_mirrors;
+        let manager = SessionManager::new(deps);
+        let out = Sink::new();
+        let sink = out.clone();
+        // Leaked deliberately: the unsubscribe is not what these tests are about, and holding it
+        // would mean every test carrying a value it never uses.
+        std::mem::forget(manager.on_event(move |event| sink.push(event)));
+        Self { manager, out, adapter, timers }
+    }
+
+    /// Spawn one session as `owner`, then clear the collected events.
+    pub async fn spawn(&self, owner: &ReplyContext) {
+        self.manager.handle(spawn_command(), owner).await;
+        self.settle().await;
+    }
+
+    /// Let the pump task drain events that were pushed into a live agent's queue.
+    ///
+    /// Only needed for events produced *after* a command returns — an agent talking on its own. A
+    /// yield rather than a sleep: the pump is a task on this runtime, so one scheduling round is
+    /// enough, and a sleep would hide a real deadlock as a slow test.
+    pub async fn settle(&self) {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[must_use]
+pub fn spawn_command() -> ClientCommand {
+    ClientCommand::SessionSpawn(SessionSpawn {
+        r#type: SessionSpawn::TYPE.to_string(),
+        machine_id: "m".to_string(),
+        vendor: cadre_protocol::generated::Vendor::Claude,
+        cwd: Some("/x".to_string()),
+        args: spawn_args(),
+        conversation_id: None,
+        request_id: None,
+        target: None,
+    })
+}
+
+/// `SpawnArgs` is generated from the schema and derives no `Default` (the artifact gives it none),
+/// so the harness spells out the one the tests use.
+#[must_use]
+pub fn spawn_args() -> cadre_protocol::generated::SpawnArgs {
+    cadre_protocol::generated::SpawnArgs {
+        adapter_id: Some("fake".to_string()),
+        cols: None,
+        endpoint: None,
+        env: None,
+        mcp_servers: None,
+        mode: None,
+        model: None,
+        rows: None,
+        extra: std::collections::BTreeMap::new(),
+    }
+}

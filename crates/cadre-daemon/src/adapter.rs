@@ -1,0 +1,187 @@
+//! The adapter seam — `packages/adapter/src/types.ts`, reduced to what the manager consumes.
+//!
+//! `@cadre/adapter` is not ported (no vendor drivers here), so the *interface* is, because the
+//! manager is written against it and a manager with a concrete adapter baked in would not be the
+//! manager. Everything below is a faithful narrowing: no capability is invented, and the two places
+//! the TypeScript reads *presence of a method* as a capability advertisement
+//! (`setModel`, `sessionScopedApprovals`) keep that property — here as a `fn` that answers `false`
+//! by default, so an implementation cannot claim something its process cannot do.
+//!
+//! # One shape that had to change
+//!
+//! In TypeScript, `AgentSession.events` is an `AsyncIterable` hanging off the session object, so the
+//! same object is both "the handle you call" and "the stream you drain". In Rust draining a stream
+//! consumes it, while the handle is shared by the manager, a decision task and the teardown path —
+//! so [`StartedAgent`] separates them: an `Arc<dyn AgentSession>` that is cloned freely, and an
+//! owned [`EventStream`] that is moved into exactly one pump task. Nothing observable changes; what
+//! it buys is that "who drains the events" is answered by the type rather than by convention.
+
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use cadre_protocol::generated::{EventKind, McpServerConfig, SessionMode, Vendor};
+use futures::Stream;
+use serde_json::Value;
+
+/// An approval decision's outcome. The protocol's spelling, aliased rather than redefined: a second
+/// enum for the same two values is a second thing to keep in step with the schema.
+pub use cadre_protocol::generated::PermissionDecisionDecision as Decision;
+/// `once` or `session`. See [`AgentSession::session_scoped_approvals`] for why `session` is a
+/// *capability* question rather than a value the daemon may simply pass along.
+pub use cadre_protocol::generated::PermissionDecisionScope as ApprovalScope;
+
+/// One event as an adapter reports it, before the manager stamps a seq and a timestamp on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalizedEvent {
+    pub kind: EventKind,
+    pub data: Value,
+}
+
+impl NormalizedEvent {
+    #[must_use]
+    pub fn new(kind: EventKind, data: Value) -> Self {
+        Self { kind, data }
+    }
+}
+
+/// What an agent operation can fail with.
+///
+/// One variant, carrying a message, on purpose: every consumer in the manager turns it straight
+/// into a sentence for a human (`permission r-1 was not applied (app-server closed)`), and a
+/// taxonomy nobody matches on would be a taxonomy that drifts from the adapters that produce it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentError(pub String);
+
+impl AgentError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AgentError {}
+
+/// Who made a decision, for an adapter that can put it somewhere the vendor shows.
+///
+/// Only `pty` mode uses it (a `PreToolUse` hook's `permissionDecisionReason` reaches both the TUI
+/// and the model), which is why it is optional rather than required. The daemon is the only honest
+/// source: it holds the connection identity, which the relay stamps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalDecider {
+    pub user_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdapterCapabilities {
+    pub interactive_approvals: bool,
+    /// How this adapter executes a conversation. `None` means `sdk`, which every adapter shipped
+    /// before the mode split is.
+    pub mode: Option<SessionMode>,
+}
+
+/// Whether the program this adapter drives can be launched here.
+///
+/// **Absence of a probe means *unknown*, not unavailable** — a fake or a transcript tailer spawns
+/// no vendor program, and a registry must not turn silence into a refusal to advertise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdapterAvailability {
+    Available,
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SpawnOptions {
+    pub cwd: String,
+    /// The untyped vendor passthrough. Everything the binding models is lifted out of it.
+    pub args: BTreeMap<String, Value>,
+    /// The binding's model, vendor-neutral. Separate from `args` because the daemon reasons about
+    /// it — a model change is priced as a rebind tier.
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    pub cols: Option<i64>,
+    pub rows: Option<i64>,
+}
+
+/// The event stream half of a started agent. Drained by exactly one pump task.
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<NormalizedEvent, AgentError>> + Send>>;
+
+/// What [`AgentAdapter::start`] hands back: a shareable handle and a movable stream.
+pub struct StartedAgent {
+    pub session: Arc<dyn AgentSession>,
+    pub events: EventStream,
+}
+
+#[async_trait::async_trait]
+pub trait AgentSession: Send + Sync {
+    async fn send(&self, text: &str) -> Result<(), AgentError>;
+
+    async fn respond_permission(
+        &self,
+        request_id: &str,
+        decision: Decision,
+        scope: ApprovalScope,
+        by: Option<ApprovalDecider>,
+    ) -> Result<(), AgentError>;
+
+    async fn stop(&self) -> Result<(), AgentError>;
+
+    /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,
+    /// and is what discovery deduplicates on.
+    ///
+    /// Read *live* rather than snapshotted: Codex learns its thread id only after the thread starts.
+    fn vendor_session_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether `scope: "session"` really persists a rule in this agent.
+    ///
+    /// **Default `false`, and the daemon refuses rather than downgrades.** Recording
+    /// `scope: "session"` for an agent that will ask again is an audit entry asserting a standing
+    /// rule that was never applied.
+    fn session_scoped_approvals(&self) -> bool {
+        false
+    }
+
+    /// Whether this agent can change model without a restart — the T0/T1 rebind difference.
+    ///
+    /// Presence *is* the advertisement, so an adapter cannot claim a capability the running process
+    /// does not have.
+    fn can_set_model(&self) -> bool {
+        false
+    }
+
+    async fn set_model(&self, _model: &str) -> Result<(), AgentError> {
+        Err(AgentError::new("agent cannot change model in place"))
+    }
+
+    /// Stop the turn in flight, leaving the session usable. No-op where the agent cannot.
+    async fn interrupt(&self) {}
+
+    /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
+    /// re-emitting lines a client already saw.
+    fn tail_offset(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[async_trait::async_trait]
+pub trait AgentAdapter: Send + Sync {
+    fn id(&self) -> &str;
+    fn vendor(&self) -> Vendor;
+    fn capabilities(&self) -> AdapterCapabilities;
+
+    /// See [`AdapterAvailability`]. `None` is "nothing to probe", not "unavailable".
+    fn probe(&self) -> Option<AdapterAvailability> {
+        None
+    }
+
+    async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;
+}
