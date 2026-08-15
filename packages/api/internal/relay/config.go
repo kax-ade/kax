@@ -72,6 +72,40 @@ const (
 	// fix, and an operator who wants it can set an interval long enough to say so out loud.
 	EnvVisibilityInterval = "CADRE_RELAY_VISIBILITY_INTERVAL"
 
+	// EnvRedisURL turns this relay into one node of many: a `redis://` or `rediss://` DSN carrying
+	// the pub/sub fan-out and the shared presence of cluster.go. Unset is a single-node relay, and
+	// is the supported default rather than a degraded mode.
+	//
+	// # Why this is not `REDIS_URL`
+	//
+	// The TypeScript relay reads `REDIS_URL`, and config.go's stated posture is to share a variable
+	// name "wherever the value is the same value". The *server* is plausibly the same server; the
+	// **decision** is not. Two reasons, and the second is the one that settles it:
+	//
+	//  1. Running more than one node is a deployment decision with real consequences -- another
+	//     dependency on the request path, another thing that can be down -- and it should be turned
+	//     on deliberately. Reusing `REDIS_URL` would mean any .env that already configures the
+	//     TypeScript relay silently switches the Go relay into cluster mode, including on a
+	//     developer's machine.
+	//  2. During the migration both relays may run against one Redis. They must not share a key
+	//     space: the TypeScript tracker owns unprefixed `presence:*` keys with its own encoding, and
+	//     a second writer with a different encoding in the same hash is a corrupt viewer list on
+	//     both. EnvRedisPrefix keeps them apart, and a separate URL variable makes it possible to
+	//     keep them on separate databases (`redis://host:6379/3`) or separate servers entirely.
+	EnvRedisURL = "CADRE_RELAY_REDIS_URL"
+	// EnvRedisPrefix namespaces every key this relay writes. Defaults to DefaultKeyPrefix, which is
+	// already disjoint from the TypeScript relay's keys; the variable exists so two independent
+	// deployments can share one Redis, which is a thing operators do.
+	EnvRedisPrefix = "CADRE_RELAY_REDIS_PREFIX"
+	// EnvNodeID names this node in the shared state and in the fan-out. Defaults to a hostname plus
+	// randomness (relay.NewNodeID).
+	//
+	// Settable because an operator reading a `HGETALL` wants to recognise the members, and because
+	// a scheduler that already has a stable per-replica identity may as well supply it. Two
+	// processes must never share one -- see NewNodeID for what breaks -- which is why the default
+	// is random rather than the hostname alone.
+	EnvNodeID = "CADRE_RELAY_NODE_ID"
+
 	// EnvSchema names the schema `cadre-api` owns and this relay reads. The same variable name
 	// `cadre-api` reads, so one .env configures both -- a second spelling would be two services
 	// disagreeing about where the floor lives while both look configured.
@@ -118,6 +152,14 @@ type ServiceConfig struct {
 	// VisibilityInterval is how often a live socket's visibility rooms are re-derived, already
 	// defaulted to DefaultVisibilityInterval. Always positive.
 	VisibilityInterval time.Duration
+	// RedisURL is empty for a single-node relay. Carries a password when it is not: never logged,
+	// never quoted into an error -- the same rule DatabaseURL follows.
+	RedisURL string
+	// RedisPrefix is already defaulted to DefaultKeyPrefix, and is safe to log.
+	RedisPrefix string
+	// NodeID is already defaulted to a fresh NewNodeID, and is safe to log -- it is on every
+	// fan-out message anyway.
+	NodeID string
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -225,6 +267,24 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		}
 	}
 
+	// A value that is set at all must be valid. The scheme is checked here rather than left to
+	// go-redis so the failure names the variable, and so a `http://` typo -- which ParseURL would
+	// reject with a message about a URL this file must not print -- is caught with the rest of the
+	// configuration instead of at connect time.
+	redisURL := read(EnvRedisURL)
+	if redisURL != "" && !strings.HasPrefix(redisURL, "redis://") && !strings.HasPrefix(redisURL, "rediss://") {
+		fail("%s must be a redis:// or rediss:// URL (the value is not shown, it may carry a password)",
+			EnvRedisURL)
+	}
+	redisPrefix := read(EnvRedisPrefix)
+	if redisPrefix == "" {
+		redisPrefix = DefaultKeyPrefix
+	}
+	nodeID := sanitiseNodeID(read(EnvNodeID))
+	if read(EnvNodeID) == "" {
+		nodeID = NewNodeID()
+	}
+
 	schemaName := read(EnvSchema)
 	if schemaName == "" {
 		schemaName = DefaultSchema
@@ -242,6 +302,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		JWKS: jwks, DatabaseURL: databaseURL, FixturePath: fixturePath,
 		EpochURL: epochURL, Schema: schemaName,
 		VisibilityInterval: visibilityInterval,
+		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
 	}, nil
 }
 

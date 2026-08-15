@@ -1,6 +1,9 @@
 package relay
 
-import "sync"
+import (
+	"encoding/json"
+	"sync"
+)
 
 // Presence: who is watching a session, and who is online.
 //
@@ -9,29 +12,44 @@ import "sync"
 // the daemon's own local snapshot merges in `verified: false` for anyone the relay did not
 // authenticate.
 //
-// # What in-process costs, plainly
+// # The three things being per-process used to cost, and where each went
 //
-// `presence-redis.ts` is **not** ported and is out of this slice. What that costs is not subtle and
-// is not "eventual consistency":
+// This file used to end by listing what a second node would break. All three are now closed when a
+// Cluster with shared state is configured, and all three come straight back when it is not -- which
+// is the correct behaviour for a deployment that runs one process:
 //
-//  1. **Presence is per node.** Two relay processes behind a load balancer each report the viewers
-//     *they* hold. A viewer attached through node A is invisible to a machine whose uplink landed
-//     on node B, so the daemon's "is anyone watching?" test -- the one that decides whether an
-//     unanswered permission prompt escalates out of band -- answers wrongly for exactly the
-//     cross-node case. The Redis tracker exists to make that one shared count.
-//  2. **`registry.user.online` is per node too.** A user with one tab on each node is announced
-//     online twice and offline once per node, so a client that keeps a set of online users sees a
-//     user go offline while they are still connected elsewhere.
-//  3. **Nothing expires.** The Redis tracker gives every key a TTL and `touch` refreshes it, which
-//     is what reclaims a viewer whose node crashed mid-session. Here a crash takes the whole map
-//     with it, which is the *right* answer for a single node and no answer at all for two: a
-//     surviving node has no record to expire. Touch is therefore a no-op here, exactly as it is in
-//     the TypeScript memory tracker.
+//  1. **Presence was per node.** A viewer attached through node A was invisible to a machine whose
+//     uplink landed on node B, so the daemon's "is anyone watching?" test -- the one that decides
+//     whether an unanswered permission prompt escalates out of band -- answered wrongly for exactly
+//     the cross-node case. Now the merged list is read from the shared hash, which every node
+//     writes its own viewers into. sharedkeys.go has the layout.
+//  2. **`registry.user.online` was per node too.** A user with a tab on each node was announced
+//     online twice and offline once per node, so a client keeping a set of online users watched
+//     someone go offline while they were still connected elsewhere. Now the 0->1 and 1->0
+//     transitions that get *announced* are the transitions of the shared membership set, not of
+//     this node's count.
+//  3. **Nothing expired.** A crash took the whole map with it, which is the right answer for one
+//     node and no answer at all for two -- a surviving node had no record to expire. The shared
+//     fields carry deadlines and are renewed by a heartbeat, so a node that dies stops being
+//     counted.
 //
-// So this is correct for one process and wrong for two, and the relay is already single-node for
-// rooms (see the package doc's cross-node fan-out entry). Presence does not make that worse; it
-// inherits it. A deployment that runs two of these must run the TypeScript relay's Redis presence,
-// or accept the three costs above.
+// # Counting stays here, in memory, on purpose
+//
+// The shared hash holds *node membership*, never a count: this node either has a viewer for that
+// session or it does not. How many sockets are behind that is counted below, under this mutex, and
+// it never leaves the process. That is deliberate and it is the difference from
+// `packages/relay/src/presence-redis.ts`, whose `addRelayViewer` reads a count out of Redis, adds
+// one in Node, and writes it back -- two nodes doing that at once lose an increment, and the viewer
+// then vanishes from everyone's list on the first departure while somebody is still watching.
+// There is no increment here to lose.
+//
+// # Degrading, and why it degrades *this* way
+//
+// Every shared call is bounded and every failure falls back to this node's own view. Presence
+// authorizes nothing -- no room is joined and no frame is delivered because of it -- so a Redis
+// outage costs a viewer list that is missing other nodes' viewers, which is exactly what a
+// single-node relay reports anyway. Failing the room join that asked would be a much larger blast
+// radius for a much smaller problem.
 
 // presenceViewerCount is one relay viewer and how many of their connections hold the session.
 //
@@ -42,15 +60,19 @@ type presenceViewerCount struct {
 	count int
 }
 
-// PresenceTracker is the in-process merge authority. Safe for concurrent use.
+// PresenceTracker is the merge authority: in-process on its own, cluster-wide when a Cluster with
+// shared state is attached. Safe for concurrent use.
 type PresenceTracker struct {
 	mu sync.Mutex
-	// relayViewers is sessionId -> userId -> counted viewer.
+	// relayViewers is sessionId -> userId -> counted viewer, **on this node**.
 	relayViewers map[string]map[string]*presenceViewerCount
-	// localViewers is sessionId -> the daemon's own last snapshot.
+	// localViewers is sessionId -> the daemon's own last snapshot, as received by this node.
 	localViewers map[string][]PresenceViewer
-	// online is userId -> how many connections that user holds.
+	// online is userId -> how many connections that user holds on this node.
 	online map[string]int
+	// cluster is nil for a single-node relay, and every use of it below is nil-safe. Set once by
+	// NewServer before anything is served, so it needs no lock of its own.
+	cluster *Cluster
 }
 
 func NewPresenceTracker() *PresenceTracker {
@@ -60,6 +82,19 @@ func NewPresenceTracker() *PresenceTracker {
 		online:       make(map[string]int),
 	}
 }
+
+// shareVia attaches the cluster whose shared hash this tracker mirrors into.
+//
+// Called once, from NewServer, before the listener exists. Not a constructor argument because the
+// tracker is an injectable field on Config -- a test builds one and hands it in -- and requiring
+// every such test to know about clustering would be a seam paid for by everybody to serve nobody.
+func (p *PresenceTracker) shareVia(cluster *Cluster) { p.cluster = cluster }
+
+// shared reports whether this tracker mirrors into a cluster.
+func (p *PresenceTracker) shared() bool { return p.cluster.hasShared() }
+
+// node is this node's id, and "" when there is no cluster.
+func (p *PresenceTracker) node() string { return p.cluster.NodeID() }
 
 // merged is the list a `presence` event carries: relay viewers first, then any daemon-local viewer
 // the relay did not already authenticate.
@@ -86,9 +121,13 @@ func (p *PresenceTracker) merged(sessionID string) []PresenceViewer {
 
 // AddRelayViewer counts one relay-authenticated connection into a session and returns the merged
 // list.
+//
+// The shared write happens only on this node's 0 -> 1 transition for that user: a second tab is
+// counted under the mutex and costs no round trip. The read that follows is the *same* round trip,
+// because Apply returns the surviving state -- so a join is one Redis call, not the seven
+// `presence-redis.ts` makes.
 func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer) []PresenceViewer {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	session, ok := p.relayViewers[sessionID]
 	if !ok {
 		session = make(map[string]*presenceViewerCount)
@@ -101,7 +140,22 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 	}
 	entry.count++
 	entry.name = viewer.Name
-	return p.merged(sessionID)
+	first := entry.count == 1
+	local := p.merged(sessionID)
+	p.mu.Unlock()
+
+	if !p.shared() {
+		return local
+	}
+	var sets map[string]string
+	if first {
+		sets = map[string]string{relayViewerField(p.node(), viewer.UserID): viewer.Name}
+	}
+	fields, ok := p.cluster.apply(sessionKey(sessionID), sets, nil)
+	if !ok {
+		return local
+	}
+	return mergeSharedViewers(fields)
 }
 
 // RemoveRelayViewer decrements one connection's hold and returns the merged list, together with
@@ -113,9 +167,12 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 // attachment is retired -- and released, along with any turn it was holding. Asking in a second
 // call would let a fresh join land in the gap: the departing tab would then retire an attachment
 // the new one had just established, and the person still watching would silently lose their turn.
+// With a cluster, `stillWatching` becomes the **cluster-wide** answer rather than this node's. It
+// has to: the failure the single lock acquisition prevents -- a departing tab retiring an
+// attachment another tab still holds -- reappears one process boundary out the moment the other tab
+// is on another node. See sharedStillWatching.
 func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers []PresenceViewer, stillWatching bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	session := p.relayViewers[sessionID]
 	if entry, ok := session[userID]; ok {
 		entry.count--
@@ -126,14 +183,31 @@ func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers [
 			delete(p.relayViewers, sessionID)
 		}
 	}
-	_, stillWatching = p.relayViewers[sessionID][userID]
-	return p.merged(sessionID), stillWatching
+	_, heldHere := p.relayViewers[sessionID][userID]
+	local := p.merged(sessionID)
+	p.mu.Unlock()
+
+	if !p.shared() {
+		return local, heldHere
+	}
+	var deletes []string
+	if !heldHere {
+		deletes = []string{relayViewerField(p.node(), userID)}
+	}
+	fields, ok := p.cluster.apply(sessionKey(sessionID), nil, deletes)
+	if !ok {
+		return local, heldHere
+	}
+	return mergeSharedViewers(fields), sharedStillWatching(fields, userID)
 }
 
 // SetLocalViewers replaces the daemon-local snapshot for a session and returns the merged list.
+//
+// The snapshot is published whole, under this node's own field: whichever node holds that machine's
+// uplink is the only node that received it, and `uplink.presence` replaces rather than adds, so
+// there is nothing to merge on the write side.
 func (p *PresenceTracker) SetLocalViewers(sessionID string, viewers []PresenceViewer) []PresenceViewer {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if len(viewers) == 0 {
 		delete(p.localViewers, sessionID)
 	} else {
@@ -141,14 +215,51 @@ func (p *PresenceTracker) SetLocalViewers(sessionID string, viewers []PresenceVi
 		copy(snapshot, viewers)
 		p.localViewers[sessionID] = snapshot
 	}
-	return p.merged(sessionID)
+	local := p.merged(sessionID)
+	p.mu.Unlock()
+
+	if !p.shared() {
+		return local
+	}
+	field := localViewerField(p.node())
+	var sets map[string]string
+	var deletes []string
+	if len(viewers) == 0 {
+		deletes = []string{field}
+	} else {
+		encoded, err := json.Marshal(viewers)
+		if err != nil {
+			// Unreachable for this type; a snapshot that cannot be encoded is dropped rather than
+			// written half-formed, and this node's own answer still carries it.
+			return local
+		}
+		sets = map[string]string{field: string(encoded)}
+	}
+	fields, ok := p.cluster.apply(sessionKey(sessionID), sets, deletes)
+	if !ok {
+		return local
+	}
+	return mergeSharedViewers(fields)
 }
 
 // ListViewers is the merged list without changing anything.
+//
+// With a cluster it is still one round trip -- Apply with no sets and no deletes reads the hash and
+// renews this node's fields, which is exactly what a read on this path wants: the caller is
+// emitting a `presence` event, so the session is demonstrably live and its keys should not be
+// ageing out between heartbeats.
 func (p *PresenceTracker) ListViewers(sessionID string) []PresenceViewer {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.merged(sessionID)
+	local := p.merged(sessionID)
+	p.mu.Unlock()
+	if !p.shared() {
+		return local
+	}
+	fields, ok := p.cluster.apply(sessionKey(sessionID), nil, nil)
+	if !ok {
+		return local
+	}
+	return mergeSharedViewers(fields)
 }
 
 // StillWatching reports whether a *relay-authenticated* connection for this user remains in the
@@ -161,25 +272,80 @@ func (p *PresenceTracker) StillWatching(sessionID, userID string) bool {
 	return ok
 }
 
-// AddOnline counts one of a user's connections. Returns true on the 0 -> 1 transition.
+// AddOnline counts one of a user's connections. Returns true on the transition that should be
+// announced -- 0 -> 1 on this node alone, and 0 -> 1 across the cluster when one is configured.
+//
+// Two nodes each holding a tab therefore announce `registry.user.online` **once**, from whichever
+// got there first. The second node's write finds a set of two and says nothing, which is what
+// stops a client's online-user set from being told about the same arrival twice.
 func (p *PresenceTracker) AddOnline(userID string) bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.online[userID]++
-	return p.online[userID] == 1
+	first := p.online[userID] == 1
+	p.mu.Unlock()
+
+	if !p.shared() || !first {
+		return first
+	}
+	fields, ok := p.cluster.apply(onlineKey(userID), map[string]string{nodeField(p.node()): ""}, nil)
+	if !ok {
+		// Announce. A duplicate `registry.user.online` is idempotent on every client that
+		// consumes it -- a set gains a member it already had -- while a swallowed one leaves a
+		// connected person shown offline until they reconnect. Lose in the recoverable direction.
+		return true
+	}
+	return len(fields) == 1
 }
 
-// RemoveOnline drops one of a user's connections. Returns true on the 1 -> 0 transition.
+// RemoveOnline drops one of a user's connections. Returns true on the transition that should be
+// announced: 1 -> 0 here, and 1 -> 0 across the cluster when one is configured.
 func (p *PresenceTracker) RemoveOnline(userID string) bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	current := p.online[userID]
 	if current <= 1 {
 		delete(p.online, userID)
-		return current == 1
+	} else {
+		p.online[userID] = current - 1
 	}
-	p.online[userID] = current - 1
-	return false
+	last := current == 1
+	p.mu.Unlock()
+
+	if !p.shared() || !last {
+		return last
+	}
+	fields, ok := p.cluster.apply(onlineKey(userID), nil, []string{nodeField(p.node())})
+	if !ok {
+		// Announce, for the mirror of AddOnline's reason: an offline that is wrong is corrected by
+		// the next event or the client's next snapshot, and one that never arrives leaves a ghost
+		// in every client's online set for the life of the process.
+		return true
+	}
+	return len(fields) == 0
+}
+
+// sharedKeys lists the keys this node currently holds a field in, for the heartbeat to renew.
+//
+// Derived from the same maps the transitions are decided from, so a key this node holds cannot be
+// missing from the renewal set -- a second index would be a second place for the same fact to be
+// wrong, which is the argument Hub.connectionsByUser makes for deriving from the rooms.
+func (p *PresenceTracker) sharedKeys() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	keys := make([]string, 0, len(p.online)+len(p.relayViewers)+len(p.localViewers))
+	for userID := range p.online {
+		keys = append(keys, onlineKey(userID))
+	}
+	seen := make(map[string]struct{}, len(p.relayViewers)+len(p.localViewers))
+	for sessionID := range p.relayViewers {
+		seen[sessionID] = struct{}{}
+	}
+	for sessionID := range p.localViewers {
+		seen[sessionID] = struct{}{}
+	}
+	for sessionID := range seen {
+		keys = append(keys, sessionKey(sessionID))
+	}
+	return keys
 }
 
 // sortViewers orders a merged list by user id.

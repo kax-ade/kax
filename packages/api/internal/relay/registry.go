@@ -21,16 +21,24 @@ import (
 //     applied anyway" -- a superseded writer must not repopulate the registry, because the sessions
 //     it is describing are the ones the *other* host is now running.
 
-// machineRegistry is the per-process view of which machines have a live uplink and what they said
-// they can run.
+// machineRegistry is this node's view of which machines have a live uplink and what they said they
+// can run, plus -- through the cluster -- the cluster-wide answer to the first of those.
 //
-// Per process, and that is the same bound rooms already have: a machine whose uplink landed on
-// another node is not in this map, so this node reports it offline. One node, or a pinned client
-// and machine -- see the package doc's cross-node entry.
+// The **count** is per process and stays that way: a daemon reconnecting overlaps two uplinks on
+// one node, and that is a question this node can answer without asking anybody. What crosses is
+// only the node-level membership, and only on a 0 -> 1 or 1 -> 0 transition of that count. See
+// sharedkeys.go.
+//
+// The advertisement map remains strictly per node, and that is correct rather than a gap: a
+// machine's `hello` arrives on the node holding its uplink, and that is the node that announces it
+// online. A node with no uplink for a machine has nothing to advertise about it and emits no event
+// about it either.
 type machineRegistry struct {
 	mu sync.Mutex
-	// uplinks counts live uplink connections per machine. A count, not a flag: a daemon
-	// reconnecting overlaps its old connection with its new one, and a flag would report the
+	// cluster is nil for a single-node relay. Set once at construction; every use is nil-safe.
+	cluster *Cluster
+	// uplinks counts live uplink connections per machine **on this node**. A count, not a flag: a
+	// daemon reconnecting overlaps its old connection with its new one, and a flag would report the
 	// machine offline when the old one finally closed.
 	uplinks map[string]int
 	// advertised is machineId -> what its last hello said. Kept after the uplink goes, exactly as
@@ -48,33 +56,60 @@ type machineRegistry struct {
 	presenceSessions map[string]map[string]struct{}
 }
 
-func newMachineRegistry() *machineRegistry {
+func newMachineRegistry(cluster *Cluster) *machineRegistry {
 	return &machineRegistry{
+		cluster:          cluster,
 		uplinks:          make(map[string]int),
 		advertised:       make(map[string]MachineAdvertisement),
 		presenceSessions: make(map[string]map[string]struct{}),
 	}
 }
 
-// connect records an uplink and reports whether this is the machine's first.
+// connect records an uplink and reports whether the machine has just come online -- on this node
+// alone, or anywhere in the cluster when one is configured.
+//
+// Redis is touched only on this node's first uplink for the machine. The daemon reconnect that
+// overlaps two uplinks on one node is answered from the count under this mutex and costs nothing.
 func (m *machineRegistry) connect(machineID string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.uplinks[machineID]++
-	return m.uplinks[machineID] == 1
+	first := m.uplinks[machineID] == 1
+	cluster := m.cluster
+	m.mu.Unlock()
+
+	if !cluster.hasShared() || !first {
+		return first
+	}
+	fields, ok := cluster.apply(machineKey(machineID), map[string]string{nodeField(cluster.NodeID()): ""}, nil)
+	if !ok {
+		// Announce. `registry.machine.online` is idempotent on a client -- it replaces a machine's
+		// entry -- so a second one costs a redundant render, while a swallowed one leaves a live
+		// machine shown offline until something else happens to it.
+		return true
+	}
+	return len(fields) == 1
 }
 
-// disconnect drops an uplink and reports whether it was the machine's last, along with the sessions
-// to clear local presence for when it was.
+// disconnect drops an uplink and reports whether the machine has gone offline **anywhere**, along
+// with the sessions this node must clear its own local-presence report for.
 //
-// The two come out of one lock acquisition because they are one decision: the set is only safe to
-// clear precisely when no uplink remains to have reported it.
+// # The two answers are deliberately scoped differently
+//
+// `last` is cluster-wide, because it is what emits `registry.machine.offline`, and a machine whose
+// daemon reconnected onto another node has not gone offline. `sessions` is node-local, because what
+// it clears is *this node's* record of what that daemon reported -- the uplink that reported it is
+// gone from here whatever any other node holds, so the report is stale here and must go. The shared
+// hash keeps those reports per node (sharedkeys.go), so clearing this node's does not touch another
+// node's.
+//
+// The local half still comes out of one lock acquisition, for the reason it always did: the set is
+// only safe to clear precisely when no uplink of this node's remains to have reported it.
 func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	current := m.uplinks[machineID]
 	if current > 1 {
 		m.uplinks[machineID] = current - 1
+		m.mu.Unlock()
 		return false, nil
 	}
 	delete(m.uplinks, machineID)
@@ -82,7 +117,33 @@ func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []st
 		sessions = append(sessions, sessionID)
 	}
 	delete(m.presenceSessions, machineID)
-	return current == 1, sessions
+	cluster := m.cluster
+	m.mu.Unlock()
+
+	if current != 1 {
+		// Nothing was here. Not this node's uplink to drop, and not this node's membership to
+		// withdraw -- withdrawing it would take another node's live uplink offline.
+		return false, sessions
+	}
+	if !cluster.hasShared() {
+		return true, sessions
+	}
+	fields, ok := cluster.apply(machineKey(machineID), nil, []string{nodeField(cluster.NodeID())})
+	if !ok {
+		return true, sessions
+	}
+	return len(fields) == 0, sessions
+}
+
+// sharedKeys lists the machine keys this node holds a membership in, for the heartbeat to renew.
+func (m *machineRegistry) sharedKeys() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keys := make([]string, 0, len(m.uplinks))
+	for machineID := range m.uplinks {
+		keys = append(keys, machineKey(machineID))
+	}
+	return keys
 }
 
 // trackPresence records that this machine has reported local viewers for a session.
@@ -118,7 +179,7 @@ func (s *Server) broadcast(rooms []string, payload any) {
 	if len(rooms) == 0 {
 		return
 	}
-	s.hub.emit(event("registry", payload), rooms...)
+	s.fanout(event("registry", payload), rooms...)
 }
 
 // broadcastForMachine addresses an event by machine id when the machine row is not already in hand.
@@ -140,7 +201,7 @@ func (s *Server) broadcastForMachine(ctx context.Context, machineID string, payl
 
 // emitPresence sends a session's merged viewer list to the session's room and to its machine.
 func (s *Server) emitPresence(sessionID, machineID string) {
-	s.hub.emit(
+	s.fanout(
 		event("presence", presenceEvent{Type: "presence", SessionID: sessionID, Viewers: s.presence.ListViewers(sessionID)}),
 		"session:"+sessionID, "uplink:"+machineID,
 	)
@@ -149,7 +210,7 @@ func (s *Server) emitPresence(sessionID, machineID string) {
 // notifyViewerLeft tells the owning machine that a relay viewer is gone. See relayViewerLeft for
 // why the merged presence list is not enough.
 func (s *Server) notifyViewerLeft(machineID, sessionID, userID string) {
-	s.hub.emit(
+	s.fanout(
 		event("viewer.left", relayViewerLeft{
 			Type: "relay.viewer.left", MachineID: machineID, SessionID: sessionID, UserID: userID,
 		}),
@@ -240,7 +301,7 @@ func (s *Server) upsertKeyGrant(ctx context.Context, machineID string, grant Key
 	// To the grantee's own room and nowhere else. Not the machine's rooms: a grant is addressed to
 	// one person, and everyone who can see the machine is a much larger set than everyone who was
 	// handed this key.
-	s.hub.emit(event("key.grant", keyGrantEvent{Type: "key.grant", Grant: grant}),
+	s.fanout(event("key.grant", keyGrantEvent{Type: "key.grant", Grant: grant}),
 		userRoom(grant.GranteeUserID))
 }
 

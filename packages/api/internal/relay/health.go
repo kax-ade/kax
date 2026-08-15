@@ -43,10 +43,11 @@ import (
 // `postgres`, `redis` and `outbox`, with the same three-valued vocabularies, so a monitor written
 // against one relay reads the other. In particular:
 //
-//   - `redis` is always `disabled` here and that is a true statement rather than a placeholder:
-//     this relay runs in-process presence and no Redis (see presence.go for what that costs). It is
-//     reported rather than omitted because `disabled` is a fact about a deployment and the schema
-//     has a word for it.
+//   - `redis` is `disabled` on a single-node relay -- a true statement about that deployment rather
+//     than a placeholder, since with no cluster configured there is no Redis to be down. On a
+//     multi-node relay it is the PING, and `down` degrades the report: this node still serves its
+//     own clients, and what it has stopped doing is reaching the other nodes' clients, which is
+//     otherwise invisible from every angle. See cluster.go.
 //   - `outbox` is **omitted entirely** when no revocation watcher is running, which is the one key
 //     `health.ts` treats that way, and for the same reason: `postgres` and `redis` are
 //     always-present facts, while the consumer ships dormant.
@@ -179,6 +180,16 @@ type HealthConfig struct {
 	// Postgres is the cheapest round trip that proves the connection works. Nil means this
 	// deployment has no database -- a fixture relay -- and is reported `disabled`, not `down`.
 	Postgres func(ctx context.Context) error
+	// Redis is a PING. Nil means this deployment is single-node and runs no Redis, which is
+	// reported `disabled` -- the same true statement it has always been, now with the other two
+	// answers reachable.
+	//
+	// `down` here is degraded rather than fatal, and the body says so alongside `postgres`: with
+	// Redis unreachable this node still serves its own clients completely, and what it loses is
+	// cross-node fan-out and other nodes' presence. That is precisely the condition an operator
+	// cannot otherwise see -- every socket is fine, every token check passes, and clients on the
+	// other node simply stop hearing about anything.
+	Redis func(ctx context.Context) error
 	// Revocation reports the watcher's status. Nil when no watcher runs, and then the `outbox` key
 	// is omitted from the body entirely.
 	Revocation func() (RevocationStatus, bool)
@@ -272,11 +283,11 @@ func (h *HealthReporter) Report(ctx context.Context) HealthReport {
 func (h *HealthReporter) check(ctx context.Context) HealthReport {
 	checks := HealthChecks{
 		Postgres: h.probePostgres(ctx),
-		// Always disabled. See the file header: this is a true statement about a single-node relay
-		// with in-process presence, not an unimplemented probe.
-		Redis: DependencyDisabled,
+		// `disabled` for a single-node relay, which is the deployment shape that needs no Redis at
+		// all. See HealthConfig.Redis.
+		Redis: h.probe(ctx, h.config.Redis),
 	}
-	degraded := checks.Postgres == DependencyDown
+	degraded := checks.Postgres == DependencyDown || checks.Redis == DependencyDown
 
 	if h.config.Revocation != nil {
 		if status, running := h.config.Revocation(); running {
@@ -300,7 +311,12 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 }
 
 func (h *HealthReporter) probePostgres(ctx context.Context) DependencyStatus {
-	if h.config.Postgres == nil {
+	return h.probe(ctx, h.config.Postgres)
+}
+
+// probe runs one dependency check under the probe timeout. A nil check is `disabled`.
+func (h *HealthReporter) probe(ctx context.Context, check func(ctx context.Context) error) DependencyStatus {
+	if check == nil {
 		return DependencyDisabled
 	}
 	// context.WithoutCancel so a caller that hangs up mid-probe does not make the *cached* answer
@@ -308,7 +324,7 @@ func (h *HealthReporter) probePostgres(ctx context.Context) DependencyStatus {
 	// and a probe cancelled by an impatient monitor would publish `down` for a healthy database.
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.config.ProbeTimeout)
 	defer cancel()
-	if err := h.config.Postgres(probeCtx); err != nil {
+	if err := check(probeCtx); err != nil {
 		// Deliberately swallowed. The reason is a diagnostic for the operator's own logs and never
 		// for this body -- see the file header.
 		return DependencyDown

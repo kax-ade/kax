@@ -4,9 +4,15 @@
 // It serves two paths. `/relay/v1` is the raw-WebSocket protocol of `docs/relay-ws-protocol.md`;
 // `/health` is what a container healthcheck asks. On the first: authenticate a principal, authorize room joins against the role lattice, forward frames
 // and signals, and serve a machine's uplink -- the registry, presence and F1's writer fence. The
-// rest of what the TypeScript relay does (the archive plane, the REST surface, Redis-backed
-// presence, cross-node fan-out) is deliberately absent; internal/relay's package doc lists it and
-// says what a caller asking for it gets.
+// rest of what the TypeScript relay does (the archive plane, and every REST route but `/health`) is
+// deliberately absent; internal/relay's package doc lists it and says what a caller asking for it
+// gets.
+//
+// Set `CADRE_RELAY_REDIS_URL` and it is one node of many: room fan-out crosses over pub/sub, and
+// presence and machine liveness become shared state. Leave it unset and it is the single-node relay
+// it has always been -- which is a supported deployment rather than a fallback. internal/relay's
+// cluster.go argues which parts of a multi-node relay may ride on a lossy channel and which may
+// never.
 //
 // Off the connection path it also enforces §4.3's revocation, in the two halves that need each
 // other: the verifier refuses a token below the principal's floor, and a watcher over
@@ -98,10 +104,21 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// The cluster seam. Nil when CADRE_RELAY_REDIS_URL is unset, which is the single-node
+	// deployment and is not a degraded one: see internal/relay/cluster.go. Opened before the
+	// server so that a Redis that cannot be reached fails the boot rather than leaving a relay that
+	// reports itself multi-node and silently is not.
+	cluster, redisPing, err := openCluster(cfg, logging())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cluster.Close() }()
+
 	server, err := relay.NewServer(relay.Config{
 		Store:    databases.store,
 		Registry: databases.registry,
 		Verifier: verifier,
+		Cluster:  cluster,
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	})
 	if err != nil {
@@ -114,6 +131,7 @@ func run(logger *log.Logger) error {
 	health := &healthWiring{}
 	reporter := relay.NewHealthReporter(relay.HealthConfig{
 		Postgres:   databases.ping,
+		Redis:      redisPing,
 		Revocation: health.status,
 		Visibility: health.visibility,
 		// Derived from the configured interval, not from the default. A fixed budget would be a
@@ -157,18 +175,20 @@ func run(logger *log.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Everything on this line is public: the address, the pinned `iss`, and the audiences that
-	// appear in every token. Not here: the DSN, which carries a password and is described by
-	// `describe` without naming a host or a user.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s)",
+	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
+	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
+	// message anyway. Not here: the DSNs, either of them, which carry passwords.
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
-		cfg.VisibilityInterval)
+		cfg.VisibilityInterval, describeCluster(cfg))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	go visibility.Run(ctx)
+	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
+	go server.RunCluster(ctx)
 
 	// The watcher is primed before anything is served, which is what lets it start at the head
 	// of the outbox rather than replaying it: an event that settled before this point cannot
@@ -222,6 +242,61 @@ func run(logger *log.Logger) error {
 		}
 		return nil
 	}
+}
+
+// logging is the one handler configuration every subsystem here is given, written once so that
+// moving the level moves it everywhere rather than in five places minus the one that was missed.
+func logging() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+// openCluster resolves the multi-node seam, and returns the health route's Redis probe alongside
+// it.
+//
+// # No Redis is the supported single-node configuration
+//
+// Returning `nil, nil, nil` here is the ordinary path for a deployment that runs one process, and
+// every seam downstream is nil-safe. The relay then behaves exactly as it did before clustering
+// existed. That is why the startup line names what it resolved: a relay accidentally running
+// single-node behind a load balancer is silent from every other angle, and silence is the failure
+// mode this whole change is about.
+//
+// # A Redis that is configured and unreachable is fatal
+//
+// The same call the revocation watcher's priming makes, and for the same reason: an operator who
+// set the variable asked for two nodes, and coming up as one of two nodes that cannot hear the
+// other is worse than not coming up. Once running, a Redis that *becomes* unreachable is a degraded
+// `/health` and a log line rather than an exit -- the process still serves its own clients
+// completely, and killing it would take them down for a dependency's fault.
+func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, error) {
+	if cfg.RedisURL == "" {
+		return nil, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
+	defer cancel()
+	shared, err := relay.NewRedis(ctx, relay.RedisConfig{
+		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: cfg.NodeID,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	cluster := relay.NewCluster(relay.ClusterConfig{
+		NodeID: cfg.NodeID,
+		// One object satisfies both seams. They are separate interfaces because they fail
+		// differently and a test wants them separately, not because two connections are wanted.
+		Bus: shared, Shared: shared,
+		Logger: logger,
+	})
+	return cluster, shared.Ping, nil
+}
+
+// describeCluster is the startup line's cluster field: never the DSN, always enough to tell a
+// single-node relay from a node of many.
+func describeCluster(cfg *relay.ServiceConfig) string {
+	if cfg.RedisURL == "" {
+		return "single-node (no " + relay.EnvRedisURL + ")"
+	}
+	return "redis node=" + cfg.NodeID + " prefix=" + cfg.RedisPrefix
 }
 
 // databases is everything this binary reads: the authorization lattice, and `cadre-api`'s
