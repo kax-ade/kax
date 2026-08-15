@@ -64,9 +64,9 @@ through the same LifecycleFloor the verifier uses.
 
 # What is not served here
 
-`POST /auth/device/start` and `/auth/device/approve` are still the relay's. Both write only
-`DeviceAuthRequest`, which is not in the `identity` group and does not flip, so neither is a
-cutover hazard -- `/auth/device/poll` was, and it moved.
+Nothing in this group. `POST /auth/device/start` and `/auth/device/approve` were the last two
+still on the relay and came across with the org surface; see accounts_writes.go's section 5 for
+why they are gated even though `DeviceAuthRequest` does not flip with the `identity` group.
 
 The relay's boot-time `bootstrapAdmin` is not a route and is not here, but the *capability* is:
 `accounts.BootstrapFirstAdmin` performs the same seed from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` on this
