@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
 )
@@ -93,7 +94,14 @@ func TestRemoveWorkspaceMemberAlsoDropsTheirProjectRows(t *testing.T) {
 	dbtest.SeedProjectMember(t, f.dsn, "p1", "u2", "admin")
 
 	f.write(t, func(ctx context.Context, s *Session) error {
-		return s.RemoveWorkspaceMember(ctx, "w1", "u1")
+		removed, err := s.RemoveWorkspaceMember(ctx, "w1", "u1")
+		if err != nil {
+			return err
+		}
+		if !removed {
+			t.Error("removed = false for a member who was there")
+		}
+		return nil
 	})
 
 	if n := countRows(t, f.dsn,
@@ -117,15 +125,90 @@ func TestRemoveWorkspaceMemberAlsoDropsTheirProjectRows(t *testing.T) {
 	}
 }
 
-func TestRemoveWorkspaceMemberReportsAMissingMembershipAsNotFound(t *testing.T) {
-	f := afterTheCutover(t, "wm_remove_missing")
+// A missing membership is `false`, not an error -- and the difference is load-bearing rather than
+// stylistic. An orphaned project-member row (the #102 escalation state: a project grant whose
+// workspace membership has already gone) is swept up by this call, and it is the *only* call that
+// can sweep it up. An ErrNotFound would make Writer.Do roll that cleanup back, so the one method
+// able to remove an invisible grant would be the one guaranteed not to.
+func TestRemoveWorkspaceMemberCleansOrphanProjectRowsWithNoMembershipToRemove(t *testing.T) {
+	f := afterTheCutover(t, "wm_remove_orphan")
+	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
+	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Here")
+	// A project grant with no workspace membership behind it.
+	dbtest.SeedProjectMember(t, f.dsn, "p1", "u1", "admin")
 
-	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
-		return s.RemoveWorkspaceMember(ctx, "w1", "u_nobody")
+	f.write(t, func(ctx context.Context, s *Session) error {
+		removed, err := s.RemoveWorkspaceMember(ctx, "w1", "u1")
+		if err != nil {
+			return err
+		}
+		if removed {
+			t.Error("removed = true, but there was no membership to remove")
+		}
+		return nil
 	})
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("error is %v, want ErrNotFound", err)
+	if n := countRows(t, f.dsn,
+		`SELECT count(*) FROM public."WorkspaceProjectMember" WHERE "projectId" = 'p1' AND "userId" = 'u1'`); n != 0 {
+		t.Errorf("the orphan project grant survived (%d rows): the cleanup was rolled back with "+
+			"the absent membership", n)
+	}
+}
+
+// Removing a member and granting them a project role must not interleave into the state both
+// guards exist to prevent.
+//
+// Without a lock: the removal deletes the project rows; the grant reads the membership, which is
+// still there because nothing has committed; the grant inserts a project role; both commit; and
+// the user holds a project grant with no workspace membership -- an access grant no workspace-level
+// view would ever show. Found in review.
+//
+// The lock makes the two serialise: the grant blocks on the membership row, and when it is released
+// re-reads a row that is gone.
+func TestAGrantRacingAMemberRemovalCannotLeaveAnOrphanProjectRow(t *testing.T) {
+	f := afterTheCutover(t, "wm_race_grant")
+	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
+	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
+	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")
+	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Here")
+
+	removing := make(chan struct{})
+	release := make(chan struct{})
+	removeErr := make(chan error, 1)
+	grantErr := make(chan error, 1)
+
+	go func() {
+		removeErr <- f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+			if _, err := s.RemoveWorkspaceMember(ctx, "w1", "u1"); err != nil {
+				return err
+			}
+			close(removing)
+			<-release
+			return nil
+		})
+	}()
+	<-removing
+
+	go func() {
+		grantErr <- f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+			_, err := s.UpsertProjectMember(ctx, "p1", "u1", RoleAdmin)
+			return err
+		})
+	}()
+	// Long enough for the grant to reach the membership row and block on it.
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+
+	if err := <-removeErr; err != nil {
+		t.Fatalf("the removal failed: %v", err)
+	}
+	if err := <-grantErr; !errors.Is(err, ErrScopeMismatch) {
+		t.Errorf("the racing grant returned %v, want ErrScopeMismatch", err)
+	}
+	if n := countRows(t, f.dsn,
+		`SELECT count(*) FROM public."WorkspaceProjectMember" WHERE "projectId" = 'p1' AND "userId" = 'u1'`); n != 0 {
+		t.Errorf("%d project-member rows survived a removal they raced: the membership row is not "+
+			"locked, so both transactions decided against a state neither committed", n)
 	}
 }
 
@@ -143,7 +226,8 @@ func TestAFailedMemberRemovalLeavesTheProjectRowsBehind(t *testing.T) {
 	refuseDeletesOn(t, f.dsn, "WorkspaceMember")
 
 	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
-		return s.RemoveWorkspaceMember(ctx, "w1", "u1")
+		_, err := s.RemoveWorkspaceMember(ctx, "w1", "u1")
+		return err
 	})
 	if err == nil {
 		t.Fatal("the removal must fail; the trigger refuses it")

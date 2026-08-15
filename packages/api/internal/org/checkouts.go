@@ -38,6 +38,13 @@ type NewCheckout struct {
 	Path      string
 	// DaemonProjectID is optional; the empty string stores NULL, matching the relay's spread of an
 	// absent `daemonProjectId`.
+	//
+	// Raised in review as a divergence, because Prisma would store an explicitly supplied `""` as
+	// `""` where this stores NULL. It is unreachable: `CheckoutCreateRequest.daemonProjectId` is
+	// `z.string().min(1).optional()` (`packages/protocol/src/relay.ts:986`), so `""` is refused
+	// 400 before any store is called, and the only two states a caller can express are the two
+	// this field can carry. Recorded rather than fixed, because a `*string` here would add a
+	// tri-state to model a value the schema forbids.
 	DaemonProjectID string
 }
 

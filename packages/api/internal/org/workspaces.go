@@ -51,18 +51,28 @@ type Membership struct {
 	Role      Role
 }
 
-// WorkspaceMember is one row of `GET /workspaces/:id/members`: the membership **joined to the
-// user**.
+// WorkspaceMember is a row of `public."WorkspaceMember"`, and **only** that row.
 //
-// The join is the point. `app.ts:1016-1021` runs a `findUserById` per member -- the N+1 spec §8
-// forbids inheriting -- and then *drops* any member whose user row is missing. Both halves are
-// reproduced here by an INNER JOIN, which is the same filter expressed as a query rather than as
-// a loop that silently skips.
+// No display name. The list route needs one and the writes cannot supply one, and a single type
+// spanning both would be returned half-populated by every write -- a struct that looks like a
+// member and reports `DisplayName: ""` for a user called Alice. Found in review; the joined shape
+// is WorkspaceMemberProfile.
 type WorkspaceMember struct {
 	WorkspaceID string
 	UserID      string
 	Role        Role
 	CreatedAt   time.Time
+}
+
+// WorkspaceMemberProfile is one row of `GET /workspaces/:id/members`: the membership **joined to
+// the user**.
+//
+// The join is the point. `app.ts:1016-1021` runs a `findUserById` per member -- the N+1 spec §8
+// forbids inheriting -- and then *drops* any member whose user row is missing. Both halves are
+// reproduced by an INNER JOIN, which is the same filter expressed as a query rather than as a loop
+// that silently skips.
+type WorkspaceMemberProfile struct {
+	WorkspaceMember
 	// DisplayName comes from `public."User"`. Present because the route needs it and absent from
 	// the table, which is the whole reason the read was N+1.
 	DisplayName string
@@ -164,10 +174,10 @@ func (r *Repository) ListWorkspacesWithArchiveRetention(ctx context.Context) ([]
 
 // ListWorkspaceMembers lists a workspace's members with their display names, in **one** query.
 //
-// See WorkspaceMember for why the join is the point. The INNER JOIN also reproduces the relay's
-// `if (user)` filter: a membership naming a user row that no longer exists is omitted rather than
-// returned with a blank name.
-func (r *Repository) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]WorkspaceMember, error) {
+// See WorkspaceMemberProfile for why the join is the point. The INNER JOIN also reproduces the
+// relay's `if (user)` filter: a membership naming a user row that no longer exists is omitted
+// rather than returned with a blank name.
+func (r *Repository) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]WorkspaceMemberProfile, error) {
 	rows, err := r.reader.QueryContext(ctx,
 		`SELECT m."workspaceId", m."userId", m."role", m."createdAt", u."displayName"
 		   FROM public."WorkspaceMember" m
@@ -177,9 +187,9 @@ func (r *Repository) ListWorkspaceMembers(ctx context.Context, workspaceID strin
 	if err != nil {
 		return nil, fmt.Errorf("org: listing workspace members: %w", err)
 	}
-	var out []WorkspaceMember
+	var out []WorkspaceMemberProfile
 	for rows.Next() {
-		var member WorkspaceMember
+		var member WorkspaceMemberProfile
 		if err := rows.Scan(&member.WorkspaceID, &member.UserID, &member.Role,
 			&member.CreatedAt, &member.DisplayName); err != nil {
 			_ = rows.Close()
