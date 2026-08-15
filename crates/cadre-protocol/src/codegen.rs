@@ -14,7 +14,7 @@
 //! First, the unknown-key policy: the whole point of committing *two* artifacts is that the
 //! permissive one records which objects zod treats as `.strict()` (exactly two) and the closed
 //! one records which it treats as `.passthrough()` (exactly one). A generator that reads one
-//! document cannot see that distinction, and would have to pick one policy for all 222 object
+//! document cannot see that distinction, and would have to pick one policy for all 229 object
 //! types — either breaking forward compatibility or losing `deny_unknown_fields` where the
 //! protocol demands it. This generator reads *both* and derives the three-way policy; see
 //! [`UnknownPolicy`].
@@ -22,7 +22,7 @@
 //! Second, `anyOf` dispatch. The artifact's 12 unions emit as `anyOf` with no `discriminator`
 //! and no `oneOf`, so the obvious mapping is `#[serde(untagged)]` — and `untagged` is
 //! *measurably wrong* here. Its arms are tried in order and the first that deserializes wins;
-//! with unknown keys ignored (which is the policy for 219 of the 222 objects) a
+//! with unknown keys ignored (which is the policy for 226 of the 229 objects) a
 //! `session.detach` frame deserializes cleanly as `SessionAttach`, whose only extra field is
 //! optional. On the 48-arm `ClientCommand` that is a mis-dispatch waiting to happen, which is
 //! why `schema/README.md` tells consumers to dispatch on the discriminant field instead. This
@@ -141,8 +141,8 @@ const UNRESCUABLE_KEYWORDS: &[&str] = &["crate", "self", "Self", "super"];
 /// | `true` | `true` | `.passthrough()` | `#[serde(flatten)]` into a map |
 ///
 /// Neither artifact alone can tell you this. The permissive variant reports `false` only for
-/// genuine `z.strictObject`s (2 of 222), and the codegen variant reports `true` only for
-/// genuine `z.passthrough()`s (1 of 222) — so the policy is the *intersection*, and a
+/// genuine `z.strictObject`s (2 of 229), and the codegen variant reports `true` only for
+/// genuine `z.passthrough()`s (1 of 229) — so the policy is the *intersection*, and a
 /// generator reading one file has to guess. Guessing `deny_unknown_fields` everywhere is the
 /// expensive guess: it re-inverts the forward compatibility the permissive artifact exists to
 /// preserve, and a Rust peer would reject every message from a newer TypeScript peer.
@@ -624,7 +624,13 @@ impl Generator<'_> {
             if nullable {
                 return Err(format!("{path}: nullable with a `default` is not modelled"));
             }
-            check_default(self.codegen, &stripped, default, path)?;
+            check_default(
+                Artifacts { codegen: self.codegen, permissive: self.permissive },
+                &stripped,
+                &permissive_stripped,
+                default,
+                path,
+            )?;
             let function = default_fn_name(parent, property);
             let literal = serde_json::to_string(default)
                 .map_err(|e| format!("{path}: default is not serialisable: {e}"))?;
@@ -1144,8 +1150,14 @@ fn incompatible_string_type(object: &Map<String, Value>) -> Option<&Value> {
 /// to refuse from the wire), and a string that is not one of its enum's values.
 ///
 /// Measured against the real artifact: 20 `default` keywords, all 20 accepted.
-fn check_default(defs: &Map<String, Value>, schema: &Value, value: &Value, path: &str) -> Result<()> {
-    fits(defs, schema, value, &mut BTreeSet::new()).map_err(|reason| {
+fn check_default(
+    artifacts: Artifacts<'_>,
+    schema: &Value,
+    permissive: &Value,
+    value: &Value,
+    path: &str,
+) -> Result<()> {
+    fits(artifacts, schema, permissive, value, &mut BTreeSet::new()).map_err(|reason| {
         let literal = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
         format!(
             "{path}: the `default` {literal} is not a value this field's own type can hold — \
@@ -1155,30 +1167,74 @@ fn check_default(defs: &Map<String, Value>, schema: &Value, value: &Value, path:
     })
 }
 
+/// The two artifacts, walked together by [`fits`].
+///
+/// A struct rather than two more parameters because the reason they travel together is a single
+/// fact: a generated struct's unknown-key policy is recoverable only from the *pair* (see
+/// [`UnknownPolicy`]), so a fence that must be exactly as strict as the generated Rust cannot
+/// read the codegen artifact alone. [`Generator::type_of`] threads the same pair for the same
+/// reason.
+#[derive(Clone, Copy)]
+struct Artifacts<'a> {
+    codegen: &'a Map<String, Value>,
+    permissive: &'a Map<String, Value>,
+}
+
 /// Whether `value` deserialises as the Rust type [`Generator::type_of`] renders for `schema`.
 ///
-/// Deliberately **no stricter** than that type, because a fence that refuses valid input is
-/// worse than the hole it closes. Two consequences worth stating, since both look like
-/// omissions:
+/// Exactly as strict as that type — no more, because a fence that refuses valid input is worse
+/// than the hole it closes, and no less, because a hole here is a `default_*` function that
+/// compiles and panics. Three consequences worth stating, since all three look like omissions:
 ///
-/// - an unknown key in an object default is *accepted*, because the generated struct's
-///   unknown-key policy comes from the pair of artifacts and is [`UnknownPolicy::Strip`] at 219
-///   of 222 sites — the codegen artifact's `additionalProperties: false` alone does not mean the
-///   type rejects it;
+/// - an unknown key in an object default is *accepted* where the generated struct is
+///   [`UnknownPolicy::Strip`] (226 of the 229 object nodes) or [`UnknownPolicy::Passthrough`]
+///   (1), and *refused* for the two [`UnknownPolicy::Strict`] ones, which carry
+///   `#[serde(deny_unknown_fields)]`. The codegen artifact's `additionalProperties: false` alone
+///   does not distinguish those cases — 226 of its 228 `false`s mean "drop the key" — which is
+///   why this walks both artifacts;
+/// - a `required` property missing from an object default is refused, with no exception for a
+///   property that carries its own `default`: [`Generator::render_field`] refuses `required`
+///   alongside `default` outright, so no generated struct has a field that is both required and
+///   serde-defaulted, and an exception here would be one for a type that cannot exist;
 /// - `minLength`, `minimum` and the rest are not consulted, for the reason the crate
 ///   documentation gives everywhere else: the types carry shape, the artifact carries
 ///   constraints, and a default that violates one is caught by validating the artifact.
 ///
-/// The one check that is not about the Rust type is `const`: a default that contradicts its own
-/// sibling literal describes a value the artifact rejects, which is [`check_literals`]'s
-/// uninhabited-schema case wearing a different hat, and no message can ever carry it.
+/// The one check that is not about the Rust type is `const`, and it is therefore the first thing
+/// here and the only one that does not return: a default that contradicts its own sibling literal
+/// describes a value the artifact rejects, which is [`check_literals`]'s uninhabited-schema case
+/// wearing a different hat, and no message can ever carry it. Checked last it was silently
+/// skipped, because a sibling `enum`, `$ref`, `anyOf` or `.nullable()` wrapper all returned
+/// first.
+///
+/// One divergence remains, deliberately. A multi-arm `anyOf` is accepted when *any* arm accepts,
+/// while the generated `Deserialize` reads the discriminant and tries only the arm that names it
+/// — so a value the dispatcher would route to a different arm than the one that accepted here is
+/// waved through. Closing it means reproducing the dispatch table, which lives in
+/// [`Generator::union_arms`] and needs `&mut self` to render inline arms; a second copy of the
+/// dispatch rule is its own drift hazard. Measured: 11 unions, of which exactly one
+/// (`McpServerConfig`) has an arm that leaves the discriminant optional and could diverge, and 0
+/// of the artifact's 20 defaults sit on a union-typed field, so nothing reaches it today.
 fn fits(
-    defs: &Map<String, Value>,
+    artifacts: Artifacts<'_>,
     schema: &Value,
+    permissive: &Value,
     value: &Value,
     refs: &mut BTreeSet<String>,
 ) -> Result<()> {
+    // Before `strip_null`, which drops the siblings of an `anyOf` it peels, and before every
+    // early return below. `const` is conjunctive with all of them.
+    if let Some(literal) = schema.get("const") {
+        if value != literal {
+            return Err(format!(
+                "the artifact pins this field to the `const` {literal}, so no message can carry \
+                 the default either"
+            ));
+        }
+    }
+
     let (schema, nullable) = strip_null(schema);
+    let (permissive, _) = strip_null(permissive);
     // `Option<T>`, and `None` is what a `null` becomes. The *top-level* nullable-with-a-default
     // case is refused before this is ever called; this arm is for a nullable property inside an
     // object default.
@@ -1190,9 +1246,16 @@ fn fits(
         let target = reference
             .strip_prefix("#/$defs/")
             .ok_or_else(|| format!("`{reference}` is not a local `#/$defs/...` ref"))?;
-        let resolved = defs
+        let resolved = artifacts
+            .codegen
             .get(target)
             .ok_or_else(|| format!("it refs a $def that does not exist: `{target}`"))?;
+        let resolved_permissive = artifacts.permissive.get(target).ok_or_else(|| {
+            format!(
+                "the permissive artifact has no `{target}`, so the unknown-key policy of the type \
+                 this defaults to cannot be read"
+            )
+        })?;
         // A `$ref` does not consume any of the value, so a cycle of them would not terminate.
         // The set is reset at every step that *does* consume one, below.
         if !refs.insert(target.to_owned()) {
@@ -1201,16 +1264,19 @@ fn fits(
                  default fits it cannot be decided here"
             ));
         }
-        return fits(defs, resolved, value, refs);
+        return fits(artifacts, resolved, resolved_permissive, value, refs);
     }
 
     if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
         let live = live_arms(arms);
-        // `anyOf` is a union, so one arm accepting the value is enough — which is also what the
-        // generated dispatcher does, modulo the discriminant the arms themselves pin.
+        let permissive_arms = permissive.get("anyOf").and_then(Value::as_array);
+        // `anyOf` is a union, so one arm accepting the value is enough — modulo the discriminant
+        // the arms themselves pin, which is the divergence the doc comment above measures.
         let mut reasons = Vec::new();
         for (index, arm) in &live {
-            match fits(defs, arm, value, &mut refs.clone()) {
+            let permissive_arm =
+                permissive_arms.and_then(|arms| arms.get(*index)).unwrap_or(&Value::Null);
+            match fits(artifacts, arm, permissive_arm, value, &mut refs.clone()) {
                 Ok(()) => return Ok(()),
                 Err(reason) => reasons.push(format!("arm {}: {reason}", index + 1)),
             }
@@ -1229,19 +1295,10 @@ fn fits(
         };
     }
 
-    if let Some(literal) = schema.get("const") {
-        return if value == literal {
-            Ok(())
-        } else {
-            Err(format!(
-                "the artifact pins this field to the `const` {literal}, so no message can carry \
-                 the default either"
-            ))
-        };
-    }
-
     let Some(ty) = schema.get("type") else {
-        // `{}` — `serde_json::Value`, which holds anything.
+        // `{}` — `serde_json::Value`, which holds anything — or a bare `const`, which renders as
+        // `String` and was matched above. Every other type-less schema is refused by `type_of`
+        // before a default on it could be reached.
         return Ok(());
     };
     let Some(ty) = ty.as_str() else {
@@ -1263,13 +1320,14 @@ fn fits(
                 return Err(format!("the field is an array and this is {}", json_kind(value)));
             };
             let Some(item_schema) = schema.get("items") else { return Ok(()) };
+            let permissive_items = permissive.get("items").unwrap_or(&Value::Null);
             for (index, item) in items.iter().enumerate() {
-                fits(defs, item_schema, item, &mut BTreeSet::new())
+                fits(artifacts, item_schema, permissive_items, item, &mut BTreeSet::new())
                     .map_err(|reason| format!("at index {index}: {reason}"))?;
             }
             Ok(())
         }
-        "object" => fits_object(defs, &schema, value),
+        "object" => fits_object(artifacts, &schema, &permissive, value),
         // The remaining scalars, and the mismatches for them. An unsupported `type` cannot reach
         // here: `type_of` has already refused it.
         "string" | "boolean" | "null" | "number" | "integer" => Err(format!(
@@ -1282,11 +1340,17 @@ fn fits(
 }
 
 /// [`fits`] for an `object`, which is a struct when it has `properties` and a record otherwise.
-fn fits_object(defs: &Map<String, Value>, schema: &Value, value: &Value) -> Result<()> {
+fn fits_object(
+    artifacts: Artifacts<'_>,
+    schema: &Value,
+    permissive: &Value,
+    value: &Value,
+) -> Result<()> {
     let Some(object) = value.as_object() else {
         return Err(format!("the field is an object and this is {}", json_kind(value)));
     };
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        let permissive_properties = permissive.get("properties").and_then(Value::as_object);
         let required: BTreeSet<&str> = schema
             .get("required")
             .and_then(Value::as_array)
@@ -1294,14 +1358,43 @@ fn fits_object(defs: &Map<String, Value>, schema: &Value, value: &Value) -> Resu
             .unwrap_or_default();
         for name in &required {
             // A `required` name with no `properties` entry generates no field, so the type does
-            // not miss it and neither does this.
+            // not miss it and neither does this. A `required` name that *does* have one is a
+            // field with no `#[serde(default)]` — `render_field` refuses `required` alongside
+            // `default` — so serde reports it missing and the generated function panics.
             if properties.contains_key(*name) && !object.contains_key(*name) {
                 return Err(format!("the required property `{name}` is missing"));
             }
         }
+        // An unknown key, and only then the policy that decides what the generated struct does
+        // with it. That order matters: an object default made only of declared properties is
+        // accepted by all three policies, so demanding a readable one first would refuse a
+        // default over a fact that cannot change the answer.
+        if let Some(unknown) = object.keys().find(|name| !properties.contains_key(*name)) {
+            // Read from the same pair `render_struct` reads it from. Only `Strict` rejects the
+            // key; `Strip` drops it and `Passthrough` keeps it in `extra`, and refusing either
+            // would be the fence firing on a default the generated type accepts.
+            let policy = policy_of(schema, permissive).ok_or_else(|| {
+                format!(
+                    "the key `{unknown}` is not one of this object's properties, and the two \
+                     artifacts do not agree on an unknown-key policy here (codegen={:?}, \
+                     permissive={:?}), so whether its type would reject the key cannot be decided",
+                    schema.get("additionalProperties"),
+                    permissive.get("additionalProperties"),
+                )
+            })?;
+            if policy == UnknownPolicy::Strict {
+                return Err(format!(
+                    "the key `{unknown}` is not one of this object's properties and its type is \
+                     `#[serde(deny_unknown_fields)]` (`additionalProperties: false` in *both* \
+                     artifacts), so it rejects the key rather than dropping it"
+                ));
+            }
+        }
         for (name, sub) in properties {
             if let Some(child) = object.get(name) {
-                fits(defs, sub, child, &mut BTreeSet::new())
+                let permissive_sub =
+                    permissive_properties.and_then(|p| p.get(name)).unwrap_or(&Value::Null);
+                fits(artifacts, sub, permissive_sub, child, &mut BTreeSet::new())
                     .map_err(|reason| format!("at `{name}`: {reason}"))?;
             }
         }
@@ -1310,8 +1403,9 @@ fn fits_object(defs: &Map<String, Value>, schema: &Value, value: &Value) -> Resu
     // `z.record(V)`: every value is a `V`. Anything else is a
     // `serde_json::Map<String, serde_json::Value>`, which holds any object at all.
     if let Some(value_schema @ Value::Object(_)) = schema.get("additionalProperties") {
+        let permissive_value = permissive.get("additionalProperties").unwrap_or(&Value::Null);
         for (name, child) in object {
-            fits(defs, value_schema, child, &mut BTreeSet::new())
+            fits(artifacts, value_schema, permissive_value, child, &mut BTreeSet::new())
                 .map_err(|reason| format!("at `{name}`: {reason}"))?;
         }
     }
@@ -1331,17 +1425,30 @@ fn json_kind(value: &Value) -> &'static str {
 
 /// Determine the unknown-key policy for one object node. See [`UnknownPolicy`].
 fn unknown_policy(codegen: &Value, permissive: &Value, path: &str) -> Result<UnknownPolicy> {
+    policy_of(codegen, permissive).ok_or_else(|| {
+        format!(
+            "{path}: cannot read an unknown-key policy from codegen={:?} permissive={:?}",
+            codegen.get("additionalProperties"),
+            permissive.get("additionalProperties"),
+        )
+    })
+}
+
+/// [`unknown_policy`] without the path, for [`fits_object`], whose messages are relative to the
+/// default it is checking and get their anchor from [`check_default`].
+///
+/// `None` for a pair no emitter can produce — open for codegen and closed for traffic, or an
+/// `additionalProperties` that is absent or not a boolean. Both callers refuse rather than
+/// guess: assuming `Strip` here is what let an object default carry a key its own type rejects.
+fn policy_of(codegen: &Value, permissive: &Value) -> Option<UnknownPolicy> {
     match (
         codegen.get("additionalProperties"),
         permissive.get("additionalProperties"),
     ) {
-        (Some(Value::Bool(false)), Some(Value::Bool(false))) => Ok(UnknownPolicy::Strict),
-        (Some(Value::Bool(false)), Some(Value::Bool(true))) => Ok(UnknownPolicy::Strip),
-        (Some(Value::Bool(true)), Some(Value::Bool(true))) => Ok(UnknownPolicy::Passthrough),
-        (codegen_value, permissive_value) => Err(format!(
-            "{path}: cannot read an unknown-key policy from codegen={codegen_value:?} \
-             permissive={permissive_value:?}"
-        )),
+        (Some(Value::Bool(false)), Some(Value::Bool(false))) => Some(UnknownPolicy::Strict),
+        (Some(Value::Bool(false)), Some(Value::Bool(true))) => Some(UnknownPolicy::Strip),
+        (Some(Value::Bool(true)), Some(Value::Bool(true))) => Some(UnknownPolicy::Passthrough),
+        _ => None,
     }
 }
 
@@ -2106,6 +2213,170 @@ mod tests {
         assert!(ok.contains("fn default_probe_current_key_id() -> f64"), "{ok}");
         assert!(ok.contains("fn default_probe_role() -> Role"), "{ok}");
         assert!(ok.contains("fn default_probe_args() -> Args"), "{ok}");
+    }
+
+    /// An object `default` may not carry a key the type it defaults would reject.
+    ///
+    /// The mirror of the required-property check, and the one direction this fence was too
+    /// *lenient* in. Unknown keys were ignored unconditionally, on the true-but-incomplete
+    /// reasoning that 226 of the 229 object nodes are [`UnknownPolicy::Strip`] and drop them.
+    /// The two [`UnknownPolicy::Strict`] ones (`AgentPtyTarget`, `ShellPtyTarget`) carry
+    /// `#[serde(deny_unknown_fields)]`, so the generated `default_*` function's
+    /// `serde_json::from_str` refuses the key and panics — "compiles and is wrong" again, and
+    /// the freshness gate is blind to it for the same reason as ever. The policy is only
+    /// readable from the *pair* of artifacts, which is why [`check_default`] now receives both.
+    #[test]
+    fn an_object_default_may_not_carry_a_key_a_strict_type_rejects() {
+        // `permissive_twin` opens every closed object, so the permissive `Inner` is re-closed by
+        // hand to make the pair a `z.strictObject`.
+        let pair = |default: Value, permissive_inner: Value| {
+            let codegen = json!({"$defs": {
+                "Inner": {"type": "object", "additionalProperties": false,
+                          "properties": {"a": {"type": "string"}}},
+                "Probe": {"type": "object", "additionalProperties": false,
+                          "properties": {"inner": {"$ref": "#/$defs/Inner", "default": default}}},
+            }});
+            let mut permissive = permissive_twin(&codegen);
+            permissive["$defs"]["Inner"]["additionalProperties"] = permissive_inner;
+            generate(&codegen, &permissive)
+        };
+
+        let error = pair(json!({"unexpected": 1}), json!(false))
+            .expect_err("`Inner` is `deny_unknown_fields`, so this default panics it");
+        assert!(error.contains("Probe.inner"), "the message must name the field: {error}");
+        assert!(error.contains("unexpected"), "the message must name the key: {error}");
+
+        // The same default against a `Strip` `Inner` still generates. 226 of the 229 object
+        // nodes drop an unknown key exactly as zod does, and refusing there would be the fence
+        // firing on a default the generated type accepts.
+        let ok = pair(json!({"unexpected": 1}), json!(true))
+            .expect("a `Strip` struct drops the key rather than rejecting it");
+        assert!(ok.contains("fn default_probe_inner() -> Inner"), "{ok}");
+
+        // A `Strict` `Inner` with only known keys is fine, or the check has been set too wide.
+        let ok = pair(json!({"a": "x"}), json!(false)).expect("`a` is one of `Inner`'s properties");
+        assert!(ok.contains("deny_unknown_fields"), "{ok}");
+
+        // And `Passthrough` — the third policy, and the one the artifact's only object default
+        // actually lands on (`SessionSpawn.args` -> `SpawnArgs`). The key is kept in `extra`.
+        let codegen = json!({"$defs": {
+            "Inner": {"type": "object", "additionalProperties": true,
+                      "properties": {"a": {"type": "string"}}},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "inner": {"$ref": "#/$defs/Inner", "default": {"unexpected": 1}}}},
+        }});
+        let permissive = permissive_twin(&codegen);
+        let ok = generate(&codegen, &permissive).expect("`z.passthrough()` carries the key through");
+        assert!(ok.contains("pub extra:"), "{ok}");
+    }
+
+    /// The unknown-key policy is consulted only when there *is* an unknown key.
+    ///
+    /// An object default made only of declared properties is accepted by all three policies, so
+    /// an unreadable policy cannot change the answer and must not become a refusal. [`fits_object`]
+    /// is called directly because the ordering is not observable through [`generate`] today —
+    /// every object node the fence walks is also rendered by [`Generator::render_struct`], which
+    /// refuses an unreadable policy on its own account. Pinned at this level so the fence does not
+    /// silently acquire a refusal it cannot justify if that ever stops being true.
+    #[test]
+    fn an_object_default_needs_a_policy_only_when_it_carries_an_unknown_key() {
+        let empty = Map::new();
+        let artifacts = Artifacts { codegen: &empty, permissive: &empty };
+
+        // No `additionalProperties` in either artifact: the policy is unreadable.
+        let unreadable = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+        fits_object(artifacts, &unreadable, &unreadable, &json!({"a": "x"}))
+            .expect("a declared-only default does not depend on the policy");
+        let error = fits_object(artifacts, &unreadable, &unreadable, &json!({"b": 1}))
+            .expect_err("an unknown key does depend on it");
+        assert!(error.contains("unknown-key policy"), "{error}");
+
+        // With a readable `Strict` pair the key itself is the refusal.
+        let strict = json!({"type": "object", "additionalProperties": false,
+                            "properties": {"a": {"type": "string"}}});
+        let error = fits_object(artifacts, &strict, &strict, &json!({"b": 1}))
+            .expect_err("`Strict` rejects the key");
+        assert!(error.contains("deny_unknown_fields"), "{error}");
+        fits_object(artifacts, &strict, &strict, &json!({"a": "x"}))
+            .expect("`a` is a declared property");
+    }
+
+    /// A `default` that contradicts a `const` is refused however the type gets rendered.
+    ///
+    /// `const` is the one check in [`fits`] that is about the *artifact* rather than the Rust
+    /// type: a default contradicting its own sibling literal is a value no message can carry, so
+    /// a peer that omits the key ends up holding something the validator rejects. It was checked
+    /// last, which meant any sibling keyword that rendered the type first silently skipped it.
+    #[test]
+    fn a_const_is_checked_whichever_sibling_renders_the_type() {
+        // `enum` beside `const`: the type generator renders `enum Mode { A, B }` — it consults
+        // `enum` first too — so `"b"` deserialises cleanly and only the artifact objects.
+        let with_enum = |default: Value| {
+            generate_defs(&json!({
+                "Mode": {"type": "string", "enum": ["a", "b"], "const": "a"},
+                "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                    "mode": {"$ref": "#/$defs/Mode", "default": default}}},
+            }))
+        };
+        let error = with_enum(json!("b")).expect_err("the artifact pins `Mode` to `a`");
+        assert!(error.contains("Probe.mode"), "{error}");
+        assert!(error.contains("const"), "{error}");
+        with_enum(json!("a")).expect("`a` is both an enum value and the pinned one");
+
+        // `$ref` beside `const`, which returned before it.
+        let error = generate_defs(&json!({
+            "Str": {"type": "string"},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "mode": {"$ref": "#/$defs/Str", "const": "a", "default": "b"}}},
+        }))
+        .expect_err("`b` is a `String` and is not the pinned value");
+        assert!(error.contains("Probe.mode"), "{error}");
+        assert!(error.contains("const"), "{error}");
+
+        // And a `.nullable()` wrapper, whose `anyOf` spelling `strip_null` peels *along with*
+        // the `const` hanging off it — which is why the check runs before the peel.
+        let error = generate_defs(&json!({
+            "Wrap": {"type": "object", "additionalProperties": false, "properties": {
+                "mode": {"anyOf": [{"type": "string"}, {"type": "null"}], "const": "a"}}},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "wrap": {"$ref": "#/$defs/Wrap", "default": {"mode": "b"}}}},
+        }))
+        .expect_err("`strip_null` drops the `const` sibling, so it must be read before it");
+        assert!(error.contains("Probe.wrap"), "{error}");
+        assert!(error.contains("const"), "{error}");
+    }
+
+    /// A property may not be both `required` and `default`.
+    ///
+    /// The premise behind [`fits_object`]'s required-property check being *exactly* as strict as
+    /// the generated Rust, rather than a false positive. Codex round 4 read it as one: a
+    /// `required` property carrying its own `default` deserialises from `{}` through its
+    /// generated `default_*` function, so refusing the outer default looked wrong. Measured, the
+    /// struct that would need is not generatable — [`Generator::render_field`] refuses the pair
+    /// outright, and did so before this fence existed. Pinned here so the reasoning is testable
+    /// rather than argued; if that refusal is ever relaxed, this test goes red and the required
+    /// check has to learn about defaults on the same day.
+    #[test]
+    fn a_required_property_may_not_also_carry_a_default() {
+        let error = generate_defs(&json!({
+            "Inner": {"type": "object", "additionalProperties": false, "required": ["count"],
+                      "properties": {"count": {"type": "integer", "default": 1}}},
+        }))
+        .expect_err("`required` and `default` together are not modelled");
+        assert!(error.contains("Inner.count"), "{error}");
+        assert!(error.contains("required"), "{error}");
+
+        // So the only shape that reaches the required check is the one it describes: a field
+        // serde has no default to reach for, which it reports missing.
+        let error = generate_defs(&json!({
+            "Inner": {"type": "object", "additionalProperties": false, "required": ["count"],
+                      "properties": {"count": {"type": "integer"}}},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "inner": {"$ref": "#/$defs/Inner", "default": {}}}},
+        }))
+        .expect_err("`Inner.count` has no default to fall back on");
+        assert!(error.contains("Probe.inner"), "{error}");
+        assert!(error.contains("count"), "{error}");
     }
 
     #[test]
