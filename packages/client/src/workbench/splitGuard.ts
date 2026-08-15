@@ -63,9 +63,16 @@ export const GROUP_ADDING_COMMANDS = [
 
 export const SPLIT_UNAVAILABLE = "Split Editor needs a column the buddy layout does not have";
 
+/**
+ * No longer "switch to the Workbench layout in Settings - Appearance", because there is
+ * no longer such a section: workbench mode is withdrawn from the GUI. A hint pointing at
+ * a setting the reader cannot find is worse than one that only explains the refusal, so
+ * this says what the layout does and stops - the two columns are the arrangement now,
+ * not one of two on offer.
+ */
 export const SPLIT_HINT =
-  "The buddy layout keeps a chat and its files in two columns and moves anything else back. " +
-  "Switch to the Workbench layout in Settings - Appearance to split an editor into a column of its own.";
+  "The buddy layout keeps a chat and its files in two columns and moves anything else back, " +
+  "so an editor cannot be given a column of its own.";
 
 /** Just enough of `CommandsRegistry` to install the refusal, so a test can hand over a fake. */
 export interface CommandRegistryLike {

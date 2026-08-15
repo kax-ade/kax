@@ -45,7 +45,7 @@ import { ChatList } from "../components/ChatList.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
-import { AppProvider } from "../react/context.js";
+import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
 import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
@@ -136,6 +136,16 @@ declare global {
         sessions?: { sessionId: string; cwd: string; machineId: string }[];
       }): Promise<void>;
       openFile(path: string): Promise<void>;
+      /**
+       * Switch the layout mode, which nothing in the GUI does any more.
+       *
+       * Settings → Appearance used to, and was the only place; withdrawing
+       * workbench mode took that section with it. The mode itself is retained,
+       * so a test that leaves buddy needs a route in, and this is it - see the
+       * note on the handle above for why this one may be unreachable from the UI
+       * when nothing else here is.
+       */
+      setLayoutMode(mode: "buddy" | "workbench"): void;
       /**
        * Execute a registered command by id.
        *
@@ -1192,6 +1202,17 @@ function WorkbenchBoot({
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
   const marker = useRef<HTMLDivElement>(null);
+  // The scenario's own store, not a module singleton: `setLayoutMode` on the
+  // handle has to move the store this shell is rendering from, which is the one
+  // the provider above holds.
+  //
+  // Left out of the effect's dependencies because the identity cannot change:
+  // `workbenchScenario` calls `createSessionStore()` once while building the
+  // element it returns, and hands that one store to the provider - so there is no
+  // second store for the captured one to go stale against. A scenario that ever
+  // swapped stores mid-page would have to put this back in the array, and would
+  // re-boot the whole workbench doing it.
+  const store = useStoreApi();
 
   useEffect(() => {
     let cancelled = false;
@@ -1365,6 +1386,14 @@ function WorkbenchBoot({
       // (open, close, dirty, history) are all reachable from the UI, but driving
       // them through the DOM would make the test about the chrome rather than
       // about the service it is meant to gate.
+      //
+      // `setLayoutMode` is the exception to "reachable from the UI", and the
+      // reason the exception is worth making. Workbench mode is withdrawn from the
+      // GUI but not deleted, so the mode switch it used to be reached by has no
+      // DOM route left - and the test that switches away from buddy is precisely
+      // the one that proves buddy's `openEditor` decoration comes back off, which
+      // is the seam a revival would break first. A retained mode with no way to
+      // exercise it is a retained mode that stops working quietly.
       const panes = await import("../workbench/panes.js");
       const history = await import("../workbench/history.js");
       let pinned = scenarioWorkspaceSource();
@@ -1391,6 +1420,7 @@ function WorkbenchBoot({
           await workbench.syncWorkspaceRoots();
         },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
+        setLayoutMode: (mode) => store.getState().setLayoutMode(mode),
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
