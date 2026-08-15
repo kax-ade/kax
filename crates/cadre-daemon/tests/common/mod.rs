@@ -9,6 +9,11 @@
 
 #![allow(dead_code)]
 
+/// Doubles for the archive, durability and fork subsystems. Split out because they are a different
+/// kind of double — recording relay/store/filesystem seams rather than a scripted agent — and
+/// because only three of the eleven test binaries need them.
+pub mod archive;
+
 use std::sync::{Arc, Mutex};
 
 use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions, ManualTimers, seq_ids};

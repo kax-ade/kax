@@ -38,6 +38,11 @@ pub(crate) struct StartParams {
     pub conversation_id: Option<String>,
     pub project_id: Option<String>,
     pub worktree_id: Option<String>,
+    /// Who asked for this session, when the caller knows. Passed to the archiver so a machine with
+    /// no relay-side owner lookup still archives under the right identity.
+    pub owner_user_id: Option<String>,
+    /// Set only by a fork, and only so the archive it creates records what it was branched from.
+    pub parent_session_id: Option<String>,
 }
 
 /// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
@@ -230,6 +235,23 @@ impl SessionManager {
             return;
         };
 
+        // Invariant I1 across a daemon restart. `conversation_of` enforces one live binding per
+        // conversation only for conversations *this* process started; a PTY that outlived the
+        // daemon that owned it is recorded in `live_session` and in nothing else, so without this
+        // the first spawn after a crash happily starts a second CLI on the same transcript.
+        if let Some(pinned) = Self::pinned_native_id(&command.args.extra) {
+            if let Some(foreign) = self.foreign_pty_still_running(&pinned) {
+                let message = format!(
+                    "{pinned} is still being run by pid {} (a terminal from an earlier daemon, in \
+                     {}). End it, or fork instead — two CLIs on one transcript branch it.",
+                    foreign.pid, foreign.cwd
+                );
+                self.inner
+                    .with_state(|state| state.emit_error(&session_id, &message, None));
+                return;
+            }
+        }
+
         let owner_user_id = identity_of(ctx, None).user_id;
         let refused = self.inner.with_state(|state| {
             if let Some(conversation_id) = &command.conversation_id {
@@ -292,6 +314,8 @@ impl SessionManager {
                 conversation_id: Some(conversation_id),
                 project_id,
                 worktree_id,
+                owner_user_id: Some(owner_user_id),
+                parent_session_id: None,
             },
         )
         .await;
@@ -303,12 +327,17 @@ impl SessionManager {
         adapter: &dyn AgentAdapter,
         p: StartParams,
     ) {
-        let split =
+        let mut split =
             binding_from(p.vendor, &p.args, adapter.capabilities().mode.unwrap_or(SessionMode::Sdk));
+        // A `pty` binding tails the transcript for its structured events (§3.1). For Claude the path
+        // is derivable because the daemon supplied `--session-id` itself, which is why the *session*
+        // id is the native id here.
+        let mut args = split.rest.clone();
+        self.with_transcript_path(&split.binding, &mut args, p.vendor, session_id, &p.cwd);
         let started = adapter
             .start(SpawnOptions {
                 cwd: p.cwd.clone(),
-                args: split.rest.clone(),
+                args,
                 model: split.binding.model.clone(),
                 env: split.env.clone(),
                 mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
@@ -324,6 +353,15 @@ impl SessionManager {
                 return;
             }
         };
+        // The size the PTY actually allocated, not the one that was asked for. Recording the request
+        // would let a later rebind that names the *running* size compute a restart, and the point of
+        // recording a binding is that it describes the process.
+        if split.binding.mode == SessionMode::Pty {
+            if let Some(pty) = started.session.pty() {
+                split.binding.cols = pty.cols();
+                split.binding.rows = pty.rows();
+            }
+        }
         let native_id = started.session.vendor_session_id();
         // A vendor whose native id is only known after start (Codex) may have had discovery register
         // our own fresh session as a *discovered* transcript before we could claim the id.
@@ -337,6 +375,10 @@ impl SessionManager {
             self.stop(&bogus).await;
         }
         let started_at = (self.inner.deps.now)();
+        // Cloned out before `register` moves the `StartedAgent`: the archiver reads the native id
+        // *lazily* (Codex mints it only once the thread starts), and `record_live_pty` needs the
+        // terminal handle. Neither is reachable from state, and both are needed after the guard.
+        let agent = Arc::clone(&started.session);
         let opened = self.inner.with_state(|state| {
             if let Some(native_id) = &native_id {
                 state.claimed_native_ids.insert(native_id.clone());
@@ -378,9 +420,11 @@ impl SessionManager {
                     generation,
                 },
             );
+            let published = summary.clone();
             state.register(session_id, summary, started, p.binding_id.clone(), None);
-            conversation_id
+            (conversation_id, published)
         });
+        let (opened, summary) = opened;
         // Outside the guard, because it awaits — the rule this crate is built on. The binding row is
         // metadata: a store that fails must not take the live session down with it, so the failure
         // goes into the session's own stream and the agent keeps running.
@@ -392,6 +436,12 @@ impl SessionManager {
                     .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
             }
         }
+        self.record_live_pty(session_id, &agent, &p.cwd, &started_at).await;
+        // Both are fire-and-forget by design and for different reasons: the archiver start retries a
+        // transcript lookup for seconds (see `crate::archive`), and the capture loop is a timer.
+        // Neither may decide how long a `session.spawn` takes to answer.
+        self.launch_archiver_for(summary, agent, p.owner_user_id.clone(), p.parent_session_id.clone());
+        self.start_capture(session_id);
     }
 
     // ---------------------------------------------------------------- mirror
@@ -823,10 +873,10 @@ impl SessionManager {
             /// of. `None` here is a genuinely untracked discovered conversation, which is the one
             /// case that *should* get a new id.
             ///
-            /// The TypeScript reaches this through `enrol`, which also writes the `conversation`
-            /// row and looks one up by native id. `enrol` belongs to the durability subsystem this
-            /// crate does not carry (see `lib.rs`), so what is ported is the half that does not
-            /// need the store: continuity for a conversation this daemon already knows.
+            /// The in-memory half. [`SessionManager::enrol`] supplies the durable half — a
+            /// conversation the store already knows for this native id, or a fresh row — and wins
+            /// over this when it can answer, which is the case where the conversation predates this
+            /// daemon's life.
             conversation_id: Option<String>,
         }
         let mode = mode.unwrap_or(SessionMode::Sdk);
@@ -935,6 +985,18 @@ impl SessionManager {
         self.inner.with_state(|state| {
             state.taken_over.insert(plan.resume_id.clone());
         });
+        // Before the `stop`, exactly as the TypeScript does it: `stop` deletes the conversation row,
+        // and the store's answer is what keeps an awakened conversation's lineage. A `None` here is
+        // a genuinely untracked conversation, which is the one case that should get a fresh id.
+        let enrolled = self
+            .enrol(
+                session_id,
+                &plan.summary.cwd,
+                &plan.summary.name,
+                &plan.resume_id,
+                plan.conversation_id.clone(),
+            )
+            .await;
         self.stop(session_id).await;
         let mut args = bare_spawn_args();
         args.mode = Some(mode);
@@ -959,9 +1021,11 @@ impl SessionManager {
                 args,
                 name: Some(plan.summary.name.clone()),
                 binding_id: plan.binding_id.clone(),
-                conversation_id: plan.conversation_id.clone(),
+                conversation_id: enrolled.or_else(|| plan.conversation_id.clone()),
                 project_id: plan.summary.project_id.clone(),
                 worktree_id: plan.summary.worktree_id.clone(),
+                owner_user_id: Some(plan.owner_user_id.clone()),
+                parent_session_id: None,
             },
         )
         .await;
@@ -1236,6 +1300,17 @@ impl SessionManager {
         // check in `rebind_t1` is what notices. Skipped when *this* call came from inside the
         // rebind's own failure path, which `settle_rebind` decides.
         self.settle_rebind(session_id).await;
+        // Read while the `Session` still exists — a vendor whose native id arrives late (Codex)
+        // learns it only from the live agent, and the final capture pass runs after that agent is
+        // gone. The *use* of it is below, after the process has stopped.
+        let native_id = self.inner.with_state(|state| {
+            let late = state.sessions.get(session_id).and_then(Session::vendor_session_id);
+            let live = state.conversation_of.get_mut(session_id)?;
+            if live.native_session_id.is_none() {
+                live.native_session_id = late;
+            }
+            live.native_session_id.clone()
+        });
         let taken = self.inner.with_state(|state| {
             let deferred = state.deferred_mirrors.remove(session_id).is_some();
             // A conversation that has neither a session nor a deferred mirror still has a summary
@@ -1271,6 +1346,24 @@ impl SessionManager {
                 }
             });
         }
+        // **After** the process has stopped, which is a divergence from the TypeScript: it retires
+        // the PTY first, because there `retirePty` also disposes the terminal *bridge* and that has
+        // to happen before the lifecycle broadcast. There is no bridge here, so the only thing left
+        // in it is the durable row — and deleting that while the process is still running opens a
+        // window in which a daemon that dies has surrendered invariant I1 for a CLI that is still
+        // writing. The row's whole purpose is to survive exactly that.
+        self.retire_pty(session_id, native_id.as_deref()).await;
+        // Also after the agent is gone, so the final pass copies whatever it flushed on the way out
+        // — and *before* the conversation row is deleted, because that row is what the pass reads to
+        // know which conversation and which native id it is copying.
+        self.stop_capture(session_id).await;
+        let conversation_id = self
+            .inner
+            .with_state(|state| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()));
+        if let Some(conversation_id) = conversation_id {
+            self.close_binding_for(&conversation_id, session_id).await;
+        }
+        self.finalize_archiver(session_id).await;
         self.inner.with_state(|state| {
             state.closing.remove(session_id);
             state.summaries.remove(session_id);
@@ -1323,6 +1416,11 @@ impl SessionManager {
         for id in rebinding {
             self.settle_rebind_all(&id).await;
         }
+        // Timers off and keys forgotten *before* the per-session teardown: a daemon going down does
+        // not get to wait for the relay, and `stop` below would otherwise round-trip a `finalize`
+        // per session. The keys go with them, because a key that outlives its daemon is a key a
+        // resumed session could reuse an epoch under.
+        self.stop_archivers_for_shutdown();
         for id in ids {
             self.stop(&id).await;
         }

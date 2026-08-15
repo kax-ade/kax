@@ -109,9 +109,11 @@ pub(crate) struct LiveMirror {
 /// with a [`BindingSpec`].
 ///
 /// **Two fields of the TypeScript's are deliberately absent**: `machineId` and `ownerUserId`. Both
-/// exist there for the archive and fork paths, which this crate does not carry (see `lib.rs`), and
-/// both are already answerable — the machine id from the summary, the owner from `roles`. Carrying
-/// them here unread would be a claim that a rebind maintains them.
+/// exist there for the archive and fork paths, and both are now carried — but neither is *read*
+/// from here: the machine id comes off the summary the archiver is handed, and the owner off
+/// [`crate::ops::StartParams`], which is where the identity that authorised the spawn actually is.
+/// The TypeScript writes both onto this row and reads neither. Carrying them here unread would be a
+/// claim that a rebind maintains them.
 pub(crate) struct LiveConversation {
     pub conversation_id: String,
     /// The live binding. Holds the endpoint **unredacted** — it is what the next process gets and
@@ -329,6 +331,32 @@ pub(crate) struct State {
     pub turns: HashMap<String, TurnLease>,
     pub last_broadcast_state: HashMap<String, String>,
     pub tracked_sessions: HashMap<String, bool>,
+
+    /// One archiver per live session, while it is archiving.
+    ///
+    /// Kept in the state map rather than beside it because every read of it is a decision taken
+    /// with the rest of the state — "is this session still running, and does it already have one"
+    /// is one question, and answering half of it under a different lock is how a stop and a start
+    /// end up both believing they own the archiver.
+    pub archivers: HashMap<String, Arc<cadre_archive::SessionArchiver>>,
+    /// New session ids a `session.fork` is currently building. See `archive::ForkReservation`.
+    pub forking: HashSet<String>,
+    /// Exactly one capture loop per binding (§2.2). Replaced, never doubled, on rebind.
+    pub captures: HashMap<String, Arc<cadre_daemon_support::conversation::vault::CaptureLoop>>,
+    /// Sessions whose current binding has a terminal, and the native id its `live_session` row was
+    /// written under.
+    ///
+    /// This is the reduction of the TypeScript's `ptyBridges.has(sessionId)`: the bridge is the
+    /// terminal *channel*, which this crate does not carry (see `lib.rs`), while the question
+    /// `retirePty` asks of it is only "did this binding have a PTY, and under what name did I
+    /// record it". Recording the name rather than re-deriving it matters for Codex, whose native id
+    /// is learned late — a row written under one name and cleared under another is a row that never
+    /// goes away.
+    pub pty_sessions: HashMap<String, String>,
+    /// PTYs from an **earlier** daemon that are still running, keyed by native session id. Read by
+    /// the spawn gate; see [`crate::durability`].
+    pub foreign_live_ptys: HashMap<String, cadre_daemon_support::conversation::store::LiveSessionRecord>,
+
     pub stopping_all: bool,
     pub next_epoch: u64,
     /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
@@ -372,6 +400,11 @@ impl State {
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
             tracked_sessions: HashMap::new(),
+            archivers: HashMap::new(),
+            forking: HashSet::new(),
+            captures: HashMap::new(),
+            pty_sessions: HashMap::new(),
+            foreign_live_ptys: HashMap::new(),
             stopping_all: false,
             next_epoch: 0,
             next_generation: 0,
@@ -521,9 +554,6 @@ impl State {
     }
 
     /// What occupies a session this daemon does not execute, or `None` for "nothing I can see".
-    ///
-    /// The foreign-PTY branch of the TypeScript (a terminal orphaned by an earlier cadred, read back
-    /// from `live_session`) is absent here with the durability layer it belongs to; see `lib.rs`.
     pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
         let summary = self.summaries.get(session_id)?;
         if self.origins.get(session_id) == Some(&Origin::Spawned)
@@ -536,11 +566,43 @@ impl State {
             .get(session_id)
             .cloned()
             .unwrap_or_else(|| session_id.to_string());
+        // A PTY from a *previous* life of this daemon, still running. A `process` occupant and not
+        // some third "another CADRE" category: its parent cadred is gone, so nothing is reading that
+        // terminal and there is no counterparty to hand the right to write to. A PTY master cannot
+        // be inherited by a process that did not create it, so the only way to reclaim the
+        // conversation is to stop the orphan — which is exactly what a `process` occupant means.
+        if let Some(foreign) = self.foreign_pty_running(&native_id) {
+            return Some(SessionOccupant {
+                kind: SessionOccupantKind::Process,
+                pid: Some(foreign.pid),
+                cwd: Some(foreign.cwd.clone()),
+                detail: Some(
+                    "a terminal orphaned by an earlier cadred is still running it".to_string(),
+                ),
+                proc_start: None,
+            });
+        }
         // No probe configured is no signal, so `dead` — see `LivenessProbe`.
         self.deps
             .liveness
             .as_ref()
             .and_then(|probe| probe.occupant_of(summary.vendor, &native_id))
+    }
+
+    /// A surviving foreign PTY for this native id, re-probed now.
+    ///
+    /// **Read-only**, unlike [`crate::manager::SessionManager::foreign_pty_still_running`], which is
+    /// the same question asked from the spawn gate and additionally *prunes* the row it just found
+    /// dead. The two agree on the answer; only the pruning differs, and it is deliberately not done
+    /// here because this runs under the state lock and the prune's other half is a database delete.
+    /// A row left un-pruned costs one more probe, never a wrong answer.
+    pub(crate) fn foreign_pty_running(
+        &self,
+        native_session_id: &str,
+    ) -> Option<&cadre_daemon_support::conversation::store::LiveSessionRecord> {
+        let row = self.foreign_live_ptys.get(native_session_id)?;
+        crate::durability::live_session_running(self.deps.process_probe.as_ref(), row)
+            .then_some(row)
     }
 
     /// Does this daemon hold a conversation row for the session — the second, independent axis.

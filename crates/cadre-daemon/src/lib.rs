@@ -1,5 +1,6 @@
 //! The session state machine — `packages/daemon/src/manager.ts` (3,486 lines), `session.ts`,
-//! `registry.ts` and `contact-channel.ts`.
+//! `registry.ts` and `contact-channel.ts`, plus the manager's half of `archive/` and
+//! `conversation/` ([`archive`], [`durability`]).
 //!
 //! # Ownership: one mutex, an outbox, and no lock across an await
 //!
@@ -70,28 +71,34 @@
 //! mirrors (deferred registration, materialisation, LRU eviction); write-intent awakening; the
 //! permission ledger (pending set, first-wins audit, withdrawal, rollback) and out-of-band
 //! escalation through a [`ContactChannel`]; the conversation/binding split (§2) with T0 and T1
-//! rebinding, the `binding_changed` event and the durable binding lineage; and project/worktree
-//! spawn-target resolution.
+//! rebinding, the `binding_changed` event and the durable binding lineage; project/worktree
+//! spawn-target resolution; encrypted archiving ([`archive`]) including the key store, the
+//! epoch-0 grant release, `session.rotate-key` and archive fork restore; and transcript durability
+//! ([`durability`]) — the vault capture loop, restore-before-resume, `live_session` and the
+//! foreign-PTY refusal.
 //!
-//! **Not ported** — each is a named subsystem with its own test file, and none is stubbed:
+//! **Not ported** — one named subsystem, and it is not stubbed:
 //!
-//! - `manager.pty.test.ts` / `manager.pty-approval.test.ts` — the terminal channel. `pty/bridge.ts`
-//!   belongs to `cadre-adapter`, and `pty.input`'s §7.2 R3 arbitration is a *consequence* of the
-//!   lease rather than a second lease. Visible here as three absences that are deliberate rather
-//!   than accidental: `SpawnOptions::cols`/`rows` are plumbed but nothing reads back the size a PTY
-//!   actually allocated, so a `{ cols }` rebind prices the *requested* size; `pty.attach`/`pty.input`
-//!   are unanswered by `handle`; and a T1 does not hand the adapter a `transcriptPath`.
-//! - `manager.archive.test.ts` — `SessionArchiver`, the key store, epoch-0 grant release. Nothing
-//!   here launches an archiver, and `cadre-archive` is not a dependency of this crate.
-//! - `manager.durability.test.ts` — the transcript vault, the capture loop, transcript restore
-//!   before a resume, `live_session` reconciliation and the foreign-PTY refusal. The
-//!   [`Deps::conversations`] store *is* wired, and only for its **binding lineage**
-//!   (`create_conversation` at spawn, `open_binding` at spawn and at every rebind); the artifact
-//!   rows, the `live_session` table and layers 2–3 are untouched. In particular a T1 does **not**
-//!   restore a swept transcript before asking the vendor to resume from it.
-//! - `manager.fork.test.ts` — archive fork restore.
-//! - `manager.mirror.test.ts` is *partially* covered: registration, materialisation, eviction and
-//!   `dropMirror` are here; the discovery source that feeds them is `mirror-discovery.ts`.
+//! - **The terminal channel** (`pty/ring.ts`, `pty/bridge.ts`, and the `pty.*` half of
+//!   `manager.pty.test.ts` / `manager.pty-approval.test.ts`). What is here is everything a PTY
+//!   binding needs *outside* the byte stream: [`adapter::PtyChannel`] carries the allocated size and
+//!   the child's pid, a `pty` binding records the size the PTY actually allocated rather than the
+//!   one requested, a T1 hands the adapter a `transcriptPath`, and `live_session` records and reaps
+//!   the processes this daemon owns. What is absent is the byte stream itself and everything built
+//!   on it: the snapshot ring and its boundary scanner, the coalescing/backpressure bridge,
+//!   `pty.attach` / `pty.input` / `pty.resize` (still unanswered by [`SessionManager::handle`]), the
+//!   `pty.activity` broadcast, and §7.2 R2's no-optimistic-rendering rule.
+//!
+//!   **§7.2 R3 keystroke arbitration therefore has no `claim_turn`, and that absence is
+//!   deliberate.** R3 is a *consequence* of the existing lease rather than a second lease: the
+//!   difference between it and [`SessionManager::acquire_turn`] is that a keystroke *takes* the
+//!   lease when it is free and renews it silently when it is held, where an explicit acquire
+//!   announces every arming. A `claim_turn` with nothing calling it would be a stub with the right
+//!   signature, which this crate's header says is worse than a missing function; it lands with
+//!   `pty.input`.
+//!
+//! `manager.mirror.test.ts` is *partially* covered: registration, materialisation, eviction and
+//! `dropMirror` are here; the discovery source that feeds them is `mirror-discovery.ts`.
 //!
 //! The reserved-flag fences (`reservedCliFlag`, `reservedSpawnArg`) **are** implemented at **both**
 //! gates, and the scope of that claim is worth stating precisely because each half used to be a
@@ -105,11 +112,13 @@
 //! scanner live in `cadre_protocol::binding`; `tests/spawn_fence.rs` is the port of
 //! `manager.pty.test.ts`'s "the daemon owns the identity-flag namespace" block.
 //!
-//! **The second gate has no test, and that is stated rather than papered over.** It is unreachable
-//! through the public surface today: the only route into `conversation_of` is `spawn`, whose gate
-//! reads the same map with the same vendor, so no accepted spawn can leave a refused flag in the
-//! stored args. It is kept because the paths that would reach it — a conversation restored from the
-//! durable store, a fork — are the very subsystems above that are not ported yet.
+//! **The second gate has no test, and that is stated rather than papered over.** It is still
+//! unreachable through the public surface: `conversation_of` is written by `start_managed`, whose
+//! three callers are `spawn` (gated), `awaken` and `handle_session_fork` — and the last two build
+//! `args` out of daemon-owned fields only, which
+//! `builds_the_fork_command_line_from_daemon_owned_keys_only` pins. It is kept because the path that
+//! would reach it, a conversation whose args predate the reservation and are read back from the
+//! durable store, is the one the store is growing towards.
 
 //! # Two ownership decisions rebinding forced, recorded here because they are crate-wide
 //!
@@ -127,7 +136,9 @@
 //!    and pinned by `stopping_a_session_whose_agent_already_exited_returns`.
 
 pub mod adapter;
+pub mod archive;
 pub mod contact_channel;
+pub mod durability;
 pub mod liveness;
 pub mod manager;
 pub mod registry;
@@ -142,8 +153,13 @@ pub use state::MirrorFactory;
 
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession, ApprovalScope,
-    Decision, EventStream, NormalizedEvent, SpawnOptions, StartedAgent,
+    Decision, EventStream, NormalizedEvent, PtyChannel, SpawnOptions, StartedAgent,
 };
+pub use archive::{
+    ArchiveEnvironment, ArchiveForkRestorer, ForkContext, ForkRestoreDeps, ForkRestorer,
+    KeyRotationFn, LocateTranscript, SessionKeyStore,
+};
+pub use durability::VendorTranscriptPath;
 pub use contact_channel::{ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel};
 pub use liveness::LivenessProbe;
 pub use manager::{

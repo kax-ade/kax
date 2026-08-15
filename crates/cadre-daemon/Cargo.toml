@@ -6,12 +6,15 @@
 # permission prompt (the audit ledger), and the numbered event stream every client replays from.
 #
 # It also owns the conversation/binding split (§2): which binding executes a conversation now, what
-# a change to it costs, and the lineage of rows behind it.
+# a change to it costs, and the lineage of rows behind it; the daemon half of encrypted archiving
+# (which key epoch a session's grants belong to, and when an archiver is started or finalized); and
+# transcript durability (§2.2 layers 2 and 3, and the `live_session` table that carries invariant I1
+# across a daemon restart).
 #
-# **What it deliberately does not own is listed in `lib.rs` under "Not ported".** A crate that
-# stubs a subsystem it has not read is a place for a wrong assumption to be committed, and the
-# manager has nineteen of them; naming the gap is worth more than an empty function with the right
-# signature.
+# **What it deliberately does not own is listed in `lib.rs` under "Not ported", and is now one
+# subsystem: the terminal byte channel.** A crate that stubs a subsystem it has not read is a place
+# for a wrong assumption to be committed; naming the gap is worth more than an empty function with
+# the right signature.
 #
 # Notably **absent** from the dependency list:
 #
@@ -48,6 +51,16 @@ cadre-protocol = { path = "../cadre-protocol" }
 # spells the manager as `MirrorManager` / `ProjectEventSink` traits precisely so it need not), so
 # this edge cannot close a cycle.
 cadre-daemon-support = { path = "../cadre-daemon-support" }
+# The archive subsystem, for the same reason: `SessionArchiver`, `SessionKeyStore` and
+# `restore_fork_transcript` are the objects the daemon *drives*, and the key-epoch invariant that
+# crate exists to preserve ("the key that sealed a chunk must be the key wrapped at
+# `(archiveId, chunk.keyId, recipient)`") has a daemon-side half — one key store shared by the
+# manager, the archivers and the forwarder, and grants withheld until an epoch is known. Two
+# spellings of that store would be two epochs, which is the invariant breaking silently.
+#
+# It links no HTTP stack (`ArchiveClientLike` and `HttpTransport` are traits), so this edge costs
+# the daemon nothing it was not already paying for the relay uplink.
+cadre-archive = { path = "../cadre-archive" }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -65,3 +78,8 @@ uuid = { workspace = true }
 # clock rather than a real 30-second wait. (The `Timers` injection covers most of it; this covers
 # the rest.)
 tokio = { workspace = true, features = ["test-util"] }
+# The archive tests need *real* recovery keys. `post_key_wraps` converts the owner's ed25519 key to
+# curve25519 and seals K_s to it, and an unconvertible key is skipped **silently** by design — so a
+# fake public key would make the wrap assertions pass by never being reached, which is the exact
+# shape of false-green this repository has been finding.
+cadre-crypto = { path = "../cadre-crypto", default-features = false }
