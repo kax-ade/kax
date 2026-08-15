@@ -1,0 +1,228 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// `/health`'s posture, which is mostly about what it does *not* do.
+
+func report(t *testing.T, reporter *HealthReporter) HealthReport {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	reporter.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, HealthPath, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /health answered %d, want 200", recorder.Code)
+	}
+	var body HealthReport
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("cannot read the health body %s: %v", recorder.Body.String(), err)
+	}
+	return body
+}
+
+// The whole point of the route: a dependency being down is `degraded` in the body and **200** in
+// the status line, because a 503 hands a supervisor the authority to kill this process for a fault
+// it did not cause and a restart cannot fix.
+func TestHealthStays200WhileADependencyIsDown(t *testing.T) {
+	t.Parallel()
+	reporter := NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return errors.New("connection refused") },
+		CacheTTL: time.Nanosecond,
+	})
+	body := report(t, reporter)
+	if body.Status != "degraded" || body.Checks.Postgres != DependencyDown {
+		t.Fatalf("a down database reported %+v", body)
+	}
+}
+
+func TestHealthReportsAHealthyDeployment(t *testing.T) {
+	t.Parallel()
+	reporter := NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return nil },
+		CacheTTL: time.Nanosecond,
+	})
+	body := report(t, reporter)
+	if body.Status != "ok" || body.Checks.Postgres != DependencyUp {
+		t.Fatalf("a healthy deployment reported %+v", body)
+	}
+	// `disabled` is a fact about this deployment, not a placeholder: the Go relay runs in-process
+	// presence and no Redis.
+	if body.Checks.Redis != DependencyDisabled {
+		t.Errorf("redis = %q, want disabled", body.Checks.Redis)
+	}
+	// No watcher configured, so the key is omitted entirely rather than reported.
+	if body.Checks.Outbox != "" {
+		t.Errorf("outbox = %q with no watcher running, want the key omitted", body.Checks.Outbox)
+	}
+}
+
+// A relay with no database at all -- a fixture relay -- reports `disabled`, not `down`.
+func TestHealthDistinguishesDisabledFromDown(t *testing.T) {
+	t.Parallel()
+	body := report(t, NewHealthReporter(HealthConfig{CacheTTL: time.Nanosecond}))
+	if body.Status != "ok" || body.Checks.Postgres != DependencyDisabled {
+		t.Fatalf("a relay with no database reported %+v", body)
+	}
+}
+
+// The body is an allowlist and nothing else. The route is unauthenticated, and a driver error
+// quotes the connection string it failed to dial -- which is how a `DATABASE_URL` password gets
+// published to anyone who can reach the port.
+func TestHealthLeaksNothingFromAFailedProbe(t *testing.T) {
+	t.Parallel()
+	secret := "postgresql://cadre:hunter2@db.internal:5432/cadre"
+	reporter := NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return errors.New(`failed to connect to "` + secret + `"`) },
+		CacheTTL: time.Nanosecond,
+	})
+	recorder := httptest.NewRecorder()
+	reporter.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, HealthPath, nil))
+	body := recorder.Body.String()
+	for _, forbidden := range []string{secret, "hunter2", "db.internal", "failed to connect"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("the health body carried %q: %s", forbidden, body)
+		}
+	}
+	// And the whole body is three known keys, so a future field cannot slip in unnoticed.
+	var raw map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("cannot read the body: %v", err)
+	}
+	if len(raw) != 2 || raw["status"] == nil || raw["checks"] == nil {
+		t.Fatalf("the health body has members beyond status and checks: %v", raw)
+	}
+}
+
+// A stalled revocation stream is currently only a log line. This is what makes it monitorable.
+func TestHealthSurfacesAStalledRevocationStream(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		status RevocationStatus
+		want   OutboxHealth
+	}{
+		{
+			name:   "a fresh poll is ok",
+			status: RevocationStatus{Primed: true, LastPollAt: now.Add(-time.Second)},
+			want:   OutboxOK,
+		},
+		{
+			name:   "primed but not yet polled is ok",
+			status: RevocationStatus{Primed: true},
+			want:   OutboxOK,
+		},
+		{
+			name:   "never primed is stale: this watcher has never read the stream",
+			status: RevocationStatus{},
+			want:   OutboxStale,
+		},
+		{
+			name:   "a poll that failed and has not since succeeded is stale",
+			status: RevocationStatus{Primed: true, LastPollAt: now, LastError: errors.New("connection refused")},
+			want:   OutboxStale,
+		},
+		{
+			name: "a last success older than the budget is stale -- the case nothing else can see, " +
+				"because a stalled stream and an idle one both return no rows",
+			status: RevocationStatus{Primed: true, LastPollAt: now.Add(-time.Hour)},
+			want:   OutboxStale,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			reporter := NewHealthReporter(HealthConfig{
+				Postgres:   func(context.Context) error { return nil },
+				Revocation: func() (RevocationStatus, bool) { return testCase.status, true },
+				Now:        func() time.Time { return now },
+				CacheTTL:   time.Nanosecond,
+			})
+			body := report(t, reporter)
+			if body.Checks.Outbox != testCase.want {
+				t.Fatalf("outbox = %q, want %q", body.Checks.Outbox, testCase.want)
+			}
+			wantStatus := "ok"
+			if testCase.want != OutboxOK {
+				wantStatus = "degraded"
+			}
+			if body.Status != wantStatus {
+				t.Errorf("status = %q, want %q", body.Status, wantStatus)
+			}
+		})
+	}
+}
+
+// The cache is not a nicety: the route is unauthenticated and unrated, so without it an anonymous
+// caller turns one request into one database round trip.
+func TestHealthProbesAtMostOncePerTTL(t *testing.T) {
+	t.Parallel()
+	var probes atomic.Int64
+	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
+	reporter := NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { probes.Add(1); return nil },
+		Now:      func() time.Time { return now },
+		CacheTTL: time.Second,
+	})
+	for range 5 {
+		report(t, reporter)
+	}
+	if probes.Load() != 1 {
+		t.Fatalf("five requests inside one TTL made %d probes, want 1", probes.Load())
+	}
+}
+
+// A hung dependency must not hang the answer: an unbounded probe stalls the reply past the
+// container healthcheck's timeout, which reads as "this process is dead" and produces exactly the
+// restart this route exists to avoid.
+func TestHealthAnswersWhileAProbeHangs(t *testing.T) {
+	t.Parallel()
+	reporter := NewHealthReporter(HealthConfig{
+		Postgres: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		ProbeTimeout: 20 * time.Millisecond,
+		CacheTTL:     time.Nanosecond,
+	})
+	answered := make(chan HealthReport, 1)
+	go func() { answered <- report(t, reporter) }()
+	select {
+	case body := <-answered:
+		if body.Checks.Postgres != DependencyDown {
+			t.Fatalf("a hung probe reported %q", body.Checks.Postgres)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a hung probe hung the health route")
+	}
+}
+
+// The route is mounted beside the ingress, and nothing else is.
+func TestTheHandlerServesHealthAndNothingElseNew(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	base := strings.TrimSuffix(h.server.URL, "/")
+
+	for path, want := range map[string]int{
+		HealthPath: http.StatusOK,
+		"/":        http.StatusNotFound,
+		"/metrics": http.StatusNotFound,
+	} {
+		response, err := http.Get(base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, response.StatusCode, want)
+		}
+	}
+}
