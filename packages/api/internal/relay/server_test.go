@@ -46,11 +46,22 @@ func testFixture() Fixture {
 
 type harness struct {
 	server *httptest.Server
+	// relay is the server under test, kept so the revocation tests can attach a watcher to the
+	// same hub the connections are in.
+	relay  *Server
 	issuer *tokens.Issuer
 	url    string
 }
 
 func newHarness(t *testing.T, fixture Fixture, configure func(*Config)) *harness {
+	t.Helper()
+	return newHarnessWithFloor(t, fixture, nil, configure)
+}
+
+// newHarnessWithFloor is newHarness with §4.3's revocation floor wired into the verifier. A nil
+// floor is "nothing has ever been revoked", which is what every case outside revocation_test.go
+// wants and what auth.NewVerifier defaults to.
+func newHarnessWithFloor(t *testing.T, fixture Fixture, floor auth.EpochFloor, configure func(*Config)) *harness {
 	t.Helper()
 	seed := sha256.Sum256([]byte("relay server test seed"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
@@ -70,6 +81,7 @@ func newHarness(t *testing.T, fixture Fixture, configure func(*Config)) *harness
 	}
 	verifier, err := auth.NewVerifier(auth.VerifierConfig{
 		Keys: keys, Issuer: testIssuer, UserAudience: testUserAud, MachineAudience: testMachAud,
+		Floor: floor,
 	})
 	if err != nil {
 		t.Fatalf("cannot build a verifier: %v", err)
@@ -87,6 +99,7 @@ func newHarness(t *testing.T, fixture Fixture, configure func(*Config)) *harness
 	t.Cleanup(server.Close)
 	return &harness{
 		server: server,
+		relay:  relay,
 		issuer: issuer,
 		url:    "ws" + strings.TrimPrefix(server.URL, "http") + Path,
 	}
@@ -97,6 +110,17 @@ func (h *harness) token(t *testing.T, kind tokens.Kind, id string) string {
 	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id})
 	if err != nil {
 		t.Fatalf("cannot issue a token: %v", err)
+	}
+	return token
+}
+
+// tokenAt mints a token carrying `aze`, which is what `cadre-api` stamps from the principal's
+// row in `authorization_epoch` at mint time.
+func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) string {
+	t.Helper()
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id, Aze: &aze})
+	if err != nil {
+		t.Fatalf("cannot issue a token at epoch %d: %v", aze, err)
 	}
 	return token
 }

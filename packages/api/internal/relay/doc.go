@@ -30,9 +30,16 @@
 //     two uplinks for one machine id are both served here. The TypeScript relay remains the
 //     only fence arbitrator.
 //   - **Cross-node fan-out.** Rooms live in this process's memory, exactly as the TypeScript
-//     raw ingress's do (protocol doc §8). One node, or a pinned client and machine.
+//     raw ingress's do (protocol doc §8). One node, or a pinned client and machine. This is also
+//     the bound on revocation.go's sweep: it drops the sockets *this* process holds, and another
+//     node drops its own by running its own watcher.
 //   - **The REST surface.** None of it. This binary serves one path.
 //   - **Backpressure beyond a bounded per-connection queue.** See Conn.
+//
+// §4.3's revocation is **not** on that list any more: revocation.go drops the live sockets a
+// bump invalidated, and the token half is auth.LifecycleFloor read straight from
+// `authorization_epoch`. See revocation.go for why this relay reads the floor rather than
+// accumulating it from the outbox the way `packages/relay/src/lifecycle-outbox.ts` must.
 //
 // # Read-only, and why the whole slice is
 //
