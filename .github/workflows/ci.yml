@@ -23,6 +23,25 @@ jobs:
     name: node (build, typecheck, test)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Postgres exists for exactly one check: that `cadre-api`'s hand-written test fixtures
+    # still match the schema the relay's Prisma migrations actually produce. Everything else
+    # in this job runs without a database, and deliberately so.
+    #
+    # Without it that comparison can only run on a developer's machine, which means the
+    # answer to "have the fixtures drifted?" is whatever the last person to look happened to
+    # see. A fixture that has drifted passes every Go test and raises 23502/42703 in
+    # production — the failure mode is invisible precisely until the cutover.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cadre
+          POSTGRES_PASSWORD: cadre
+          POSTGRES_DB: cadre_api_test_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cadre"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -108,6 +127,25 @@ jobs:
       - name: Go race detector
         run: go test -race -count=1 ./...
         working-directory: packages/api
+
+      # Applies the relay's real Prisma migrations to a throwaway database and diffs the
+      # result against `cadre-api`'s transcribed test fixtures — column names, types,
+      # nullability, defaults, unique indexes and foreign keys.
+      #
+      # Only this one test, not the whole suite: it takes seconds and needs no application
+      # code, while running every database-backed suite against the migrations needs the full
+      # `CADRE_API_REAL_SCHEMA` mode and several minutes. The cheap check is the one that
+      # catches drift; the thorough mode is for someone about to perform a cutover.
+      #
+      # Verified to fail rather than skip: deleting `displayName` from the identity fixture
+      # produces `User."displayName": the relay's schema has this column NOT NULL with no
+      # default and the fixture omits it ... raises 23502 in production`.
+      - name: Fixture schema drift
+        run: go test -count=1 -run 'TestFixture' ./internal/dbtest/
+        working-directory: packages/api
+        env:
+          CADRE_API_REAL_SCHEMA: '1'
+          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
 
   rust:
     name: rust (tauri shell)
