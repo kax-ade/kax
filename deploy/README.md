@@ -421,6 +421,19 @@ why the file has one line at the top to edit.
 Steps 1–4 are reversible and none of them changes who writes; holding write privileges
 changes nothing while the generation row names the relay, because every write asserts that
 row first. Only step 5 is the flip.
+What the bump takes with it is now **nothing in the identity group**. Registration, login,
+refresh, logout, device enrolment and revocation, the device-authorization poll, email
+confirmation (`GET /auth/verify?token=`) and registration under `REQUIRE_EMAIL_VERIFICATION`
+are all served by `cadre-api`. Two earlier caveats are gone:
+
+- **A bootstrap admin key no longer blocks the bump.** `CADRE_BOOTSTRAP_ADMIN_PUBKEY` used to
+  make the relay fail to *boot* after a cutover, because seeding the first admin is an identity
+  write on its startup path. The relay now logs the refusal and starts, and `cadre-api` performs
+  the same seed from the same variable when it holds the generation. Leave the variable set on
+  both; whichever service may write does it, and only while the users table is empty.
+- **A verifying deployment no longer loses registration.** `cadre-api` sends its own mail; set
+  `EMAIL_TRANSPORT` (and `SMTP_URL` / `EMAIL_FROM` for `smtp`) and `WEB_BASE_URL` for it as well
+  as for the relay — they are the same unprefixed variables, so one `.env` covers both.
 
 Two orderings that hurt:
 

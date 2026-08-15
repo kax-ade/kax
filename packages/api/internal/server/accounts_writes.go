@@ -15,6 +15,7 @@ import (
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/password"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
@@ -60,13 +61,19 @@ Issue #93: `app.ts` discards `revokeRefreshToken`'s return value, and `store-pri
 `null` for a row that was already revoked -- so rotation is not single-use and a stolen refresh
 token can be redeemed twice. Here the return value is the decision; see refresh.
 
-# 4. `POST /auth/register` is withdrawn when the deployment requires email verification
+# 4. `POST /auth/register` now serves the verifying deployment too, and that is a change
 
-Not "served differently" -- withdrawn, answering the same 501 as any route this service does not
-serve. `cadre-api` has no `EmailVerification` write and no mail transport, so the alternatives
-were to create verified accounts in a deployment that requires verification (a security
-regression introduced by a routing change) or to create unverifiable ones (an account nobody can
-ever log into). Refusing is the only answer that is true.
+It used to be *withdrawn* when `REQUIRE_EMAIL_VERIFICATION=true` -- answering the same 501 as any
+route this service does not serve -- because `cadre-api` had no `EmailVerification` write and no
+mail transport. The alternatives then were to create verified accounts in a deployment that
+requires verification (a security regression introduced by a routing change) or to create
+unverifiable ones (an account nobody can ever log into), and refusing was the only true answer.
+
+internal/email removed that dilemma. The route now creates an **unverified** account, writes an
+`EmailVerification` row in the same transaction, and mails the link -- which is what the relay
+does, so the property the withdrawal was protecting is preserved by doing the work rather than by
+declining it. `POST /auth/login`'s 403 for an unconfirmed address was already here and is what
+makes the account genuinely unusable until the link is clicked.
 
 # 5. `POST /auth/device/poll` is here because it was the flip-breaker
 
@@ -75,12 +82,17 @@ the route whose absence broke an ordinary cutover: `/auth/device/start` and `/au
 write only `DeviceAuthRequest`, which is not in the `identity` group and does not flip, so a bump
 left a CLI login reaching "approved" and unable to collect its token. See devicePoll.
 
-What is still **not** here after it: `GET /auth/verify` and `POST /auth/register` under
-`REQUIRE_EMAIL_VERIFICATION`, both of which need a mail transport this service does not have.
-`bootstrapAdmin` used to be on that list and is not any more -- it was never a route, and the
-relay-boot half of it is fixed in `app.ts` while the seed itself lives in
-`accounts.BootstrapFirstAdmin`. `deploy/sql/cadre-api-writer-role.sql` carries the operator's
-version of the list.
+# 6. What is left for the relay, which is now nothing in the identity group
+
+That list used to have three entries -- `GET /auth/verify`, register under
+`REQUIRE_EMAIL_VERIFICATION`, and `bootstrapAdmin` -- and it is empty. The first two are served
+here (see register and verifyEmail); the third was never a route, and both halves of it moved:
+`app.ts` tolerates a refused bootstrap instead of failing to boot, and the seed itself lives in
+`accounts.BootstrapFirstAdmin`.
+
+`/auth/device/start` and `/auth/device/approve` remain the relay's and are *not* on that list,
+because `DeviceAuthRequest` is not in the `identity` group and does not flip with it.
+`deploy/sql/cadre-api-writer-role.sql` carries the operator's version.
 */
 
 // The relay's error bodies, byte for byte.
@@ -111,6 +123,17 @@ func writeDeviceKeyInUse(w http.ResponseWriter) {
 	writeJSON(w, http.StatusConflict, map[string]string{"error": "device key in use"})
 }
 
+// writeInvalidOrExpiredToken is `INVALID_OR_EXPIRED_TOKEN` (app.ts:152).
+//
+// **One body for three outcomes**, and that is the relay's design rather than a simplification:
+// a token that was already spent, one that has expired, and one that never existed all get this.
+// Splitting them would tell whoever is holding a link they should not have whether it was ever
+// valid -- and telling `used` from `unknown` apart confirms that an address was registered *and*
+// confirmed, which is exactly what a prober with a leaked mailbox list wants.
+func writeInvalidOrExpiredToken(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired token"})
+}
+
 // The route-level outcomes, as sentinels the write callback returns.
 //
 // Sentinels rather than each handler writing its response inline, for recovery_writes.go's
@@ -120,6 +143,7 @@ var (
 	errRouteUnauthorized  = errors.New("unauthorized")
 	errRouteEmailTaken    = errors.New("email already registered")
 	errRouteDeviceKeyUsed = errors.New("device key in use")
+	errRouteInvalidToken  = errors.New("invalid or expired token")
 )
 
 type accountWriteHandlers struct {
@@ -151,14 +175,12 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 		return
 	}
 
-	// `POST /auth/register` is withdrawn in a verifying deployment even when a writer *is*
-	// configured -- and answers the identical 501, so a caller cannot tell "this deployment
-	// requires email verification" from "the cutover has not happened".
-	if routes.RequireEmailVerification {
-		mux.HandleFunc("POST /auth/register", notServedHere)
-	} else {
-		mux.HandleFunc("POST /auth/register", handlers.register)
-	}
+	mux.HandleFunc("POST /auth/register", handlers.register)
+	// `GET /auth/verify`, which is a different route from the `POST /auth/verify` mounted in
+	// accounts.go: one confirms an email address and the other verifies a signed challenge. They
+	// share a path because the relay gave them one, and `http.ServeMux`'s method-prefixed
+	// patterns keep them apart without a dispatcher.
+	mux.HandleFunc("GET /auth/verify", handlers.verifyEmail)
 	mux.HandleFunc("POST /auth/login", handlers.login)
 	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
@@ -172,6 +194,9 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 var (
 	unauthenticatedWritePatterns = []string{
 		"POST /auth/register",
+		// The confirmation link a user clicks in their mail client, which carries no token but
+		// the one in its query string.
+		"GET /auth/verify",
 		"POST /auth/login",
 		"POST /auth/refresh",
 		"POST /auth/logout",
@@ -313,25 +338,49 @@ type registerResponse struct {
 	EmailVerificationRequired bool   `json:"emailVerificationRequired"`
 }
 
-// register reproduces `POST /auth/register` (app.ts:386).
+// register reproduces `POST /auth/register` (app.ts:386), **both** of its branches.
 //
-//	parse (400) -> the email is free (409) -> hash -> insert -> {userId, emailVerificationRequired:false}
+//	parse (400) -> the email is free (409) -> hash -> insert
+//	  not verifying -> emailVerifiedAt = now, {userId, emailVerificationRequired:false}
+//	  verifying     -> emailVerifiedAt = NULL, an EmailVerification row, then the mail
 //
-// Only ever reached in a deployment that does not require email verification -- the verifying
-// case is unmounted, see registerAccountWrites -- so `emailVerifiedAt` is always stamped and the
-// response's flag is always false. That is the relay's `requireEmailVerification ? undefined :
-// now` with the branch this service can serve.
+// # This route used to be withdrawn, and why it is not any more
 //
-// The hash is computed **inside** the callback and after the 409, which is both the relay's
-// order and the one that keeps a pre-flip register flood from costing 19 MiB a request.
+// Until `cadre-api` had a mail transport, the verifying branch was answered 501 -- the same body
+// as any unserved route -- because the alternatives were to create *verified* accounts in a
+// deployment that requires verification (a security regression smuggled in by a routing change)
+// or unverifiable ones (an account nobody can ever log into). internal/email removed that
+// dilemma, so the branch is served and creates an **unverified** account, exactly as the relay
+// does. `POST /auth/login` already refuses one of those with 403 (writeEmailNotVerified), so the
+// rule survives the move intact.
+//
+// # The mail is sent after the commit, and that is not the relay's order
+//
+// The relay sends inside the route, between two already-committed statements. Here the two rows
+// are one transaction and the send happens in `onSuccess`, i.e. **after** it. Two reasons, and
+// the first is the one that matters:
+//
+//  1. **An SMTP round trip must not happen inside the write transaction.** That transaction holds
+//     a `FOR SHARE` lock on the generation row for its whole life, and a bump waits for it. A
+//     mail server that takes 30 seconds to answer would block a cutover for 30 seconds per
+//     in-flight registration -- turning an operator's one-statement flip into a timeout.
+//  2. A send that fails would otherwise roll the account back, which is *not* what the relay
+//     does: over there the user row and the token row are already committed and the client gets a
+//  500. Reproduced here -- rows committed, 500 answered -- so a retry hits the same 409 either
+//     side of the cutover.
+//
+// The hash is computed **inside** the callback and after the 409, which is both the relay's order
+// and the one that keeps a pre-flip register flood from costing 19 MiB a request.
 //
 // The 409 is decided twice: by the read, and by `User_email_key` if a concurrent registration
 // commits between the read and the insert. The relay has that race and answers 500 for the
 // loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
 func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody[registerRequest](r)
+	verifying := h.routes.RequireEmailVerification
 
 	var userID string
+	var verificationToken string
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
@@ -347,19 +396,111 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
+		now := time.Now()
+		// `emailVerifiedAt: requireEmailVerification ? undefined : now`. A zero time leaves the
+		// column NULL, which is what makes the account unverified -- and unable to log in.
+		verifiedAt := now
+		if verifying {
+			verifiedAt = time.Time{}
+		}
 		userID, err = session.CreateUser(ctx, accounts.NewUser{
 			Email:           body.Email,
 			PasswordHash:    hash,
 			DisplayName:     body.DisplayName,
-			EmailVerifiedAt: time.Now(),
+			EmailVerifiedAt: verifiedAt,
 		})
 		if errors.Is(err, accounts.ErrEmailTaken) {
 			return errRouteEmailTaken
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if !verifying {
+			return nil
+		}
+		// 32 bytes of `crypto/rand`, base64url -- `newBearerToken`, the same mint the refresh
+		// tokens use, because the relay uses one `randomBytes(32).toString("base64url")` for
+		// both. Only the hash is stored; the raw token exists in this variable and in the mail.
+		verificationToken, err = newBearerToken()
+		if err != nil {
+			return err
+		}
+		return session.CreateEmailVerification(ctx, hashBearerToken(verificationToken), userID,
+			now.Add(accounts.EmailVerificationTTL))
 	}, func() {
-		writeJSON(w, http.StatusOK, registerResponse{UserID: userID, EmailVerificationRequired: false})
+		if verifying {
+			if err := h.sendVerification(r.Context(), body.Email, verificationToken); err != nil {
+				// The account and the token are committed, and the client is told 500 -- which is
+				// what the relay does when its `email.send` throws. The row is not rolled back
+				// because it cannot be: the transaction is over. A user in this state re-registers
+				// into a 409, which is the same dead end the relay leaves them in; resending a
+				// confirmation is a route neither service has.
+				writeInternalError(w)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, registerResponse{UserID: userID, EmailVerificationRequired: verifying})
 	})
+}
+
+// sendVerification mails the link, and logs the failure it is about to answer 500 for.
+//
+// The link is `${webBaseUrl}/auth/verify?token=${rawToken}` and the subject is "Verify your
+// email" -- both the relay's, character for character, because the two services mail into the
+// same inbox and a user should not be able to tell which one wrote to them.
+func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, rawToken string) error {
+	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
+		// Unreachable through a configured deployment: internal/config requires both the moment
+		// CADRE_API_REQUIRE_EMAIL_VERIFICATION is true. Handled rather than assumed, because the
+		// failure it would otherwise produce is a nil dereference on a registration.
+		return errors.New("server: no mail transport is configured, so no verification link was sent")
+	}
+	return h.routes.Email.Send(ctx, email.Message{
+		To:      address,
+		Subject: "Verify your email",
+		Text:    h.routes.WebBaseURL + "/auth/verify?token=" + rawToken,
+	})
+}
+
+// verifyEmail reproduces `GET /auth/verify?token=` (app.ts:757).
+//
+//	no token (400) -> consume it, once (400) -> stamp emailVerifiedAt -> {ok:true}
+//
+// # Why this is a gated write and `POST /auth/verify` is not
+//
+// They share a path and nothing else. This one spends an `EmailVerification` row and stamps
+// `User."emailVerifiedAt"` -- two writes to the fenced identity group -- so it answers 501 until
+// the bump, like every other write here. The POST verifies a signed challenge and mints a token,
+// touching no table, so it is served unconditionally.
+//
+// # The token is read from the query string, which is where the relay puts it
+//
+// A link in an email cannot carry a body or a header, so the credential is in the URL. That means
+// it reaches access logs and `Referer` headers, which is a real weakness and is the relay's, and
+// the mitigations are the ones the lifecycle already provides: it is single-use, it expires in 24
+// hours, and only its hash is stored. Changing the shape here would break every link the relay
+// mailed before the cutover, which is the one thing this reproduction may not do.
+func (h *accountWriteHandlers) verifyEmail(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		// Inside the callback, so a pre-flip request is 501 whatever the query string says --
+		// the same ordering every other gated route uses, and what keeps a caller from learning
+		// anything about a deployment that is not serving this route yet.
+		if token == "" {
+			return errRouteBadRequest
+		}
+		now := time.Now()
+		userID, err := session.ConsumeEmailVerification(ctx, hashBearerToken(token), now)
+		if errors.Is(err, accounts.ErrNotFound) {
+			// Used, expired, or never existed. See writeInvalidOrExpiredToken.
+			return errRouteInvalidToken
+		}
+		if err != nil {
+			return err
+		}
+		return session.SetUserEmailVerified(ctx, userID, now)
+	}, func() { writeOK(w) })
 }
 
 type loginResponse struct {
@@ -906,6 +1047,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeEmailAlreadyRegistered(w)
 	case errors.Is(err, errRouteDeviceKeyUsed):
 		writeDeviceKeyInUse(w)
+	case errors.Is(err, errRouteInvalidToken):
+		writeInvalidOrExpiredToken(w)
 	default:
 		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
 		// string with no detail: a driver error quotes the statement and sometimes the
