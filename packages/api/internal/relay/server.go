@@ -148,10 +148,12 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	//
 	// A user's *visibility* rooms -- `ws:<id>` and `share:<id>` -- are not joined, because
 	// nothing in this slice emits a registry event to address to them. See the package doc.
-	if principal.IsUser() {
-		s.hub.join(conn, "user:"+principal.ID)
-	} else {
-		s.hub.join(conn, "uplink:"+principal.ID)
+	//
+	// Named by principalRoom rather than concatenated here, because the revocation sweep has to
+	// address the *same* room from an outbox subject: two spellings of one fact is how a
+	// revocation ends up sweeping a room nothing joins.
+	if room, ok := principalRoom(principal.Kind, principal.ID); ok {
+		s.hub.join(conn, room)
 	}
 
 	for {

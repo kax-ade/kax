@@ -41,6 +41,20 @@ const (
 	CloseUnauthorized = 4401
 	// CloseHandshakeTimeout is no `hello` within HandshakeTimeout.
 	CloseHandshakeTimeout = 4408
+
+	// CloseRevoked follows the terminal `revoked` event (§4.3): this principal's authorization
+	// epoch is now above the one this connection authenticated with.
+	//
+	// 1000, not a 4xxx code, and it is a **divergence the document does not settle**. §3's table
+	// covers handshake refusals only, and §4.3 says merely that `revoked` "is followed by a
+	// close". The TypeScript ingress calls `ws.close()` with no arguments there, so its peer sees
+	// no status code at all (1005). coder/websocket has no such call -- a close frame here always
+	// carries a code -- so the choice is between inventing an application code the other
+	// implementation never sends and sending the normal one. Normal closure is chosen because a
+	// client must not treat this as an error to retry through: the reason it needs is in the
+	// `revoked` event, which is written first and drained before the close, and its token is
+	// refused now anyway. Recorded in the protocol findings note.
+	CloseRevoked = 1000
 )
 
 // Envelope is one text message: `{"type":…, "id"?:…, "data"?:…}` (§2).

@@ -120,6 +120,31 @@ func (h *Hub) emit(payload []byte, rooms ...string) {
 	}
 }
 
+// membersIn snapshots the connections holding a room.
+//
+// A copy, taken under the lock and returned by value, because the caller -- the revocation
+// sweep -- reads each connection's principal and then writes to it, and neither may happen with
+// the membership lock held: the lock is the *membership* lock, and Emit's comment explains why
+// it is never held across a write to a peer.
+//
+// The snapshot may go stale the instant it is returned, and that is exactly right for the sweep:
+// a connection that leaves in the meantime is being torn down anyway, and one that arrives
+// afterwards authenticated against a floor that already includes the bump -- so it was admitted
+// on a token this revocation does not reach.
+func (h *Hub) membersIn(room string) []*Conn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	members := h.rooms[room]
+	if len(members) == 0 {
+		return nil
+	}
+	snapshot := make([]*Conn, 0, len(members))
+	for conn := range members {
+		snapshot = append(snapshot, conn)
+	}
+	return snapshot
+}
+
 // membersOf is a test seam and a diagnostic: how many connections hold a room.
 func (h *Hub) membersOf(room string) int {
 	h.mu.Lock()

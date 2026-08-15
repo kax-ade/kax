@@ -285,6 +285,25 @@ func DecodeRoomRequest(data json.RawMessage) (RoomRequest, error) {
 	}
 }
 
+// RevokedEvent is the terminal `revoked` payload of §4.3, and it is a copy of the TypeScript
+// relay's `AuthorizationRevokedEvent` down to the member names -- the protocol document's rule
+// for every relay->client event is that "the name and payload are identical to the socket.io
+// event of the same name", so a client that already handles one must handle this.
+//
+// `Epoch` is the floor the relay now enforces, not the epoch the dropped connection held: it is
+// what a client needs to know its old token is refused, and it is the number this relay actually
+// swept against (see RevocationWatcher.sweep).
+type RevokedEvent struct {
+	// Type is the payload's own discriminator, which is `authorization.revoked` rather than
+	// `revoked`: the envelope carries the event name and the payload carries the domain type,
+	// exactly as on the socket.io side.
+	Type          string `json:"type"`
+	PrincipalKind string `json:"principalKind"`
+	PrincipalID   string `json:"principalId"`
+	Epoch         int64  `json:"epoch"`
+	Reason        string `json:"reason"`
+}
+
 // pointer is a one-line helper for the optional members above, so a call site can say what it
 // means rather than allocating a named local.
 func pointer[T any](value T) *T { return &value }

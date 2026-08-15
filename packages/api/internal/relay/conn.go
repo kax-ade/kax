@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -88,6 +89,9 @@ type Conn struct {
 	// close sees why".
 	writerDone chan struct{}
 	closeOnce  sync.Once
+	// claimed is set by whichever terminal path took ownership of this connection's teardown.
+	// See claimTerminal.
+	claimed atomic.Bool
 }
 
 func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {
@@ -179,6 +183,42 @@ func (c *Conn) send(payload []byte) {
 		// that -- and, unlike closeWith, it does not wait for the writer, so a fan-out goroutine
 		// serving a whole room cannot be parked here by one wedged peer.
 		c.abort()
+	}
+}
+
+// claimTerminal takes ownership of writing a terminal event and closing this connection,
+// returning false if something already has.
+//
+// The claim exists because the close it precedes is **deferred**: §4.3's terminal events are
+// written first and the close waits for them to drain, so a revocation sweep hands the close to
+// its own goroutine rather than blocking the poll loop behind a peer that is not reading. Until
+// that goroutine runs, the connection is neither closing nor out of its room -- so a second
+// sweep, one event later in the same batch, would see a live connection, count it again and
+// queue a second `revoked` onto a socket that is already going away.
+//
+// A compare-and-swap rather than a "has it started closing yet" read, for the same reason the
+// handshake deadline uses one: exactly one side must win, and a read plus an act can be
+// descheduled in between.
+func (c *Conn) claimTerminal() bool { return c.claimed.CompareAndSwap(false, true) }
+
+// closing reports whether this connection has already begun tearing down.
+//
+// Needed because leaving the hub is not synchronous with closing: `done` is closed immediately,
+// while the room membership is dropped by the read loop's deferred teardown once its Read
+// unblocks. A revocation sweep that ran in that window would see a connection it has already
+// dropped, count it again and queue a second terminal event onto a socket that is going away.
+// Neither is harmful -- closeWith is once-only and send after `done` is discarded -- but a
+// count that double-reports is a count an operator cannot use.
+//
+// Advisory, and cannot be otherwise: a connection may start closing the instant after this
+// returns false. That is the ordinary race between a peer hanging up and the relay dropping it,
+// and both orders end with the same closed socket.
+func (c *Conn) closing() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
 	}
 }
 
