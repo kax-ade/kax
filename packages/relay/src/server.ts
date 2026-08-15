@@ -12,7 +12,8 @@ import { InMemoryPresenceTracker, type PresenceTracker } from "./presence.js";
 import { RedisPresenceTracker } from "./presence-redis.js";
 import { createJwksResolver, NO_EPOCH_FLOOR, RelayAuth } from "./auth.js";
 import { LifecycleOutboxConsumer, outboxIsPresent } from "./lifecycle-outbox.js";
-import { attachLive, disconnectPrincipal, RELAY_SOCKET_OPTIONS } from "./live.js";
+import { attachLive, RELAY_SOCKET_OPTIONS } from "./live.js";
+import { attachRawWebSocketIngress } from "./live-ws.js";
 import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "./email.js";
 import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
@@ -205,7 +206,26 @@ const app = await buildApp({
 await app.ready();
 const io = new Server(app.server, RELAY_SOCKET_OPTIONS);
 if (adapterClients) io.adapter(createAdapter(adapterClients[0], adapterClients[1]));
-attachLive(io, { store, auth, online, advertisements, presence, shareEvents, orgEvents });
+const live = attachLive(io, { store, auth, online, advertisements, presence, shareEvents, orgEvents });
+
+// The second wire (architecture §8.3). Same runtime, so both ingresses share one set of rooms and
+// one authorization implementation; see `live-hub.ts`. Off unless asked for - `config.rawWebSocket`
+// explains why the default is off, and the warning below is the part an operator has to read.
+if (config.rawWebSocket) {
+  const raw = attachRawWebSocketIngress(live, {
+    server: app.server,
+    onError: (err) => app.log.warn({ err }, "raw websocket ingress"),
+  });
+  app.log.info(`raw websocket ingress serving ${raw.path} alongside socket.io`);
+  if (redisUrl) {
+    app.log.warn(
+      `raw websocket ingress: its rooms are per-process, and REDIS_URL is set. socket.io spans ` +
+        `nodes through the Redis adapter; this ingress does not. On more than one node a raw ` +
+        `client can miss frames from a machine on another node, and a revocation may not reach it. ` +
+        `Serve ${raw.path} from a single node until cross-node fan-out lands.`,
+    );
+  }
+}
 
 // The second half of §4.3: a raised floor drops the principal's live sockets. Installed after
 // socket.io exists and before the first poll, which is why this is here and not next to
@@ -213,8 +233,10 @@ attachLive(io, { store, auth, online, advertisements, presence, shareEvents, org
 // a revocation whose sockets nobody dropped.
 if (outbox && outboxPolls) {
   const consumer = outbox;
+  // The runtime's, not `live.ts`'s `io`-taking one: a raised floor has to drop the principal's
+  // connections on *both* ingresses, and an `io`-scoped call cannot see the raw ones.
   consumer.revocationHandler = (event) =>
-    disconnectPrincipal(io, { kind: event.principalKind, id: event.principalId }, event.epoch, event);
+    live.disconnectPrincipal({ kind: event.principalKind, id: event.principalId }, event.epoch, event);
   // A readiness barrier, and the reason it is awaited rather than left to the first tick:
   // hydration restores the floor as of the *cursor*, not as of now. Every bump written while
   // this relay was down is still in the backlog, so listening first means accepting tokens -

@@ -90,6 +90,20 @@ export interface RelayConfig {
   jwtSecret: string;
   databaseUrl: string;
   redisUrl?: string;
+  /**
+   * Serve the raw-WebSocket ingress on `/relay/v1` alongside socket.io (architecture §8.3).
+   *
+   * **Off by default, and the default is the honest one.** The ingress works, but its rooms live in
+   * one process: `@socket.io/redis-adapter` spans nodes and this does not (see `live-ws.ts`). A
+   * relay that switched it on by default would, on any multi-node deployment, start accepting
+   * connections whose frames may never arrive and whose revocations may never land. It is a flag
+   * rather than a derivation from `REDIS_URL` because Redis is also just the presence backend on a
+   * single node — the operator knows how many nodes they run and this does not.
+   *
+   * Nothing speaks the path yet either: §8.3 ships compatible clients *after* the relay serves it,
+   * so an off-by-default ingress costs no adoption.
+   */
+  rawWebSocket: boolean;
   /** Origin the relay tells the outside world to visit. Never has a trailing slash. */
   webBaseUrl: string;
   /**
@@ -576,6 +590,8 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
   const redisUrl = read(env, "REDIS_URL");
   if (redisUrl !== undefined) url("REDIS_URL", redisUrl, ["redis:", "rediss:"], "use redis:// or rediss://");
 
+  const rawWebSocket = boolean("RELAY_RAW_WEBSOCKET", false);
+
   const stunUrl = read(env, "STUN_URL");
   const turnUrl = read(env, "TURN_URL");
   const turnTlsUrl = read(env, "TURN_TLS_URL");
@@ -644,6 +660,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     jwtSecret: jwtSecret as string,
     databaseUrl: databaseUrl as string,
     redisUrl,
+    rawWebSocket,
     webBaseUrl,
     webRoot,
     trustProxy,
