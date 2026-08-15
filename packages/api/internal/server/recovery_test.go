@@ -16,6 +16,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
@@ -123,6 +124,10 @@ func newHarness(t *testing.T, name string, generation int64) *recoveryHarness {
 	}
 	handler := New(Config{
 		Signer: signer,
+		// Turned up for the reason accounts_test.go's harness gives: every request here comes from
+		// `httptest`'s single address, and a table-driven case with more than a hundred of them
+		// would be asserting the limiter instead of the route.
+		RateLimit: RateLimit{Global: ratelimit.Policy{Max: 100_000, Window: time.Minute}},
 		Recovery: &RecoveryRoutes{
 			Verifier: verifier,
 			Recovery: recovery.NewRepository(database.Reader),

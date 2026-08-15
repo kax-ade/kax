@@ -32,6 +32,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
@@ -109,7 +110,35 @@ const (
 	EnvEmailFrom      = "EMAIL_FROM"
 	// EnvWebBaseURL is the origin a verification link points at. The relay reads the same name.
 	EnvWebBaseURL = "WEB_BASE_URL"
+
+	// The rate limiter (internal/ratelimit). Prefixed, unlike TRUST_PROXY below, because the
+	// *policy* is per service: during a cutover the two are serving different route sets, and a
+	// limit that fits one need not fit the other. The relay has no equivalent variables at all --
+	// its 100/minute is hard-coded at the plugin registration -- so there is no shared spelling to
+	// match, only a shared default.
+	EnvRateLimitMax    = "CADRE_API_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "CADRE_API_RATE_LIMIT_WINDOW"
+	// The tighter bucket in front of the credential routes. See ratelimit.DefaultCredentialMax
+	// for why it exists and how the number was chosen.
+	EnvCredentialRateLimitMax    = "CADRE_API_AUTH_RATE_LIMIT_MAX"
+	EnvCredentialRateLimitWindow = "CADRE_API_AUTH_RATE_LIMIT_WINDOW"
+
+	// EnvTrustProxy is the relay's own `TRUST_PROXY`, **unprefixed on purpose** where the two
+	// policy knobs above are prefixed.
+	//
+	// It states one fact about the deployment -- whether a proxy sits in front of this origin --
+	// and there is one answer, because §3.2 puts both services behind one Caddy. Two variables
+	// would let a deployment say "yes" to one service and "no" to the other, which is not a
+	// configuration anybody means: it produces one service keying its limiter on the real client
+	// and the other keying every request in the deployment on Caddy's container address.
+	// deploy/docker-compose.yml already sets it, so the Go services inherit the answer the
+	// TypeScript relay was given rather than needing a new line.
+	EnvTrustProxy = "TRUST_PROXY"
 )
+
+// MaxTrustProxyHops is the ceiling on TRUST_PROXY as a hop count. An alias of
+// internal/ratelimit's, which owns the grammar now that both services read the same variable.
+const MaxTrustProxyHops = ratelimit.MaxTrustProxyHops
 
 // The mail transports. The vocabulary is the relay's `EMAIL_TRANSPORT`.
 const (
@@ -244,6 +273,17 @@ type Config struct {
 	// The relay requires it unconditionally; matching that here would mean a service refusing to
 	// serve its JWKS over a link it never builds.
 	WebBaseURL string
+	// RateLimit is the global bucket every non-exempt path is counted against, defaulted to the
+	// relay's 100/minute. There is no way to express "no limit": see the parse below.
+	RateLimit ratelimit.Policy
+	// CredentialRateLimit is the tighter bucket in front of `POST /auth/login` and the other
+	// credential routes, checked before RateLimit. Defaults to 10/minute; the argument for that
+	// number is on ratelimit.DefaultCredentialMax.
+	CredentialRateLimit ratelimit.Policy
+	// TrustProxy decides whether `X-Forwarded-For` names the rate-limit bucket. **Defaults to
+	// trusting nothing**, which is the relay's default and the safe direction in both
+	// topologies -- see ratelimit.Trust.
+	TrustProxy ratelimit.Trust
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -508,6 +548,28 @@ func Load(env Env) (*Config, error) {
 			`admin; deploy/README.md prints a keypair`, EnvBootstrapAdminPublicKey, bootstrapAdminPublicKey)
 	}
 
+	// --- the rate limiter ---------------------------------------------------------------
+	//
+	// Defaulted rather than required, and the defaults are the relay's: the protection has to
+	// survive the TypeScript relay's deletion without any deployment having to learn that it
+	// existed. Configurable because the two services serve different route sets during a cutover
+	// and one policy need not fit both.
+	//
+	// The grammar itself lives in internal/ratelimit rather than here, because `cadre-relay`
+	// reads the same two shapes: one parser is what keeps a value an operator wrote from being
+	// accepted by one service and refused by the other.
+	rateLimit, rateProblems := ratelimit.ParsePolicy(
+		EnvRateLimitMax, read(EnvRateLimitMax), EnvRateLimitWindow, read(EnvRateLimitWindow),
+		ratelimit.Policy{Max: ratelimit.DefaultMax, Window: ratelimit.DefaultWindow})
+	problems = append(problems, rateProblems...)
+	credentialRateLimit, credentialProblems := ratelimit.ParsePolicy(
+		EnvCredentialRateLimitMax, read(EnvCredentialRateLimitMax),
+		EnvCredentialRateLimitWindow, read(EnvCredentialRateLimitWindow),
+		ratelimit.Policy{Max: ratelimit.DefaultCredentialMax, Window: ratelimit.DefaultWindow})
+	problems = append(problems, credentialProblems...)
+	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
+	problems = append(problems, trustProblems...)
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -533,6 +595,9 @@ func Load(env Env) (*Config, error) {
 		SMTPURL:                  smtpURL,
 		EmailFrom:                emailFrom,
 		WebBaseURL:               webBaseURL,
+		RateLimit:                rateLimit,
+		CredentialRateLimit:      credentialRateLimit,
+		TrustProxy:               trustProxy,
 	}, nil
 }
 

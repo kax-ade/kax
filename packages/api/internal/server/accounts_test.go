@@ -25,6 +25,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
@@ -173,6 +174,16 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	mailer := &recordingMailer{}
 	handler := New(Config{
 		Signer: signer,
+		// The limiter is deliberately turned up here rather than left at the production default.
+		// Every request in this file arrives from `httptest`'s single 192.0.2.1, so a table of
+		// twelve malformed-login cases would otherwise be twelve requests from one address against
+		// a ten-a-minute credential bucket -- the suite would be asserting the limiter rather than
+		// the route. What the limiter does with the real numbers is pinned in server_test.go and
+		// exhaustively in internal/ratelimit; this harness is not the place to re-assert it.
+		RateLimit: RateLimit{
+			Global:     ratelimit.Policy{Max: 100_000, Window: time.Minute},
+			Credential: ratelimit.Policy{Max: 100_000, Window: time.Minute},
+		},
 		Accounts: &AccountRoutes{
 			Verifier:                 verifier,
 			Identity:                 identity.NewRepository(database.Reader),
