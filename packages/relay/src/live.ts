@@ -10,7 +10,6 @@ import {
   machineRoomsUnknown,
   readVisibility,
   resyncVisibilityRooms,
-  shareRoom,
   userPresenceRooms,
   userRoom,
   visibilityRooms,
