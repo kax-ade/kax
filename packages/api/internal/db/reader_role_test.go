@@ -442,12 +442,27 @@ func TestReaderRoleScriptNormalisesAnAlreadyDangerousRole(t *testing.T) {
 	}
 	defer func() { _ = owner.Close() }()
 
-	// A role that write-capable membership would elevate. Dropped with the others.
+	// A role that write-capable membership would elevate.
+	//
+	// The cleanup opens its **own** connection rather than reusing `owner`, and reports a
+	// failure rather than swallowing it. Both were learned the hard way: the first version
+	// closed `owner` with a `defer`, which runs when the test function returns and therefore
+	// *before* `t.Cleanup` -- so every DROP ran on a closed pool, and `_, _ =` hid it. Six roles
+	// leaked onto the development cluster, which is exactly the kind of global object a test has
+	// no business leaving behind.
 	writeRole := fixture.roleName + "_writer"
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = owner.ExecContext(cleanupCtx, `DROP ROLE IF EXISTS "`+writeRole+`"`)
+		conn, err := sql.Open("pgx", fixture.adminDSN)
+		if err != nil {
+			t.Errorf("leaked role %s: %v", writeRole, err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.ExecContext(cleanupCtx, `DROP ROLE IF EXISTS "`+writeRole+`"`); err != nil {
+			t.Errorf("leaked role %s: %v", writeRole, err)
+		}
 	})
 	if _, err := owner.ExecContext(fixture.ctx, `CREATE ROLE "`+writeRole+`" NOLOGIN`); err != nil {
 		t.Fatalf("create the write-capable role: %v", err)
