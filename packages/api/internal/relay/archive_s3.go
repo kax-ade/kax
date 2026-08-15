@@ -145,6 +145,11 @@ func NewS3ArchiveStorage(cfg ArchiveS3Config) (*S3ArchiveStorage, error) {
 
 	endpoint := cfg.Endpoint
 	if endpoint == "" {
+		// The `aws` partition only. Other partitions use another DNS suffix -- `cn-north-1` is
+		// `s3.cn-north-1.amazonaws.com.cn` -- and the TypeScript relay gets those right because it
+		// carries the AWS SDK's endpoint resolver, which is a data table this file is not going to
+		// reproduce. A deployment outside `aws` must set S3_ENDPOINT explicitly; that is a stated
+		// limitation rather than a silent one, and the startup line prints the endpoint it resolved.
 		endpoint = "https://s3." + cfg.Region + ".amazonaws.com"
 	}
 	parsed, err := url.Parse(endpoint)
@@ -161,10 +166,14 @@ func NewS3ArchiveStorage(cfg ArchiveS3Config) (*S3ArchiveStorage, error) {
 		cfg.Now = time.Now
 	}
 	return &S3ArchiveStorage{
-		cfg:      cfg,
-		host:     parsed.Host,
-		scheme:   parsed.Scheme,
-		basePath: strings.TrimSuffix(parsed.Path, "/"),
+		cfg:    cfg,
+		host:   parsed.Host,
+		scheme: parsed.Scheme,
+		// EscapedPath, not Path: an endpoint carrying a percent-encoded path prefix
+		// (`https://gateway/proxy%20s3`) parses into a *decoded* Path, and signing a canonical URI
+		// with a literal space in it while the request line carries `%20` produces a signature the
+		// object store refuses. Found by an independent review.
+		basePath: strings.TrimSuffix(parsed.EscapedPath(), "/"),
 	}, nil
 }
 

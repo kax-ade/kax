@@ -317,15 +317,27 @@ type archiveFence interface {
 //
 // `MachineID` is persisted on new archives; the live `Session` row is the fallback for archives
 // written before T4. Returns "" when neither resolves, which is checkWriterLease's first fail-open.
-func archiveMachineID(ctx context.Context, store Store, row SessionArchive) string {
+//
+// # A session that cannot be *read* is not a session that is absent
+//
+// Only ErrNotFound answers "". Any other store failure is returned as an error, and the caller
+// refuses the write rather than entering the fail-open path -- because that path admits a writer
+// **with no epoch at all**, so a Postgres blip would otherwise hand a fenced host both an
+// admission and the current holder's pre-F1 object key. Found by an independent review; the first
+// version collapsed the two and is exactly the "fails open on an outage" defect F1 exists to
+// prevent.
+func archiveMachineID(ctx context.Context, store Store, row SessionArchive) (string, error) {
 	if row.MachineID != nil {
-		return *row.MachineID
+		return *row.MachineID, nil
 	}
 	session, err := store.FindSession(ctx, row.SessionID)
-	if err != nil {
-		return ""
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
 	}
-	return session.MachineID
+	if err != nil {
+		return "", err
+	}
+	return session.MachineID, nil
 }
 
 // checkWriterLease is F1's cross-host writer lease as the archive routes apply it -- a port of
@@ -347,52 +359,73 @@ func archiveMachineID(ctx context.Context, store Store, row SessionArchive) stri
 //
 // This never *raises* the high-water mark: an HTTP caller cannot take the lease by asserting a
 // larger number. Only `uplink.hello` moves it (registry.go).
+// # A store failure is an error, never a verdict
+//
+// Both reads this makes -- the archive's machine identity and the fence row -- distinguish "not
+// there" from "could not tell". The first is a documented fail-open; the second returns an error
+// and the route answers 500, which is what `routes.ts` does by letting the store's rejection
+// propagate. Reporting an outage as `lease_not_established` would be a lie about the cause on the
+// wire, and reporting it as `allow` would disable F1 for the length of the blip.
 func checkWriterLease(
 	ctx context.Context,
 	deps *archiveDeps,
 	row SessionArchive,
 	presented presentedLease,
 	mode leaseMode,
-) leaseCheck {
-	machineID := archiveMachineID(ctx, deps.Store, row)
+) (leaseCheck, error) {
+	machineID, err := archiveMachineID(ctx, deps.Store, row)
+	if err != nil {
+		return leaseCheck{}, err
+	}
 	if machineID == "" {
-		return leaseCheck{Verdict: leaseAllow}
+		return leaseCheck{Verdict: leaseAllow}, nil
 	}
 	fences, err := deps.Fence.ReadMachineFences(ctx, []string{machineID})
 	if err != nil {
-		// A fence that cannot be read is not a fence that is absent. Failing open here would let
-		// a database blip disable F1 for the duration -- exactly when a duplicate identity is
-		// least likely to be noticed -- so this refuses as *unestablished*, which is the
-		// retryable verdict: the daemon comes back, and the write lands once Postgres does.
-		deps.log().Warn("relay: could not read a machine's writer lease, so an archive write was refused",
+		deps.log().Warn("relay: could not read a machine's writer lease, so an archive write failed",
 			"machine", machineID, "session", row.SessionID, "error", err)
-		return leaseCheck{Verdict: leaseUnestablished}
+		return leaseCheck{}, err
 	}
 	fence, ok := fences[machineID]
 	if !ok {
-		return leaseCheck{Verdict: leaseAllow}
+		return leaseCheck{Verdict: leaseAllow}, nil
 	}
 
 	now := deps.now()
 	epoch := fence.FenceEpoch
-	allow := func() leaseCheck { return leaseCheck{Verdict: leaseAllow, FenceEpoch: &epoch} }
-	fenceOut := func(why string) leaseCheck {
-		conflicts := -1
-		if updated, err := deps.Fence.RecordMachineFenceConflict(ctx, machineID, now); err == nil && updated != nil {
-			conflicts = updated.ConflictCount
+	allow := func() (leaseCheck, error) { return leaseCheck{Verdict: leaseAllow, FenceEpoch: &epoch}, nil }
+	// recordConflict bumps the operator-visible counter and reports what it reached, or -1.
+	//
+	// A failure here is logged and **not** propagated, which is a deliberate divergence: routes.ts
+	// awaits the same write, so a failed counter update aborts the request there. The counter is
+	// evidence, not a decision -- refusing a write the lease already admitted, because a statistic
+	// could not be incremented, trades a real archive for a log line.
+	recordConflict := func() int {
+		updated, err := deps.Fence.RecordMachineFenceConflict(ctx, machineID, now)
+		if err != nil {
+			deps.log().Warn("relay: could not record a machine fence conflict; the duplicate-identity "+
+				"counter is now understated for this machine", "machine", machineID, "error", err)
+			return -1
 		}
+		if updated == nil {
+			return -1
+		}
+		return updated.ConflictCount
+	}
+	fenceOut := func(why string) (leaseCheck, error) {
+		conflicts := recordConflict()
 		deps.log().Warn("relay: identity-fenced: refused an archive write. Only the writer holding "+
 			"this machine's lease may write - check whether its state dir was copied to another host",
 			"session", row.SessionID, "machine", machineID, "why", why,
 			"presented", describeEpoch(presented.FenceEpoch), "holder", fence.FenceEpoch, "conflicts", conflicts)
-		return leaseCheck{Verdict: leaseFenced, FenceEpoch: &epoch}
+		return leaseCheck{Verdict: leaseFenced, FenceEpoch: &epoch}, nil
 	}
-	notEstablished := func(why string) leaseCheck {
+	notEstablished := func(why string) (leaseCheck, error) {
 		deps.log().Warn("relay: writer lease not established, so an archive write was refused. "+
 			"The caller may retry once its uplink has claimed the lease",
 			"session", row.SessionID, "machine", machineID, "why", why,
 			"presented", describeEpoch(presented.FenceEpoch), "holder", fence.FenceEpoch)
-		return leaseCheck{Verdict: leaseUnestablished, FenceEpoch: &epoch}
+		return leaseCheck{Verdict: leaseUnestablished, FenceEpoch: &epoch}, nil
 	}
 
 	if presented.FenceEpoch == nil {
@@ -423,13 +456,9 @@ func checkWriterLease(
 			return notEstablished("lease not claimed over the uplink yet")
 		}
 		if isDuplicateIdentity(fence.state(), lease) {
-			conflicts := -1
-			if updated, err := deps.Fence.RecordMachineFenceConflict(ctx, machineID, now); err == nil && updated != nil {
-				conflicts = updated.ConflictCount
-			}
 			deps.log().Warn("relay: identity-fenced: a machine accepted a control-plane write from a second writer",
 				"machine", machineID, "holder", fence.FenceEpoch,
-				"presented", describeEpoch(presented.FenceEpoch), "conflicts", conflicts)
+				"presented", describeEpoch(presented.FenceEpoch), "conflicts", recordConflict())
 		}
 		return allow()
 	default: // leaseHolder

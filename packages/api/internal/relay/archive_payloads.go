@@ -259,8 +259,13 @@ func nonNegativeIntValue(raw json.RawMessage) (int, bool) {
 		return 0, false
 	}
 	value, err := number.Int64()
-	// `Int64` parses the literal, so `1.5` and `1e2` are both refused rather than truncated --
-	// neither is an integer in the sense the schema means.
+	// `Int64` parses the *literal*, so `1.5`, `1.0` and `1e2` are all refused. `1.5` is a
+	// divergence-free rejection; the other two are a **deliberate stricter reading** and are worth
+	// naming, because zod sees them after `JSON.parse` -- by which point `1e2` is the number 100 and
+	// `.int()` accepts it. This package already made that choice once (jsonmembers.go's
+	// optionalNonNegativeInt, and internal/auth's jsonInteger) and this is the same rule rather than
+	// a second one: a chunk index written in exponent notation is not a shape any client here
+	// produces, and the failure direction is a 400 rather than a silently different index.
 	if err != nil || value < 0 || value > maxSafeInt {
 		return 0, false
 	}

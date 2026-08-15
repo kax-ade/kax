@@ -243,17 +243,20 @@ func (a *ArchiveRoutes) register(mux *http.ServeMux) {
 	mux.Handle("POST /archives/{sessionId}/fork", gate(a.forkArchive))
 	mux.Handle("POST /archives/{sessionId}/rotate-key", gate(a.rotateKey))
 	mux.Handle("POST /archives/{sessionId}/keywraps", gate(a.putKeyWrap))
-	mux.Handle("GET /archives/{sessionId}/contents", gate(a.readContents))
-	// The two storage routes check for a configured object store *before* authenticating, which is
-	// the order routes.ts checks in. It leaks one bit to an unauthenticated caller -- whether this
-	// relay has archive storage -- and that bit is already public in the sense that any user with a
-	// token learns it from the same route. Kept identical rather than improved, because a client
-	// that branches on 409-vs-401 must get the same answer from both relays.
+	mux.Handle("GET /archives/{sessionId}/contents", a.requireStorage(gate(a.readContents)))
 	mux.Handle("POST /archives/{sessionId}/chunks", a.requireStorage(gate(a.registerChunk)))
 	mux.Handle("PUT /archives/{sessionId}/chunks/{index}", gate(a.confirmChunk))
 }
 
 // requireStorage answers 409 when this deployment has no object store.
+//
+// It wraps the two URL-minting routes **outside** the authentication gate, which is the order
+// routes.ts checks in: `deps.archive === undefined` is the first line of both handlers, before
+// `readUserPrincipal`. It leaks one bit to an unauthenticated caller -- whether this relay has
+// archive storage -- and that bit is already legible to anyone holding any token. Kept identical
+// rather than improved, because a client branching on 409-vs-401 must get the same answer from
+// both relays. `confirmChunk` is deliberately not wrapped: it mints no URL, and routes.ts does not
+// gate it either.
 func (a *ArchiveRoutes) requireStorage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.deps.Storage == nil {
@@ -279,6 +282,14 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 	}
 
 	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, input.WorkspaceID)
+	if errors.Is(err, ErrNotFound) {
+		// 404 rather than the 403 the *disabled* case gets, and unlike every other route here: this
+		// is the one place routes.ts distinguishes them (`findWorkspace` -> 404, then
+		// `archiveEnabled !== true` -> 403), because a caller creating an archive names the
+		// workspace and can be told it does not exist.
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
 	if err != nil {
 		a.storeFailure(w, err, "read a workspace's archive settings")
 		return
@@ -338,7 +349,12 @@ func (a *ArchiveRoutes) readArchive(w http.ResponseWriter, r *http.Request, prin
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
-	writeArchiveJSON(w, http.StatusOK, a.decorate(ctx, row))
+	info, err := a.decorate(ctx, row)
+	if err != nil {
+		a.storeFailure(w, err, "read an archive's recovery material")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, info)
 }
 
 // ---- PATCH /archives/{sessionId} ----
@@ -380,8 +396,7 @@ func (a *ArchiveRoutes) patchArchive(w http.ResponseWriter, r *http.Request, pri
 	}
 	// Lenient: the desktop may complete or fail an archive. A fenced writer marking the archive
 	// failed would stall the surviving one, so a presented lease is still enforced.
-	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseLenient).Verdict); refused {
-		writeArchiveJSON(w, http.StatusConflict, body)
+	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseLenient); !ok {
 		return
 	}
 
@@ -394,7 +409,11 @@ func (a *ArchiveRoutes) patchArchive(w http.ResponseWriter, r *http.Request, pri
 		a.storeFailure(w, err, "update an archive's status")
 		return
 	}
-	ownerKey := a.ownerRecoveryKey(ctx, updated.OwnerUserID)
+	ownerKey, err := a.ownerRecoveryKey(ctx, updated.OwnerUserID)
+	if err != nil {
+		a.storeFailure(w, err, "read the owner's recovery key")
+		return
+	}
 	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(updated, ownerKey, settings.OrgRecoveryPublicKey))
 }
 
@@ -446,18 +465,21 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 
 	// The new id must be free on *both* tables. A daemon told to resume into an id that already
 	// names a session would either be refused locally or, worse, adopt someone else's.
+	// Errors first, then the verdict. `Promise.all` rejects if *either* lookup throws, so a
+	// collision reported while the other read was failing would be a different answer from the
+	// TypeScript's -- and a 409 tells the caller to pick a new id, which does not fix an outage.
 	_, sessionErr := a.deps.Store.FindSession(ctx, newSessionID)
 	_, archiveErr := a.deps.Archives.FindSessionArchive(ctx, newSessionID)
-	if sessionErr == nil || archiveErr == nil {
-		writeArchiveJSON(w, http.StatusConflict, archiveForkCollision)
-		return
-	}
-	if !errors.Is(sessionErr, ErrNotFound) {
+	if sessionErr != nil && !errors.Is(sessionErr, ErrNotFound) {
 		a.storeFailure(w, sessionErr, "check the fork's new session id")
 		return
 	}
-	if !errors.Is(archiveErr, ErrNotFound) {
+	if archiveErr != nil && !errors.Is(archiveErr, ErrNotFound) {
 		a.storeFailure(w, archiveErr, "check the fork's new archive id")
+		return
+	}
+	if sessionErr == nil || archiveErr == nil {
+		writeArchiveJSON(w, http.StatusConflict, archiveForkCollision)
 		return
 	}
 
@@ -508,8 +530,7 @@ func (a *ArchiveRoutes) rotateKey(w http.ResponseWriter, r *http.Request, princi
 	}
 	// Lenient: a user device rotates on revocation and holds no lease. A daemon always presents
 	// one, so a superseded host cannot burn epochs here.
-	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, archive, lease, leaseLenient).Verdict); refused {
-		writeArchiveJSON(w, http.StatusConflict, body)
+	if _, ok := a.refuseWithoutLease(w, ctx, archive, lease, leaseLenient); !ok {
 		return
 	}
 
@@ -582,9 +603,8 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 	}
 	// Strict: only a daemon registers chunks, so once the identity has been claimed an unfenced
 	// registration is a writer that is not the lease holder.
-	lease2 := checkWriterLease(ctx, a.deps, row, lease, leaseStrict)
-	if body, refused := leaseRefusal(lease2.Verdict); refused {
-		writeArchiveJSON(w, http.StatusConflict, body)
+	admitted, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict)
+	if !ok {
 		return
 	}
 
@@ -595,7 +615,7 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 	}
 	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
 		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
-		KeyID: keyID, Index: index, FenceEpoch: lease2.FenceEpoch,
+		KeyID: keyID, Index: index, FenceEpoch: admitted.FenceEpoch,
 	})
 
 	chunk, err := a.deps.Archives.RegisterArchiveChunk(ctx, RegisterChunkInput{
@@ -665,8 +685,7 @@ func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, pri
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
-	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseStrict).Verdict); refused {
-		writeArchiveJSON(w, http.StatusConflict, body)
+	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict); !ok {
 		return
 	}
 
@@ -729,8 +748,7 @@ func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, princ
 	}
 	// Lenient: a user device re-wraps after recovery changes. A fenced daemon's wrap would
 	// overwrite the surviving writer's wrap for the same epoch, so its lease is enforced.
-	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseLenient).Verdict); refused {
-		writeArchiveJSON(w, http.StatusConflict, body)
+	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseLenient); !ok {
 		return
 	}
 
@@ -754,10 +772,6 @@ func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, princ
 func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	sessionID := r.PathValue("sessionId")
-	if a.deps.Storage == nil {
-		writeArchiveJSON(w, http.StatusConflict, archiveNoStorage)
-		return
-	}
 	row, ok := a.findArchive(w, ctx, sessionID)
 	if !ok {
 		return
@@ -876,8 +890,13 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 	}
 
+	info, err := a.decorate(ctx, row)
+	if err != nil {
+		a.storeFailure(w, err, "read an archive's recovery material")
+		return
+	}
 	writeArchiveJSON(w, http.StatusOK, archiveContentsResponse{
-		Archive: a.decorate(ctx, row), Chunks: presigned, Unwraps: unwraps,
+		Archive: info, Chunks: presigned, Unwraps: unwraps,
 		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(),
 	})
 }
@@ -923,39 +942,61 @@ func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Con
 	return row, true
 }
 
-// resolveRole answers the lattice, or 403 when it could not be read.
+// resolveRole answers the lattice, or 500 when it could not be read.
 //
-// A store failure denies rather than 500s, which is where the TypeScript `try/catch` around these
-// routes lands. The difference the wire cannot carry goes to the log.
+// **Not** 403, which the first version answered and which an independent review caught. `routes.ts`
+// lets the store's rejection propagate, so a lattice read that fails is a server error there -- and
+// the difference is not cosmetic on this plane: a daemon told 403 has been told it is not allowed
+// to archive this session and stops, while 500 is a transient it retries. Turning a Postgres blip
+// into a permanent-looking denial is the worse of the two failures.
+//
+// The room path's opposite convention (role.go: "errors deny") is not contradicted. There the
+// verdict is a single boolean on a socket with no other channel to say "try again"; here the status
+// code carries it.
 func (a *ArchiveRoutes) resolveRole(w http.ResponseWriter, ctx context.Context, userID string, scope RoleScope) (Role, bool) {
 	role, err := EffectiveRole(ctx, a.deps.Store, userID, scope)
 	if err != nil {
-		a.deps.Logger.Warn("relay: could not resolve an archive caller's role, denying",
-			"user", userID, "workspace", scope.WorkspaceID, "error", err)
-		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		a.storeFailure(w, err, "resolve the effective role")
 		return RoleNone, false
 	}
 	return role, true
 }
 
-// ownerRecoveryKey reads the owner's recovery public key, answering nil for "there is none" and for
-// "it could not be read". Both are `null` on the wire, which is what `ownerRec?.recoveryPublicKey ??
-// null` says: an archive is still readable metadata when its owner has no recovery key.
-func (a *ArchiveRoutes) ownerRecoveryKey(ctx context.Context, userID string) *string {
+// ownerRecoveryKey reads the owner's recovery public key.
+//
+// nil means **there is none**, which is `ownerRec?.recoveryPublicKey ?? null`: an archive is still
+// readable metadata when its owner has no recovery key. A read that *failed* is an error, not a
+// nil -- collapsing the two would answer 200 with `ownerRecoveryPublicKey: null` during an outage,
+// and a client cannot tell that from an owner who really has no recovery key.
+func (a *ArchiveRoutes) ownerRecoveryKey(ctx context.Context, userID string) (*string, error) {
 	key, err := a.deps.Archives.FindUserRecoveryPublicKey(ctx, userID)
-	if err != nil {
-		return nil
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
-	return &key
+	if err != nil {
+		return nil, err
+	}
+	return &key, nil
 }
 
 // decorate builds the `ArchiveInfo` the read routes return, with both recovery keys resolved.
-func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) archiveInfo {
+//
+// A workspace that is gone answers nil for the org key, matching `ws?.orgRecoveryPublicKey ?? null`;
+// anything else is an error, for the reason above.
+func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) (archiveInfo, error) {
 	var orgKey *string
-	if settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID); err == nil {
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
+	switch {
+	case err == nil:
 		orgKey = settings.OrgRecoveryPublicKey
+	case !errors.Is(err, ErrNotFound):
+		return archiveInfo{}, err
 	}
-	return toArchiveInfo(row, a.ownerRecoveryKey(ctx, row.OwnerUserID), orgKey)
+	ownerKey, err := a.ownerRecoveryKey(ctx, row.OwnerUserID)
+	if err != nil {
+		return archiveInfo{}, err
+	}
+	return toArchiveInfo(row, ownerKey, orgKey), nil
 }
 
 // storeFailure answers 500 and records what failed.
@@ -965,6 +1006,27 @@ func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) archiv
 func (a *ArchiveRoutes) storeFailure(w http.ResponseWriter, err error, what string) {
 	a.deps.Logger.Warn("relay: an archive route failed", "operation", what, "error", err)
 	writeArchiveJSON(w, http.StatusInternalServerError, errorBody{Error: "internal error"})
+}
+
+// refuseWithoutLease runs the lease check and writes the refusal, reporting whether the route may
+// go on.
+//
+// One helper rather than four inline blocks, because there are now two ways to stop: a *verdict*
+// that refuses (409 with the code the daemon branches on) and a store failure (500). Spreading
+// that across four call sites is how one of them ends up treating an outage as a denial.
+func (a *ArchiveRoutes) refuseWithoutLease(
+	w http.ResponseWriter, ctx context.Context, row SessionArchive, lease presentedLease, mode leaseMode,
+) (leaseCheck, bool) {
+	verdict, err := checkWriterLease(ctx, a.deps, row, lease, mode)
+	if err != nil {
+		a.storeFailure(w, err, "check the archive writer lease")
+		return leaseCheck{}, false
+	}
+	if body, refused := leaseRefusal(verdict.Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return leaseCheck{}, false
+	}
+	return verdict, true
 }
 
 // leaseRefusal maps a lease verdict onto its reply, so every route refuses identically.
