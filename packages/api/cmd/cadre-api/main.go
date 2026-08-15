@@ -15,6 +15,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -96,10 +97,26 @@ func run(logger *log.Logger) error {
 	// The generation the relay holds, logged so a cutover is auditable from the boot line of
 	// whichever service was running when it happened. Reading it at startup also proves the
 	// migration actually seeded it, rather than discovering that on a later write.
-	generation, err := writergen.NewStore(cfg.DatabaseSchema).Current(
-		startupCtx, database.Writer, writergen.GroupIdentity)
+	writerGenerations := writergen.NewStore(cfg.DatabaseSchema)
+	generation, err := writerGenerations.Current(startupCtx, database.Writer, writergen.GroupIdentity)
 	if err != nil {
 		return err
+	}
+
+	// The recovery write path, or nothing.
+	//
+	// Nil unless CADRE_API_IDENTITY_WRITER_GENERATION is set, and unset is the correct state
+	// until the cutover: the six mutating recovery routes are then registered and answer 501,
+	// exactly as they did before this service had a write path at all.
+	//
+	// Set does **not** mean this process writes. It means it will present that generation to
+	// the `writer_generation` row, inside every write's own transaction, and write only if the
+	// row agrees -- so a deployment configured ahead of the cutover keeps answering 501 (with
+	// an `ahead` verdict) until an operator runs the bump. That is the point: the flip is a
+	// bump, not a deploy.
+	var recoveryWrites *recovery.Writer
+	if cfg.IdentityWriterGeneration > 0 {
+		recoveryWrites = recovery.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 	}
 	// Built here and not used by any route yet - deliberately, and checked at startup so
 	// that an issuer policy the config allows but the issuer refuses fails now rather than
@@ -142,13 +159,16 @@ func run(logger *log.Logger) error {
 			// the reporter, so this route cannot be turned into a database amplifier by an
 			// anonymous caller.
 			Health: server.HealthProbes{Postgres: database.Ping},
-			// The read-only half of the recovery routes (§10.1). Both repositories take the
-			// *reader*, so Postgres refuses a write on their sessions even if the code grew one
-			// -- see internal/db.DB.Reader and internal/recovery's package doc.
+			// The recovery routes (§10.1). Both *repositories* take the reader, so Postgres
+			// refuses a write on their sessions even if the code grew one -- see
+			// internal/db.DB.Reader and internal/recovery's package doc. Writes is the separate
+			// generation-gated path over the writer pool, and is nil until an operator
+			// configures the generation this process claims.
 			Recovery: &server.RecoveryRoutes{
 				Verifier: verifier,
 				Recovery: recovery.NewRepository(database.Reader),
 				Identity: identity.NewRepository(database.Reader),
+				Writes:   recoveryWrites,
 			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
@@ -164,10 +184,20 @@ func run(logger *log.Logger) error {
 	// is not here and has no String method that could put it here by accident. Neither is the
 	// DSN: the schema name and the migration version describe the database without naming a
 	// host, a user or a password.
+	//
+	// `recovery-writes` is the claim this process presents, or "none". Both halves of a cutover
+	// are then legible from one line: what the database says the writer is, and what this
+	// process believes it is. A deployment whose claim does not match the row is refusing every
+	// recovery write, and this is where that shows up without reading a request log.
+	recoveryClaim := "none"
+	if recoveryWrites != nil {
+		claim := recoveryWrites.Claim()
+		recoveryClaim = fmt.Sprintf("%s@%d", claim.Holder, claim.Generation)
+	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s schema=%q migration=%d "+
-		"identity-writer=%q@%d)",
+		"identity-writer=%q@%d recovery-writes=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
-		cfg.DatabaseSchema, migrationVersion, generation.Holder, generation.Generation)
+		cfg.DatabaseSchema, migrationVersion, generation.Holder, generation.Generation, recoveryClaim)
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.
