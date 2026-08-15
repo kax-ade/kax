@@ -10,9 +10,11 @@ module github.com/AlayaCapybara/gear-cadre/packages/api
 // raised *by the dependency*, not by anything written here. Development and CI use Go 1.26.4,
 // which satisfies it.
 //
-// Still no JOSE library: see the comment on `signRaw` in internal/tokens for why one was not
-// worth the dependency for the single algorithm this service signs. The two direct
-// dependencies below are the driver and the migration runner, and internal/db explains why
+// Still no JOSE library, now on both sides of the seam: internal/tokens signs one algorithm
+// and internal/auth verifies that same one. The signing argument is on `signRaw`; the
+// verifying argument - the harder of the two, since a verifier's inputs are an attacker's -
+// is in internal/auth's package doc, together with the conditions that would overturn it. The
+// two direct dependencies below are the driver and the migration runner, and internal/db explains why
 // `database/sql` through pgx's stdlib shim was chosen over `pgxpool` (goose needs a *sql.DB,
 // and two pools against one database is worse than one).
 go 1.25.7

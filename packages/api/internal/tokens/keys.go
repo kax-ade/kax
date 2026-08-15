@@ -7,10 +7,17 @@
 // and this service signs exactly one algorithm with exactly one key type. That is ~20
 // lines over `crypto/ed25519` and `encoding/json`. A JOSE library earns its place when a
 // service *verifies* untrusted tokens - that is where the algorithm table, the `crit`
-// handling and the `alg: none` traps live, and where hand-rolling is how CVEs happen. The
-// verifier here is the relay, and it already uses `jose`. So the asymmetry is deliberate:
-// hand-rolled signing (a closed set of inputs we control), a library for verification (an
-// open set of inputs an attacker controls).
+// handling and the `alg: none` traps live, and where hand-rolling is how CVEs happen.
+//
+// **This paragraph used to end "the verifier here is the relay, and it already uses jose",
+// and that is no longer true.** Spec 4 gave `cadre-api` its own verifier in internal/auth,
+// because a service that serves an authenticated route has to identify its caller. The
+// asymmetry it described is therefore gone, and the argument had to be answered rather than
+// left standing: see internal/auth's package doc for why a hand-rolled verifier is defensible
+// *here specifically* - one pinned algorithm with no dispatch table, `crit` refused outright,
+// and a corpus of rejection cases that a second implementation in a second language asserts
+// against the same committed fixture. The conclusion would flip the moment this service had
+// to verify a token from an issuer it does not control.
 //
 // The signing surface is kept honest by the contract fixture: every token in
 // testdata/relay-contract.json is produced by this code and verified by `jose` in the
