@@ -278,6 +278,51 @@ func (s *Store) CurrentEpoch(ctx context.Context, q Querier, subject Subject) (i
 	return epoch, nil
 }
 
+// LatestReleased is the position of the last event Read would release right now, i.e. the head
+// of the *settled* stream. Start when the outbox holds no settled event at all.
+//
+// # What this is for, and the one property that makes it safe to use
+//
+// A consumer that resumes from here **skips every event before it**. That is a loss for any
+// consumer whose state is derived only from the stream, and it is exactly the right starting
+// point for a consumer whose state is derived from `authorization_epoch` and which reads the
+// stream only to learn *when* something changed -- the Go relay's revocation watcher, whose
+// floor is a live read of the epoch table and whose only use for an event is to sweep the
+// sockets a principal currently holds. Events before this position cannot describe such a
+// socket: the process was not serving when they committed, and their effect on the floor is
+// already in `authorization_epoch`, which the watcher reads per handshake.
+//
+// The predicate is Read's, not `ORDER BY seq DESC LIMIT 1`. The two differ precisely in the
+// case the watermark exists for: an event inserted by a transaction that has not committed has
+// the highest `seq` and must not be treated as the head, or the cursor would start *past* an
+// event that is still to be released, and the consumer would never see it.
+//
+// Both columns come back in one row rather than as two aggregates, because `max(commit_id)` and
+// `max(seq)` computed independently can name a pair that no row has.
+func (s *Store) LatestReleased(ctx context.Context, q Querier) (Position, error) {
+	var (
+		commitText string
+		seq        int64
+	)
+	err := q.QueryRowContext(ctx,
+		`SELECT commit_id::text, seq
+		   FROM `+s.events()+`
+		  WHERE commit_id < pg_snapshot_xmin(pg_current_snapshot())
+		  ORDER BY commit_id DESC, seq DESC
+		  LIMIT 1`).Scan(&commitText, &seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Start, nil
+	}
+	if err != nil {
+		return Position{}, fmt.Errorf("lifecycle: cannot read the head of the outbox: %w", err)
+	}
+	commitID, err := parseCommitID(commitText)
+	if err != nil {
+		return Position{}, fmt.Errorf("reading the head of the outbox: %w", err)
+	}
+	return Position{CommitID: commitID, Seq: seq}, nil
+}
+
 // ---------------------------------------------------------------------------------------
 // Lock order and retries -- the caller's obligation
 // ---------------------------------------------------------------------------------------
