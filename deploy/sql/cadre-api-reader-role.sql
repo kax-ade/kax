@@ -1,0 +1,170 @@
+-- The SELECT-only role `cadre-api` reads the relay's tables through.
+--
+-- Apply as a Postgres superuser (or as the owner of the tables below, with CREATEROLE):
+--
+--     psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/sql/cadre-api-reader-role.sql
+--
+-- Idempotent and safe to re-run. **Re-run it after any `prisma migrate reset` and after any
+-- relay migration that adds a table `cadre-api` must read** -- see "When to re-run" below.
+--
+--
+-- ============================================================================================
+-- Why this is a file an operator applies, and not a goose migration
+-- ============================================================================================
+--
+-- The obvious home for this is `packages/api/migrations/`, alongside the other DDL this
+-- service owns. It is the wrong home, for three reasons, each of which turns into an outage:
+--
+--  1. **Those migrations run on every boot** (`db.Migrate`, called unconditionally from
+--     main.go). A `GRANT ... ON public."User"` fails when that table does not exist -- which is
+--     every fresh database, every test database, and any environment where the relay's Prisma
+--     migrations have not run yet. `cadre-api` would fail to start because of a table another
+--     service owns.
+--  2. **They require no special privilege today.** `CREATE ROLE` requires CREATEROLE or
+--     superuser, and a GRANT requires ownership of the target. Putting either on the boot path
+--     means the service's ordinary runtime credential needs privileges it should not have, or
+--     the boot fails.
+--  3. **A migration runs once; this needs to run again.** goose records a version and will not
+--     re-apply it. A `prisma migrate reset` drops and recreates the relay's tables, and a
+--     table's privileges are stored on the table -- so the grants go with it and the recorded
+--     migration will not bring them back. There is a regression test for exactly this
+--     (`TestGrantsDoNotSurviveTheRelayRecreatingATable`).
+--
+-- The related standing rule -- *`api` DDL must not reference `public`, because a Prisma reset
+-- silently cascade-drops cross-schema references* -- is a different hazard and, for a GRANT,
+-- does **not** apply. A GRANT creates no object in `api`: it is an ACL entry on the *relay's*
+-- table (`pg_class.relacl`) plus a `pg_shdepend` row tying the role to it. So there is nothing
+-- in `api` for a reset to cascade into, and the failure mode inverts. A cascade-dropped foreign
+-- key leaves the `api` table standing with its guarantee silently gone; a dropped grant leaves
+-- the role standing with its privilege gone, and the very next query says
+-- `permission denied for table User`. Loud beats silent -- which is the whole reason this is a
+-- re-runnable script and not a one-shot migration.
+--
+--
+-- ============================================================================================
+-- What this buys over what is already there
+-- ============================================================================================
+--
+-- `cadre-api` already refuses to write these tables twice: its recovery/identity repositories
+-- have no write path (asserted by reflection over their method sets), and their pool runs
+-- `default_transaction_read_only=on`. Neither is a capability boundary. The first is protected
+-- by code review; the second is *session state*, so anything holding that pool can undo it with
+-- `SET default_transaction_read_only = off`, and it says nothing about temporary objects or a
+-- VOLATILE function's side effects.
+--
+-- Privileges are the boundary. Connected as a member of this role, a write is refused by the
+-- server with SQLSTATE 42501 whatever the session settings say, and there is no statement the
+-- session can issue to grant itself more.
+--
+--
+-- ============================================================================================
+-- Deliberately NOT `GRANT SELECT ON ALL TABLES`, and no ALTER DEFAULT PRIVILEGES
+-- ============================================================================================
+--
+-- Both would be less work and both are refused here. The table list below is the *complete*
+-- statement of what `cadre-api` reads from the relay, and keeping it explicit is what makes
+-- that statement checkable: `ALL TABLES` would silently extend read access to every table the
+-- relay ever adds -- `KeyGrant`, `SessionArchive`, `ArchiveChunk` -- which is the opposite of
+-- the ownership boundary this whole migration exists to draw.
+--
+-- The consequence, stated rather than discovered: **when the relay adds a table `cadre-api`
+-- needs, the read fails with `permission denied` until this file is updated and re-run.** That
+-- is the intended behaviour. A new relay table becoming readable by another service without
+-- anyone deciding so is the failure this trades against, and a loud `permission denied` in a
+-- staging deploy is the cheapest possible way to be told.
+
+BEGIN;
+
+-- --------------------------------------------------------------------------------------------
+-- The role
+-- --------------------------------------------------------------------------------------------
+--
+-- NOLOGIN, and that is the design: this is a *group* role holding privileges, not an account.
+-- The operator creates the login role separately (see deploy/README.md) and grants it
+-- membership, so the password lives in the deployment's secret store and never in this file --
+-- which is committed.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cadre_api_reader') THEN
+    CREATE ROLE cadre_api_reader NOLOGIN;
+  END IF;
+END
+$$;
+
+-- Re-runnable means "converges", not "adds". Revoking first is what makes a *removal* from the
+-- table list below take effect on the next run: without it, a table dropped from this file
+-- would keep its grant forever, and the file would stop describing reality.
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM cadre_api_reader;
+
+-- --------------------------------------------------------------------------------------------
+-- The relay's tables: SELECT and nothing else
+-- --------------------------------------------------------------------------------------------
+--
+-- USAGE on the schema is required before any table privilege has effect; it conveys no access
+-- to anything not named below.
+GRANT USAGE ON SCHEMA public TO cadre_api_reader;
+
+-- Identity (internal/identity): the account tables.
+GRANT SELECT ON TABLE
+  public."User",
+  public."Device",
+  public."RefreshToken"
+TO cadre_api_reader;
+
+-- Personal recovery (internal/recovery): the wraps and the guardian shares. `User` above also
+-- carries `recoveryPublicKey` / `recoveryCodeWrap`.
+GRANT SELECT ON TABLE
+  public."UserRecoveryWrap",
+  public."RecoveryShare"
+TO cadre_api_reader;
+
+-- Org recovery, and the workspace membership its authorization gate reads. `WorkspaceMember` is
+-- the whole of `effectiveRole` for a workspace-scoped check -- see
+-- recovery.Repository.WorkspaceRole for why that reduction holds.
+GRANT SELECT ON TABLE
+  public."OrgRecoveryShare",
+  public."Workspace",
+  public."WorkspaceMember"
+TO cadre_api_reader;
+
+-- --------------------------------------------------------------------------------------------
+-- The one grant outside `public`
+-- --------------------------------------------------------------------------------------------
+--
+-- The same pool that reads the tables above also reads `authorization_epoch` -- §4.3's
+-- revocation floor, which `internal/auth` consults on every authenticated request. It lives in
+-- the schema `cadre-api` owns, so this is a grant to itself rather than across the boundary,
+-- but without it the role cannot serve a single request and "SELECT on the relay's tables" would
+-- be a role that cannot run the service.
+--
+-- SELECT only, and on that one table: the reader must not see `lifecycle_event`,
+-- `resource_tombstone` or `writer_generation`, none of which it reads.
+--
+-- **If CADRE_API_DB_SCHEMA is not `api`, change the two lines below.** The schema name is
+-- configuration and static SQL cannot carry a variable; a wrong name here fails loudly on the
+-- first authenticated request rather than silently.
+GRANT USAGE ON SCHEMA api TO cadre_api_reader;
+GRANT SELECT ON TABLE api.authorization_epoch TO cadre_api_reader;
+
+COMMIT;
+
+-- --------------------------------------------------------------------------------------------
+-- When to re-run
+-- --------------------------------------------------------------------------------------------
+--
+--   * after `prisma migrate reset`, or anything else that drops and recreates a relay table
+--     (the grants are stored on the table and go with it);
+--   * after a relay migration adds a table `cadre-api` must read (add it above first);
+--   * after changing CADRE_API_DB_SCHEMA;
+--   * after a restore from a backup taken before the role existed.
+--
+-- Verify with:
+--
+--     SELECT table_name, privilege_type
+--       FROM information_schema.table_privileges
+--      WHERE grantee = 'cadre_api_reader'
+--      ORDER BY table_schema, table_name;
+--
+-- Every row must say SELECT. Anything else means something granted more than this file does.
