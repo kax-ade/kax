@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"sort"
 
@@ -169,7 +170,23 @@ var writeRoutePatterns = []string{
 // It is one function with one body for two situations on purpose -- no writer configured at all,
 // and a writer configured whose generation claim the database refused. See TestARefusedWriteIsIndistinguishableFromAnUnservedRoute
 // for why those must be indistinguishable.
-func notServedHere(w http.ResponseWriter, _ *http.Request) {
+//
+// # Why it reads a body it has no use for
+//
+// A *configured* route parses its body before it reaches the gate, and an unserved one used not
+// to read it at all. That difference is visible on the wire, not merely in timing: `net/http`
+// emits `100 Continue` when a handler first reads the body, so a client sending `Expect:
+// 100-continue` saw the interim response from a refused deployment and no interim response from
+// an unconfigured one -- a probe for whether a cutover is pending, with no timing measurement
+// required. Found in review.
+//
+// Draining here equalises both the interim response and the "how long until the body is
+// consumed" signal. The read is bounded by maxWriteBody exactly as decodeBody's is, so this is
+// not a way to make an unserved route buffer more than a served one would.
+func notServedHere(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxWriteBody+1))
+	}
 	writeJSON(w, http.StatusNotImplemented, map[string]string{
 		"error": "not served here",
 		"detail": "cadre-api reads the recovery tables and does not write them; the relay holds " +

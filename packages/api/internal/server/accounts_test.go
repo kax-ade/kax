@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -1205,5 +1206,225 @@ func TestBearerTokenHashingMatchesTheRelaysDigest(t *testing.T) {
 	// primary key for the same token.
 	if len(want) != 43 {
 		t.Fatal("the expected digest is not 43 characters, so it is not unpadded base64url of 32 bytes")
+	}
+}
+
+// --- validation, cross-checked against zod ------------------------------------------------------
+
+// The email verdicts below were **produced by the relay's own schema**, not reasoned about:
+//
+//	node -e "RegisterRequest.safeParse({email, password:'hunter2-Long-enough', displayName:'X'}).success"
+//
+// against `packages/protocol`'s zod (3.25.76 at the time of writing). `User.email` is the login
+// key and carries a unique index, so an address one service will create and the other will not
+// recognise is an account that breaks at a rollback rather than a validation nicety.
+//
+// Note two verdicts that look wrong and are zod's: `a@b-.co` is **accepted** (the regex's domain
+// label may end in a hyphen) and `a@localhost` is **rejected** (it requires a dotted domain with
+// a two-letter-or-longer final label). An earlier version of validEmail used `net/mail` and got
+// both backwards; found in review.
+func TestEmailValidationMatchesTheRelaysSchema(t *testing.T) {
+	for _, testCase := range []struct {
+		email string
+		want  bool
+	}{
+		{"ada@example.com", true},
+		{"a@b.co", true},
+		{"ADA@EXAMPLE.COM", true},
+		{"ada+tag@example.com", true},
+		{"ada.lovelace@example.co.uk", true},
+		{"o'brien@example.com", true},
+		{"a_b@example.com", true},
+		{"a-b@example.com", true},
+		{"ada@sub.example.com", true},
+		{"ada@x.museum", true},
+		{"a@b-.co", true},
+		{"a@localhost", false},
+		{"a@b", false},
+		{"a@b.c", false},
+		{"a@b..co", false},
+		{"a@-b.co", false},
+		{".ada@example.com", false},
+		{"ada..lovelace@example.com", false},
+		{"ada.@example.com", false},
+		{"@example.com", false},
+		{"ada@", false},
+		{"ada example@x.co", false},
+		{"Ada <ada@example.com>", false},
+		{`"ada"@example.com`, false},
+		{"ada@[127.0.0.1]", false},
+		{"ada@example.com ", false},
+		{"ada@exa_mple.com", false},
+		{"ada@example.123", false},
+		{"a@b.co.", false},
+		{"", false},
+		{"ada@example.com\n", false},
+	} {
+		t.Run(testCase.email, func(t *testing.T) {
+			if got := validEmail(testCase.email); got != testCase.want {
+				t.Errorf("validEmail(%q) = %v, want %v (the relay's schema)", testCase.email, got, testCase.want)
+			}
+		})
+	}
+}
+
+// zod's `.min(8)` counts UTF-16 code units, `len()` counts bytes. Counting bytes accepts
+// passwords the relay refuses, which is a policy weakened by a port -- and an account created
+// here that could not be created, or logged into, through the relay.
+func TestPasswordLengthCountsWhatJavaScriptCounts(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		password string
+		want     int
+	}{
+		{"ascii", "12345678", 8},
+		{"three CJK characters are nine bytes", "密码密", 3},
+		{"eight CJK characters", "密码密码密码密码", 8},
+		{"an emoji is one rune and two code units", "🔐", 2},
+		{"four emoji reach the minimum", "🔐🔐🔐🔐", 8},
+		{"empty", "", 0},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := jsLength(testCase.password); got != testCase.want {
+				t.Errorf("jsLength(%q) = %d, want %d", testCase.password, got, testCase.want)
+			}
+		})
+	}
+	// The one that matters end to end: a three-character password the relay refuses.
+	short := registerRequest{Email: "a@b.co", Password: "密码密", DisplayName: "X"}
+	if short.valid() {
+		t.Error("a three-character password was accepted; the relay's .min(8) refuses it")
+	}
+	long := registerRequest{Email: "a@b.co", Password: "密码密码密码密码", DisplayName: "X"}
+	if !long.valid() {
+		t.Error("an eight-character password was refused")
+	}
+}
+
+// --- what a refused deployment must not reveal --------------------------------------------------
+
+// countingBody records whether a handler consumed the request body.
+//
+// The distinguisher this guards against is not timing: `net/http` emits `100 Continue` when a
+// handler first reads the body, so a client sending `Expect: 100-continue` used to see an
+// interim response from a *configured but refused* deployment and none from an unconfigured one
+// -- a probe for a pending cutover with no measurement required. Found in review.
+type countingBody struct {
+	reader io.Reader
+	read   *bool
+}
+
+func (b countingBody) Read(p []byte) (int, error) {
+	*b.read = true
+	return b.reader.Read(p)
+}
+
+func (b countingBody) Close() error { return nil }
+
+func TestAnUnservedWriteConsumesItsBodyLikeARefusedOneDoes(t *testing.T) {
+	unconfigured := newAccountHarness(t, "acct_body_unserved", harnessOptions{generation: 0})
+	refused := newAccountHarness(t, "acct_body_refused", harnessOptions{generation: 2})
+
+	send := func(h *accountHarness) (bool, *httptest.ResponseRecorder) {
+		read := false
+		request := httptest.NewRequest(http.MethodPost, "/auth/register",
+			bytes.NewReader([]byte(`{"email":"a@b.co","password":"hunter2-Long-enough","displayName":"A"}`)))
+		request.Body = countingBody{reader: request.Body, read: &read}
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		h.handler.ServeHTTP(recorder, request)
+		return read, recorder
+	}
+
+	unservedRead, unservedRecorder := send(unconfigured)
+	refusedRead, refusedRecorder := send(refused)
+
+	if !refusedRead {
+		t.Fatal("the refused deployment did not read the body; this test no longer tests what it names")
+	}
+	if !unservedRead {
+		t.Error("an unserved route answered without reading the body while a refused one read it. " +
+			"With `Expect: 100-continue` that difference is an interim response the client can see, " +
+			"so a prober can tell a pending cutover from a deployment that serves no writes.")
+	}
+	if unservedRecorder.Code != refusedRecorder.Code ||
+		unservedRecorder.Body.String() != refusedRecorder.Body.String() {
+		t.Errorf("the two answers differ: %d %s vs %d %s", unservedRecorder.Code,
+			unservedRecorder.Body.String(), refusedRecorder.Code, refusedRecorder.Body.String())
+	}
+}
+
+// A caller's own key registered twice at once is a 200 with one device, not a 409.
+//
+// The sequential path is idempotent, so a client retrying a request it was unsure about must not
+// get a conflict for a device it owns -- which is exactly what a raised unique violation would
+// force, because it aborts the transaction and leaves no way to look at the winner. See
+// accounts.CreateDevice's `ON CONFLICT DO NOTHING`. Found in review.
+func TestTwoSimultaneousRegistrationsOfOneOwnKeyBothSucceed(t *testing.T) {
+	h := newAccountHarness(t, "acct_device_race", harnessOptions{generation: 2})
+	h.cutover(t)
+	dbtest.SeedUser(t, h.dsn, "u-1", "Owner", "owner@example.com")
+	token := h.userToken(t, "u-1")
+	body := map[string]any{"publicKey": "pk-race", "kind": "desktop", "name": "laptop"}
+
+	// Forced interleaving, as in the refresh race: both requests are parked inside their own
+	// transactions before either can insert.
+	blocker, err := h.database.Writer.BeginTx(h.ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	// A row lock cannot be taken on a row that does not exist yet, so the two are serialised on
+	// the *user* row instead -- enough to hold both transactions open past their device read.
+	if _, err := blocker.ExecContext(h.ctx,
+		`SELECT "id" FROM public."User" WHERE "id" = 'u-1' FOR UPDATE`); err != nil {
+		_ = blocker.Rollback()
+		t.Fatalf("taking the blocking lock: %v", err)
+	}
+
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- h.post(t, "/auth/devices", token, body) }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := blocker.Rollback(); err != nil {
+		t.Fatalf("releasing the blocking lock: %v", err)
+	}
+
+	ids := map[string]bool{}
+	for range 2 {
+		recorder := <-results
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("a concurrent registration of the caller's own key answered %d: %s\n"+
+				"  The sequential path is idempotent, so a retry must not become a conflict.",
+				recorder.Code, recorder.Body.String())
+		}
+		var device deviceBody
+		if err := json.Unmarshal(recorder.Body.Bytes(), &device); err != nil {
+			t.Fatalf("a 200 body is not a device: %s", recorder.Body.String())
+		}
+		ids[device.DeviceID] = true
+	}
+	if len(ids) != 1 {
+		t.Errorf("two devices were created for one public key: %v", ids)
+	}
+
+	var rows int
+	if err := h.database.Reader.QueryRowContext(h.ctx,
+		`SELECT count(*) FROM public."Device" WHERE "publicKey" = 'pk-race'`).Scan(&rows); err != nil {
+		t.Fatalf("counting devices: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("%d device rows hold that key, want 1", rows)
+	}
+}
+
+func TestChallengeRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
+	h := newAccountHarness(t, "acct_challenge_long_key", harnessOptions{generation: 0})
+	recorder := h.post(t, "/auth/challenge", "", map[string]any{
+		"publicKey": strings.Repeat("A", challenge.MaxPublicKeyLength+1),
+	})
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("status %d, want 400: an oversized key must not be retained for the whole TTL",
+			recorder.Code)
 	}
 }

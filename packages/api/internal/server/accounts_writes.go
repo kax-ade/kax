@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
@@ -178,7 +178,30 @@ type registerRequest struct {
 
 // valid is `RegisterRequest`: `z.string().email()`, `z.string().min(8)`, `z.string().min(1)`.
 func (r registerRequest) valid() bool {
-	return validEmail(r.Email) && len(r.Password) >= 8 && r.DisplayName != ""
+	return validEmail(r.Email) && jsLength(r.Password) >= 8 && r.DisplayName != ""
+}
+
+// jsLength is JavaScript's `String.prototype.length`: **UTF-16 code units**, not bytes and not
+// runes.
+//
+// zod's `.min(8)` counts code units, and `len()` on a Go string counts bytes -- so `"密码密"` is
+// three code units and nine bytes, which Go would accept and the relay rejects. That is a
+// *weakening* of the password policy introduced by a port, and the direction matters: it creates
+// accounts the relay would refuse to create, and would refuse to let log in after a rollback.
+// Found in review.
+//
+// Runes are not the same answer either: an astral character (an emoji) is one rune and two code
+// units, so counting runes is short by one per emoji.
+func jsLength(text string) int {
+	units := 0
+	for _, r := range text {
+		if r > 0xFFFF {
+			units += 2 // a surrogate pair
+		} else {
+			units++
+		}
+	}
+	return units
 }
 
 type loginRequest struct {
@@ -218,28 +241,43 @@ func (r deviceRegisterRequest) valid() bool {
 	return r.PublicKey != "" && r.Name != ""
 }
 
-// validEmail is `z.string().email()`, approximately, and the approximation is deliberate.
+// zodEmail is zod 3's `z.string().email()`, transcribed rather than approximated.
 //
-// zod's email regex and `net/mail`'s RFC 5322 parser do not accept exactly the same set, and
-// nothing can make them: closing the gap means transcribing zod's regex and keeping it
-// transcribed. What matters is the direction of each divergence, so the two extra conditions
-// below remove the ones that matter:
+// The source is `emailRegex` in `zod/v3/types.js`, which at the version this workspace resolves
+// (3.25.76, from protocol's `^3.23.8`) is:
 //
-//   - `net/mail` accepts a display name (`Ada <a@b.co>`) and a quoted local part with spaces;
-//     both are refused here, because an address the relay would reject must not become a
-//     `User.email` -- that column is the login key and is uniquely indexed.
-//   - `net/mail` accepts an address with no dot in the domain (`a@localhost`), which zod also
-//     accepts, so that one is left alone.
+//	/^(?!\.)(?!.*\.\.)([A-Z0-9_'+\-\.]*)[A-Z0-9_+-]@([A-Z0-9][A-Z0-9\-]*\.)+[A-Z]{2,}$/i
 //
-// The residual is a small set of exotic addresses one service accepts and the other does not.
-// That is a registration that fails on one route rather than a security property, and it is
-// recorded rather than closed for the reason recovery_writes.go gives about imitating zod.
+// The two lookaheads are RE2-incompatible and are hoisted into the plain string tests in
+// validEmail; everything else is character for character. Go's `^`/`$` are start- and
+// end-of-text by default, matching JavaScript's without the `m` flag.
+//
+// # Why this is transcribed and `net/mail` is not used
+//
+// An earlier version parsed with `net/mail` and documented the difference as "a small set of
+// exotic addresses". Review found that description was wrong in a way that mattered: zod's regex
+// **requires a dotted domain with a two-letter-or-longer final label**, so `a@localhost`,
+// `a@b` and `a@b.c` are all refused there and were all accepted here. `User.email` is the login
+// key and carries a unique index, so an address one service will create and the other will not
+// recognise is an account that stops working at a rollback -- not a validation nicety. Measured
+// against the live zod, not read from its documentation.
+//
+// The cost of transcribing is that a zod upgrade can change the rule underneath this. That is
+// real, and it is why the version is named above; it is a smaller risk than a login key the two
+// services disagree about.
+var zodEmail = regexp.MustCompile(`^(?i:([A-Z0-9_'+\-.]*)[A-Z0-9_+-]@([A-Z0-9][A-Z0-9\-]*\.)+[A-Z]{2,})$`)
+
+// validEmail is `z.string().email()`.
 func validEmail(address string) bool {
-	if address == "" || strings.ContainsAny(address, " \t\r\n\"<>,") {
+	switch {
+	case address == "":
+		return false
+	case strings.HasPrefix(address, "."): // (?!\.)
+		return false
+	case strings.Contains(address, ".."): // (?!.*\.\.)
 		return false
 	}
-	parsed, err := mail.ParseAddress(address)
-	return err == nil && parsed.Address == address
+	return zodEmail.MatchString(address)
 }
 
 // --- handlers ---------------------------------------------------------------------------------
@@ -512,6 +550,24 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 			UserID: principal.ID, PublicKey: body.PublicKey, Kind: body.Kind, Name: body.Name,
 		})
 		if errors.Is(err, accounts.ErrPublicKeyInUse) {
+			// Something else took the key between the read above and the insert -- which for a
+			// client retrying a request it was unsure about is usually **its own** concurrent
+			// registration. Re-read now that the winner has committed and answer as the
+			// sequential path would: the caller's own device is a 200, anyone else's is the 409.
+			//
+			// Reachable only because CreateDevice uses `ON CONFLICT DO NOTHING`; a raised
+			// constraint would have aborted the transaction and left 409 as the only possible
+			// answer. Found in review.
+			winner, lookupErr := session.LiveDeviceByPublicKey(ctx, body.PublicKey)
+			if lookupErr == nil && winner.UserID == principal.ID {
+				response = toDeviceInfo(winner)
+				return nil
+			}
+			if lookupErr != nil && !errors.Is(lookupErr, accounts.ErrNotFound) {
+				return lookupErr
+			}
+			// Somebody else's live device, or a *revoked* row holding the key -- the case the
+			// relay answers 500 for. See accounts.ErrPublicKeyInUse.
 			return errRouteDeviceKeyUsed
 		}
 		if err != nil {
