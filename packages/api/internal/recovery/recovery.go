@@ -1,27 +1,38 @@
-// Package recovery reads the account-recovery tables the relay still owns.
+// Package recovery reads the account-recovery tables the relay still owns, and holds the
+// generation-gated write path that will take them over.
 //
-// # Read-only, and why that is the whole of this slice
+// # Two types, and the boundary between them
 //
-// Identical posture to internal/identity, and for the identical reason: §10.1's ownership
+// Repository (this file) is **read-only and stays that way**. It is built over `db.DB.Reader`,
+// whose sessions run `default_transaction_read_only=on`; it has no write path at all, asserted
+// by reflection over its method set; and no method hands out its pool. The capability boundary
+// behind all of that is the SELECT-only role in deploy/sql/cadre-api-reader-role.sql. §10.1's
 // transfer is "`cadre-api` deploys read-only against it -> verify equivalence -> transfer the
-// writer generation", and the relay is still serving every one of these routes, mutating ones
-// included. A write from here would not merely be out of scope -- it would be a second writer
-// on a table group that has one.
+// writer generation", and the read routes are step one of it.
 //
-// So this package has no write path at all (asserted by reflection over its method set), and
-// the pool it is constructed with runs `default_transaction_read_only=on` so Postgres refuses
-// one regardless. The capability boundary behind both is the SELECT-only role in
-// deploy/sql/cadre-api-reader-role.sql.
+// Writer (writer.go) is step three, built and refusing. It is a separate type over
+// `db.DB.Writer`, and the only way to write through it is inside a callback that
+// writergen.AssertWriter has already vetted **on that same transaction**. The relay holds
+// generation 1 of the `identity` group, so today every call is refused; the flip is an
+// operational `Bump`, not a deploy of this package.
+//
+// The split is a type boundary rather than a convention for the reason internal/relay's
+// IdentityReader / RegistryWriter split states: the difference between the two handles is the
+// whole of the safety argument, and putting both on one type would make the read routes'
+// server-side read-only layer negotiable.
 //
 // # The payloads are opaque and must stay that way
 //
 // Every blob below -- `sealedShare`, `boxed`, `recoveryCodeWrap`, `recoveryPublicKey`,
 // `orgRecoveryPublicKey` -- is client-side ciphertext or key material that neither service can
 // open. The relay validates them as `z.string().min(1)` and nothing more, so **no format
-// validation happens here either**: not base64, not JSON, not a length. A stricter reader would
-// reject rows the relay accepted and wrote, which would show up as a recovery that worked
-// before the migration and 500s after it -- during the one flow a user reaches when they have
-// already lost access to everything else. TestOpaquePayloadsRoundTripByteForByte is the fence.
+// validation happens here either**, on the read path or the write one: not base64, not JSON,
+// not a length. A stricter reader would reject rows the relay accepted and wrote; a stricter
+// *writer* would reject payloads a client already sends successfully, which is worse -- the
+// divergence would surface as a recovery that could be provisioned before the migration and
+// not after it, during the one flow a user reaches when they have already lost access to
+// everything else. TestOpaquePayloadsRoundTripByteForByte is the fence on the read side and
+// TestWrittenPayloadsAreStoredByteForByte on the write side.
 //
 // # Quoted identifiers, and Prisma's timestamps
 //
@@ -31,9 +42,15 @@
 //
 // # What is *not* here
 //
-// Devices. `GET /auth/recovery/status` and the two guardian filters need the caller's device
-// list, and internal/identity already reads it (DevicesByUser) with its own tests. Duplicating
-// that query here would be a second spelling of one read that could drift from the first.
+// The *read* path's device list. `GET /auth/recovery/status` and the two guardian filters need
+// the caller's devices, and internal/identity already reads them (DevicesByUser) with its own
+// tests; duplicating that query here would be a second spelling of one read that could drift
+// from the first.
+//
+// The write path does read device ids (Session.OwnDeviceIDs), and that is not the same query
+// wearing a different hat: it must run **inside the write transaction**, because it is the gate
+// deciding whether the write happens, and identity.Repository is bound to the read-only pool.
+// It also selects only ids, where the identity read returns whole devices.
 package recovery
 
 import (
@@ -47,6 +64,23 @@ import (
 // ErrNotFound is returned when a lookup matches no row, distinct from a query failure so a
 // route can answer 404 without inspecting driver errors.
 var ErrNotFound = errors.New("recovery: not found")
+
+// userKeyPredicate is what "this user is provisioned" means, in one place.
+//
+// Shared by the read path (Repository.UserKey) and the write path (Session.HasRecoveryKey,
+// which is the 409 on `POST /auth/recovery/provision`) because the two must agree: a row with
+// only one of the two columns set is *not* provisioned -- see UserKey -- and if the writer read
+// that differently from the reader, an account could be re-provisioned through one service and
+// refused by the other.
+const userKeyPredicate = `"id" = $1 AND "recoveryPublicKey" IS NOT NULL AND "recoveryCodeWrap" IS NOT NULL`
+
+// workspaceRoleQuery is the org-recovery authorization rule as a statement, shared by
+// Repository.WorkspaceRole (which gates the two org read routes) and Session.WorkspaceRole
+// (which gates the two org write routes). One spelling, because a recovery route with a subtly
+// different authorization rule from its sibling is the failure this whole slice is trying not
+// to produce.
+const workspaceRoleQuery = `SELECT "role" FROM public."WorkspaceMember" ` +
+	`WHERE "workspaceId" = $1 AND "userId" = $2`
 
 // Key is a user's recovery key pair of blobs, from `public."User"`.
 //
@@ -165,8 +199,7 @@ func NewRepository(reader *sql.DB) *Repository {
 func (r *Repository) UserKey(ctx context.Context, userID string) (Key, error) {
 	var key Key
 	err := r.reader.QueryRowContext(ctx,
-		`SELECT "recoveryPublicKey", "recoveryCodeWrap" FROM public."User"
-		 WHERE "id" = $1 AND "recoveryPublicKey" IS NOT NULL AND "recoveryCodeWrap" IS NOT NULL`,
+		`SELECT "recoveryPublicKey", "recoveryCodeWrap" FROM public."User" WHERE `+userKeyPredicate,
 		userID).Scan(&key.RecoveryPublicKey, &key.RecoveryCodeWrap)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Key{}, fmt.Errorf("%w: no recovery key for that user", ErrNotFound)
@@ -329,9 +362,7 @@ func (r *Repository) OrgSharesByWorkspace(ctx context.Context, workspaceID strin
 // holding and the resolver has to be ported in full rather than approximated.
 func (r *Repository) WorkspaceRole(ctx context.Context, workspaceID, userID string) (Role, error) {
 	var role Role
-	err := r.reader.QueryRowContext(ctx,
-		`SELECT "role" FROM public."WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2`,
-		workspaceID, userID).Scan(&role)
+	err := r.reader.QueryRowContext(ctx, workspaceRoleQuery, workspaceID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("%w: not a member of that workspace", ErrNotFound)
 	}
