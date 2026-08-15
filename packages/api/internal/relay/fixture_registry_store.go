@@ -164,6 +164,27 @@ func (s *FixtureRegistryStore) ClaimMachineFence(_ context.Context, input FenceC
 	return &FenceClaimResult{Outcome: outcome, Fence: current, SupersededWriterID: superseded}, nil
 }
 
+// ReadMachineFences reads what the map holds, omitting machines nothing has claimed.
+//
+// The omission is the part that matters and is not an optimisation: the fence guard reads "no
+// entry" as "no lease has ever been claimed, so nothing is superseded", and a zero-valued row
+// returned for an unclaimed machine would decide `fenced` against any uplink that presented a real
+// epoch.
+func (s *FixtureRegistryStore) ReadMachineFences(_ context.Context, machineIDs []string) (map[string]MachineFence, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fences := make(map[string]MachineFence, len(machineIDs))
+	for _, machineID := range machineIDs {
+		fence, ok := s.fences[machineID]
+		if !ok {
+			continue
+		}
+		fence.MachineID = machineID
+		fences[machineID] = fence
+	}
+	return fences, nil
+}
+
 func (s *FixtureRegistryStore) RecordMachineFenceConflict(_ context.Context, machineID string, now time.Time) (*MachineFence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

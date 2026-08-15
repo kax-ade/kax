@@ -137,13 +137,26 @@ func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []st
 
 // sharedKeys lists the machine keys this node holds a membership in, for the heartbeat to renew.
 func (m *machineRegistry) sharedKeys() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	keys := make([]string, 0, len(m.uplinks))
-	for machineID := range m.uplinks {
+	ids := m.machinesWithUplinks()
+	keys := make([]string, 0, len(ids))
+	for _, machineID := range ids {
 		keys = append(keys, machineKey(machineID))
 	}
 	return keys
+}
+
+// machinesWithUplinks lists the machines this node currently holds at least one uplink for.
+//
+// The fence guard's whole input, and derived from the uplink count rather than from a scan of the
+// hub's rooms so that it is the same fact the online/offline transitions are decided from.
+func (m *machineRegistry) machinesWithUplinks() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]string, 0, len(m.uplinks))
+	for machineID := range m.uplinks {
+		ids = append(ids, machineID)
+	}
+	return ids
 }
 
 // trackPresence records that this machine has reported local viewers for a session.
@@ -514,6 +527,17 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 				"machine", machineID, "claimed", *message.FenceEpoch,
 				"holds", claim.Fence.FenceEpoch, "conflicts", claim.Fence.ConflictCount)
 			return
+		}
+		// The claim survived, so this connection is a writer the fence orders. Recorded on the
+		// connection because `fenceOtherUplinks` reaches only this process's sockets: the node that
+		// *loses* a later race may be a different one, and its own FenceGuard needs to know what
+		// each of its uplinks claimed in order to compare it against the row. See fenceguard.go.
+		//
+		// Written for `held` as well as `claimed`: a daemon re-presenting its own lease after a
+		// reconnect holds it just as much, and leaving that connection unrecorded would exempt it
+		// from every later sweep.
+		if claim != nil {
+			conn.lease.Store(&FenceClaim{FenceEpoch: *message.FenceEpoch, WriterID: *message.WriterID})
 		}
 		if claim != nil && claim.Outcome == FenceClaimed && claim.SupersededWriterID != nil {
 			fenced := machineFencedEvent{
