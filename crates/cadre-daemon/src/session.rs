@@ -1,0 +1,368 @@
+//! `packages/daemon/src/session.ts` — one agent wrapped as a numbered, replayable event stream.
+//!
+//! Owns the session id, the monotonic `seq`, and a bounded ring of already-emitted events for
+//! replay-on-attach. Two adjustments are made to an event on its way out of an agent and into the
+//! log, and neither invents anything: a withdrawal is **narrowed** to the three fields a withdrawal
+//! has, and a tail-derived `user_message` has its author filled in when this session parked one for
+//! it. Everything else passes through untouched — invariant I4 keeps the agent the sole writer of
+//! its own events.
+//!
+//! # Divergence from the TypeScript: the emit callback is gone
+//!
+//! `Session` in TypeScript is constructed with an `emit` closure that captures the manager, so
+//! emitting re-enters manager state from inside the session. Here [`Session::emit_event`] *returns*
+//! the event and the caller (which already holds the state lock, and is the only party that can
+//! update `lastSeq` and the ledgers) publishes it. Same order of operations, no re-entrancy, and no
+//! `Arc` cycle between a session and the manager that owns it.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use cadre_protocol::generated::{
+    ApprovalResolvedData, EventKind, PermissionWithdrawnData, SessionEvent, SessionEventEvent,
+};
+use serde_json::{json, Map, Value};
+
+use crate::adapter::AgentSession;
+
+/// Max retained `session.event`s for replay-on-attach (count, not bytes).
+pub(crate) const DEFAULT_BUFFER_LIMIT: usize = 1000;
+/// Max estimated payload bytes retained for replay. A count cap alone is not a memory bound: single
+/// transcript lines reach 1.3 MB.
+pub(crate) const DEFAULT_BUFFER_BYTES_LIMIT: usize = 4 * 1024 * 1024;
+/// Walk budget for [`approx_bytes`]: enough for real payloads, cheap for pathological ones.
+const APPROX_NODE_BUDGET: usize = 512;
+const APPROX_DEPTH_BUDGET: usize = 8;
+/// Flat charge for a non-string scalar (number/bool/null) — V8 pays roughly this.
+const APPROX_SCALAR_BYTES: usize = 16;
+
+/// How many un-matched senders a session remembers. See [`Session::expect_user_message`].
+///
+/// `allow(dead_code)`: the only *caller* of `expect_user_message` is `session.input` in `pty` mode,
+/// which is not ported (see `lib.rs`). The mechanism is ported and unit-tested because it belongs to
+/// `session.ts`, and deleting it would mean re-deriving the TTL and the exact-match rule later.
+#[allow(dead_code)]
+///
+/// Small on purpose: these are turns typed through CADRE that the transcript has not reported yet,
+/// and the CLI writes a submitted turn within about half a second (measured). More than a handful
+/// outstanding means they are not coming, and holding those forever is a leak, not a longer memory.
+const MAX_PENDING_AUTHORS: usize = 16;
+/// How long a parked sender is still believed to belong to the next matching turn.
+///
+/// Measured: a real `claude` writes a submitted turn to its transcript within about 450 ms. A minute
+/// is well over a hundred times that, and short enough that a name cannot outlive the message it was
+/// parked for and be spent on an identical one typed later at the terminal by somebody else.
+const PENDING_AUTHOR_TTL_MS: i64 = 60_000;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Buffered {
+    pub event: SessionEvent,
+    pub bytes: usize,
+}
+
+struct PendingAuthor {
+    user_id: String,
+    name: String,
+    text: String,
+    /// Epoch ms, or `None` when the injected clock produced something unparseable. A bad clock keeps
+    /// entries rather than dropping them all — the TypeScript gets this from `NaN` comparisons
+    /// always being false, which is easy to reproduce and easy to lose.
+    at: Option<i64>,
+}
+
+pub(crate) struct Session {
+    pub session_id: String,
+    /// Cloned out from under the state lock whenever an `.await` is needed. Never awaited in place.
+    pub agent: Arc<dyn AgentSession>,
+    /// Which registration this is. A rollback compares epochs to tell "the conversation was rebound"
+    /// from "the CLI exited"; see `lib.rs`.
+    pub epoch: u64,
+    seq: i64,
+    buffer: VecDeque<Buffered>,
+    buffer_bytes: usize,
+    buffer_limit: usize,
+    buffer_bytes_limit: usize,
+    pending_authors: Vec<PendingAuthor>,
+}
+
+/// Options a resumed session needs: a mirror re-materialised after eviction, or a T1 rebind.
+#[derive(Default)]
+pub(crate) struct SessionOptions {
+    /// First seq to emit. Non-zero when a tailer is re-materialised, so a client holding a `fromSeq`
+    /// is not thrown backwards.
+    pub start_seq: i64,
+    /// Events to pre-load into the replay ring, from the session this one replaces. Without carrying
+    /// the ring across a rebind, a client attaching afterwards replays nothing that happened before
+    /// it — the conversation would appear to start at the restart.
+    pub seed: Vec<Buffered>,
+    pub buffer_limit: Option<usize>,
+    pub buffer_bytes_limit: Option<usize>,
+}
+
+impl Session {
+    pub fn new(
+        session_id: String,
+        agent: Arc<dyn AgentSession>,
+        epoch: u64,
+        options: SessionOptions,
+    ) -> Self {
+        let mut session = Self {
+            session_id,
+            agent,
+            epoch,
+            seq: options.start_seq,
+            buffer: VecDeque::new(),
+            buffer_bytes: 0,
+            buffer_limit: options.buffer_limit.unwrap_or(DEFAULT_BUFFER_LIMIT),
+            buffer_bytes_limit: options.buffer_bytes_limit.unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
+            pending_authors: Vec::new(),
+        };
+        for entry in options.seed {
+            session.buffer_bytes += entry.bytes;
+            session.buffer.push_back(entry);
+        }
+        session.trim_buffer();
+        session
+    }
+
+    /// The replay ring, for handing to the session that replaces this one across a rebind.
+    ///
+    /// Its one caller is `rebind_t1`. Without it a client attaching after a rebind replays nothing
+    /// that happened before it — including the `binding_changed` that §4.2 requires to survive
+    /// replay rather than only reaching whoever was watching.
+    pub fn snapshot(&self) -> Vec<Buffered> {
+        self.buffer.iter().cloned().collect()
+    }
+
+    /// Buffered events with `seq >= from_seq`, in seq order.
+    pub fn buffered(&self, from_seq: i64) -> Vec<SessionEvent> {
+        self.buffer
+            .iter()
+            .filter(|e| e.event.seq >= from_seq)
+            .map(|e| e.event.clone())
+            .collect()
+    }
+
+    /// Seq of the last emitted event, or -1 before the first.
+    pub fn last_seq(&self) -> i64 {
+        self.seq - 1
+    }
+
+    /// Whether this session has emitted anything yet — the "already announced as spawned" test.
+    pub fn is_fresh(&self) -> bool {
+        self.seq == 0
+    }
+
+    pub fn tail_offset(&self) -> Option<u64> {
+        self.agent.tail_offset()
+    }
+
+    pub fn vendor_session_id(&self) -> Option<String> {
+        self.agent.vendor_session_id()
+    }
+
+    pub fn can_scope_approvals(&self) -> bool {
+        self.agent.session_scoped_approvals()
+    }
+
+    /// Stamp an event with the next seq, retain it for replay, and hand it back to be published.
+    pub fn emit_event(&mut self, kind: EventKind, data: Value, now: &str) -> SessionEvent {
+        let event = SessionEvent {
+            r#type: SessionEvent::TYPE.to_string(),
+            session_id: self.session_id.clone(),
+            seq: self.seq,
+            ts: now.to_string(),
+            event: SessionEventEvent { kind, data: Some(data.clone()) },
+            request_id: None,
+        };
+        self.seq += 1;
+        let bytes = approx_bytes(&data, self.buffer_bytes_limit);
+        self.buffer_bytes += bytes;
+        self.buffer.push_back(Buffered { event: event.clone(), bytes });
+        self.trim_buffer();
+        event
+    }
+
+    /// Always keep the newest event, even if it alone exceeds the cap.
+    fn trim_buffer(&mut self) {
+        while self.buffer.len() > 1
+            && (self.buffer.len() > self.buffer_limit || self.buffer_bytes > self.buffer_bytes_limit)
+        {
+            if let Some(dropped) = self.buffer.pop_front() {
+                self.buffer_bytes = self.buffer_bytes.saturating_sub(dropped.bytes);
+            }
+        }
+    }
+
+    /// "The next `user_message` reading exactly this text is theirs" — attribution for a mode where
+    /// the log's only writer cannot know it.
+    ///
+    /// In `pty` mode §7.2 R2 forbids emitting a turn when it is sent, and the vendor transcript the
+    /// tail reads records no identity at all, so a turn typed in CADRE came back anonymous and
+    /// rendered as somebody else's to the very person who typed it.
+    ///
+    /// **Matched on the text, and only exactly.** A `clientMsgId` would be better and does not
+    /// survive: the transcript is the vendor's file and carries nothing of ours. A turn the CLI
+    /// rewrote before writing it down simply does not match and stays unattributed, which is the
+    /// honest outcome — spending the oldest pending identity on whatever arrives would eventually
+    /// put one person's name on another's words.
+    #[allow(dead_code)]
+    pub fn expect_user_message(&mut self, user_id: &str, name: &str, text: &str, now: &str) {
+        self.drop_stale_authors(now);
+        self.pending_authors.push(PendingAuthor {
+            user_id: user_id.to_string(),
+            name: name.to_string(),
+            text: text.to_string(),
+            at: parse_ms(now),
+        });
+        while self.pending_authors.len() > MAX_PENDING_AUTHORS {
+            self.pending_authors.remove(0);
+        }
+    }
+
+    /// Forget identities whose turn never came back.
+    ///
+    /// Not merely hygiene: an entry that is never matched is an entry that can be matched by the
+    /// *wrong* event later. A message the CLI swallowed leaves a name parked against a string, and
+    /// somebody typing the same words an hour later would be handed that name.
+    fn drop_stale_authors(&mut self, now: &str) {
+        let Some(now_ms) = parse_ms(now) else { return };
+        let cutoff = now_ms - PENDING_AUTHOR_TTL_MS;
+        while self
+            .pending_authors
+            .first()
+            .is_some_and(|p| p.at.is_some_and(|at| at < cutoff))
+        {
+            self.pending_authors.remove(0);
+        }
+    }
+
+    /// The two adjustments an agent event gets on its way into the log.
+    ///
+    /// Named for `session.ts:fromAgent` rather than for Rust's `from_*` convention: the name is the
+    /// pointer back to the source, and a constructor-shaped rename would cost that.
+    #[allow(clippy::wrong_self_convention)]
+    pub fn from_agent(&mut self, kind: EventKind, data: Value, now: &str) -> Value {
+        if kind == EventKind::PermissionWithdrawn {
+            return withdrawal_only(&data);
+        }
+        self.attributed(kind, data, now)
+    }
+
+    /// Fill in the author of a tail-derived `user_message`, when this session parked one for it.
+    ///
+    /// Deliberately narrow: only `user_message`, only when the event carries **no** identity of its
+    /// own, and only on an exact text match. This is a field being filled in on the way past, not a
+    /// rewrite of the log.
+    fn attributed(&mut self, kind: EventKind, data: Value, now: &str) -> Value {
+        if kind != EventKind::UserMessage || self.pending_authors.is_empty() {
+            return data;
+        }
+        let Some(object) = data.as_object() else { return data };
+        let Some(text) = object.get("text").and_then(Value::as_str) else { return data };
+        if object.contains_key("userId") {
+            return data;
+        }
+        let text = text.to_string();
+        self.drop_stale_authors(now);
+        let Some(index) = self.pending_authors.iter().position(|p| p.text == text) else {
+            return data;
+        };
+        let author = self.pending_authors.remove(index);
+        let mut filled = object.clone();
+        filled.insert("userId".into(), Value::String(author.user_id));
+        filled.insert("name".into(), Value::String(author.name));
+        Value::Object(filled)
+    }
+}
+
+/// A withdrawal, and **only** the three fields a withdrawal has.
+///
+/// The whole design rests on one claim: a `permission_withdrawn` can never be mistaken for a
+/// decision, for as long as the record exists. That claim was true by convention — every emitter
+/// writes the right shape — and convention is not an invariant. Nothing validates an event kind on
+/// the way out, so an adapter that put `userId`, `name` or `decision` on a withdrawal would have
+/// them land in the seq stream, the replay ring and the archive, where a later reader has no way to
+/// know they were never meant to be there. Narrowed **here**, at the one boundary where
+/// agent-authored data enters the log.
+///
+/// A missing field is left missing rather than defaulted: the protocol schema is what says a
+/// withdrawal needs all three, and quietly inventing a `cause` would be this function committing the
+/// sin it exists to prevent.
+fn withdrawal_only(data: &Value) -> Value {
+    let mut out = Map::new();
+    if let Some(object) = data.as_object() {
+        for key in ["requestId", "cause", "reason"] {
+            if let Some(value) = object.get(key) {
+                out.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// Parse an ISO-8601 stamp to epoch milliseconds, or `None` for a clock a test made up.
+pub(crate) fn parse_ms(stamp: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {
+    json!({
+        "requestId": data.request_id,
+        "userId": data.user_id,
+        "name": data.name,
+        "decision": data.decision,
+        "scope": data.scope,
+    })
+}
+
+pub(crate) fn permission_withdrawn_json(data: &PermissionWithdrawnData) -> Value {
+    json!({ "requestId": data.request_id, "cause": data.cause, "reason": data.reason })
+}
+
+/// Estimate an event payload's retained size without serializing it (events arrive at agent token
+/// rates). Sums string/key lengths and charges a flat cost per scalar. The walk is capped at
+/// [`APPROX_NODE_BUDGET`] nodes and [`APPROX_DEPTH_BUDGET`] levels; exhausting either charges
+/// `over_budget`, i.e. treats an unusual payload as large. Undercounting only loosens the ring's byte
+/// cap and overcounting only shortens scrollback — neither can produce a wrong event.
+#[must_use]
+pub fn approx_bytes(value: &Value, over_budget: usize) -> usize {
+    let mut state = WalkState { nodes: 0, over: false };
+    let total = walk(value, 0, &mut state);
+    if state.over {
+        over_budget
+    } else {
+        total
+    }
+}
+
+struct WalkState {
+    nodes: usize,
+    over: bool,
+}
+
+fn walk(value: &Value, depth: usize, state: &mut WalkState) -> usize {
+    if state.over {
+        return 0;
+    }
+    if state.nodes >= APPROX_NODE_BUDGET || depth > APPROX_DEPTH_BUDGET {
+        state.over = true;
+        return 0;
+    }
+    state.nodes += 1;
+    match value {
+        Value::String(s) => s.chars().count(),
+        Value::Array(items) => items.iter().map(|item| walk(item, depth + 1, state)).sum(),
+        Value::Object(entries) => entries
+            .iter()
+            .map(|(key, item)| key.chars().count() + walk(item, depth + 1, state))
+            .sum(),
+        _ => APPROX_SCALAR_BYTES,
+    }
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

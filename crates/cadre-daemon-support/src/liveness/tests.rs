@@ -1,0 +1,612 @@
+//! Ported from `packages/daemon/src/liveness.test.ts`, case for case, plus the cases the
+//! TypeScript does not have (marked **new**).
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cadre_protocol::generated::{SessionOccupant, SessionOccupantKind, Vendor};
+
+use super::*;
+use crate::testing::TempDir;
+
+type AliveFn = Box<dyn Fn(i64) -> bool + Send + Sync>;
+type TokenFn = Box<dyn Fn(i64) -> Option<String> + Send + Sync>;
+type StopFn = Box<dyn Fn(i64) -> bool + Send + Sync>;
+
+/// The `probe()` helper from `liveness.test.ts:8` — everything alive, everything stoppable.
+struct FakeProcess {
+    alive: AliveFn,
+    booted: i64,
+    token: TokenFn,
+    stop: StopFn,
+}
+
+impl Default for FakeProcess {
+    fn default() -> Self {
+        Self {
+            alive: Box::new(|_| true),
+            booted: 0,
+            token: Box::new(|_| Some("tok".into())),
+            stop: Box::new(|_| true),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProcessProbe for FakeProcess {
+    fn is_alive(&self, pid: i64) -> bool {
+        (self.alive)(pid)
+    }
+    fn booted_at_ms(&self) -> i64 {
+        self.booted
+    }
+    async fn start_token_of(&self, pid: i64) -> Option<String> {
+        (self.token)(pid)
+    }
+    fn request_stop(&self, pid: i64) -> bool {
+        (self.stop)(pid)
+    }
+}
+
+fn probe(over: FakeProcess) -> Arc<dyn ProcessProbe> {
+    Arc::new(over)
+}
+
+fn claude_dir(entries: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new("cadre-liveness");
+    for (name, body) in entries {
+        dir.write(name, body);
+    }
+    dir
+}
+
+#[tokio::test]
+async fn names_the_process_running_a_session_with_its_pid_and_cwd() {
+    let dir = claude_dir(&[(
+        "1234.json",
+        r#"{"pid":1234,"sessionId":"sess-a","cwd":"/work","startedAt":10,"procStart":"639218045301252010"}"#,
+    )]);
+    let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
+    probes.refresh().await;
+    assert_eq!(
+        probes.occupant_of(Vendor::Claude, "sess-a"),
+        Some(SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(1234),
+            cwd: Some("/work".into()),
+            proc_start: Some("639218045301252010".into()),
+            detail: None,
+        })
+    );
+}
+
+#[tokio::test]
+async fn reports_nothing_for_a_session_with_no_entry() {
+    let dir = claude_dir(&[("1234.json", r#"{"pid":1234,"sessionId":"other"}"#)]);
+    let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
+    probes.refresh().await;
+    assert_eq!(probes.occupant_of(Vendor::Claude, "sess-a"), None);
+}
+
+/// The rule that reversed late in the design, and the one most likely to be "corrected" back.
+///
+/// No signal is **`dead`**, not a cautious `occupied`. `None` here is "nothing seen", never
+/// "nothing running".
+#[tokio::test]
+async fn reports_nothing_when_the_registry_cannot_be_read_at_all() {
+    let probes = ClaudeLiveness::with_dir(
+        std::env::temp_dir().join("cadre-no-such-dir-9f2a"),
+        probe(FakeProcess::default()),
+    );
+    probes.refresh().await;
+    assert_eq!(probes.occupant_of(Vendor::Claude, "sess-a"), None);
+}
+
+/// One corrupt file must not blind the probe to every *other* session.
+///
+/// This assertion was inverted in the TypeScript, and the inversion is instructive: failing the
+/// whole read used to be the **cautious** move, because no-signal read `occupied`. Once no-signal
+/// became `dead`, the same line became the most permissive outcome available.
+#[tokio::test]
+async fn skips_an_entry_that_will_not_parse_without_discarding_the_rest() {
+    let dir = claude_dir(&[
+        ("1234.json", r#"{"pid":1234,"sessionId":"sess-a"}"#),
+        ("9.json", "{ not json"),
+    ]);
+    let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
+    probes.refresh().await;
+    let occupant = probes.occupant_of(Vendor::Claude, "sess-a").expect("occupant");
+    assert_eq!(occupant.kind, SessionOccupantKind::Process);
+    assert_eq!(occupant.pid, Some(1234));
+}
+
+#[tokio::test]
+async fn treats_a_dead_pid_as_no_occupant() {
+    let dir = claude_dir(&[("1234.json", r#"{"pid":1234,"sessionId":"sess-a"}"#)]);
+    let probes = ClaudeLiveness::with_dir(
+        dir.path(),
+        probe(FakeProcess {
+            alive: Box::new(|_| false),
+            ..FakeProcess::default()
+        }),
+    );
+    probes.refresh().await;
+    assert_eq!(probes.occupant_of(Vendor::Claude, "sess-a"), None);
+}
+
+/// Pid reuse, bounded to one uptime. An entry claiming to have started before the machine booted
+/// describes a process that no longer exists, whatever now holds the number.
+#[tokio::test]
+async fn treats_an_entry_that_predates_this_boot_as_stale() {
+    let dir = claude_dir(&[(
+        "1234.json",
+        r#"{"pid":1234,"sessionId":"sess-a","startedAt":500}"#,
+    )]);
+    let probes = ClaudeLiveness::with_dir(
+        dir.path(),
+        probe(FakeProcess {
+            booted: 1000,
+            ..FakeProcess::default()
+        }),
+    );
+    probes.refresh().await;
+    assert_eq!(probes.occupant_of(Vendor::Claude, "sess-a"), None);
+}
+
+/// **new** — the `sameSnapshot` half of `refresh`, which the TypeScript never asserts on directly
+/// even though the manager's re-emit path is driven by the boolean it returns.
+#[tokio::test]
+async fn refresh_reports_change_only_when_the_answer_moved() {
+    let dir = claude_dir(&[("1234.json", r#"{"pid":1234,"sessionId":"sess-a"}"#)]);
+    let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
+    assert!(probes.refresh().await, "unknown -> known is a change");
+    assert!(!probes.refresh().await, "an identical read is not a change");
+    dir.write(
+        "1234.json",
+        r#"{"pid":1234,"sessionId":"sess-a","procStart":"NEW"}"#,
+    );
+    assert!(probes.refresh().await, "a changed procStart is a change");
+    std::fs::remove_file(dir.join("1234.json")).unwrap();
+    assert!(probes.refresh().await, "an entry going away is a change");
+}
+
+/// **new** — two unknown snapshots differ only in their `reason` text, and a reason is diagnostic
+/// rather than state. Without this, a daemon polling a directory that does not exist would report
+/// a liveness change on every single sweep.
+#[tokio::test]
+async fn two_unreadable_reads_are_not_a_change() {
+    let probes = ClaudeLiveness::with_dir(
+        std::env::temp_dir().join("cadre-no-such-dir-7c1e"),
+        probe(FakeProcess::default()),
+    );
+    assert!(!probes.refresh().await);
+    assert!(!probes.refresh().await);
+}
+
+mod stop {
+    use super::*;
+
+    /// Every case needs a registry the stop can **re-read**: the occupant it was handed came from
+    /// a snapshot that may be seconds old, and signalling a pid without re-checking is how a
+    /// reused number gets an unrelated program killed.
+    fn with_entry(extra: &str) -> TempDir {
+        claude_dir(&[(
+            "1234.json",
+            &format!(r#"{{"pid":1234,"sessionId":"sess-a"{extra}}}"#),
+        )])
+    }
+
+    fn process_occupant(pid: i64, proc_start: Option<&str>) -> SessionOccupant {
+        SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(pid),
+            proc_start: proc_start.map(str::to_string),
+            cwd: None,
+            detail: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn asks_waits_and_reports_success_once_the_process_is_gone() {
+        let dir = with_entry("");
+        let alive = Arc::new(AtomicBool::new(true));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::new(ClaudeLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(500),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess {
+                alive: {
+                    let alive = Arc::clone(&alive);
+                    Box::new(move |_| alive.load(Ordering::SeqCst))
+                },
+                stop: {
+                    let alive = Arc::clone(&alive);
+                    let asked = Arc::clone(&asked);
+                    Box::new(move |pid| {
+                        asked.lock().unwrap().push(pid);
+                        let alive = Arc::clone(&alive);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            alive.store(false, Ordering::SeqCst);
+                        });
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            })),
+        });
+        assert_eq!(
+            probes
+                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .await,
+            None
+        );
+        assert_eq!(*asked.lock().unwrap(), vec![1234]);
+    }
+
+    /// **Refuses rather than escalating.** An unkillable process is a reason to stop, not an
+    /// obstacle to route around — force-killing it is how a CLI mid-write leaves a truncated JSONL
+    /// record.
+    #[tokio::test]
+    async fn refuses_when_the_process_will_not_stop_and_never_force_kills() {
+        let dir = with_entry("");
+        let probes = ClaudeLiveness::new(ClaudeLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(40),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess::default())),
+        });
+        let refusal = probes
+            .stop(Vendor::Claude, &process_occupant(1234, None))
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("did not stop"), "{refusal}");
+        assert!(refusal.contains("refusing to force-kill"), "{refusal}");
+    }
+
+    /// The pid is alive but is a *different* process: the original exited and the number was
+    /// reused. Without comparing start tokens either side, that reads as "unstoppable" and refuses
+    /// forever.
+    #[tokio::test]
+    async fn counts_a_reused_pid_as_stopped_by_comparing_start_tokens() {
+        let dir = with_entry("");
+        let flipped = Arc::new(AtomicBool::new(false));
+        let probes = ClaudeLiveness::new(ClaudeLivenessOptions {
+            dir: Some(dir.path().into()),
+            stop_timeout: Duration::from_millis(200),
+            stop_poll: Duration::from_millis(5),
+            processes: Some(probe(FakeProcess {
+                token: {
+                    let flipped = Arc::clone(&flipped);
+                    Box::new(move |_| {
+                        Some(if flipped.load(Ordering::SeqCst) {
+                            "after".into()
+                        } else {
+                            "before".into()
+                        })
+                    })
+                },
+                stop: {
+                    let flipped = Arc::clone(&flipped);
+                    Box::new(move |_| {
+                        let flipped = Arc::clone(&flipped);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            flipped.store(true, Ordering::SeqCst);
+                        });
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            })),
+        });
+        assert_eq!(
+            probes
+                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_when_the_signal_cannot_be_delivered_at_all() {
+        let dir = with_entry("");
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: Box::new(|_| false),
+                ..FakeProcess::default()
+            }),
+        );
+        let refusal = probes
+            .stop(Vendor::Claude, &process_occupant(1234, None))
+            .await
+            .expect("a refusal");
+        assert!(
+            refusal.contains("could not signal") || refusal.contains("cannot ask"),
+            "{refusal}"
+        );
+    }
+
+    /// The occupant came from a snapshot; between then and now the process may have exited and its
+    /// pid been reused. Signalling on the strength of the stale row is how an unrelated program
+    /// gets killed.
+    #[tokio::test]
+    async fn refuses_to_signal_a_pid_the_registry_now_describes_differently() {
+        let dir = with_entry(r#","procStart":"NOW""#);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        let refusal = probes
+            .stop(Vendor::Claude, &process_occupant(1234, Some("THEN")))
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("no longer the process CADRE saw"), "{refusal}");
+        assert!(
+            stopped.lock().unwrap().is_empty(),
+            "it signalled a process it had just decided was the wrong one"
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_success_without_signalling_when_the_process_is_already_gone() {
+        let dir = claude_dir(&[]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        assert_eq!(
+            probes
+                .stop(Vendor::Claude, &process_occupant(1234, None))
+                .await,
+            None
+        );
+        assert!(stopped.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_an_occupant_that_names_nothing() {
+        let dir = claude_dir(&[]);
+        let probes = ClaudeLiveness::with_dir(dir.path(), probe(FakeProcess::default()));
+        let refusal = probes
+            .stop(
+                Vendor::Claude,
+                &SessionOccupant {
+                    kind: SessionOccupantKind::Unnamed,
+                    pid: None,
+                    proc_start: None,
+                    cwd: None,
+                    detail: None,
+                },
+            )
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("nothing nameable"), "{refusal}");
+    }
+
+    /// **new, and the reason it exists is a defect in the TypeScript.**
+    ///
+    /// `parseEntry` accepts any JSON number as a pid, so a corrupt `~/.claude/sessions/*.json` can
+    /// publish `pid: 0`. On POSIX `kill(0, SIGTERM)` signals every process in cadred's own process
+    /// group; `kill(-1, …)` signals every process the user can signal. The TypeScript has nothing
+    /// between the registry and `process.kill`.
+    #[tokio::test]
+    async fn refuses_a_non_positive_pid_rather_than_signalling_a_process_group() {
+        let dir = claude_dir(&[("0.json", r#"{"pid":0,"sessionId":"sess-a"}"#)]);
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let probes = ClaudeLiveness::with_dir(
+            dir.path(),
+            probe(FakeProcess {
+                stop: {
+                    let stopped = Arc::clone(&stopped);
+                    Box::new(move |pid| {
+                        stopped.lock().unwrap().push(pid);
+                        true
+                    })
+                },
+                ..FakeProcess::default()
+            }),
+        );
+        for pid in [0, -1] {
+            let refusal = probes
+                .stop(Vendor::Claude, &process_occupant(pid, None))
+                .await
+                .expect("a refusal");
+            assert!(refusal.contains("not a process id"), "{refusal}");
+        }
+        assert!(
+            stopped.lock().unwrap().is_empty(),
+            "a process group was signalled"
+        );
+    }
+}
+
+mod codex {
+    use super::*;
+
+    fn locks(names: &[&str]) -> TempDir {
+        let dir = TempDir::new("cadre-codexlocks");
+        for name in names {
+            dir.write(name, "");
+        }
+        dir
+    }
+
+    /// Measured on codex-cli 0.147.0: the lock appears when a thread starts being written and is
+    /// removed when it stops. It names a thread and carries no pid, so the occupant is `unnamed`.
+    #[tokio::test]
+    async fn reports_an_unnamed_occupant_for_a_held_writer_lock() {
+        let dir = locks(&["019ff51e-d88c-7361-8f10-fcee7db6e98c.lock"]);
+        let probes = CodexLiveness::with_dir(dir.path());
+        probes.refresh().await;
+        let occupant = probes
+            .occupant_of(Vendor::Codex, "019ff51e-d88c-7361-8f10-fcee7db6e98c")
+            .expect("occupant");
+        assert_eq!(occupant.kind, SessionOccupantKind::Unnamed);
+        assert_eq!(occupant.pid, None);
+    }
+
+    #[tokio::test]
+    async fn ignores_the_directorys_own_coordination_lock() {
+        let dir = locks(&[".coordination.lock"]);
+        let probes = CodexLiveness::with_dir(dir.path());
+        probes.refresh().await;
+        assert_eq!(probes.occupant_of(Vendor::Codex, ".coordination"), None);
+    }
+
+    #[tokio::test]
+    async fn reports_nothing_for_a_thread_with_no_lock_so_it_is_awakenable() {
+        let dir = locks(&["someone-else.lock"]);
+        let probes = CodexLiveness::with_dir(dir.path());
+        probes.refresh().await;
+        assert_eq!(probes.occupant_of(Vendor::Codex, "mine"), None);
+    }
+
+    /// Stopping requires naming, and every measured `codex.exe` command line carries no thread id.
+    #[tokio::test]
+    async fn refuses_to_stop_what_it_cannot_identify() {
+        let probes = CodexLiveness::with_dir("/nope");
+        let refusal = probes
+            .stop(
+                Vendor::Codex,
+                &SessionOccupant {
+                    kind: SessionOccupantKind::Unnamed,
+                    pid: None,
+                    proc_start: None,
+                    cwd: None,
+                    detail: None,
+                },
+            )
+            .await
+            .expect("a refusal");
+        assert!(refusal.contains("cannot tell which one"), "{refusal}");
+    }
+
+    /// **new** — the Codex probe has its own change detector rather than sharing
+    /// `sameSnapshot`, and nothing in the TypeScript exercises it.
+    #[tokio::test]
+    async fn refresh_reports_change_only_when_the_lock_set_moved() {
+        let dir = locks(&["a.lock"]);
+        let probes = CodexLiveness::with_dir(dir.path());
+        assert!(probes.refresh().await);
+        assert!(!probes.refresh().await);
+        dir.write("b.lock", "");
+        assert!(probes.refresh().await);
+        std::fs::remove_file(dir.join("a.lock")).unwrap();
+        std::fs::write(dir.join("c.lock"), "").unwrap();
+        assert!(
+            probes.refresh().await,
+            "same size, different members, still a change"
+        );
+    }
+}
+
+mod vendor_dispatch {
+    use super::*;
+
+    #[tokio::test]
+    async fn routes_each_vendor_to_its_own_probe() {
+        let dir = TempDir::new("cadre-vendorlive");
+        dir.write("1234.json", r#"{"pid":1234,"sessionId":"sess-a"}"#);
+        let dispatch = VendorLiveness::new()
+            .with(
+                Vendor::Claude,
+                Arc::new(ClaudeLiveness::with_dir(
+                    dir.path(),
+                    probe(FakeProcess::default()),
+                )),
+            )
+            .with(
+                Vendor::Codex,
+                Arc::new(CodexLiveness::with_dir(
+                    std::env::temp_dir().join("cadre-no-locks-1a2b"),
+                )),
+            );
+        dispatch.refresh().await;
+        assert_eq!(
+            dispatch
+                .occupant_of(Vendor::Claude, "sess-a")
+                .map(|o| o.kind),
+            Some(SessionOccupantKind::Process)
+        );
+        assert_eq!(dispatch.occupant_of(Vendor::Codex, "sess-a"), None);
+    }
+
+    #[tokio::test]
+    async fn reports_nothing_for_a_vendor_it_has_no_probe_for() {
+        let dispatch = VendorLiveness::new();
+        assert_eq!(dispatch.occupant_of(Vendor::Claude, "anything"), None);
+    }
+
+    /// **new** — `Promise.all(...).some(Boolean)`: one probe reporting a change is a change,
+    /// and a dispatcher that short-circuited on the first `false` would drop it.
+    #[tokio::test]
+    async fn one_probe_reporting_a_change_makes_the_dispatch_report_one() {
+        struct Fixed(bool, Arc<AtomicUsize>);
+        #[async_trait::async_trait]
+        impl LivenessProbe for Fixed {
+            fn occupant_of(&self, _: Vendor, _: &str) -> Option<SessionOccupant> {
+                None
+            }
+            async fn refresh(&self) -> bool {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                self.0
+            }
+            async fn stop(&self, _: Vendor, _: &SessionOccupant) -> Option<String> {
+                None
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let dispatch = VendorLiveness::new()
+            .with(Vendor::Claude, Arc::new(Fixed(false, Arc::clone(&calls))))
+            .with(Vendor::Codex, Arc::new(Fixed(true, Arc::clone(&calls))));
+        assert!(dispatch.refresh().await);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "every probe is refreshed, not just until one answers"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_stop_a_vendor_it_cannot_reach() {
+        let dispatch = VendorLiveness::new();
+        let refusal = dispatch
+            .stop(
+                Vendor::Codex,
+                &SessionOccupant {
+                    kind: SessionOccupantKind::Unnamed,
+                    pid: None,
+                    proc_start: None,
+                    cwd: None,
+                    detail: None,
+                },
+            )
+            .await
+            .expect("a refusal");
+        assert_eq!(refusal, "this daemon cannot stop a codex process");
+    }
+}

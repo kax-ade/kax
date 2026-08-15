@@ -1,0 +1,279 @@
+//! `MirrorDiscovery`, wired to the session manager and to the two tail adapters.
+//!
+//! `cadre-daemon-support` deliberately spells its dependency on the manager as a six-method trait
+//! ([`MirrorManager`]) and its dependency on an adapter as two more ([`MirrorLocator`],
+//! [`MirrorAdapter`]), so that discovery's tests can run against fakes in microseconds. The real
+//! implementations of all three are here, and nowhere else — which is the seam working as designed:
+//! this is the only file in the workspace where discovery and the manager are in the same room.
+//!
+//! # The type parameter is not a placeholder
+//!
+//! `MirrorDiscovery<Tail>` is generic because `cadre-daemon-support` refuses to name
+//! `@cadre/adapter`'s session type ("inventing a shape for it would fork that contract"). The
+//! composition root is where `Tail` gets its value, and the value is
+//! [`cadre_daemon::StartedAgent`] — the manager's own spelling of "a started agent", so the factory
+//! discovery hands over is exactly the factory `register_deferred_mirror` will run. No adapter
+//! layer sits between them.
+//!
+//! # Deferred, and why that is the whole measurement
+//!
+//! Nothing here starts a tailer. The factory below is *stored* by the manager and run on the first
+//! `session.attach` (design D1), which is why an idle daemon with 137 discoverable transcripts pays
+//! ~1 MB rather than the 417–425 MB the eager `adapter.start()` cost. `MirrorAdapter::start` is
+//! called by the *manager*, never by discovery — if this file ever grows a call to it in the
+//! adoption path, the regression it reintroduces is the one the whole port was motivated by.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use cadre_daemon::SessionManager;
+use cadre_daemon_support::mirror::{
+    DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions, MirrorLocation,
+    MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
+};
+use cadre_protocol::generated::{SessionStatus, Vendor};
+
+/// The tail this composition root deals in: the manager's own started-agent handle.
+pub type Tail = cadre_daemon::StartedAgent;
+
+/// `~/.claude/projects`.
+#[must_use]
+pub fn claude_projects_root() -> std::path::PathBuf {
+    cadre_daemon_support::home::home_dir().join(".claude").join("projects")
+}
+
+/// `~/.codex/sessions`.
+#[must_use]
+pub fn codex_sessions_root() -> std::path::PathBuf {
+    cadre_daemon_support::home::home_dir().join(".codex").join("sessions")
+}
+
+/// [`MirrorManager`] over the real session manager.
+///
+/// Five of the six methods are a rename away from the manager's own; the sixth
+/// (`register_deferred_mirror`) unpacks a struct into an eight-argument call. That asymmetry is
+/// `cadre-daemon`'s (`ops.rs` takes the arguments loose) and is left alone rather than "fixed" in
+/// the crate it belongs to, because a parallel author owns that file.
+struct ManagerMirrors(SessionManager);
+
+#[async_trait::async_trait]
+impl MirrorManager<Tail> for ManagerMirrors {
+    fn is_claimed(&self, id: &str) -> bool {
+        self.0.is_claimed(id)
+    }
+
+    fn mark_modified(&self, session_id: &str, modified_at: &str) {
+        self.0.mark_modified(session_id, modified_at);
+    }
+
+    fn mark_status(&self, session_id: &str, status: MirrorStatus) {
+        // `MirrorStatus` has two variants where `SessionStatus` has three, deliberately: discovery
+        // cannot observe an `error`, so the seam does not carry one. Widening here is total.
+        self.0.mark_status(
+            session_id,
+            match status {
+                MirrorStatus::Running => SessionStatus::Running,
+                MirrorStatus::Ended => SessionStatus::Ended,
+            },
+        );
+    }
+
+    fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>) {
+        let factory = mirror.factory;
+        self.0.register_deferred_mirror(
+            &mirror.session_id,
+            &mirror.machine_id,
+            mirror.vendor,
+            &mirror.cwd,
+            // Two error types meet here: discovery's factory fails with a `String`, and the
+            // manager's with an `AgentError`. The message is the same message — the adapter's
+            // `Display` — so this is a re-wrap rather than a loss.
+            Arc::new(move |start_offset| {
+                let factory = Arc::clone(&factory);
+                Box::pin(async move {
+                    factory(start_offset).await.map_err(cadre_daemon::AgentError::new)
+                })
+            }),
+            mirror.resume_id,
+            mirror.binding_id,
+            Some(mirror.modified_at),
+        );
+    }
+
+    async fn drop_mirror(&self, session_id: &str) {
+        self.0.drop_mirror(session_id).await;
+    }
+
+    async fn refresh_liveness(&self) {
+        self.0.refresh_liveness().await;
+    }
+}
+
+/// [`MirrorLocator`] over `@cadre/adapter`'s per-vendor first-line readers.
+struct VendorLocator(Vendor);
+
+#[async_trait::async_trait]
+impl MirrorLocator for VendorLocator {
+    async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
+        // Each is a bounded read — at most 64 KiB, one JSON line — which is exactly what makes
+        // eager `locate` affordable where eager `start` was not.
+        let found = match self.0 {
+            Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await,
+            Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await,
+        }?;
+        Some(MirrorLocation {
+            vendor: found.vendor,
+            session_id: found.session_id,
+            resume_id: found.resume_id,
+            cwd: found.cwd,
+        })
+    }
+}
+
+/// [`MirrorAdapter`] over a tail adapter, producing the manager's `StartedAgent`.
+struct TailStarter {
+    adapter: Arc<dyn cadre_daemon::AgentAdapter>,
+}
+
+#[async_trait::async_trait]
+impl MirrorAdapter<Tail> for TailStarter {
+    async fn start(&self, options: MirrorStartOptions) -> Result<Tail, String> {
+        // The tail adapters read their configuration out of `args`, by the names
+        // `FileTailerOptions::from_args` uses. Spelled here rather than typed on `SpawnOptions`
+        // because that is where `@cadre/adapter` put them, and a second spelling would be a second
+        // contract.
+        let mut args = std::collections::BTreeMap::new();
+        args.insert(
+            "transcriptPath".to_string(),
+            serde_json::Value::String(options.transcript_path.to_string_lossy().into_owned()),
+        );
+        args.insert(
+            "pollMs".to_string(),
+            serde_json::Value::from(u64::try_from(options.poll.as_millis()).unwrap_or(u64::MAX)),
+        );
+        if let Some(bytes) = options.backfill_bytes {
+            args.insert("backfillBytes".to_string(), serde_json::Value::from(bytes));
+        }
+        if let Some(offset) = options.start_offset {
+            args.insert("startOffset".to_string(), serde_json::Value::from(offset));
+        }
+        self.adapter
+            .start(cadre_daemon::SpawnOptions { cwd: options.cwd, args, ..Default::default() })
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
+    MirrorSource {
+        vendor,
+        roots: vec![root],
+        locate: Arc::new(VendorLocator(vendor)),
+        adapter: Arc::new(TailStarter {
+            // `can_set_model: false` — a transcript mirror is read-only; it cannot even `send`.
+            adapter: Arc::new(crate::adapters::BridgedAdapter::new(
+                crate::adapters::tail_adapter(vendor),
+                false,
+            )),
+        }),
+    }
+}
+
+/// Build discovery over this machine's two vendor roots.
+///
+/// **Roots must be disjoint** ([`MirrorSource`] says so, and enforces nothing): `~/.claude/projects`
+/// and `~/.codex/sessions` are siblings under different dot-directories, so the requirement holds
+/// by construction here. A future third source under one of these would break the tracked-path
+/// keying silently.
+#[must_use]
+pub fn create_discovery(
+    manager: &SessionManager,
+    machine_id: String,
+    binding_id: Option<String>,
+    tuning: cadre_daemon_support::mirror::MirrorTuning,
+) -> Arc<MirrorDiscovery<Tail>> {
+    Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+        manager: Arc::new(ManagerMirrors(manager.clone())),
+        sources: vec![
+            source(Vendor::Claude, claude_projects_root()),
+            source(Vendor::Codex, codex_sessions_root()),
+        ],
+        machine_id,
+        binding_id,
+        tuning,
+        now_ms: None,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_daemon_support::mirror::MirrorTuning;
+
+    #[tokio::test]
+    async fn a_discovered_transcript_reaches_the_manager_as_a_deferred_mirror() {
+        // The whole seam, end to end, on a transcript this test writes: discovery walks a root,
+        // `locate_claude` reads its first line, and the manager ends up holding a summary with no
+        // tailer. If the factory were run at adoption (design D1's regression) the assertion below
+        // on `is_deferred_mirror` would fail — the session would be live.
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let session_id = "11111111-2222-3333-4444-555555555555";
+        std::fs::write(
+            projects.join(format!("{session_id}.jsonl")),
+            "{\"cwd\":\"C:/work\",\"type\":\"user\"}\n",
+        )
+        .expect("transcript");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        assert_eq!(discovery.tracked_len(), 1, "discovery tracked nothing");
+        let summaries = manager.list_session_summaries();
+        assert_eq!(summaries.len(), 1, "the manager holds no mirror: {summaries:?}");
+        assert_eq!(summaries[0].session_id, session_id);
+        assert!(
+            manager.is_deferred_mirror(session_id),
+            "the tailer was materialised at discovery time -- design D1 has regressed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_transcript_with_no_readable_first_line_is_not_adopted() {
+        // The ordinary case a discovery loop retries, not an error: a file whose first line has not
+        // been written yet. Asserted because the failure mode is a mirror registered with an empty
+        // cwd, which a client renders as a session in the filesystem root.
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("projects")).expect("root");
+        std::fs::write(dir.join("projects").join("abc.jsonl"), "").expect("empty transcript");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert!(manager.list_session_summaries().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

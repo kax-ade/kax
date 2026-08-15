@@ -351,7 +351,22 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
 export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
   claude: [
     "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--from-pr",
-    "--settings", "--setting-sources", "--",
+    "--settings", "--setting-sources",
+    // Reserved for the *approval gate*, not for conversation identity — the only entry here
+    // that is. `claude --help` (2.1.218) is ambiguous about it, promising "Minimal mode: skip
+    // hooks, LSP, plugin sync…" a few lines above "`--settings`… settings still apply", so it
+    // was measured rather than read. Two runs, identical but for this flag, with a `PreToolUse`
+    // command hook supplied through `--settings` and a prompt that makes the model use a tool:
+    //
+    //   --settings <hook>          → hook fired 5 times, tool ran
+    //   --settings <hook> --bare   → hook never fired,   tool ran
+    //
+    // CADRE's gate *is* a `PreToolUse` hook installed through `--settings`
+    // (`packages/adapter/src/pty/approval-hook.ts`), so `--bare` suppresses the gate while
+    // leaving the session looking entirely ordinary. That is the same failure `--settings` and
+    // `--` are reserved against, reached through a flag that was not.
+    "--bare",
+    "--",
   ],
   codex: [],
 };

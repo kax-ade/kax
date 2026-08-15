@@ -1,0 +1,66 @@
+# `cadre-adapter` — `packages/adapter/src`, ported, minus the Claude SDK driver
+# (`cadre-claude-sdk` owns that protocol) and minus `codex-sdk` (see `src/lib.rs` for why that
+# omission is deliberate rather than unfinished).
+#
+# Dependencies are few and each one earns its place. Notably **absent**:
+#
+# - `cadre-transport`. The TypeScript package it ports (`packages/adapter/package.json`) depends
+#   on `@cadre/protocol` and the two vendor SDKs and **not** on `@cadre/transport` — nothing here
+#   speaks WebSocket, CDR1 or the daemon<->client frame. Listing it would advertise a coupling
+#   that does not exist and drag `tokio-tungstenite` into a crate whose only socket is a loopback
+#   HTTP listener. Stated rather than silently skipped, because it was asked for.
+# - `hyper`/`axum`/`warp`. `pty/approval_gate.rs` answers exactly one method on exactly one path
+#   and refuses everything else; every refusal is a *feature* (a non-200 makes the shim exit 2).
+#   A general-purpose server would add a large tree to run a request line, a header block and a
+#   `content-length` body — and its own liberal parsing is the opposite of what a fail-closed gate
+#   wants. The hand-rolled reader is ~150 lines and every refusal path has a test.
+# - `flate2`/`base64`. The TypeScript shim is a gzipped-base64 JavaScript program because it had to
+#   reach a `node -e`. This port dispatches to the daemon binary itself, so there is no program to
+#   encode; see `src/pty/approval_hook.rs`.
+# - `libc`/`nix`/`rustix`. Two calls would want one: `access(X_OK)` and `kill(-pid)`. Both are
+#   `unsafe` in `libc` and this crate is `#![forbid(unsafe_code)]`, so a safe wrapper crate would be
+#   the only route — a whole dependency for two syscalls. `path_search::is_executable_file`
+#   documents the (permissive, spawn-visible) deviation it takes instead, and
+#   `pty::shell::kill_process_tree` shells out to `/bin/kill` on POSIX exactly as it already shells
+#   out to `taskkill` on Windows, so the two platforms take one shape rather than two.
+[package]
+name = "cadre-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's agent adapters: the PTY binding and its PreToolUse approval gate, the Claude/Codex transcript mirrors, and the codex app-server driver."
+
+[dependencies]
+# `EventKind` (the normalized log's own vocabulary) and `PermissionWithdrawalCause`. Restating
+# either here would fork the artifact, which is the drift `cadre-protocol` exists to prevent.
+cadre-protocol = { path = "../cadre-protocol" }
+# The `sdk`-mode Claude driver. `src/claude/adapter.rs` is the thin `SpawnOptions` -> `ClaudeOptions`
+# wrapper around it; the control protocol itself is not restated here.
+cadre-claude-sdk = { path = "../cadre-claude-sdk" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+# `Events::into_stream`, for a caller merging several sessions. One wrapper type, no runtime.
+tokio-stream = { workspace = true }
+async-trait = { workspace = true }
+# `AgentAdapter::start` hands back a stream of events; `Events` wraps a `tokio::sync::mpsc`
+# receiver, and `futures::Stream` is what a caller composing several sessions needs.
+futures = { workspace = true }
+# `mirror/human_input.rs` is a table of seven measured regexes over multi-line payloads, with
+# overlap resolution driven by match offsets. Hand-rolling `<task-notification>[\s\S]*?</…>` for
+# each is how a stripper starts eating a person's own words — the failure that file's header
+# spends three paragraphs warning about. One regex engine for one measured table is the cheap side
+# of that trade.
+regex = "1"
+# The PTY itself. `node-pty`'s Rust equivalent: it owns the ConPTY / openpty difference, the
+# `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
+# Windows ConPTY and Unix in one API.
+portable-pty = "0.9"
+
+[dev-dependencies]
+# `start_paused = true` for the deadline tests: `SessionApprovals` refuses after 600 s, and a test
+# that proved it by waiting 600 s would not be run.
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

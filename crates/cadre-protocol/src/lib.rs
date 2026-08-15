@@ -1,0 +1,107 @@
+//! A second-language consumer of the CADRE protocol's committed JSON Schema artifact.
+//!
+//! The claim under test is the same one `packages/protocol/go/conformance_test.go` makes, and
+//! this crate is its second independent witness: a language that has never seen the zod source
+//! reads only `packages/protocol/schema/generated/*.json` and reproduces the TypeScript
+//! verdicts. Two witnesses are worth more than twice one — a single foreign consumer can agree
+//! with the artifact by accident (the same misreading baked into both the emitter and the
+//! reader), and only a second, independently written one makes that coincidence unlikely.
+//!
+//! # What is derived from the artifact, and what is not
+//!
+//! Everything in [`generated`] is mechanically derived, by [`codegen`], from the two committed
+//! artifacts. Nothing in it is hand-written, and `tests/generated_fresh.rs` re-runs the
+//! generator and byte-compares, so a stale `generated.rs` fails the suite exactly the way a
+//! stale artifact fails `generated.test.ts` on the TypeScript side.
+//!
+//! [`legacy`] and [`binding`] are the two deliberate exceptions, and they are exceptions for
+//! the same reason: the artifact describes message *shapes*, and neither a preprocess transform
+//! nor a table of vendor CLI flags is a shape.
+//!
+//! [`legacy`] is where this crate goes further than the Go runner. `stateFromLegacyClass`
+//! (`packages/protocol/src/events.ts:209`) is a `z.preprocess` transform that no JSON Schema
+//! construct can express; Go therefore skips the 15 corpus vectors whose verdict depends on it.
+//! Here it is hand-ported and those 15 vectors are executed rather than skipped.
+//!
+//! [`binding`] is `packages/protocol/src/binding.ts`'s *arithmetic and tables* — rebind tiers,
+//! the per-vendor mode table, the reserved-flag namespace, endpoint redaction. Its schemas are
+//! in [`generated`] like everything else and are not redefined there. It exists because a
+//! consumer of this crate needs more than a parser: `cadre-daemon`'s spawn could not refuse a
+//! `--session-id` smuggled through `cliArgs` while the function that decides that had no Rust
+//! spelling. See both modules for what a second implementation costs.
+//!
+//! # What the types do and do not enforce
+//!
+//! **The types carry shape. The artifact carries constraints.** A `$def` of
+//! `z.string().min(1)` becomes `pub type MachineId = String`, not a validating newtype: the
+//! artifact's 133 `minLength`, 36 `minimum`, 11 `exclusiveMinimum`, 7 `maxLength`, 4 `pattern`
+//! and 3 `minItems` keywords are enforced by *validating against the artifact*, and by nothing
+//! in the type system. A newtype whose constructor checked `minLength` would enforce 133
+//! constraints and silently not enforce the other 61, which is worse than enforcing none — it
+//! would read as a guarantee. So the division of labour is explicit: validate first,
+//! deserialize second, and the conformance runner is written in that order.
+//!
+//! The same applies to the four cross-field refinements and to the `format` keyword. See
+//! `README.md` for the full list of what does not survive the trip.
+
+pub mod binding;
+pub mod codegen;
+pub mod generated;
+pub mod legacy;
+pub mod serde_support;
+
+use std::path::{Path, PathBuf};
+
+/// The permissive artifact — `additionalProperties: true` everywhere but the two
+/// `z.strictObject`s. **This is the one to validate traffic against.** Rejecting an unknown key
+/// would break forward compatibility with a newer TypeScript peer, which strips rather than
+/// rejects.
+pub const PERMISSIVE_ARTIFACT: &str = "protocol.schema.json";
+
+/// The closed artifact, `additionalProperties: false`. For code generation only. Validating
+/// real traffic against it rejects legitimate messages — and, specifically, rejects every
+/// legacy row the [`legacy`] transform exists to migrate.
+pub const CODEGEN_ARTIFACT: &str = "protocol.codegen.schema.json";
+
+/// Absolute path to a committed artifact, resolved from this crate's manifest directory.
+///
+/// `CARGO_MANIFEST_DIR` rather than the process's current directory: `cargo test` runs a test
+/// binary with the crate root as its cwd but `cargo run` uses the workspace root, so a
+/// relative path that works under one silently reads nothing under the other.
+///
+/// The artifact lives outside this crate on purpose. Copying it in would fork the single
+/// source of truth into two files that drift, which is the failure the artifact exists to
+/// prevent; and `include_str!`ing it would bake it into the binary at *compile* time. Both
+/// runners here read it from disk, at run time, every time — see `tests/conformance.rs` for
+/// why that detail decides whether an edit to the corpus can be trusted to turn the suite red.
+#[must_use]
+pub fn artifact_path(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/protocol/schema/generated")
+        .join(file)
+}
+
+/// Absolute path to the conformance vector corpus directory.
+#[must_use]
+pub fn vectors_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/protocol/schema/vectors")
+}
+
+/// How *this* machine spells its paths, for the messages that declare it.
+///
+/// The field exists because a client may be on a different machine than the daemon, so reading the
+/// reader's own platform is the bug rather than the answer (issue #33). Every message this daemon
+/// sends that carries the field should fill it from here rather than leaving it `None`: absent is
+/// a defined value meaning "did not say", and it puts the far side back on the shape-guessing
+/// fallback this field exists to retire.
+///
+/// The compile-time `cfg!` is the whole rule — a daemon cannot change which OS it is running on,
+/// and this mirrors `pathStyleForPlatform` in `packages/protocol/src/paths.ts`.
+#[must_use]
+pub fn host_path_style() -> generated::PathStyle {
+    if cfg!(windows) {
+        generated::PathStyle::Windows
+    } else {
+        generated::PathStyle::Posix
+    }
+}

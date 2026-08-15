@@ -1,0 +1,862 @@
+//! `manager.pty.test.ts` — the terminal channel's half: `pty.attach`, `pty.input`, `pty.resize`,
+//! `pty.activity`, and §7.2 R3's keystroke arbitration.
+//!
+//! The other half of that file — spawning in `pty` mode, the size a rebind is priced against, the
+//! reserved-flag fences and `live_session` — is already covered by `tests/spawn_fence.rs`,
+//! `tests/durability.rs` and `tests/rebind.rs`. What is here is everything that needed the byte
+//! stream to exist.
+//!
+//! # Two harness decisions, both load-bearing
+//!
+//! - **Coalescing is switched off** (`coalesce_ms: 0`). The window is unit-tested against a
+//!   hand-driven clock in `pty/bridge_tests.rs`, where a 199-vs-200 ms assertion is possible; these
+//!   tests are about *routing and authorization*, and leaving batching on would turn every one of
+//!   them into a clock exercise whose failure mode is "the assertion ran a window too early".
+//! - **The idle debounce is driven by `ManualTimers::fire`**, which fires everything armed. That is
+//!   safe here only because no test that fires the clock is also holding a turn lease — the lease's
+//!   own 60-second timer is in the same set. Stated because it is a trap for the next test added.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::archive::PtyAdapter;
+use common::{ctx, quiet_ctx, spawn_args, Sink};
+use cadre_daemon::testing::{seq_ids, ManualTimers};
+use cadre_daemon::{
+    AdapterRegistry, ConnectionChannel, Deps, PtyChannel, PtyTuning, ReplyContext, SessionManager,
+};
+use cadre_protocol::generated::{
+    BinaryFrameHeader, ClientCommand, DaemonEvent, PtyActivity, PtyAttach, PtyDetach, PtyInput,
+    PtyOutput, PtyResize, PtySnapshot, RebindTarget, RebindTier, Role, RoleGrant, SessionAttach,
+    SessionInput, SessionMode, SessionRebind, SessionSpawn, SpawnArgs, TurnRelease, Vendor,
+};
+
+const T: &str = "2026-06-09T00:00:00.000Z";
+const ESC: &str = "\u{1b}";
+
+// ───────────────────────────────────────────────────────────────────── harness
+
+/// Binary frames one connection received.
+type BinaryInbox = std::sync::Mutex<Vec<(BinaryFrameHeader, Vec<u8>)>>;
+
+struct H {
+    manager: SessionManager,
+    adapter: Arc<PtyAdapter>,
+    timers: Arc<ManualTimers>,
+    /// Everything broadcast.
+    out: Sink,
+    /// One inbox per connection id, so "replied to the requester only" is checkable.
+    sinks: std::sync::Mutex<Vec<(String, Sink)>>,
+}
+
+impl H {
+    fn ctx_for(&self, connection_id: &str, user: &str) -> ReplyContext {
+        let sink = Sink::new();
+        self.sinks.lock().unwrap().push((connection_id.to_string(), sink.clone()));
+        ctx(connection_id, Some((user, &user.to_uppercase())), &sink)
+    }
+
+    fn replies(&self, connection_id: &str) -> Vec<DaemonEvent> {
+        self.sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| id == connection_id)
+            .flat_map(|(_, sink)| sink.events())
+            .collect()
+    }
+
+    fn errors(&self, connection_id: &str) -> Vec<String> {
+        self.replies(connection_id)
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::SessionEvent(s)
+                    if s.event.kind == cadre_protocol::generated::EventKind::Error =>
+                {
+                    s.event.data?.get("message").and_then(|m| m.as_str()).map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pty_frames(&self, connection_id: &str) -> Vec<String> {
+        self.replies(connection_id)
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::PtySnapshot(_) => Some("pty.snapshot".to_string()),
+                DaemonEvent::PtyOutput(_) => Some("pty.output".to_string()),
+                DaemonEvent::PtyActivity(_) => Some("pty.activity".to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn outputs(&self, connection_id: &str) -> Vec<PtyOutput> {
+        self.replies(connection_id)
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::PtyOutput(o) => Some(o),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn snapshots(&self, connection_id: &str) -> Vec<PtySnapshot> {
+        self.replies(connection_id)
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::PtySnapshot(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn activity(&self) -> Vec<PtyActivity> {
+        self.out
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DaemonEvent::PtyActivity(a) => Some(a),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A manager with one `pty`-mode adapter and no coalescing. `with_pty: false` gives the same
+/// manager over an adapter whose sessions have no terminal at all.
+async fn harness(with_pty: bool) -> H {
+    let adapter = if with_pty {
+        PtyAdapter::new("claude-pty", 4242)
+    } else {
+        PtyAdapter::without_pty("claude")
+    };
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::clone(&adapter) as Arc<_>);
+    let timers = ManualTimers::new();
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.new_id = seq_ids(&["s-1"]);
+    deps.new_conversation_id = seq_ids(&["c-1"]);
+    deps.now = Arc::new(|| T.to_string());
+    deps.timers = Arc::clone(&timers) as Arc<_>;
+    deps.pty = PtyTuning { coalesce_ms: Some(0), idle_debounce_ms: Some(10), ..PtyTuning::default() };
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let h = H { manager, adapter, timers, out, sinks: std::sync::Mutex::new(Vec::new()) };
+    h.manager
+        .handle(spawn(with_pty.then_some(SessionMode::Pty)), &quiet_ctx("spawner", Some(("u", "U"))))
+        .await;
+    h.out.clear();
+    h
+}
+
+fn spawn(mode: Option<SessionMode>) -> ClientCommand {
+    let mut args: SpawnArgs = spawn_args();
+    args.adapter_id = None;
+    args.mode = mode;
+    ClientCommand::SessionSpawn(SessionSpawn {
+        r#type: SessionSpawn::TYPE.to_string(),
+        machine_id: "m".to_string(),
+        vendor: Vendor::Claude,
+        cwd: Some("/work".to_string()),
+        args,
+        conversation_id: None,
+        request_id: None,
+        target: None,
+    })
+}
+
+fn attach(binary: bool) -> ClientCommand {
+    ClientCommand::PtyAttach(PtyAttach {
+        r#type: PtyAttach::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        binary: binary.then_some(true),
+    })
+}
+
+fn detach() -> ClientCommand {
+    ClientCommand::PtyDetach(PtyDetach {
+        r#type: PtyDetach::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+    })
+}
+
+fn input(text: &str) -> ClientCommand {
+    ClientCommand::PtyInput(PtyInput {
+        r#type: PtyInput::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        data_b64: b64(text.as_bytes()),
+    })
+}
+
+fn resize(cols: i64, rows: i64) -> ClientCommand {
+    ClientCommand::PtyResize(PtyResize {
+        r#type: PtyResize::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        cols,
+        rows,
+    })
+}
+
+fn session_attach() -> ClientCommand {
+    ClientCommand::SessionAttach(SessionAttach {
+        r#type: SessionAttach::TYPE.to_string(),
+        session_id: "s-1".to_string(),
+        from_seq: 0,
+    })
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn from_b64(data: &str) -> String {
+    use base64::Engine as _;
+    String::from_utf8_lossy(
+        &base64::engine::general_purpose::STANDARD.decode(data).expect("valid base64"),
+    )
+    .into_owned()
+}
+
+// ─────────────────────────────────────────────── the terminal channel (§7.4)
+
+#[tokio::test]
+async fn answers_pty_attach_with_a_snapshot_carrying_the_bindings_size() {
+    let h = harness(true).await;
+    h.adapter.pty().emit(&format!("{ESC}[2Jhello"));
+    let viewer = h.ctx_for("viewer", "v");
+
+    h.manager.handle(attach(false), &viewer).await;
+
+    let snapshot = h.snapshots("viewer").pop().expect("a snapshot");
+    assert_eq!((snapshot.cols, snapshot.rows, snapshot.seq, snapshot.truncated), (100, 30, 0, false));
+    assert_eq!(from_b64(&snapshot.data_b64), format!("{ESC}[2Jhello"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn streams_later_output_only_to_connections_that_attached() {
+    let h = harness(true).await;
+    let viewer = h.ctx_for("viewer", "v");
+    let chat = h.ctx_for("chat-only", "c");
+    h.manager.handle(attach(false), &viewer).await;
+    h.manager.handle(session_attach(), &chat).await;
+
+    h.adapter.pty().emit("output");
+
+    assert_eq!(h.pty_frames("viewer"), vec!["pty.snapshot", "pty.activity", "pty.output"]);
+    assert_eq!(from_b64(&h.outputs("viewer")[0].data_b64), "output");
+    // A chat view would otherwise receive escape sequences at the rate a TUI redraws. It gets the
+    // activity edge and nothing else.
+    assert_eq!(h.pty_frames("chat-only"), vec!["pty.activity"]);
+    // And terminal bytes never enter the normalized log (I4), in *any* encoding: plaintext, base64,
+    // or the numeric-array form a serialized byte slice takes. A leak into an existing event kind is
+    // just as much a leak as a new `pty_output` one.
+    let log: String = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionEvent(s) => serde_json::to_string(&s.event).ok(),
+            _ => None,
+        })
+        .collect();
+    for form in ["output", &b64(b"output"), "111,117,116,112,117,116"] {
+        assert!(!log.contains(form), "terminal bytes reached the normalized log as {form:?}: {log}");
+    }
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn stops_streaming_after_pty_detach_and_after_the_connection_drops() {
+    let h = harness(true).await;
+    let a = h.ctx_for("a", "alice");
+    let b = h.ctx_for("b", "bob");
+    h.manager.handle(attach(false), &a).await;
+    h.manager.handle(attach(false), &b).await;
+    h.manager.handle(detach(), &a).await;
+
+    h.adapter.pty().emit("one");
+    h.manager.on_disconnect("b");
+    h.adapter.pty().emit("two");
+
+    assert_eq!(h.outputs("a"), vec![]);
+    assert_eq!(
+        h.outputs("b").into_iter().map(|o| from_b64(&o.data_b64)).collect::<Vec<_>>(),
+        vec!["one".to_string()]
+    );
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn numbers_output_frames_so_a_client_can_see_it_missed_one() {
+    let h = harness(true).await;
+    let viewer = h.ctx_for("viewer", "v");
+    h.manager.handle(attach(false), &viewer).await;
+
+    h.adapter.pty().emit("a");
+    h.adapter.pty().emit("b");
+
+    assert_eq!(h.snapshots("viewer")[0].seq, -1);
+    assert_eq!(h.outputs("viewer").into_iter().map(|o| o.seq).collect::<Vec<_>>(), vec![0, 1]);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn refuses_a_terminal_on_a_session_that_has_none() {
+    let h = harness(false).await;
+    let viewer = h.ctx_for("viewer", "v");
+
+    h.manager.handle(attach(false), &viewer).await;
+    h.manager.handle(input("x"), &viewer).await;
+
+    assert_eq!(
+        h.errors("viewer").iter().filter(|e| e.contains("has no terminal")).count(),
+        2,
+        "{:?}",
+        h.errors("viewer")
+    );
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn replaces_the_terminal_on_a_rebind_rather_than_keeping_a_screen_that_is_gone() {
+    let h = harness(true).await;
+    let viewer = h.ctx_for("viewer", "v");
+    h.manager.handle(attach(false), &viewer).await;
+    h.adapter.pty().emit("from the first process");
+    let first = h.adapter.pty();
+
+    h.manager
+        .handle(
+            ClientCommand::SessionRebind(SessionRebind {
+                r#type: SessionRebind::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                to: RebindTarget {
+                    cols: Some(90),
+                    rows: None,
+                    model: None,
+                    vendor: None,
+                    mode: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                },
+                accept_tier: RebindTier::T1,
+                interrupt: false,
+            }),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
+        .await;
+
+    // The old PTY's listener is gone, so its bytes reach nobody...
+    assert_eq!(first.listener_count(), 0, "the retired terminal still has a subscriber");
+    first.emit("stale bytes");
+    assert!(
+        !h.outputs("viewer").iter().any(|o| from_b64(&o.data_b64) == "stale bytes"),
+        "a screen that no longer exists reached a viewer"
+    );
+    // ...and a re-attach snapshots the new terminal, which starts empty.
+    let viewer2 = h.ctx_for("viewer2", "w");
+    h.manager.handle(attach(false), &viewer2).await;
+    let snapshot = h.snapshots("viewer2").pop().expect("a snapshot of the new terminal");
+    assert_eq!(snapshot.seq, -1);
+    assert_eq!(from_b64(&snapshot.data_b64), "");
+    h.manager.stop_all().await;
+}
+
+// ───────────────────────────── pty.activity reaches a view that never asked
+
+#[tokio::test]
+async fn broadcasts_the_activity_edges_so_a_chat_only_connection_sees_them() {
+    let h = harness(true).await;
+    let chat = h.ctx_for("chat-only", "c");
+    h.manager.handle(session_attach(), &chat).await;
+
+    h.adapter.pty().emit("the agent is working");
+    h.timers.fire();
+
+    assert_eq!(
+        h.activity().into_iter().map(|a| a.idle).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    // And the chat view still received no terminal bytes — which is the whole point.
+    assert_eq!(h.outputs("chat-only"), vec![]);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn replays_the_current_activity_state_to_a_connection_that_attaches_mid_burst() {
+    // The signal is an edge, so a client that connects while the terminal is already working would
+    // otherwise render "idle" until the next transition contradicted it.
+    let h = harness(true).await;
+    h.adapter.pty().emit("already working");
+    let late = h.ctx_for("late", "l");
+
+    h.manager.handle(session_attach(), &late).await;
+
+    let replayed: Vec<bool> = h
+        .replies("late")
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::PtyActivity(a) => Some(a.idle),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replayed, vec![false]);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn says_nothing_on_attach_for_a_session_that_has_no_terminal() {
+    let h = harness(false).await;
+    let chat = h.ctx_for("chat", "c");
+
+    h.manager.handle(session_attach(), &chat).await;
+
+    assert!(!h.pty_frames("chat").contains(&"pty.activity".to_string()));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn reports_idle_when_the_cli_exits_on_its_own_so_nothing_animates_a_dead_session() {
+    // **The CLI exits without anybody calling `stop`** — a human typing `/exit`, or a crash. That is
+    // the whole point of the test and the reason it does not use `stop_all`: `stop` disposes the
+    // bridge too, so a version that ends the terminal only there would pass this assertion with the
+    // teardown in `finish_session` deleted. Measured: it did, until this test stopped calling it.
+    let h = harness(true).await;
+    h.adapter.pty().emit("working");
+    assert_eq!(h.activity().into_iter().map(|a| a.idle).collect::<Vec<_>>(), vec![false]);
+
+    h.adapter.end();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(
+        h.activity().into_iter().map(|a| a.idle).collect::<Vec<_>>(),
+        vec![false, true],
+        "a client that saw `idle: false` would animate a spinner for a session that has ended"
+    );
+    // And the terminal is really gone, not merely quiet: its bytes reach nobody.
+    assert_eq!(h.adapter.pty().listener_count(), 0);
+    h.manager.stop_all().await;
+}
+
+// ───────────────────── every byte write is lease-gated, server-side (§7.2 R3)
+
+#[tokio::test]
+async fn lets_the_first_writer_take_the_lease_and_keep_writing() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.manager.handle(input("ls"), &alice).await;
+    h.manager.handle(input("\r"), &alice).await;
+
+    assert_eq!(h.adapter.pty().written(), "ls\r");
+    assert_eq!(h.errors("a"), Vec::<String>::new());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn rejects_a_hostile_second_writers_keystrokes_in_the_daemon() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    h.manager.handle(input("mine"), &alice).await;
+    // A client that never acquired the turn, and would not be asking permission if it were hostile.
+    h.manager.handle(input("rm -rf /"), &bob).await;
+
+    assert_eq!(h.adapter.pty().written(), "mine");
+    assert!(h.errors("b").join("").contains("ALICE holds the turn"), "{:?}", h.errors("b"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn lets_the_lease_pass_to_the_other_writer_once_it_is_released() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    h.manager.handle(input("a"), &alice).await;
+    h.manager
+        .handle(
+            ClientCommand::TurnRelease(TurnRelease {
+                r#type: TurnRelease::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+            }),
+            &alice,
+        )
+        .await;
+    h.manager.handle(input("b"), &bob).await;
+
+    assert_eq!(h.adapter.pty().written(), "ab");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn refuses_an_observers_keystrokes_which_is_what_makes_the_role_enforceable_here() {
+    let h = harness(true).await;
+    grant_observer(&h).await;
+    let obs = h.ctx_for("o", "obs");
+
+    h.manager.handle(input("nope"), &obs).await;
+
+    assert_eq!(h.adapter.pty().written(), "");
+    assert!(h.errors("o").join("").contains("observer role is read-only"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn lets_an_observer_watch_the_terminal_read_only_is_exactly_watching() {
+    let h = harness(true).await;
+    grant_observer(&h).await;
+    let obs = h.ctx_for("o", "obs");
+
+    h.manager.handle(attach(false), &obs).await;
+    h.adapter.pty().emit("visible");
+
+    assert_eq!(h.outputs("o").len(), 1);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn gates_session_input_through_the_same_lease_in_pty_mode() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+    h.manager.handle(input("typing"), &alice).await;
+
+    h.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                r#type: SessionInput::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "bob".to_string(),
+                text: "a turn from a GUI".to_string(),
+                client_msg_id: "m-1".to_string(),
+            }),
+            &bob,
+        )
+        .await;
+
+    // `send()` in pty mode is a byte write; a second writer must go through the same arbiter.
+    assert!(h.errors("b").join("").contains("holds the turn"), "{:?}", h.errors("b"));
+    // ...and the refusal **names the message it refused**, or the reader is told "Alice holds the
+    // turn" with their own words gone and nothing able to hand the draft back.
+    let answered: Vec<Option<String>> = h
+        .replies("b")
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionEvent(s)
+                if s.event.kind == cadre_protocol::generated::EventKind::Error =>
+            {
+                Some(s.request_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answered, vec![Some("m-1".to_string())]);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn does_not_hand_the_keyboard_to_a_reader_whose_terminal_merely_answered_the_program() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    h.manager.handle(input(&format!("{ESC}[I")), &alice).await;
+
+    // Delivered — the program asked for it, and a viewer that swallowed the answer would be a broken
+    // terminal rather than a careful one.
+    assert_eq!(h.adapter.pty().written(), format!("{ESC}[I"));
+    // ...and nobody was announced as holding anything.
+    assert_eq!(h.out.turns().len(), 0);
+    // ...so the next person to actually type is not refused.
+    h.manager.handle(input("x"), &bob).await;
+    assert_eq!(h.errors("b"), Vec::<String>::new());
+    assert_eq!(h.adapter.pty().written(), format!("{ESC}[Ix"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn still_gates_a_keystroke_that_arrives_in_the_same_chunk_as_a_report() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    // The forgery the whole-chunk rule closes: a genuine report with a Return appended to it.
+    h.manager.handle(input(&format!("{ESC}[I\r")), &alice).await;
+
+    assert_eq!(h.out.turns().len(), 1);
+    h.manager.handle(input(&format!("{ESC}[I\r")), &bob).await;
+    assert!(h.errors("b").join("").contains("holds the turn"));
+    assert_eq!(h.adapter.pty().written(), format!("{ESC}[I\r"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn keeps_an_observer_read_only_reports_included() {
+    // That rule is about who may write, not about what counts as writing.
+    let h = harness(true).await;
+    grant_observer(&h).await;
+    let obs = h.ctx_for("o", "obs");
+
+    h.manager.handle(input(&format!("{ESC}[I")), &obs).await;
+
+    assert_eq!(h.adapter.pty().written(), "");
+    assert!(h.errors("o").join("").contains("observer role is read-only"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn announces_the_holder_once_not_once_per_keystroke() {
+    // **This is the property `claim_turn` exists for.** A `turn` broadcast per keystroke would put
+    // the whole viewer roster on the wire at typing speed; the holder is announced when it changes,
+    // and the expiry is refreshed silently underneath.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    for key in ["h", "e", "l", "l", "o"] {
+        h.manager.handle(input(key), &alice).await;
+    }
+
+    assert_eq!(h.out.turns().len(), 1, "{:?}", h.out.turns());
+    assert_eq!(h.adapter.pty().written(), "hello");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn renewing_the_lease_silently_still_pushes_the_expiry_out() {
+    // The other half of the silence: quiet must not mean *inert*. A renewal that emitted nothing and
+    // also armed nothing would let the lease lapse under somebody who is still typing.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.manager.handle(input("h"), &alice).await;
+    let armed_after_first = h.timers.armed();
+    h.manager.handle(input("i"), &alice).await;
+
+    // One armed lease timer, not two: the previous one was cancelled and a fresh one took its place.
+    assert_eq!(h.timers.armed(), armed_after_first);
+    // And the old one really was cancelled — firing everything must not drop a lease that was
+    // renewed a moment ago.
+    let bob = h.ctx_for("b", "bob");
+    h.manager.handle(input("x"), &bob).await;
+    assert!(h.errors("b").join("").contains("ALICE holds the turn"));
+    h.manager.stop_all().await;
+}
+
+// ───────────────────────────────────────────────────────────────── pty.resize
+
+#[tokio::test]
+async fn resizes_the_child_and_records_the_size_it_actually_took() {
+    let h = harness(true).await;
+    let driver = h.ctx_for("d", "driver");
+
+    h.manager.handle(resize(120, 40), &driver).await;
+
+    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(120), Some(40)));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn tells_everyone_watching_so_a_viewer_stops_letterboxing_against_the_old_grid() {
+    let h = harness(true).await;
+    let watcher = h.ctx_for("w", "watcher");
+    h.manager.handle(attach(false), &watcher).await;
+    let driver = h.ctx_for("d", "driver");
+
+    h.manager.handle(resize(120, 40), &driver).await;
+
+    let latest = h.snapshots("w").pop().expect("a re-broadcast screen");
+    assert_eq!((latest.cols, latest.rows), (120, 40));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn refuses_a_viewer_who_is_not_the_one_typing_and_hands_them_the_screen_as_it_is() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    h.manager.handle(input("typing"), &alice).await;
+    let bob = h.ctx_for("b", "bob");
+
+    h.manager.handle(resize(120, 40), &bob).await;
+
+    // Nobody reflows a TUI under somebody mid-sentence.
+    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(100), Some(30)));
+    // No error — a client only sends this when it believes the rule holds — but not silence either:
+    // it has already resized its own renderer, so it is handed the screen as it actually is.
+    assert_eq!(h.errors("b"), Vec::<String>::new());
+    let corrected = h.snapshots("b").pop().expect("the screen as it is");
+    assert_eq!((corrected.cols, corrected.rows), (100, 30));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn corrects_an_observer_the_same_way() {
+    let h = harness(true).await;
+    grant_observer(&h).await;
+    let obs = h.ctx_for("o", "obs");
+
+    h.manager.handle(resize(120, 40), &obs).await;
+
+    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(100), Some(30)));
+    assert_eq!(h.errors("o"), Vec::<String>::new());
+    assert_eq!(h.snapshots("o").len(), 1);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn lets_the_lease_holder_resize_while_they_hold_it() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    h.manager.handle(input("typing"), &alice).await;
+
+    h.manager.handle(resize(120, 40), &alice).await;
+
+    assert_eq!((h.adapter.pty().cols(), h.adapter.pty().rows()), (Some(120), Some(40)));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn does_not_claim_the_lease_so_opening_a_pane_never_takes_the_keyboard() {
+    let h = harness(true).await;
+    let watcher = h.ctx_for("w", "watcher");
+
+    h.manager.handle(resize(120, 40), &watcher).await;
+
+    assert_eq!(h.out.turns().len(), 0, "fitting a terminal is not an act of typing");
+    // ...so the next person to actually type is not refused.
+    let alice = h.ctx_for("a", "alice");
+    h.manager.handle(input("x"), &alice).await;
+    assert_eq!(h.errors("a"), Vec::<String>::new());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn ignores_a_resize_for_a_session_with_no_terminal() {
+    let h = harness(false).await;
+    let driver = h.ctx_for("d", "driver");
+
+    h.manager.handle(resize(120, 40), &driver).await;
+
+    assert_eq!(h.replies("d").len(), 0);
+    h.manager.stop_all().await;
+}
+
+// ───────────────────────────── the encoding is negotiated, never assumed
+
+#[tokio::test]
+async fn sends_bytes_when_the_client_asked_and_the_channel_carries_them_raw() {
+    let h = harness(true).await;
+    let frames: Arc<BinaryInbox> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&frames);
+    h.manager.register_connection_channel(
+        "bytes",
+        ConnectionChannel {
+            send_binary: Some(Arc::new(move |header, payload| {
+                seen.lock().unwrap().push((header, payload));
+            })),
+            buffered_bytes: None,
+        },
+    );
+    let viewer = h.ctx_for("bytes", "v");
+
+    h.manager.handle(attach(true), &viewer).await;
+    h.adapter.pty().emit("bytes on the wire");
+
+    {
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames.len(), 2, "a snapshot frame and an output frame");
+        assert_eq!(frames[1].0.r#type, "pty.output");
+        assert_eq!(frames[1].0.session_id.as_deref(), Some("s-1"));
+        assert_eq!(String::from_utf8_lossy(&frames[1].1), "bytes on the wire");
+    }
+    // Nothing on the text path: paying for base64 as well is what the byte path exists to avoid.
+    assert_eq!(h.outputs("bytes"), vec![]);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn stays_on_base64_for_a_client_that_did_not_ask_even_on_a_channel_that_could() {
+    let h = harness(true).await;
+    let frames: Arc<std::sync::Mutex<usize>> = Arc::new(std::sync::Mutex::new(0));
+    let seen = Arc::clone(&frames);
+    h.manager.register_connection_channel(
+        "text",
+        ConnectionChannel {
+            send_binary: Some(Arc::new(move |_, _| {
+                *seen.lock().unwrap() += 1;
+            })),
+            buffered_bytes: None,
+        },
+    );
+    let viewer = h.ctx_for("text", "v");
+
+    h.manager.handle(attach(false), &viewer).await;
+    h.adapter.pty().emit("base64 please");
+
+    assert_eq!(*frames.lock().unwrap(), 0);
+    assert_eq!(from_b64(&h.outputs("text")[0].data_b64), "base64 please");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn stays_on_base64_when_the_connection_registered_no_raw_byte_path() {
+    // This is the relay: its reply channel re-encodes a binary frame as base64 inside the sealed
+    // envelope, so choosing bytes there buys a second wrapper around the same base64. It registers
+    // no `send_binary`, which makes the rule structural rather than a boolean it could get wrong.
+    let h = harness(true).await;
+    let viewer = h.ctx_for("relay", "v");
+
+    h.manager.handle(attach(true), &viewer).await;
+    h.adapter.pty().emit("through the relay");
+
+    assert_eq!(from_b64(&h.outputs("relay")[0].data_b64), "through the relay");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_registered_backlog_probe_is_what_makes_a_connection_pausable() {
+    let h = harness(true).await;
+    h.manager.register_connection_channel(
+        "slow",
+        ConnectionChannel {
+            send_binary: None,
+            buffered_bytes: Some(Arc::new(|| 4 * 1024 * 1024)),
+        },
+    );
+    let slow = h.ctx_for("slow", "s");
+
+    h.manager.handle(attach(false), &slow).await;
+    h.adapter.pty().emit("a lot of output");
+
+    assert!(
+        h.adapter.pty().pauses() > 0,
+        "a connection that reports a 4 MiB backlog must stop the child, not buffer without bound"
+    );
+    h.manager.stop_all().await;
+}
+
+// ────────────────────────────────────────────────────────────────── helpers
+
+async fn grant_observer(h: &H) {
+    h.manager
+        .handle(
+            ClientCommand::RoleGrant(RoleGrant {
+                r#type: RoleGrant::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "obs".to_string(),
+                role: Role::Observer,
+            }),
+            &quiet_ctx("owner", Some(("u", "U"))),
+        )
+        .await;
+}

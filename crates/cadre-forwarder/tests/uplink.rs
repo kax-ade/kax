@@ -1,0 +1,883 @@
+//! The uplink: sender demux, targeted replies, the version gate, presence, the fence, and the
+//! oversize rules.
+//!
+//! # Every test here was watched failing first
+//!
+//! The mutation each test was run against; every one produced a red run before the fix was put
+//! back. Recorded because this repository has found six false-greens in a day, one of them in a
+//! crate commissioned during it.
+//!
+//! | test | mutation | observed |
+//! |---|---|---|
+//! | `senders_are_demuxed_by_the_relay_stamped_id` | `caller_for` ignores `sender` and always returns the legacy slot | red |
+//! | `a_hello_cannot_claim_another_users_identity` | the cached identity takes `hello.user_id` instead of the stamped id | red |
+//! | `a_reply_is_addressed_to_the_requesting_user` | `target_user_id: None` in `send_event` | red |
+//! | `a_version_mismatch_is_refused_with_a_targeted_reply` | the standing refusal is read and ignored | red |
+//! | `a_refused_sender_is_let_back_in_by_a_compatible_hello` | the `refused.remove(sender)` line deleted | red |
+//! | `relay_merged_presence_is_not_uplinked_again` | the `verified.is_none()` loop guard removed | red |
+//! | `a_departing_viewer_is_retired_under_the_id_the_commands_used` | `connection_id_for` drops the machine segment | red |
+//! | `a_stale_fence_for_a_superseded_epoch_is_ignored` | the `fence_epoch < held` guard removed | red |
+//! | `a_chunk_group_cannot_be_spliced_across_two_senders` | the reassembler map keyed on `""` rather than on the sender | red |
+//! | `an_oversized_reply_is_split_rather_than_closing_the_uplink` | `send_chunked` returns `false` | red |
+//! | `an_unsplittable_oversized_reply_is_dropped_and_logged` | the `MAX_FRAME_BYTES` refusal removed | red |
+//! | `a_session_less_reply_is_machine_scoped` | a session-less reply sealed under a key stored at `""` and scoped `session` | red |
+//!
+//! **A false green found and answered.** `a_binary_frame_reaches_the_bulk_path` survived keying the
+//! reassembler map on `""` instead of on the sender — it asserts attribution, which comes from
+//! `caller_for` and not from that map. `a_chunk_group_cannot_be_spliced_across_two_senders` is the
+//! test that closes the hole, and it asserts the property that actually matters: two clients cannot
+//! each supply half of one frame.
+
+mod common;
+
+use cadre_protocol::generated::{
+    BinaryFrameHeader, DaemonEvent, FrameScope, Presence, PresenceViewer, SessionListResult,
+};
+use cadre_webrtc::chunking::{
+    exceeds_message_limit, BinaryChunkReassembler, ChunkReassemblerLimits,
+    MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK,
+};
+
+use common::{deliver, harness, machine_key, open_frame, summary};
+
+fn session_list() -> serde_json::Value {
+    serde_json::json!({ "type": "session.list" })
+}
+
+fn list_result() -> DaemonEvent {
+    DaemonEvent::SessionListResult(SessionListResult {
+        r#type: SessionListResult::TYPE.to_owned(),
+        sessions: Vec::new(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 3R: relay-stamped identity
+// ---------------------------------------------------------------------------------------------
+
+/// Two users on one uplink are two callers, with two connection ids and two identities.
+///
+/// This is the whole of the multi-human model. The daemon has *one* socket to the relay; without
+/// the demux, everyone attached to a machine shares one manager connection, so presence shows one
+/// viewer, a role check reads whoever said hello last, and a reply goes to everybody.
+#[tokio::test]
+async fn senders_are_demuxed_by_the_relay_stamped_id() {
+    let h = harness("m-demux", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-demux",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"Alice"}),
+        Some("u-a"),
+    );
+    deliver(
+        &h,
+        "m-demux",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-b","name":"Bob"}),
+        Some("u-b"),
+    );
+    deliver(&h, "m-demux", &key, session_list(), Some("u-a"));
+    deliver(&h, "m-demux", &key, session_list(), Some("u-b"));
+
+    wait_for_commands(&h.host, 2).await;
+    assert_eq!(
+        h.host.connection_ids(),
+        vec!["relay:m-demux:u-a".to_owned(), "relay:m-demux:u-b".to_owned()]
+    );
+    let names: Vec<String> = h
+        .host
+        .identities()
+        .into_iter()
+        .map(|identity| identity.expect("a relay caller always has an identity").name)
+        .collect();
+    assert_eq!(names, vec!["Alice".to_owned(), "Bob".to_owned()], "identities must not clobber");
+}
+
+/// A `client.hello` that names someone else's userId is answered as the sender the **relay**
+/// vouched for.
+///
+/// The relay overwrites `senderUserId` on every client → machine frame, so the stamped id is the
+/// only unforgeable one on this seam. Taking the hello's own `userId` would make impersonation a
+/// one-line client change.
+#[tokio::test]
+async fn a_hello_cannot_claim_another_users_identity() {
+    let h = harness("m-spoof", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-spoof",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-owner","name":"Impostor"}),
+        Some("u-attacker"),
+    );
+    deliver(&h, "m-spoof", &key, session_list(), Some("u-attacker"));
+
+    wait_for_commands(&h.host, 1).await;
+    let identity = h.host.identities()[0].clone().expect("an identity");
+    assert_eq!(identity.user_id, "u-attacker", "the relay-verified id wins over the hello's");
+    assert_eq!(identity.name, "Impostor", "the display name is still the client's to choose");
+    assert_eq!(h.host.connection_ids(), vec!["relay:m-spoof:u-attacker".to_owned()]);
+}
+
+/// A reply carries `targetUserId`, so the relay delivers it to the requesting user's room only.
+#[tokio::test]
+async fn a_reply_is_addressed_to_the_requesting_user() {
+    let h = harness("m-reply", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    *h.host.echo.lock().expect("echo") = Some(list_result());
+
+    deliver(&h, "m-reply", &key, session_list(), Some("u-a"));
+
+    let recorded = h.relay.wait_for("the reply frame", |r| !r.frames().is_empty()).await;
+    let reply = &recorded.frames()[0];
+    assert_eq!(reply.target_user_id.as_deref(), Some("u-a"));
+    assert_eq!(reply.scope, FrameScope::Machine);
+    assert_eq!(open_frame(reply, &key)["type"], "session.list.result");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The version gate
+// ---------------------------------------------------------------------------------------------
+
+/// A patch-level difference is compatible; a minor one is refused, targeted at the sender, and
+/// everything after it from that sender is dropped.
+#[tokio::test]
+async fn a_version_mismatch_is_refused_with_a_targeted_reply() {
+    let h = harness("m-proto", vec![], |options| {
+        options.protocol_version = Some("0.1.0".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-proto",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.1.4"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-proto", &key, session_list(), Some("u-a"));
+    wait_for_commands(&h.host, 1).await;
+
+    deliver(
+        &h,
+        "m-proto",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-b","name":"B","protocolVersion":"0.2.0"}),
+        Some("u-b"),
+    );
+    deliver(&h, "m-proto", &key, session_list(), Some("u-b"));
+
+    let recorded = h.relay.wait_for("the mismatch reply", |r| !r.frames().is_empty()).await;
+    let mismatch = &recorded.frames()[0];
+    assert_eq!(mismatch.target_user_id.as_deref(), Some("u-b"), "not broadcast to the machine room");
+    let body = open_frame(mismatch, &key);
+    assert_eq!(body["type"], "daemon.protocol.mismatch");
+    assert_eq!(body["daemonVersion"], "0.1.0");
+    assert_eq!(body["clientVersion"], "0.2.0");
+    assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
+
+    // Give the refused sender's `session.list` every chance to arrive before concluding it did not.
+    h.relay.wait_for("the mismatch reply to have landed", |r| !r.frames().is_empty()).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        h.host.connection_ids(),
+        vec!["relay:m-proto:u-a".to_owned()],
+        "only the compatible sender's command was dispatched"
+    );
+}
+
+/// The refusal is per sender, and it is lifted by a compatible hello — which is what an upgraded
+/// client sends on reconnect.
+///
+/// Over the relay there is no socket to close: the daemon has one uplink shared by every client, so
+/// a refusal has to be a standing per-sender state rather than a disconnect.
+#[tokio::test]
+async fn a_refused_sender_is_let_back_in_by_a_compatible_hello() {
+    let h = harness("m-recover", vec![], |options| {
+        options.protocol_version = Some("0.1.0".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-recover",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.2.0"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-recover", &key, session_list(), Some("u-a"));
+    h.relay.wait_for("the mismatch reply", |r| !r.frames().is_empty()).await;
+    assert!(h.host.commands().is_empty());
+
+    deliver(
+        &h,
+        "m-recover",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.1.0"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-recover", &key, session_list(), Some("u-a"));
+    wait_for_commands(&h.host, 1).await;
+}
+
+/// An unversioned hello still works. Every client built before the field existed omits it, and
+/// locking them out would be a breaking change made to enforce an additive one.
+#[tokio::test]
+async fn an_unversioned_hello_is_accepted() {
+    let h = harness("m-legacy", vec![], |options| {
+        options.protocol_version = Some("9.9.9".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-legacy",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-legacy", &key, session_list(), Some("u-a"));
+    wait_for_commands(&h.host, 1).await;
+    assert!(h.relay.recorded().frames().is_empty(), "no mismatch was sent");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presence, shares, departures
+// ---------------------------------------------------------------------------------------------
+
+/// A local presence delta is uplinked; a relay-merged one is not, and neither is forwarded as a
+/// sealed frame.
+///
+/// The loop guard is `verified`: the relay stamps it on viewers it merged in, so echoing such a
+/// list back would have the relay merge its own output into itself, forever.
+#[tokio::test]
+async fn relay_merged_presence_is_not_uplinked_again() {
+    let h = harness("m-presence", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let before = h.relay.recorded().uplinks("uplink.presence").len();
+
+    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
+        session_id: "s-1".to_owned(),
+        r#type: Presence::TYPE.to_owned(),
+        viewers: vec![PresenceViewer {
+            name: "Local".to_owned(),
+            role: None,
+            user_id: "gui-1".to_owned(),
+            verified: None,
+        }],
+    }));
+    let recorded = h
+        .relay
+        .wait_for("the local presence delta", |r| r.uplinks("uplink.presence").len() > before)
+        .await;
+    let after_local = recorded.uplinks("uplink.presence").len();
+    assert!(recorded.frames().is_empty(), "presence is not forwarded as a sealed frame any more");
+
+    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
+        session_id: "s-1".to_owned(),
+        r#type: Presence::TYPE.to_owned(),
+        viewers: vec![PresenceViewer {
+            name: "Remote".to_owned(),
+            role: None,
+            user_id: "u-1".to_owned(),
+            verified: Some(true),
+        }],
+    }));
+    // A negative: nothing new may appear. Driven by pushing a *different* uplink through the same
+    // socket and waiting for it, so this is not a sleep pretending to be a synchronisation.
+    h.forwarder.on_daemon_event(&DaemonEvent::Presence(Presence {
+        session_id: "s-1".to_owned(),
+        r#type: Presence::TYPE.to_owned(),
+        viewers: Vec::new(),
+    }));
+    let recorded = h
+        .relay
+        .wait_for("the trailing local delta", |r| r.uplinks("uplink.presence").len() > after_local)
+        .await;
+    assert_eq!(
+        recorded.uplinks("uplink.presence").len(),
+        after_local + 1,
+        "the relay-merged list must not have been uplinked"
+    );
+}
+
+/// Relay presence is injected into the local broadcast; a malformed payload is dropped.
+#[tokio::test]
+async fn inbound_relay_presence_is_injected_locally() {
+    let h = harness("m-inject", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.relay.push("presence", serde_json::json!({ "garbage": true }));
+    h.relay.push(
+        "presence",
+        serde_json::json!({
+            "type": "presence", "sessionId": "s-1",
+            "viewers": [{ "userId": "u-1", "name": "Remote", "verified": true }],
+        }),
+    );
+
+    wait_until("presence to be injected", || {
+        !h.host.log.lock().expect("log").external_presence.is_empty()
+    })
+    .await;
+    let injected = h.host.log.lock().expect("log").external_presence.clone();
+    assert_eq!(injected.len(), 1, "the malformed payload was dropped, not injected");
+    assert_eq!(injected[0].session_id, "s-1");
+}
+
+/// A departing relay viewer is retired under exactly the connection id their commands used.
+///
+/// The relay is the only witness to a relay viewer leaving, so this is the whole of the daemon's
+/// retirement path for them — and a mismatch between the two spellings retires nothing at all,
+/// leaving a presence ghost that also keeps `has_viewers` true and suppresses out-of-band
+/// escalation.
+#[tokio::test]
+async fn a_departing_viewer_is_retired_under_the_id_the_commands_used() {
+    let h = harness("m-left", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(&h, "m-left", &key, session_list(), Some("u-remote"));
+    wait_for_commands(&h.host, 1).await;
+    let used = h.host.connection_ids()[0].clone();
+
+    // Ignored: another machine, a session this daemon does not own, and a malformed payload.
+    h.relay.push(
+        "viewer.left",
+        serde_json::json!({"type":"relay.viewer.left","machineId":"m-other","sessionId":"s-1","userId":"u-remote"}),
+    );
+    h.relay.push(
+        "viewer.left",
+        serde_json::json!({"type":"relay.viewer.left","machineId":"m-left","sessionId":"not-ours","userId":"u-remote"}),
+    );
+    h.relay.push("viewer.left", serde_json::json!({"machineId":"m-left","sessionId":"s-1"}));
+    // Honoured.
+    h.relay.push(
+        "viewer.left",
+        serde_json::json!({"type":"relay.viewer.left","machineId":"m-left","sessionId":"s-1","userId":"u-remote"}),
+    );
+
+    wait_until("the departure to be retired", || {
+        !h.host.log.lock().expect("log").released.is_empty()
+    })
+    .await;
+    assert_eq!(
+        h.host.log.lock().expect("log").released,
+        vec![(used.clone(), "s-1".to_owned())],
+        "exactly one departure, under the id the commands used"
+    );
+    assert_eq!(used, "relay:m-left:u-remote");
+}
+
+/// A `session.fork` and a `session.rotate-key` reach their hooks; a payload with the wrong `type`
+/// does not.
+#[tokio::test]
+async fn relay_pushed_session_events_reach_their_hooks() {
+    let h = harness("m-hooks", vec![], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.relay.push(
+        "session.fork",
+        serde_json::json!({
+            "type":"session.fork","archiveSessionId":"s-old","newSessionId":"s-new",
+            "parentSessionId":"s-old","vendor":"claude","cwd":"C:/repo","workspaceId":"w-1"
+        }),
+    );
+    h.relay.push(
+        "session.rotate-key",
+        serde_json::json!({"type":"session.rotate-key","sessionId":"s-1","archiveId":"a-1","newKeyId":1}),
+    );
+    h.relay.push("session.rotate-key", serde_json::json!({"nonsense": true}));
+
+    wait_until("the hooks to fire", || {
+        let log = h.host.log.lock().expect("log");
+        !log.forks.is_empty() && !log.rotations.is_empty()
+    })
+    .await;
+    let log = h.host.log.lock().expect("log");
+    assert_eq!(log.forks.len(), 1);
+    assert_eq!(log.rotations.len(), 1);
+    assert_eq!(log.rotations[0].new_key_id, 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// F1: the writer lease
+// ---------------------------------------------------------------------------------------------
+
+/// The lease rides `hello` and is published for the archiver to present.
+#[tokio::test]
+async fn the_writer_lease_rides_the_hello_and_is_published() {
+    let h = harness("m-lease", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let hello = recorded.hello().expect("a hello");
+    assert_eq!(hello["writerId"], "w-m-lease");
+    assert!(hello["fenceEpoch"].as_i64().is_some_and(|epoch| epoch >= 1));
+
+    let lease = cadre_archive::writer_lease_for("m-lease").expect("the archiver can read the lease");
+    assert_eq!(lease.writer_id, "w-m-lease");
+    cadre_archive::revoke_writer_lease("m-lease");
+}
+
+/// A fence is terminal: the lease is revoked, the hook fires, and the uplink stops.
+#[tokio::test]
+async fn a_fence_revokes_the_lease_and_is_terminal() {
+    let fenced: std::sync::Arc<std::sync::Mutex<Vec<i64>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&fenced);
+    let h = harness("m-fenced", vec![], move |options| {
+        options.on_fenced = Some(std::sync::Arc::new(move |event| {
+            sink.lock().expect("fenced mutex").push(event.fence_epoch);
+        }));
+    })
+    .await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    assert!(cadre_archive::writer_lease_for("m-fenced").is_some());
+
+    h.relay.push(
+        "fenced",
+        serde_json::json!({
+            "type":"machine.fenced","machineId":"m-fenced","reason":"identity-fenced","fenceEpoch":9999
+        }),
+    );
+
+    wait_until("the fence to be honoured", || !fenced.lock().expect("fenced mutex").is_empty())
+        .await;
+    assert_eq!(*fenced.lock().expect("fenced mutex"), vec![9999]);
+    assert!(
+        cadre_archive::writer_lease_for("m-fenced").is_none(),
+        "the archiver must stop presenting a lease this daemon no longer holds"
+    );
+    assert!(h.logs.lock().expect("logs").iter().any(|line| line.contains("identity-fenced")));
+    // A fenced identity must not re-announce itself.
+    assert!(h.forwarder.start().await.is_err());
+}
+
+/// A fence for an epoch this daemon has already superseded does **not** take its lease.
+///
+/// With two relay nodes the broadcast is asynchronous, so a notice aimed at our predecessor can
+/// arrive after we took the lease. Honouring it would stop the actual winner — an outage caused
+/// entirely by the mechanism that exists to prevent one.
+///
+/// The observable is the *lease*, not the socket, and that difference is worth stating: on the raw
+/// WebSocket seam `cadre-relay-client` treats **any** `fenced` envelope as terminal for the
+/// connection, because the Go relay writes one only to the uplink it is closing. So the socket goes
+/// away either way; what a stale notice must not do is revoke the writer lease or mark this identity
+/// fenced. The hang-up is what makes this a real assertion rather than a race: it proves the
+/// forwarder saw the notice and finished with it before the lease is read.
+#[tokio::test]
+async fn a_stale_fence_for_a_superseded_epoch_is_ignored() {
+    let fenced: std::sync::Arc<std::sync::Mutex<Vec<i64>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&fenced);
+    let h = harness("m-stale", vec![], move |options| {
+        options.on_fenced = Some(std::sync::Arc::new(move |event| {
+            sink.lock().expect("fenced mutex").push(event.fence_epoch);
+        }));
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let held = recorded.hello().expect("a hello")["fenceEpoch"].as_i64().expect("an epoch");
+    assert!(held >= 1, "the harness claims a real epoch from its own counter");
+
+    h.relay.push(
+        "fenced",
+        serde_json::json!({
+            "type":"machine.fenced","machineId":"m-stale","reason":"identity-fenced",
+            "fenceEpoch": held - 1
+        }),
+    );
+    h.relay.wait_hung_up("the connection to end after the stale notice").await;
+
+    assert!(fenced.lock().expect("fenced mutex").is_empty(), "the hook must not have fired");
+    assert!(
+        cadre_archive::writer_lease_for("m-stale").is_some(),
+        "a stale notice must not take this daemon's lease"
+    );
+    // ...and the identity is not marked fenced, so a reconnect is still allowed. (`start` here dials
+    // a relay that is gone, so it fails on the *connect*, not on the fence guard — which is exactly
+    // the distinction being asserted.)
+    assert!(
+        !matches!(
+            h.forwarder.start().await,
+            Err(cadre_forwarder::ForwarderError::Fenced)
+        ),
+        "a stale notice must not mark this identity fenced"
+    );
+    cadre_archive::revoke_writer_lease("m-stale");
+}
+
+/// A fence naming a different machine is ignored, whatever its epoch.
+#[tokio::test]
+async fn a_fence_for_another_machine_is_ignored() {
+    let h = harness("m-keep", vec![], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.relay.push(
+        "fenced",
+        serde_json::json!({
+            "type":"machine.fenced","machineId":"m-somebody-else","reason":"identity-fenced",
+            "fenceEpoch": 9999
+        }),
+    );
+    h.relay.wait_hung_up("the connection to end after the foreign notice").await;
+
+    assert!(
+        cadre_archive::writer_lease_for("m-keep").is_some(),
+        "another machine's fence must not take this one's lease"
+    );
+    cadre_archive::revoke_writer_lease("m-keep");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bulk payloads: §7.11 and §7.13
+// ---------------------------------------------------------------------------------------------
+
+/// An inbound binary frame reaches `handle_binary` byte for byte, attributed to its sender, and is
+/// not mistaken for a text command.
+#[tokio::test]
+async fn a_binary_frame_reaches_the_bulk_path() {
+    let h = harness("m-binary", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let payload: Vec<u8> = (0..300u32).map(|i| u8::try_from((i * 13) % 256).unwrap_or(0)).collect();
+
+    let envelope = cadre_transport::to_binary_envelope(
+        BinaryFrameHeader {
+            cols: None,
+            content_type: None,
+            error: None,
+            r#final: Some(true),
+            machine_id: None,
+            request_id: "r-1".to_owned(),
+            rows: None,
+            seq: None,
+            session_id: None,
+            truncated: None,
+            r#type: "fs.writeFile.chunk".to_owned(),
+        },
+        &payload,
+    );
+    deliver(
+        &h,
+        "m-binary",
+        &key,
+        serde_json::to_value(&envelope).expect("serialize"),
+        Some("u-owner"),
+    );
+
+    wait_until("the bulk payload", || !h.host.log.lock().expect("log").binaries.is_empty()).await;
+    let log = h.host.log.lock().expect("log");
+    assert_eq!(log.binaries[0].0.payload.as_ref(), payload.as_slice());
+    assert_eq!(log.binaries[0].1, "relay:m-binary:u-owner");
+    assert!(log.commands.is_empty(), "a binary frame is not a text command");
+}
+
+/// One sender's half-assembled chunk group cannot be completed by another sender's chunks.
+///
+/// §7.11: a group id is only unique **within the peer that minted it**, so a single reassembler
+/// shared across the uplink is a splice primitive — two clients can each supply half of a frame the
+/// daemon then treats as one caller's request, and the resulting `fs.writeFile` is attributed to
+/// whichever of them sent the last chunk. One reassembler per relay-stamped sender is what makes
+/// that impossible rather than merely unlikely.
+#[tokio::test]
+async fn a_chunk_group_cannot_be_spliced_across_two_senders() {
+    let h = harness("m-splice", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    let header = BinaryFrameHeader {
+        cols: None,
+        content_type: None,
+        error: None,
+        r#final: Some(true),
+        machine_id: None,
+        request_id: "r-splice".to_owned(),
+        rows: None,
+        seq: None,
+        session_id: None,
+        truncated: None,
+        r#type: "fs.writeFile.chunk".to_owned(),
+    };
+    let payload: Vec<u8> = (0..4096u32).map(|i| u8::try_from(i % 256).unwrap_or(0)).collect();
+    // A **fixed** group id, which is exactly what two independent senders can legitimately collide
+    // on: each mints from its own counter and neither can see the other's.
+    let split = |group: &str| {
+        cadre_webrtc::chunking::chunk_binary_frame(
+            &header,
+            &payload,
+            &cadre_webrtc::chunking::ChunkOptions {
+                chunk_bytes: Some(2048),
+                group_id: Some(group.to_owned()),
+                message_limit: None,
+            },
+        )
+        .expect("the fixture splits")
+    };
+    let colliding = split("g-collision");
+    assert!(colliding.len() >= 2, "the fixture must actually split");
+
+    // The opening chunk from one sender, the rest from another. A shared reassembler completes this
+    // into a frame neither of them sent.
+    deliver(&h, "m-splice", &key, serde_json::to_value(&colliding[0]).expect("json"), Some("u-a"));
+    for chunk in &colliding[1..] {
+        deliver(&h, "m-splice", &key, serde_json::to_value(chunk).expect("json"), Some("u-b"));
+    }
+    // ...then one honest transfer, under its own group id. Its arrival is the synchronisation point:
+    // it can only be observed after every delivery above was processed, so "exactly one" below is a
+    // real count rather than a race.
+    for chunk in &split("g-honest") {
+        deliver(&h, "m-splice", &key, serde_json::to_value(chunk).expect("json"), Some("u-a"));
+    }
+
+    wait_until("the honest transfer", || !h.host.log.lock().expect("log").binaries.is_empty()).await;
+    let log = h.host.log.lock().expect("log");
+    assert_eq!(log.binaries.len(), 1, "the spliced pair must not have completed a frame");
+    assert_eq!(log.binaries[0].1, "relay:m-splice:u-a");
+    assert_eq!(log.binaries[0].0.payload.as_ref(), payload.as_slice());
+}
+
+/// A reply too large for one message is split into `transport.chunk` carriers, each within the
+/// budget, and reassembles byte-identically — with `targetUserId` preserved chunk by chunk.
+///
+/// §7.13. This is the direction with **no data channel at all**, which is the reliability floor:
+/// an unsplit 1 MiB `fs.readFile` frame there does not merely fail, it makes the relay close the
+/// daemon's one socket and end every session on it.
+#[tokio::test]
+async fn an_oversized_reply_is_split_rather_than_closing_the_uplink() {
+    let h = harness("m-big", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    let big: Vec<u8> = (0..1024u32 * 1024)
+        .map(|i| u8::try_from((i.wrapping_mul(13).wrapping_add(i >> 9)) % 256).unwrap_or(0))
+        .collect();
+    let header = BinaryFrameHeader {
+        cols: None,
+        content_type: None,
+        error: None,
+        r#final: Some(true),
+        machine_id: None,
+        request_id: "r-big".to_owned(),
+        rows: None,
+        seq: Some(2),
+        session_id: None,
+        truncated: None,
+        r#type: "fs.readFile.chunk".to_owned(),
+    };
+    // How many carriers the splitter will produce, computed rather than guessed — waiting for
+    // "more than one" would return before the `final` chunk and reassemble nothing, which is a
+    // flake that reads exactly like a broken splitter.
+    let expected = cadre_webrtc::chunking::chunk_binary_frame(
+        &header,
+        &big,
+        &cadre_webrtc::chunking::ChunkOptions::default(),
+    )
+    .expect("a 1 MiB frame splits")
+    .len();
+    assert!(expected > 1, "the fixture must actually be oversized");
+
+    *h.host.echo_binary.lock().expect("echo") = Some((header.clone(), big.clone()));
+    deliver(&h, "m-big", &key, session_list(), Some("u-owner"));
+
+    let recorded =
+        h.relay.wait_for("every chunk of the split reply", |r| r.frames().len() >= expected).await;
+    let frames = recorded.frames();
+    let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
+    let mut restored = Vec::new();
+    for frame in &frames {
+        let wire = serde_json::to_string(frame).expect("serialize");
+        assert!(
+            !exceeds_message_limit(&wire, MAX_DATACHANNEL_MESSAGE_BYTES),
+            "every chunk must fit one message"
+        );
+        assert_eq!(frame.target_user_id.as_deref(), Some("u-owner"), "targeted chunk by chunk");
+        let body = open_frame(frame, &key);
+        assert_eq!(body["header"]["type"], TRANSPORT_CHUNK);
+        let envelope: cadre_protocol::generated::BinaryEnvelope =
+            serde_json::from_value(body).expect("a binary envelope");
+        let chunk = cadre_transport::from_binary_envelope(envelope).expect("a decodable chunk");
+        if let Some(whole) = reassembler.accept(chunk) {
+            restored.push(whole);
+        }
+    }
+    assert_eq!(restored.len(), 1, "the group reassembles into exactly one frame");
+    assert_eq!(restored[0].header.request_id, "r-big");
+    assert_eq!(restored[0].payload.as_ref(), big.as_slice());
+}
+
+/// A reply over the relay's frame budget with no split available is **dropped and logged**, not
+/// sent.
+///
+/// A `transport.chunk` is never nested, so this one has nowhere to go. Sending it would have the
+/// relay close the uplink, which costs every session on this daemon in order to fail one request.
+#[tokio::test]
+async fn an_unsplittable_oversized_reply_is_dropped_and_logged() {
+    let h = harness("m-drop", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    let huge: Vec<u8> = (0..900u32 * 1024).map(|i| u8::try_from(i % 256).unwrap_or(0)).collect();
+    *h.host.echo_binary.lock().expect("echo") = Some((
+        BinaryFrameHeader {
+            cols: None,
+            content_type: None,
+            error: None,
+            r#final: Some(true),
+            machine_id: None,
+            request_id: "chk-huge".to_owned(),
+            rows: None,
+            seq: Some(0),
+            session_id: None,
+            truncated: None,
+            r#type: TRANSPORT_CHUNK.to_owned(),
+        },
+        huge,
+    ));
+    *h.host.echo.lock().expect("echo") = Some(list_result());
+    deliver(&h, "m-drop", &key, session_list(), Some("u-owner"));
+
+    // The text reply is emitted after the binary one, so its arrival is proof the binary one was
+    // considered and refused rather than merely still in flight.
+    let recorded = h.relay.wait_for("the text reply", |r| !r.frames().is_empty()).await;
+    assert_eq!(recorded.frames().len(), 1, "only the small reply went out");
+    assert_eq!(open_frame(&recorded.frames()[0], &key)["type"], "session.list.result");
+    assert!(
+        h.logs.lock().expect("logs").iter().any(|line| line.contains("relay frame budget")),
+        "the refusal must be logged: {:?}",
+        h.logs.lock().expect("logs")
+    );
+}
+
+/// A reply with no session id is **machine**-scoped, which is what makes it deliverable at all.
+///
+/// Scoping on the presence of a session id rather than on a hard-coded type list is the fix for a
+/// real defect: `fs.*`, `project.*` and `worktree.*` replies used to fall into the session branch
+/// with `sessionId: undefined`, seal themselves under a key stored at `undefined`, and produce a
+/// frame the relay's own schema rejects. They never reached a client.
+#[tokio::test]
+async fn a_session_less_reply_is_machine_scoped() {
+    let h = harness("m-scope", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    *h.host.echo.lock().expect("echo") = Some(DaemonEvent::FsRootsResult(
+        cadre_protocol::generated::FsRootsResult {
+            error: None,
+            error_detail: None,
+            scoped: None,
+            home: "/home/u".to_owned(),
+            machine_id: "m-scope".to_owned(),
+            request_id: "r-9".to_owned(),
+            roots: Vec::new(),
+            separator: "/".to_owned(),
+            r#type: cadre_protocol::generated::FsRootsResult::TYPE.to_owned(),
+        },
+    ));
+
+    deliver(&h, "m-scope", &key, session_list(), Some("u-owner"));
+
+    let recorded = h.relay.wait_for("the fs reply", |r| !r.frames().is_empty()).await;
+    let reply = &recorded.frames()[0];
+    assert_eq!(reply.scope, FrameScope::Machine);
+    assert_eq!(reply.session_id, None);
+    assert_eq!(open_frame(reply, &key)["type"], "fs.roots.result");
+}
+
+/// A host can keep the caller it was handed and answer — on **both** directions — after `handle`
+/// has returned.
+///
+/// This is the `fs.*` blocker, as a test. `ForwarderHost::handle` lends a `&Caller` for the length
+/// of one dispatch, and that is enough for every command whose answer is produced inside it. It is
+/// not enough for `fs.writeFile`, whose bytes arrive as *later* binary frames and whose reply
+/// context therefore has to outlive the borrow, nor for `FsManager` at all, which takes an owned
+/// `Arc<dyn ReplyContext>` rather than a borrow.
+///
+/// Before `Caller` was `Clone` this test did not fail — it did not **compile**, which is the
+/// strongest red available for a missing capability: `caller.clone()` reported
+/// `the trait `Clone` is not implemented for `Caller``, and there was no other route to the binary
+/// replier because that field is private. The two assertions below are what a compile-only fence
+/// would still miss: that the retained copy answers the *same* caller (`targetUserId`), and that
+/// its bulk half is wired to the same uplink rather than defaulted to a no-op.
+#[tokio::test]
+async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
+    let h = harness("m-own", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(&h, "m-own", &key, session_list(), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+
+    // `handle` has returned; everything below happens on the *test's* stack, holding nothing the
+    // forwarder lent it.
+    let caller = h.host.retained().into_iter().next().expect("a caller was retained");
+    assert_eq!(caller.connection_id(), "relay:m-own:u-owner");
+    caller.reply(list_result());
+    caller.reply_binary(
+        &BinaryFrameHeader {
+            cols: None,
+            content_type: Some("application/octet-stream".to_owned()),
+            error: None,
+            r#final: Some(true),
+            machine_id: Some("m-own".to_owned()),
+            request_id: "r-late".to_owned(),
+            rows: None,
+            seq: Some(0),
+            session_id: None,
+            truncated: None,
+            r#type: "fs.readFile.chunk".to_owned(),
+        },
+        b"late bytes",
+    );
+
+    let recorded = h.relay.wait_for("both deferred replies", |r| r.frames().len() >= 2).await;
+    let frames = recorded.frames();
+    assert_eq!(open_frame(&frames[0], &key)["type"], "session.list.result");
+    assert_eq!(
+        frames[0].target_user_id.as_deref(),
+        Some("u-owner"),
+        "the retained copy must answer the caller it was cloned from, not everybody"
+    );
+    let bulk = open_frame(&frames[1], &key);
+    assert_eq!(bulk["type"], "binary.frame");
+    assert_eq!(bulk["header"]["requestId"], "r-late");
+    assert_eq!(
+        bulk["payloadB64"],
+        cadre_transport::base64_encode(b"late bytes"),
+        "the retained copy's bulk half must reach the uplink, not a defaulted no-op"
+    );
+    assert_eq!(frames[1].target_user_id.as_deref(), Some("u-owner"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------------------------
+
+async fn wait_for_commands(host: &std::sync::Arc<common::TestHost>, count: usize) {
+    wait_until("commands to be dispatched", || host.commands().len() >= count).await;
+}
+
+/// Poll a condition to a deadline, and fail loudly rather than hang.
+///
+/// A bare `sleep` would either make the suite slow or make a real ordering bug look like a flake;
+/// the panic message is what tells the two apart.
+async fn wait_until(what: &str, mut predicate: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !predicate() {
+        if tokio::time::Instant::now() > deadline {
+            panic!("timed out waiting for {what}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
