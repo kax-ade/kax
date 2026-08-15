@@ -293,6 +293,13 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"ListMachinesInWorkspace":            true,
 		"ListMachinesForUser":                true,
 		"ListUsers":                          true,
+		// The lattice's own reads (lattice.go). Each is a role or a row the resolver needs, and
+		// each has a Session twin that takes `FOR UPDATE`; these are the non-locking halves.
+		"FindShare":           true,
+		"FindMachine":         true,
+		"FindWorkspaceMember": true,
+		"FindProjectMember":   true,
+		"ListUsersVisibleTo":  true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

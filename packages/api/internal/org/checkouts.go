@@ -72,6 +72,26 @@ func (r *Repository) FindCheckout(ctx context.Context, checkoutID string) (Check
 	return checkout, nil
 }
 
+// FindCheckout reads one checkout **on the write transaction**.
+//
+// `DELETE /checkouts/{id}` resolves its authorization from the checkout's `projectId`, so this read
+// is the request's own statement of what it is about to delete. Reading it on another connection
+// would let the row be re-pointed at a different project between the check and the delete, which is
+// the same class of race the project-member reads take `FOR UPDATE` for -- except that here the
+// DELETE itself is guarded by id, so a lock buys nothing the atomic `DELETE ... RETURNING` does not
+// already provide.
+func (s *Session) FindCheckout(ctx context.Context, checkoutID string) (Checkout, error) {
+	checkout, err := scanCheckout(s.tx.QueryRowContext(ctx,
+		`SELECT `+checkoutColumns+` FROM public."ProjectCheckout" WHERE "id" = $1`, checkoutID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Checkout{}, fmt.Errorf("%w: no checkout %q", ErrNotFound, checkoutID)
+	}
+	if err != nil {
+		return Checkout{}, fmt.Errorf("org: reading a checkout: %w", err)
+	}
+	return checkout, nil
+}
+
 // ListCheckoutsForProject lists a project's checkouts, oldest first.
 func (r *Repository) ListCheckoutsForProject(ctx context.Context, projectID string) ([]Checkout, error) {
 	rows, err := r.reader.QueryContext(ctx,
